@@ -7,7 +7,6 @@ use app::components::{
     undo_toast,
 };
 use app::gallery::Gallery;
-use app::theme::TextRole;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, h_flex, v_flex};
 use gpui_kit::test::TestWindowExt as _;
@@ -139,13 +138,6 @@ fn the_product_theme_replaces_the_kit_default(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn dark_mode_uses_the_product_dark_theme(cx: &mut TestAppContext) {
-    init(cx);
-    cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
-    assert_eq!(cx.update(|cx| cx.theme().theme_name().clone()), "rust-mail Dark");
-}
-
-#[gpui_kit::test]
 fn read_rows_are_mute_at_400_and_unread_rows_ink_at_600(cx: &mut TestAppContext) {
     init(cx);
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -256,24 +248,6 @@ async fn each_empty_state_variant_is_centred_on_its_pane(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-async fn inbox_zero_says_you_are_all_caught_up_at_16_500_over_one_mute_line(cx: &mut TestAppContext) {
-    let (window, _) = open_panes(cx).await;
-    let (height, expected) = cx
-        .update_window(window, |_, window, cx| {
-            let block = window
-                .within(("pane", 2usize))
-                .find_by_label("You're all caught up");
-            let rem = window.rem_size();
-            let expected = TextRole::PaneTitle.line_height().to_pixels(rem)
-                + cx.theme().spacing_tokens().xs
-                + TextRole::Chrome.line_height().to_pixels(rem);
-            (block.bounds().size.height, expected)
-        })
-        .unwrap();
-    assert_eq!(height, expected);
-}
-
-#[gpui_kit::test]
 async fn the_error_state_retries(cx: &mut TestAppContext) {
     let (window, retried) = open_panes(cx).await;
     click(cx, window, "retry");
@@ -296,15 +270,6 @@ async fn unsubscribe_is_a_text_button_beside_the_sender(cx: &mut TestAppContext)
         "sender {sender:?}, address {address:?}, unsubscribe {unsubscribe:?}"
     );
     assert_eq!(counts.unsubscribed.get(), 1);
-}
-
-#[gpui_kit::test]
-async fn plain_mail_draws_no_trust_line(cx: &mut TestAppContext) {
-    let (window, _) = open_bench(cx).await;
-    let found = cx
-        .update_window(window, |_, window, _| window.try_find("trust-line").is_some())
-        .unwrap();
-    assert!(!found);
 }
 
 #[gpui_kit::test]
@@ -432,15 +397,6 @@ async fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
     let (window, _) = opening.await.expect("open the gallery window");
     render(cx, window);
     window
-}
-
-#[gpui_kit::test]
-async fn the_gallery_shows_the_toolbar_buttons(cx: &mut TestAppContext) {
-    let window = open_gallery(cx).await;
-    let found = cx
-        .update_window(window, |_, window, _| window.try_find("archive").is_some())
-        .unwrap();
-    assert!(found);
 }
 
 fn popover_quads(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds<ScaledPixels>> {

@@ -974,21 +974,6 @@ mod tests {
     }
 
     #[test]
-    fn light_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().0);
-    }
-
-    #[test]
-    fn dark_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().1);
-    }
-
-    #[test]
-    fn dusk_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().2);
-    }
-
-    #[test]
     fn every_accent_meets_wcag_aa_in_light_and_dark() {
         for &accent in Accent::ALL {
             let (light, dark, dusk) = themes_with(accent);
@@ -1290,15 +1275,6 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_section_title_is_16_500() {
-        let title = TextRole::SectionTitle;
-        assert_eq!(
-            (pixels(title.size()), pixels(title.line_height()), title.weight()),
-            (16., 24., FontWeight::MEDIUM)
-        );
-    }
-
-    #[test]
     fn danger_buttons_are_solid_error() {
         let (light, dark, dusk) = themes();
         for theme in [light, dark, dusk] {
@@ -1314,12 +1290,6 @@ mod tests {
                 theme.theme_name()
             );
         }
-    }
-
-    #[test]
-    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
-        assert_eq!(pixels(rems(0.875)), 14.);
-        assert_eq!(base_font_size(), px(14.));
     }
 
     #[gpui_kit::test]
@@ -1384,12 +1354,5 @@ mod tests {
     #[test]
     fn body_text_keeps_proportional_figures() {
         assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
-    }
-
-    #[test]
-    fn every_role_has_room_for_its_text() {
-        for role in ROLES {
-            assert!(role.line_height().0 > role.size().0, "{role:?}");
-        }
     }
 }

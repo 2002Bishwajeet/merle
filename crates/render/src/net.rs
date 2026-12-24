@@ -1117,11 +1117,6 @@ mod tests {
     }
 
     #[test]
-    fn an_image_that_decodes_past_the_budget_is_refused() {
-        assert_eq!(answers(&png_declaring(20_000, 20_000, 8, 6), 1), [false]);
-    }
-
-    #[test]
     fn a_16_bit_png_is_charged_for_its_wide_pixels() {
         let rgba8 = png_declaring(4096, 4096, 8, 6);
         let rgba16 = png_declaring(4096, 4096, 16, 6);

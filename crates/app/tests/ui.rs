@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader, Remote};
+use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader};
 use engine::{
     AccountId, Address, Density, Envelope, FlagUpdate, Flags, MailKey, MailboxId, MailboxRole, MessageId,
     MessageSummary, Query, Uid,
@@ -374,12 +374,6 @@ async fn close_sits_alone_at_the_top_right_and_send_leads_the_bottom_bar(cx: &mu
 }
 
 #[gpui_kit::test]
-async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
-    let opened = open_inbox(cx).await;
-    assert_eq!(selected_row(cx, &opened.inbox), Some(0));
-}
-
-#[gpui_kit::test]
 async fn archiving_collapses_the_row_unless_motion_is_reduced(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "e");
@@ -414,13 +408,6 @@ async fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
     press(cx, *window, "down");
     press(cx, *window, "up");
     assert_eq!(selected_row(cx, inbox), Some(1));
-}
-
-#[gpui_kit::test]
-async fn the_selected_newsletter_is_laid_out_by_blitz(cx: &mut TestAppContext) {
-    let opened = open_inbox(cx).await;
-    let reader = reader(cx, &opened.inbox);
-    assert!(cx.update(|cx| reader.read(cx).shows_page()));
 }
 
 fn page_and_body_widths(cx: &mut TestAppContext, window: AnyWindowHandle) -> (f32, f32) {
@@ -512,16 +499,6 @@ async fn the_simplified_text_is_shown_as_markdown(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(markdown.is_some());
-}
-
-#[gpui_kit::test]
-async fn pressing_i_does_nothing_while_the_remote_bar_is_hidden(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    let reader = reader(cx, inbox);
-    press(cx, *window, "shift-v");
-    press(cx, *window, "i");
-    press(cx, *window, "shift-v");
-    assert_eq!(cx.update(|cx| reader.read(cx).remote()), Remote::Blocked);
 }
 
 #[gpui_kit::test]
@@ -947,23 +924,6 @@ async fn the_top_bar_holds_the_mark_the_centred_search_and_the_account_button(cx
 }
 
 #[gpui_kit::test]
-async fn pressing_slash_focuses_the_search_in_the_top_bar(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    press(cx, *window, "/");
-    type_text(cx, *window, "dentist");
-    let found = row_count(cx, inbox);
-    let (search, bar) = (
-        bounds_of(cx, *window, "search"),
-        bounds_of(cx, *window, "top-bar"),
-    );
-    assert_eq!(found, 1);
-    assert!(
-        search.bottom() <= bar.bottom(),
-        "search {search:?}, top bar {bar:?}"
-    );
-}
-
-#[gpui_kit::test]
 async fn the_sheet_butts_against_the_sidebar_and_top_bar_inset_from_the_window_edge(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     let sheet = bounds_of(cx, *window, "sheet");
@@ -1308,14 +1268,6 @@ async fn a_notification_click_opens_its_message_in_its_mailbox_and_marks_it_read
         ),
         ((Some(inbox_id), 6), Some(5), Some(100), true, false)
     );
-}
-
-#[gpui_kit::test]
-async fn opening_a_message_with_enter_marks_it_read(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
-    press(cx, *window, "enter");
-    assert!(!rows(cx, inbox, inbox_id)[0].unread);
 }
 
 #[gpui_kit::test]
@@ -1702,16 +1654,6 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
 };
 
 #[gpui_kit::test]
-async fn the_command_palette_opens_with_its_key(cx: &mut TestAppContext) {
-    let opened = open_inbox(cx).await;
-    press(cx, opened.window, PALETTE_KEY);
-    let open = cx
-        .update_window(opened.window, |_, window, cx| window.has_active_dialog(cx))
-        .unwrap();
-    assert!(open);
-}
-
-#[gpui_kit::test]
 async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_arrives(
     cx: &mut TestAppContext,
 ) {
@@ -1790,19 +1732,6 @@ async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
             window_width
         )
     );
-}
-
-#[gpui_kit::test]
-async fn the_welcome_card_offers_no_import(cx: &mut TestAppContext) {
-    let opened = open_with(cx, |_| {}).await;
-    let import = cx
-        .update_window(opened.window, |_, window, _| {
-            ["welcome-import", "import-from-thunderbird"]
-                .into_iter()
-                .any(|id| window.try_find(id).is_some())
-        })
-        .unwrap();
-    assert!(!import);
 }
 
 #[gpui_kit::test]

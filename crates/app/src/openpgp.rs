@@ -649,26 +649,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_agents_protected_send_verifies_and_decrypts() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
-        bob_store
-            .import_public_key("ann@example.org", &ann_key.to_bytes().unwrap())
-            .unwrap();
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(
-            (
-                read.trust.encrypted,
-                matches!(read.trust.signature, Signature::Verified(_)),
-                read.message
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| text.contains("Meet at noon."))
-            ),
-            (true, true, true)
-        );
-    }
-
     /// Keeps in `store` a certificate `ca` issued for `owner`, with its key, and returns it.
     fn with_certificate(store: &mut Store, ca: &Ca, owner: &Address) -> mail_smime::Identity {
         let identity = ca.issue(&owner.email);

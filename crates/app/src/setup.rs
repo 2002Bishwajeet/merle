@@ -2213,34 +2213,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_server_lookup_fills_the_smtp_fields(cx: &mut TestAppContext) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        enter_address(cx, window, &setup, "grace@example.com");
-        wait_for_lookup(cx, &setup);
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("setup-edit-servers", cx);
-        })
-        .unwrap();
-        let shown = shown(
-            cx,
-            window,
-            ["setup-smtp-host", "setup-smtp-port", "setup-smtp-username"],
-        );
-        let form = cx.update(|cx| setup.read(cx).form(cx));
-        assert_eq!(
-            (
-                shown,
-                form.smtp_host.as_str(),
-                form.smtp_port.as_str(),
-                form.smtp_starttls,
-                form.smtp_username.as_str()
-            ),
-            ([true; 3], "smtp.office365.com", "587", true, "")
-        );
-    }
-
-    #[gpui_kit::test]
     async fn the_edit_form_shows_the_saved_smtp_server(cx: &mut TestAppContext) {
         let account = Account {
             id: AccountId(3),

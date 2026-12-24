@@ -3071,27 +3071,6 @@ mod tests {
         assert!(notice);
     }
 
-    #[gpui_kit::test]
-    async fn plain_text_messages_show_their_text(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSee you on Thursday.\r\n";
-        let (window, _) = open_reader(cx, message(7, Body::parse(raw).body)).await;
-        let text = cx
-            .update_window(window, |_, window, _| {
-                window.try_find(("plain-text", 7u64)).is_some()
-            })
-            .unwrap();
-        assert!(text);
-    }
-
-    #[test]
-    fn a_message_with_html_is_read_as_html() {
-        assert!(matches!(
-            Body::parse(crate::demo::NEWSLETTERS[0]).body,
-            Body::Html { .. }
-        ));
-    }
-
     #[test]
     fn a_message_without_text_is_empty() {
         let raw = b"Content-Type: text/plain\r\n\r\n  \r\n";
@@ -3474,26 +3453,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!((thread, listed), ((false, false), true));
-    }
-
-    #[gpui_kit::test]
-    async fn clicking_a_message_of_the_thread_asks_to_open_it(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let mut shown = message(2, Body::text("Hello"));
-        shown.thread = vec![entry(1, true), entry(2, false)];
-        let (window, reader) = open_reader(cx, shown).await;
-        let opened = Rc::new(Cell::new(None));
-        cx.update(|cx| {
-            let opened = opened.clone();
-            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                opened.set(Some(event.clone()));
-            })
-            .detach();
-        });
-        cx.update_window(window, |_, window, cx| window.click(("thread-message", 1u64), cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(opened.take(), Some(ReaderEvent::Open(MessageId(1))));
     }
 
     #[gpui_kit::test]

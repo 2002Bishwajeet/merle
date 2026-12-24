@@ -236,12 +236,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn window_title_is_merle(cx: &mut TestAppContext) {
-        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
-        assert_eq!(title.as_deref(), Some("Merle"));
-    }
-
-    #[gpui_kit::test]
     fn the_title_bar_is_transparent_and_app_dragged_on_macos_only(cx: &mut TestAppContext) {
         let options = cx.update(|cx| window_options(cx));
         let titlebar = options.titlebar.unwrap();

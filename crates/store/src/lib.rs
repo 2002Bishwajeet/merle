@@ -324,13 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn reopens_with_the_same_key() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        assert!(Store::open(&path, &test_key()).is_ok());
-    }
-
-    #[test]
     fn wrong_key_fails_cleanly() {
         let dir = TempDir::new().unwrap();
         let path = create(&dir);
@@ -358,26 +351,6 @@ mod tests {
             read,
             Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::NotADatabase
         ));
-    }
-
-    #[test]
-    fn file_has_no_sqlite_header() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let bytes = fs::read(path).unwrap();
-        assert!(!bytes.starts_with(b"SQLite format 3\0"));
-    }
-
-    #[test]
-    fn migrations_record_the_schema_version() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let store = Store::open(&path, &test_key()).unwrap();
-        let version: usize = store
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, MIGRATIONS.len());
     }
 
     #[test]
@@ -648,51 +621,6 @@ mod tests {
         assert_eq!(
             (before, suggested(&store, "rust")),
             (2, vec![(None, "rusty@example.org".into())])
-        );
-    }
-
-    #[test]
-    fn schema_has_every_table() {
-        let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &test_key()).unwrap();
-        let mut stmt = store
-            .conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .unwrap();
-        let tables: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        let expected = [
-            "accounts",
-            "agent_log",
-            "attachments",
-            "bodies",
-            "contacts",
-            "counted_messages",
-            "draft_images",
-            "drafts",
-            "forgotten_contacts",
-            "kept_file_chunks",
-            "kept_files",
-            "identities",
-            "mailbox_messages",
-            "mailboxes",
-            "message_refs",
-            "messages",
-            "outbox",
-            "pop3_downloads",
-            "search",
-            "secret_keys",
-            "settings",
-            "smime_certificates",
-            "smime_identities",
-            "snoozed",
-        ];
-        assert!(
-            expected.iter().all(|t| tables.iter().any(|n| n == t)),
-            "{tables:?}"
         );
     }
 

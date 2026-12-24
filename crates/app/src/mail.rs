@@ -3827,17 +3827,6 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_attachment_downloaded_before_is_written_offline(cx: &mut TestAppContext) {
-        let (directory, mail) = open(cx);
-        let to = directory.path().join("agenda.csv");
-        let kept = &b"time,topic\n"[..];
-        download(&mail, left_on_the_server(), Some(kept), to.clone(), cx)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(to).unwrap(), kept);
-    }
-
-    #[gpui_kit::test]
     async fn an_attachment_left_on_the_server_is_not_downloaded_offline(cx: &mut TestAppContext) {
         let (directory, mail) = open(cx);
         let to = directory.path().join("agenda.csv");

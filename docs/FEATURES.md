@@ -118,7 +118,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Demo account** — seeds N generated messages plus the corpus newsletters — `crates/app/src/demo.rs` `seed` `deliver` — `demo.rs` tests
 - **UI driver** — plays `scripts/ui/*.txt` flows headless and takes screenshots — `crates/app/src/driver.rs` `run` — `driver.rs` tests
-- **Mail fixture** — local IMAP/SMTP server and seeded corpus for tests — `crates/fixture/src/lib.rs`, `scripts/fixture/` — `crates/fixture/tests/fixture_smoke.rs`
+- **Mail fixture** — local IMAP/SMTP server and seeded corpus for tests — `crates/fixture/src/lib.rs`, `scripts/fixture/` — `crates/imap/tests/fixture_imap.rs`, `crates/smtp/tests/fixture_send.rs`
 
 ## In progress
 
