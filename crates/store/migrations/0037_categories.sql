@@ -44,6 +44,33 @@ CREATE TABLE category_marks (
 );
 CREATE INDEX category_marks_pending ON category_marks (message_id) WHERE marked IS NOT learned;
 
+-- What the user moved to a category and the store then lost, for when it comes back: a new UIDVALIDITY
+-- or another client's move deletes the message here and fetches it again. Known by its Message-ID; its words are not kept.
+CREATE TABLE category_moves (
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    marked TEXT NOT NULL,
+    learned TEXT,
+    PRIMARY KEY (account_id, message_id)
+) WITHOUT ROWID;
+
+CREATE TRIGGER moved_message_deleted BEFORE DELETE ON messages
+WHEN OLD.message_id IS NOT NULL AND EXISTS (SELECT 1 FROM accounts WHERE id = OLD.account_id)
+BEGIN
+    INSERT OR REPLACE INTO category_moves (account_id, message_id, marked, learned)
+        SELECT OLD.account_id, OLD.message_id, marked, learned FROM category_marks
+        WHERE message_id = OLD.id AND marked IS NOT NULL;
+END;
+
+CREATE TRIGGER moved_message_returned AFTER INSERT ON messages
+WHEN EXISTS (SELECT 1 FROM category_moves WHERE account_id = NEW.account_id AND message_id = NEW.message_id)
+BEGIN
+    INSERT INTO category_marks (message_id, marked, learned)
+        SELECT NEW.id, marked, learned FROM category_moves
+        WHERE account_id = NEW.account_id AND message_id = NEW.message_id;
+    DELETE FROM category_moves WHERE account_id = NEW.account_id AND message_id = NEW.message_id;
+END;
+
 -- A thread is listed under the category of its newest message in the mailbox, so a category view
 -- walks an index as the whole mailbox's does.
 DROP TRIGGER copy_added_lists;

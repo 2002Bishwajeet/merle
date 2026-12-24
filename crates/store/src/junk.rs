@@ -260,7 +260,8 @@ impl Lessons {
             return Ok(());
         };
         let column = |mark: Option<String>| mark.and_then(|mark| (self.column)(&mark));
-        if let Some(column) = column(learned) {
+        // A message deleted here and fetched again comes back without its words, so its lesson stays.
+        if let Some(column) = column(learned).filter(|_| !tokens.is_empty()) {
             uncount(tx, account, column, tokens.lines())?;
         }
         let Some(column) = column(marked) else {

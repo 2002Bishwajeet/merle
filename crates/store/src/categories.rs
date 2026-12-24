@@ -72,24 +72,17 @@ impl Store {
         let tx = self.write()?;
         let mut former = Vec::with_capacity(messages.len());
         for &message in messages {
-            let moved_to: Option<String> = tx
-                .prepare_cached("SELECT marked FROM category_marks WHERE message_id = ?1")?
-                .query_row([message.0], |row| row.get(0))
-                .optional()?
-                .flatten();
+            let moved_to = moved_to(&tx, message)?;
             if let Some(was) = category_of(&tx, message)? {
                 former.push(FormerCategory {
                     message,
                     category: was,
-                    moved_to: moved_to.as_deref().and_then(Category::from_key),
+                    moved_to,
                 });
                 put(&tx, message, category, Some(category))?;
             }
         }
-        let moved: Vec<_> = former
-            .iter()
-            .map(|former| (former.message, former.category, category))
-            .collect();
+        let moved: Vec<_> = former.iter().map(|former| (former.message, category)).collect();
         keep_on_server(&tx, &moved)?;
         tx.commit()?;
         Ok(former)
@@ -100,9 +93,9 @@ impl Store {
         let tx = self.write()?;
         let mut moved = Vec::with_capacity(former.len());
         for former in former {
-            if let Some(from) = category_of(&tx, former.message)? {
+            if category_of(&tx, former.message)?.is_some() {
                 put(&tx, former.message, former.category, former.moved_to)?;
-                moved.push((former.message, from, former.category));
+                moved.push((former.message, former.category));
             }
         }
         keep_on_server(&tx, &moved)?;
@@ -140,6 +133,16 @@ fn category_of(conn: &Connection, message: MessageId) -> Result<Option<Category>
         .query_row([message.0], |row| row.get(0))
         .optional()?;
     Ok(category.map(|key| Category::from_key(&key).unwrap_or_default()))
+}
+
+/// The category the user moved `message` to.
+fn moved_to(conn: &Connection, message: MessageId) -> Result<Option<Category>> {
+    let marked: Option<String> = conn
+        .prepare_cached("SELECT marked FROM category_marks WHERE message_id = ?1")?
+        .query_row([message.0], |row| row.get(0))
+        .optional()?
+        .flatten();
+    Ok(marked.as_deref().and_then(Category::from_key))
 }
 
 /// Puts `message` in `category`, as moved there by the user or, with `moved_to` `None`, not.
@@ -188,7 +191,7 @@ fn file(store: &mut Store, found: &[(MessageId, Category, Option<HeaderMarks>)])
             )?
             .execute(params![message.0, category.key(), marks.map(mark_bits)])?;
         if changed > 0 {
-            filed.push((message, Category::Primary, category));
+            filed.push((message, category));
         }
     }
     keep_on_server(&tx, &filed)?;
@@ -202,6 +205,9 @@ fn judge(conn: &Connection, message: MessageId, last: Option<HeaderMarks>) -> Re
     let Some(mut stored) = load(conn, message)? else {
         return Ok(None);
     };
+    if let Some(category) = moved_to(conn, message)? {
+        return Ok(Some(Judged::Is(category, None)));
+    }
     let envelope = &mut stored.envelope;
     for sender in &envelope.from {
         if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
@@ -294,9 +300,9 @@ fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
     Ok(category.as_deref().and_then(Category::from_key))
 }
 
-/// Once the user opted in, changes the keyword on the Inbox copies of each message `moved` from
-/// one category to another.
-fn keep_on_server(tx: &Transaction, moved: &[(MessageId, Category, Category)]) -> Result<()> {
+/// Once the user opted in, leaves the Inbox copies of each message in `filed` with the keyword of
+/// its category and no other category's, whoever put those there.
+fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
     let opted_in = tx
         .prepare_cached("SELECT 1 FROM settings WHERE name = ?1 AND value = '1'")?
         .exists([CATEGORIES_ON_SERVER])?;
@@ -304,20 +310,23 @@ fn keep_on_server(tx: &Transaction, moved: &[(MessageId, Category, Category)]) -
         return Ok(());
     }
     for &category in Category::ALL {
-        let Some(keyword) = category.keyword().map(|keyword| keywords(&keyword)) else {
+        let Some(keyword) = category.keyword() else {
             continue;
         };
-        let (mut left, mut joined) = (Vec::new(), Vec::new());
-        for &(message, from, to) in moved.iter().filter(|(_, from, to)| from != to) {
-            let of = || copies(tx, "m.id = ?1 AND b.role = 'inbox'", [message.0]);
-            if from == category {
-                left.extend(of()?);
-            } else if to == category {
-                joined.extend(of()?);
-            }
+        let (mut wrong, mut lacking) = (Vec::new(), Vec::new());
+        for &(message, filed_under) in filed {
+            let belongs = filed_under == category;
+            let copies = copies(
+                tx,
+                "m.id = ?1 AND b.role = 'inbox'
+                 AND (instr(' ' || lower(c.keywords) || ' ', ' ' || lower(?2) || ' ') > 0) != ?3",
+                params![message.0, keyword, belongs],
+            )?;
+            if belongs { &mut lacking } else { &mut wrong }.extend(copies);
         }
-        tell_server(tx, &left, StoreMode::Remove, &keyword)?;
-        tell_server(tx, &joined, StoreMode::Add, &keyword)?;
+        let keyword = keywords(&keyword);
+        tell_server(tx, &wrong, StoreMode::Remove, &keyword)?;
+        tell_server(tx, &lacking, StoreMode::Add, &keyword)?;
     }
     Ok(())
 }
@@ -411,5 +420,69 @@ mod tests {
             .execute("UPDATE mailboxes SET uid_validity = uid_validity + 1", [])
             .unwrap();
         assert_eq!(filed(store, &server).await, (2, vec![Some(Category::Primary); 2]));
+    }
+
+    /// In how many messages the model saw `word` moved to Updates and to Social.
+    fn lessons(store: &Store, word: &str) -> Vec<(u32, u32)> {
+        learned(&store.conn, ACCOUNT, &[word.to_owned()])
+            .unwrap()
+            .into_iter()
+            .map(|[_, updates, _, social, _]| (updates, social))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn moved_mail_fetched_again_is_not_learned_from_twice() {
+        let (_dir, mut store, server) = upgraded().await;
+        let inbox = store.mailboxes(ACCOUNT).unwrap()[0].0;
+        let first = |store: &Store| {
+            let uid = store.uids(inbox).unwrap()[0];
+            store.message_at(inbox, uid).unwrap().unwrap().id
+        };
+        store
+            .move_to_category(&[first(&store)], Category::Social)
+            .unwrap();
+        store.file_due(ACCOUNT, 10).unwrap();
+        server.change_uid_validity("INBOX").unwrap();
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        sync_account(&mut imap, &mut store, ACCOUNT, |_| {})
+            .await
+            .unwrap();
+        store.file_due(ACCOUNT, 10).unwrap();
+        let returned = lessons(&store, MESSAGES);
+        store
+            .move_to_category(&[first(&store)], Category::Updates)
+            .unwrap();
+        store.file_due(ACCOUNT, 10).unwrap();
+        assert_eq!(
+            (
+                returned,
+                lessons(&store, MESSAGES),
+                lessons(&store, "from:ann@lists.example")
+            ),
+            (vec![(0, 1)], vec![(1, 1)], vec![(1, 1)])
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_an_account_forgets_what_was_moved_in_it() {
+        let (_dir, mut store, _server) = upgraded().await;
+        let inbox = store.mailboxes(ACCOUNT).unwrap()[0].0;
+        let uids = store.uids(inbox).unwrap();
+        for &uid in &uids {
+            let message = store.message_at(inbox, uid).unwrap().unwrap().id;
+            store.move_to_category(&[message], Category::Social).unwrap();
+        }
+        let kept = |store: &Store| -> u32 {
+            store
+                .conn
+                .query_row("SELECT count(*) FROM category_moves", [], |row| row.get(0))
+                .unwrap()
+        };
+        store.remove_messages(inbox, &uids[..1]).unwrap();
+        let before = kept(&store);
+        store.remove_account(ACCOUNT).unwrap();
+        assert_eq!((before, kept(&store)), (1, 0));
     }
 }

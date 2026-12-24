@@ -7,8 +7,8 @@ use std::time::Duration;
 use common::{account, key, median_under, open};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    AccountId, Category, CategoryStore as _, ImapSession, Lacking, Mailbox, MailboxId, MailboxRole,
-    MessageId, Settings, Uid, file_lacking, header_fields, replay, sync_account,
+    AccountId, Category, CategoryStore as _, Flags, ImapSession, Lacking, Mailbox, MailboxId, MailboxRole,
+    MessageId, Settings, StoreMode, Uid, file_lacking, header_fields, replay, sync_account,
 };
 use mail_store::{Store, StoredMessage};
 
@@ -207,6 +207,42 @@ async fn moved_mail_stays_where_the_user_put_it() {
 }
 
 #[tokio::test]
+async fn moved_mail_stays_put_when_the_server_renumbers_the_inbox() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let ruled = arrives(&server, store, &raw("a", "news@shop.example", CAMPAIGN, "Sale")).await;
+    store
+        .move_to_category(&[newest(store)], Category::Social)
+        .unwrap();
+    server.change_uid_validity("INBOX").unwrap();
+    sync(&server, store).await;
+    file(&server, store).await;
+    assert_eq!(
+        (ruled, categories(store)),
+        (Category::Promotions, vec![Category::Primary, Category::Social])
+    );
+}
+
+#[tokio::test]
+async fn moved_mail_stays_put_when_another_client_takes_it_out_and_back() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let mail = raw("a", "news@shop.example", CAMPAIGN, "Sale");
+    arrives(&server, store, &mail).await;
+    let uid = messages(store)[1].uid.unwrap();
+    store
+        .move_to_category(&[newest(store)], Category::Social)
+        .unwrap();
+    server.expunge("INBOX", uid).unwrap();
+    sync(&server, store).await;
+    let gone = messages(store).len();
+    assert_eq!(
+        (gone, arrives(&server, store, &mail).await),
+        (1, Category::Social)
+    );
+}
+
+#[tokio::test]
 async fn always_from_a_sender_wins_over_the_rules_until_it_is_taken_back() {
     let (server, mut fixture) = synced().await;
     let store = &mut fixture.store;
@@ -275,6 +311,30 @@ async fn opted_in_a_category_is_a_keyword_on_the_server() {
         (filed, moved, undone),
         (only("$RM-Promotions"), only("$RM-Social"), only("$RM-Promotions"))
     );
+}
+
+#[tokio::test]
+async fn opted_in_the_keyword_of_an_earlier_category_leaves_the_server() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    opt_in(store);
+    server
+        .deliver("INBOX", &raw("a", "news@shop.example", CAMPAIGN, "Sale"))
+        .unwrap();
+    let earlier = Flags {
+        keywords: vec!["$rm-social".to_owned(), "work".to_owned()],
+        ..Flags::default()
+    };
+    let mut other = session(&server).await;
+    other.select("INBOX").await.unwrap();
+    other
+        .store_flags(&[Uid::new(2).unwrap()], StoreMode::Add, &earlier)
+        .await
+        .unwrap();
+    sync(&server, store).await;
+    file(&server, store).await;
+    let kept = vec![vec![], vec!["work".to_owned(), "$RM-Promotions".to_owned()]];
+    assert_eq!(server_keywords(&server, store).await, kept);
 }
 
 #[tokio::test]
