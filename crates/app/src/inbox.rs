@@ -1885,8 +1885,9 @@ impl Inbox {
             let (true, Some(undo)) = (single, undo) else {
                 continue;
             };
-            // The store can't take these back while their folder is still to be made.
-            if matches!(action, MailAction::Archive { .. } | MailAction::Trash { .. }) {
+            let undo_needs_a_folder_still_to_be_made =
+                matches!(action, MailAction::Archive { .. } | MailAction::Trash { .. });
+            if undo_needs_a_folder_still_to_be_made {
                 self.last_undo = None;
                 push_status(window, done.to_owned(), cx);
             } else {
