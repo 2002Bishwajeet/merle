@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
 use engine::{Account, AccountId, AgentTool, Connect, Credential};
-use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
+use mail_store::{KeySource, KeyringKey, PROFILE, Store, open_profile};
 use rustls::ClientConfig;
 
 use crate::{MailServer, serve_stdio};
@@ -41,16 +41,7 @@ fn run(keys: &dyn KeySource, args: &[String]) -> i32 {
 }
 
 fn open_store(keys: &dyn KeySource) -> Result<Store, String> {
-    let path = profile_directory()
-        .ok_or("cannot tell where the mail store is: set RUST_MAIL_HOME")?
-        .join(DATABASE);
-    if !path.exists() {
-        return Err(format!(
-            "there is no mail store at {}. Start Merle and add an account first.",
-            path.display()
-        ));
-    }
-    Store::open_with(&path, keys).map_err(|e| e.to_string())
+    Ok(open_profile(keys, false).map_err(|e| e.to_string())?.store)
 }
 
 /// Switches `tools` on or off for an account when `args` say so, and lists, a line per account,
@@ -219,6 +210,20 @@ mod tests {
 
     fn password(password: &str) -> Credential {
         Credential::Password(password.into())
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_with_a_keyring_that_fails_to_answer_says_so_not_that_no_password_is_saved() {
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| {
+            Err(mail_store::PasswordError::Read("locked".into()).into())
+        });
+        let error = connect.connect(&account(TlsMode::Implicit)).await.err();
+        assert_eq!(
+            error,
+            Some(engine::Error::Auth(
+                "The keyring didn't read the password: locked".into()
+            ))
+        );
     }
 
     #[tokio::test]

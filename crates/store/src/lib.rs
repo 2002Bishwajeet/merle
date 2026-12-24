@@ -38,8 +38,8 @@ pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{
-    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_credential,
-    password_login, profile_directory,
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
+    PasswordError, Passwords, account_credential, open_profile, password_login, profile_directory,
 };
 pub use listing::ThreadRow;
 #[cfg(any(test, feature = "testing"))]
@@ -70,6 +70,12 @@ pub enum Error {
     StaleUidValidity(String),
     #[error("the server made that change already, and it can't be taken back")]
     Irreversible,
+    #[error(transparent)]
+    Password(#[from] PasswordError),
+    #[error("there is no data directory to keep mail in: set RUST_MAIL_HOME")]
+    NoProfileDirectory,
+    #[error("there is no mail store at {0}. Start Merle and add an account first.")]
+    NoProfile(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -169,11 +175,17 @@ impl Store {
     /// is check-then-act: two processes or threads opening a new profile at once would each
     /// create a key, and the database would end up encrypted with the one that was overwritten.
     pub fn open_with(path: &Path, keys: &dyn KeySource) -> Result<Store> {
+        Ok(Store::open_keyed(path, keys)?.0)
+    }
+
+    /// [`Store::open_with`], and the key it read.
+    fn open_keyed(path: &Path, keys: &dyn KeySource) -> Result<(Store, Key)> {
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");
         let lock = File::create(&lock_path).map_err(lock_error)?;
         lock.lock().map_err(lock_error)?;
-        Store::open(path, &keys.key()?)
+        let key = keys.key()?;
+        Ok((Store::open(path, &key)?, key))
     }
 
     fn migrate(&mut self) -> Result<()> {

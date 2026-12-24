@@ -310,7 +310,8 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
-            .set(fixture::HOST, account.email, account.password)?;
+            .set(fixture::HOST, account.email, account.password)
+            .map_err(|error| error.to_string())?;
     }
     Ok((profile, scratch))
 }
