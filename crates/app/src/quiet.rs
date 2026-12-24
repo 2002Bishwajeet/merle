@@ -84,7 +84,7 @@ impl Quiet {
             Self::Inbox { kept } => kept.then_some("What you kept is in Archive."),
             Self::Snoozed => Some("Press B on a letter and pick when it comes back."),
             Self::Scheduled => {
-                Some("Choose Send later and the letter waits here.\nMerle has to be open to send it.")
+                Some("Mail sent later or while offline waits here.\nMerle has to be open to send it.")
             }
             Self::Sent => Some("A copy of every letter you send is kept here."),
             Self::Drafts => Some("Close a letter before sending it and it waits here."),

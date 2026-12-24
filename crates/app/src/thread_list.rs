@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use mail_store::{DatedThread, StoredMessage, ThreadRow};
+use mail_store::{DatedThread, Departure, StoredMessage, ThreadRow};
 
 use crate::components::{LoadingRows, MessageRow, ROW_GROUP, check_disc};
 use crate::mail::Mail;
@@ -188,6 +188,15 @@ pub(crate) fn draft_rows(
     rows
 }
 
+/// Why a list of mail has a draft in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftState {
+    /// Handed over to be sent.
+    Goes(Departure),
+    /// Only this computer has it, saved at that time.
+    KeptHere(SystemTime),
+}
+
 /// What a row shows, to find it again once the list is loaded anew.
 pub(crate) enum Shown {
     Message(ThreadRow),
@@ -205,8 +214,9 @@ pub(crate) enum Rows {
     Found(Vec<ThreadRow>, Vec<ServerHit>),
     /// Snoozed threads, the soonest back first, each with when it is back.
     Snoozed(Vec<(ThreadRow, SystemTime)>),
-    /// Scheduled messages, the soonest first, each with when it goes. They can't be marked.
-    Scheduled(Vec<(LocalDraft, SystemTime)>),
+    /// Messages waiting for the server, then scheduled ones, the soonest first, each with when it
+    /// goes. They can't be marked.
+    Scheduled(Vec<(LocalDraft, Departure)>),
 }
 
 /// What a mailbox listed with no rows shows (docs/DESIGN.md, "States").
@@ -657,13 +667,14 @@ impl ThreadList {
         }
     }
 
-    /// The scheduled message at `index`, with when it goes, or the draft kept only here, with when
-    /// it was saved.
-    pub(crate) fn draft(&self, index: usize) -> Option<&(LocalDraft, SystemTime)> {
+    /// The draft at `index`: a message handed over to be sent, or one kept only here.
+    pub(crate) fn draft(&self, index: usize) -> Option<(&LocalDraft, DraftState)> {
         match &self.rows {
-            Rows::Scheduled(drafts) => drafts.get(index),
+            Rows::Scheduled(drafts) => drafts
+                .get(index)
+                .map(|(draft, departure)| (draft, DraftState::Goes(*departure))),
             Rows::Drafts(rows) => match rows.get(index)? {
-                DraftRow::KeptHere(kept) => Some(kept),
+                DraftRow::KeptHere(kept) => Some((&kept.0, DraftState::KeptHere(kept.1))),
                 DraftRow::Saved(..) => None,
             },
             _ => None,
@@ -933,12 +944,18 @@ impl ListDelegate for ThreadList {
             .flagged(hit.summary.flags.flagged);
             return Some(placed(message).list_item(id, cx));
         }
-        if let Some((draft, when)) = self.draft(at) {
+        if let Some((draft, state)) = self.draft(at) {
             let to = || draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
-            let kept_here = matches!(self.rows, Rows::Drafts(_));
-            let (id, date) = match kept_here {
-                true => ("kept-here", dates::time(*when, &zone)),
-                false => ("scheduled", dates::when(*when, now, &zone)),
+            let (id, date) = match state {
+                DraftState::KeptHere(saved) => ("kept-here", dates::time(saved, &zone)),
+                DraftState::Goes(departure) => {
+                    let goes = match departure {
+                        Departure::At(at) => dates::when(at, now, &zone),
+                        Departure::WhenOnline => "When online".to_owned(),
+                        Departure::OnItsWay => "Sending".to_owned(),
+                    };
+                    ("scheduled", goes)
+                }
             };
             let message = MessageRow::new(
                 labels::recipients(to(), "(no recipients)"),
@@ -946,7 +963,7 @@ impl ListDelegate for ThreadList {
                 date,
             )
             .address(to().next().map_or_default(|to| to.email.clone()))
-            .kept_here(kept_here);
+            .kept_here(matches!(state, DraftState::KeptHere(_)));
             let on_click = cx.listener(|state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if !modifiers.shift && !modifiers.secondary(cx) {

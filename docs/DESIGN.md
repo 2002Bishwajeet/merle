@@ -43,6 +43,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Sidebar (232 px).**
   - A `Compose` button (40 px, 10 px radius) at the top: `sheet` with a `line` edge, a `cta` icon, its label at 500 and its key `C` at the end.
   - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
+  - Scheduled also lists mail waiting to go out, before what is scheduled. In place of a time its row says "When online", and beside it "Goes out once the server is reachable" with `Edit` and `Delete`. Once the sender has it, it says "Sending" and has neither button.
   - Then Labels when they exist, and Settings as one row, 12 px under the last folder. When the folders don't fit, they scroll and Settings stays below them, on the icon rail too.
   - Rows are 32 px, with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with a `cta` icon, its label at 600 and its count in `ink`. Group labels are 12/500 `mute`, in sentence case.
   - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
