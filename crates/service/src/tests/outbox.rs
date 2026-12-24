@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::time::SystemTime;
 
 use engine::{Error, Transport};
+use mail_store::Departure;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -319,6 +320,77 @@ fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggeste
                 vec!["tess@example.net".into(), "bea@example.net".into()]
             )
         )
+    );
+}
+
+/// What a round with the server out of reach makes of the drafts handed over.
+fn offline_round(
+    sender: &mut Sender,
+    store: &mut Store,
+    submission: &Submission,
+    profile: &Profile,
+) -> Vec<(u64, Sending)> {
+    let login = login(&out_of_reach(submission.account.clone()), profile);
+    runtime().block_on(sender.round(store, &login, submission))
+}
+
+/// Delivers the drafts handed over through `smtp`, as a round that reached both servers does.
+fn online_round(sender: &mut Sender, store: &mut Store, submission: &Submission, smtp: &mut FakeSmtp) {
+    let server = FakeServer::new("demo1@example.org", "secret");
+    server.add_mailbox("Sent", Some(MailboxRole::Sent));
+    let drafts = store.drafts_to_send(submission.account.id).unwrap();
+    on_server(&server, async |imap| {
+        sender.deliver(store, submission, imap, smtp, drafts).await
+    });
+}
+
+fn departures(store: &Store) -> Vec<(u64, Departure)> {
+    let listed = store.scheduled_drafts().unwrap();
+    listed.into_iter().map(|(draft, goes)| (draft.id, goes)).collect()
+}
+
+#[test]
+fn mail_sent_out_of_reach_of_the_server_is_listed_until_it_is_sent() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let mut sender = Sender::default();
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    let waiting = departures(&store);
+    online_round(&mut sender, &mut store, &submission, &mut FakeSmtp::default());
+    assert_eq!(
+        (waiting, departures(&store)),
+        (vec![(41, Departure::WhenOnline)], vec![])
+    );
+}
+
+#[test]
+fn waiting_mail_edited_and_sent_again_goes_out_as_edited() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let mut edited = LocalDraft {
+        id: 42,
+        ..store.draft(41).unwrap().unwrap()
+    };
+    let mut sender = Sender::default();
+    let mut smtp = FakeSmtp {
+        answers: [Err(Error::Deferred("451 try again later".into()))].into(),
+        ..FakeSmtp::default()
+    };
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    online_round(&mut sender, &mut store, &submission, &mut smtp);
+    store.put_draft(&edited).unwrap();
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    assert!(store.unsend(42).unwrap());
+    edited.subject = "Better notes".into();
+    edited.sending = false;
+    store.put_draft(&edited).unwrap();
+    store.hand_over(42, None).unwrap();
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    online_round(&mut sender, &mut store, &submission, &mut smtp);
+    let [first, untouched, changed] = smtp.given.as_slice() else {
+        panic!("{} messages went out", smtp.given.len());
+    };
+    assert_eq!(
+        (first == untouched, mail_mime::parse(changed).envelope.subject),
+        (true, Some("Better notes".into()))
     );
 }
 
