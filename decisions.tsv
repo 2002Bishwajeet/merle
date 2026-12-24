@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+1798130190	start	new branch from origin/main	no branch on origin	origin/main	ok
+1798130190	stop	stop on the issue STOP condition; propose a limit of 128 KiB on agent HTML	time is in the html5ever serializer (write_escaped rescans the remaining text after each escape); 2 MiB of non-breaking spaces spends about all of its time there	html5ever-0.40.1 src/serialize/mod.rs:105; also unchanged on upstream main	stopped, no code changed
