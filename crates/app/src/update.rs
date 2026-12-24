@@ -1547,42 +1547,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_ready_toast_shows_once(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        let (_directory, window, _mail, _received) = open_settings(cx).await;
-        let signer = Signer::new();
-        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
-        let toasts = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| window.notifications(cx).len())
-                .unwrap()
-        };
-        let first = fetch(&server, &signer).unwrap();
-        cx.update(|cx| set_state(State::Ready(Box::new(first)), cx));
-        cx.run_until_parked();
-        let shown = toasts(cx);
-        for wait in [Duration::from_secs(6), Duration::from_secs(1)] {
-            cx.executor().advance_clock(wait);
-            cx.run_until_parked();
-        }
-        let hidden = toasts(cx);
-        let again = fetch(&server, &signer).unwrap();
-        cx.update(|cx| {
-            set_state(State::Checking, cx);
-            set_state(State::Ready(Box::new(again)), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!((shown, hidden, toasts(cx)), (1, 0, 0));
-    }
-
-    /// Asks for a check as the menu does, then has the updater end in `state`.
-    fn ask_and_end(cx: &mut TestAppContext, window: AnyWindowHandle, state: State) {
-        cx.update_window(window, |_, window, cx| check_and_tell(window, cx))
-            .unwrap();
-        cx.update(|cx| set_state(state, cx));
-        cx.run_until_parked();
-    }
-
-    #[gpui_kit::test]
     async fn only_a_check_from_the_menu_says_merle_is_up_to_date(cx: &mut TestAppContext) {
         let (_directory, window, _mail, received) = open_settings(cx).await;
         cx.update(|cx| set_state(State::UpToDate, cx));
@@ -1602,6 +1566,14 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         cx.update(|cx| set_state(State::UpToDate, cx));
         assert!(!cx.has_pending_prompt());
+    }
+
+    /// Asks for a check as the menu does, then has the updater end in `state`.
+    fn ask_and_end(cx: &mut TestAppContext, window: AnyWindowHandle, state: State) {
+        cx.update_window(window, |_, window, cx| check_and_tell(window, cx))
+            .unwrap();
+        cx.update(|cx| set_state(state, cx));
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]
@@ -1667,5 +1639,33 @@ mod tests {
             (asked, next, runs, told, runs_unasked),
             (Some(Request::Now), Request::Scheduled, true, true, false)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_ready_toast_shows_once(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, window, _mail, _received) = open_settings(cx).await;
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let toasts = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| window.notifications(cx).len())
+                .unwrap()
+        };
+        let first = fetch(&server, &signer).unwrap();
+        cx.update(|cx| set_state(State::Ready(Box::new(first)), cx));
+        cx.run_until_parked();
+        let shown = toasts(cx);
+        for wait in [Duration::from_secs(6), Duration::from_secs(1)] {
+            cx.executor().advance_clock(wait);
+            cx.run_until_parked();
+        }
+        let hidden = toasts(cx);
+        let again = fetch(&server, &signer).unwrap();
+        cx.update(|cx| {
+            set_state(State::Checking, cx);
+            set_state(State::Ready(Box::new(again)), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((shown, hidden, toasts(cx)), (1, 0, 0));
     }
 }
