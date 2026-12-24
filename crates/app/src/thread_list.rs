@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use mail_store::{StoredMessage, ThreadRow};
+use mail_store::{Departure, StoredMessage, ThreadRow};
 
 use crate::components::{LoadingRows, MessageRow, ROW_GROUP, check_disc};
 use crate::mail::Mail;
@@ -171,8 +171,9 @@ pub(crate) enum Rows {
     Found(Vec<ThreadRow>, Vec<ServerHit>),
     /// Snoozed threads, the soonest back first, each with when it is back.
     Snoozed(Vec<(ThreadRow, SystemTime)>),
-    /// Scheduled messages, the soonest first, each with when it goes. They can't be marked.
-    Scheduled(Vec<(LocalDraft, SystemTime)>),
+    /// Messages waiting for the server, then scheduled ones, the soonest first, each with when it
+    /// goes. They can't be marked.
+    Scheduled(Vec<(LocalDraft, Departure)>),
 }
 
 /// What a mailbox listed with no rows shows (docs/DESIGN.md, "States").
@@ -601,10 +602,15 @@ impl ThreadList {
     }
 
     /// The scheduled message at `index`, with when it goes.
-    pub(crate) fn scheduled(&self, index: usize) -> Option<&(LocalDraft, SystemTime)> {
+    pub(crate) fn scheduled(&self, index: usize) -> Option<&(LocalDraft, Departure)> {
+        self.scheduled_rows().get(index)
+    }
+
+    /// The scheduled messages listed, or none while it lists anything else.
+    pub(crate) fn scheduled_rows(&self) -> &[(LocalDraft, Departure)] {
         match &self.rows {
-            Rows::Scheduled(drafts) => drafts.get(index),
-            _ => None,
+            Rows::Scheduled(drafts) => drafts,
+            _ => &[],
         }
     }
 
@@ -839,7 +845,7 @@ impl ListDelegate for ThreadList {
             .flagged(hit.summary.flags.flagged);
             return Some(placed(message).list_item(id, cx));
         }
-        if let Some((draft, until)) = self.scheduled(at) {
+        if let Some((draft, departure)) = self.scheduled(at) {
             let to = labels::recipients(
                 draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
                 "(no recipients)",
@@ -847,7 +853,11 @@ impl ListDelegate for ThreadList {
             let message = MessageRow::new(
                 to,
                 labels::subject(Some(draft.subject.as_str())),
-                dates::when(*until, now, &zone),
+                match departure {
+                    Departure::At(at) => dates::when(*at, now, &zone),
+                    Departure::WhenOnline => "When online".to_owned(),
+                    Departure::OnItsWay => "Sending".to_owned(),
+                },
             );
             return Some(placed(message).list_item(("scheduled", draft.id), cx));
         }

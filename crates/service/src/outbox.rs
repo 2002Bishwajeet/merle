@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Credential, Delivery, Error, Identities, ImapSession, LocalDraft, Outbox, Outgoing, Transport,
+    Account, AccountId, Credential, Delivery, Error, Identities, ImapSession, LocalDraft, Outbox, Outgoing,
+    Transport,
 };
 use mail_mime::{AttachmentUnreadable, Draft};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};

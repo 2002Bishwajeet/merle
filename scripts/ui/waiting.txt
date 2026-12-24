@@ -1,0 +1,43 @@
+# Mail that can't go out yet (#580), on a demo account, which never syncs: send a message and let its
+# undo-send window end. It is listed in Scheduled as going out once the server is reachable, where
+# Delete asks before deleting it and Edit opens it again. Light and dark at each step.
+seed 30
+wait-idle
+appearance light
+key c
+wait-idle
+expect compose
+type grace
+key enter
+click compose-subject
+type Lunch on Friday
+click compose-body
+type Shall we try the new place by the station at noon?
+key ctrl-enter
+wait 500
+expect-gone compose
+send-now
+click local/Scheduled
+wait-idle
+wait 500
+expect-label scheduled-departure Goes out once the server is reachable
+expect edit-scheduled
+screenshot waiting-01-listed-light.png
+appearance dark
+screenshot waiting-01-listed-dark.png
+click delete-scheduled
+wait 300
+expect dialog
+screenshot waiting-02-delete-asks-dark.png
+appearance light
+screenshot waiting-02-delete-asks-light.png
+key escape
+wait 300
+click edit-scheduled
+wait-idle
+wait 500
+expect compose
+expect-gone edit-scheduled
+screenshot waiting-03-editing-light.png
+appearance dark
+screenshot waiting-03-editing-dark.png
