@@ -73,9 +73,10 @@ if [ -n "${CI:-}" ] && [ "${GATE_PART:-all}" != lint ] && [ "${GITHUB_EVENT_NAME
     check verify bash -c 'echo "could not read the trail ref from origin"; exit 1'
   elif ! contract=$(git rev-parse -q --verify FETCH_HEAD:verify.sh); then echo "SKIP verify (no contract on the trail)"
   else
-    git show FETCH_HEAD:verify.sh > .harness/gate/contract.sh
-    check verify bash .harness/gate/contract.sh
-    echo "contract-log-begin $contract"; cat .harness/gate/verify.log; echo "contract-log-end $contract"
+    # Through run_contract, so a script that can't be written fails instead of running as an empty one.
+    run_contract() { git show "$contract" > .harness/gate/contract.sh && bash .harness/gate/contract.sh; }
+    check verify run_contract
+    echo "contract-log-begin $contract"; cat .harness/gate/verify.log; printf '\ncontract-log-end %s\n' "$contract"
   fi
 fi
 check deny cargo deny --log-level error check
