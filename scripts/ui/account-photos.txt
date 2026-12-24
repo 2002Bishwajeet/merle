@@ -1,0 +1,71 @@
+# Account photos and since when an account fails, on demo accounts that never sync: a file that isn't
+# a picture is refused in the account's row; then the first account has a photo (an etching from the
+# first launch), beside one whose password was refused three days ago and one out of reach for
+# 45 minutes, in Settings, its row's menu and the account menu; then the photo is removed. The menu of
+# the account in trouble says what in two words, its tooltip since when. Light and dark.
+resize 1280x800
+seed 30
+synced
+wait-idle
+key ctrl-,
+wait-idle
+photo text
+expect account-check-1
+appearance light
+screenshot account-photos-01-refused-light.png
+appearance dark
+screenshot account-photos-01-refused-dark.png
+photo etching
+expect avatar-photo
+expect-gone account-check-1
+seed 0
+status refused
+failing-for 4320
+seed 0
+status offline
+failing-for 45
+wait-idle
+screenshot account-photos-02-settings-dark.png
+appearance light
+screenshot account-photos-02-settings-light.png
+click account-menu-1
+wait 300
+expect remove-photo-account-1
+screenshot account-photos-03-row-menu-light.png
+appearance dark
+screenshot account-photos-03-row-menu-dark.png
+key escape
+key escape
+wait-idle
+click account
+wait 300
+screenshot account-photos-04-menu-dark.png
+appearance light
+screenshot account-photos-04-menu-light.png
+key escape
+click account
+key down 2
+key enter
+wait-idle
+hover open-settings
+wait 300
+hover account
+wait 1000
+screenshot account-photos-05-tooltip-light.png
+appearance dark
+screenshot account-photos-05-tooltip-dark.png
+click account
+wait 300
+screenshot account-photos-06-trouble-menu-dark.png
+appearance light
+screenshot account-photos-06-trouble-menu-light.png
+key escape
+key ctrl-,
+wait-idle
+click account-menu-1
+click remove-photo-account-1
+wait-idle
+expect-gone avatar-photo
+screenshot account-photos-07-removed-light.png
+appearance dark
+screenshot account-photos-07-removed-dark.png

@@ -15,6 +15,7 @@ use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, address_lines};
 use crate::inbox::{AddAccount, Inbox};
 use crate::mail::AccountState;
+use crate::photo::Photo;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// An account as the menu shows it.
@@ -25,6 +26,7 @@ struct Card {
     email: SharedString,
     /// Whether the user named the account; two of them can share the name their mail goes out with.
     named: bool,
+    photo: Option<Photo>,
     trouble: Option<Trouble>,
 }
 
@@ -35,6 +37,7 @@ impl Card {
             title: state.title().into(),
             email: state.email().into(),
             named: state.account.name.as_ref().is_some_and(|name| !name.is_empty()),
+            photo: state.photo.clone(),
             trouble: Trouble::of(state),
         }
     }
@@ -42,6 +45,10 @@ impl Card {
     /// The address, unless it is the title already.
     fn address(&self) -> Option<&SharedString> {
         (self.title != self.email).then_some(&self.email)
+    }
+
+    fn avatar(&self) -> Avatar {
+        Avatar::new(&self.title, &self.email).photo(self.photo.clone())
     }
 
     fn spoken(&self) -> SharedString {
@@ -67,7 +74,7 @@ impl Card {
         h_flex()
             .gap(space.md)
             .py(space.sm)
-            .child(Avatar::new(&self.title, &self.email).large(size, TextRole::ViewTitle))
+            .child(self.avatar().large(size, TextRole::ViewTitle))
             .child(
                 v_flex()
                     .w(theme::accounts::menu_text_width(size))
@@ -89,7 +96,7 @@ impl Card {
         let theme = cx.theme();
         let (_, size) = theme::accounts::menu_avatars();
         menu_row(
-            Avatar::new(&self.title, &self.email).diameter(size),
+            self.avatar().diameter(size),
             v_flex()
                 .w(theme::accounts::menu_text_width(size))
                 .child(match self.address() {
@@ -156,9 +163,7 @@ pub(crate) fn account_button(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            Avatar::new(&card.title, &card.email).diameter(theme::accounts::button_avatar()),
-                        )
+                        .child(card.avatar().diameter(theme::accounts::button_avatar()))
                         .when(urgent.is_some(), |face| {
                             face.child(
                                 div()
