@@ -3,29 +3,37 @@
 //! pages are ever in memory.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use engine::{Address, LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
+use engine::{Address, Density, LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
-use gpui_kit::component::{ActiveTheme as _, IndexPath};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, relative,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems,
+    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _, relative,
 };
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
 
-use crate::components::{LoadingRows, MessageRow};
+use crate::components::{LoadingRows, MessageRow, ROW_GROUP, check_disc};
 use crate::mail::Mail;
 use crate::quiet::Quiet;
-use crate::{dates, labels, theme};
+use crate::theme::{self, StyledText as _, TextRole};
+use crate::{dates, labels};
 
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
 const PAGES_KEPT: usize = 4;
+/// The reader lists the marked rows, each of which may be in a page of its own.
+const PAGES_KEPT_MARKING: usize = 16;
 
 /// How long a row takes to collapse once its thread leaves the list (docs/DESIGN.md, "Motion").
 pub(crate) const COLLAPSE: Duration = Duration::from_millis(140);
@@ -60,6 +68,41 @@ pub(crate) fn removed_index(old: &[(MailboxId, ThreadId)], new: &[(MailboxId, Th
     old[at + 1..].iter().eq(&new[at..]).then_some(at)
 }
 
+/// The threads listed under one day heading: those from `first` to the next day's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Day {
+    first: usize,
+    /// `None` for undated messages.
+    date: Option<Date>,
+}
+
+/// The days of a list whose threads, newest first, are dated `dates`. A day's start is looked up
+/// once, so a long list costs a comparison per thread.
+pub(crate) fn days(dates: impl IntoIterator<Item = Option<SystemTime>>, zone: &TimeZone) -> Vec<Day> {
+    let mut days: Vec<Day> = Vec::new();
+    let mut start: Option<SystemTime> = None;
+    for (at, date) in dates.into_iter().enumerate() {
+        let same_day = match (date, start) {
+            (Some(date), Some(start)) => date >= start,
+            (None, None) => !days.is_empty(),
+            _ => false,
+        };
+        if same_day {
+            continue;
+        }
+        let local = date.and_then(|date| dates::local(date, zone));
+        start = local
+            .as_ref()
+            .and_then(|local| local.start_of_day().ok())
+            .and_then(|start| start.timestamp().try_into().ok());
+        days.push(Day {
+            first: at,
+            date: local.map(|local| local.date()),
+        });
+    }
+    days
+}
+
 /// Messages carried from the list to a mailbox in the sidebar.
 pub(crate) struct Dragged {
     /// The row dragged; with `marked`, the marked rows go along with it.
@@ -88,6 +131,36 @@ impl Render for DragPreview {
 /// Fills the context menu of the rows it acts on: the one clicked, or every marked one when that
 /// is marked.
 type RowMenu = Rc<dyn Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu>;
+/// The buttons a row shows while the pointer is on it.
+type RowButtons = Rc<dyn Fn(&ThreadRow, &App) -> Vec<RowButton>>;
+/// Runs a button on its own row, whatever is selected or marked.
+type OnRowButton = Rc<dyn Fn(RowButton, ThreadRow, &mut Window, &mut App)>;
+
+/// A button that takes the place of a hovered row's time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowButton {
+    Archive,
+    Delete,
+    DeleteForever,
+    MoveToInbox,
+    NotJunk,
+    Snooze,
+    Unsnooze,
+}
+
+impl RowButton {
+    fn parts(self) -> (&'static str, IconName, &'static str) {
+        match self {
+            Self::Archive => ("row-archive", IconName::Archive, "Archive"),
+            Self::Delete => ("row-delete", IconName::Trash, "Delete"),
+            Self::DeleteForever => ("row-delete", IconName::Trash, "Delete forever"),
+            Self::MoveToInbox => ("row-inbox", IconName::Inbox, "Move to Inbox"),
+            Self::NotJunk => ("row-inbox", IconName::Inbox, "Not junk"),
+            Self::Snooze => ("row-snooze", IconName::AlarmClock, "Snooze"),
+            Self::Unsnooze => ("row-snooze", IconName::AlarmClockOff, "Unsnooze"),
+        }
+    }
+}
 
 pub(crate) enum Rows {
     /// No mailbox to show yet.
@@ -156,7 +229,11 @@ impl Rows {
 pub(crate) struct ThreadList {
     mail: Entity<Mail>,
     row_menu: RowMenu,
+    row_buttons: RowButtons,
+    on_row_button: OnRowButton,
     rows: Rows,
+    /// The days a mailbox's threads are listed under. Any other list has no headings.
+    days: Vec<Day>,
     /// What the mailbox listed shows while it has no rows.
     pub(crate) empty: Empty,
     /// Whether the mailbox listed holds the user's own mail, whose rows name who it went to.
@@ -178,11 +255,16 @@ impl ThreadList {
     pub(crate) fn new(
         mail: Entity<Mail>,
         row_menu: impl Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu + 'static,
+        row_buttons: impl Fn(&ThreadRow, &App) -> Vec<RowButton> + 'static,
+        on_row_button: impl Fn(RowButton, ThreadRow, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             mail,
             row_menu: Rc::new(row_menu),
+            row_buttons: Rc::new(row_buttons),
+            on_row_button: Rc::new(on_row_button),
             rows: Rows::Nothing,
+            days: Vec::new(),
             empty: Empty::Loading,
             outgoing: false,
             pages: Vec::new(),
@@ -219,8 +301,46 @@ impl ThreadList {
         self.leaving.is_some()
     }
 
-    pub(crate) fn set_rows(&mut self, rows: Rows) {
+    /// Whether the row at `at` can be drawn collapsing once `days` head the list without it: only
+    /// when it was the last row, or the one that takes its place is under the same heading.
+    pub(crate) fn collapses(&self, at: usize, days: &[Day]) -> bool {
+        days.is_empty() || self.days.len() == days.len() && section_of(&self.days, at) == section_of(days, at)
+    }
+
+    /// Where the row at `index` of the whole list is among its headings.
+    pub(crate) fn path(&self, index: usize) -> IndexPath {
+        let section = section_of(&self.days, index);
+        let first = self.days.get(section).map_or(0, |day| day.first);
+        IndexPath::new(index - first).section(section)
+    }
+
+    /// The place in the whole list of the row at `path`.
+    pub(crate) fn index(&self, path: IndexPath) -> usize {
+        self.days.get(path.section).map_or(0, |day| day.first) + path.row
+    }
+
+    /// How many day headings stand above the row at `index`.
+    pub(crate) fn headings_above(&self, index: usize) -> usize {
+        self.days.partition_point(|day| day.first <= index)
+    }
+
+    /// The rows at least partly in `view`, a stretch of the whole list, when each is `row` tall and
+    /// each day's heading `heading`.
+    pub(crate) fn rows_within(&self, view: &Range<Pixels>, row: Pixels, heading: Pixels) -> Range<usize> {
+        let top = |index: usize| row * index as f32 + heading * self.headings_above(index) as f32;
+        let start = (0..self.len())
+            .find(|&index| top(index) + row > view.start)
+            .unwrap_or(self.len());
+        let end = (start..self.len())
+            .find(|&index| top(index) >= view.end)
+            .unwrap_or(self.len());
+        start..end
+    }
+
+    /// Lists `rows`, under the headings of `days`.
+    pub(crate) fn set_rows(&mut self, rows: Rows, days: Vec<Day>) {
         self.rows = rows;
+        self.days = days;
         self.pages.clear();
         self.now = SystemTime::now();
         if !self.checked.is_empty() {
@@ -240,19 +360,44 @@ impl ThreadList {
         self.checked.clear();
     }
 
-    /// The marked rows as the list has them now, in list order, those no longer listed left out.
-    pub(crate) fn checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
-        #[allow(clippy::needless_collect)] // guard: `row` borrows self mutably while the marks borrow it
-        let at: Vec<usize> = self
-            .rows
+    /// Where the marked rows are, in list order.
+    pub(crate) fn checked_indices(&self) -> Vec<usize> {
+        if self.checked.is_empty() {
+            return Vec::new();
+        }
+        self.rows
             .marks()
             .enumerate()
             .filter(|(_, mark)| self.checked.contains(mark))
             .map(|(index, _)| index)
-            .collect();
+            .collect()
+    }
+
+    /// The marked rows as the list has them now, in list order, those no longer listed left out.
+    pub(crate) fn checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
+        self.rows_at(self.checked_indices(), cx)
+    }
+
+    fn rows_at(&mut self, at: Vec<usize>, cx: &App) -> Vec<ThreadRow> {
         at.into_iter()
             .filter_map(|index| self.row(index, cx).cloned())
             .collect()
+    }
+
+    /// The first page of the marked rows, enough to say what an action would do to them all.
+    pub(crate) fn first_checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
+        let mut at = self.checked_indices();
+        at.truncate(PAGE);
+        self.rows_at(at, cx)
+    }
+
+    pub(crate) fn check_all(&mut self) {
+        self.checked = self.rows.marks().collect();
+    }
+
+    /// The place in the whole list of the row the cursor is on.
+    pub(crate) fn cursor(&self) -> Option<usize> {
+        self.cursor
     }
 
     /// An overlay on the row at `index` that opens its context menu, and keeps the row
@@ -297,6 +442,125 @@ impl ThreadList {
             true => outgoing_row(row, date),
             false => message_row(row, date),
         }
+    }
+
+    /// The check over the row's avatar or dot, which marks it with a click, and the buttons over
+    /// its time. Both show under the pointer alone, and neither lets a click through to the row.
+    fn controls(
+        &self,
+        at: usize,
+        row: &ThreadRow,
+        density: Density,
+        checked: bool,
+        fill: Option<Hsla>,
+        cx: &Context<ListState<Self>>,
+    ) -> [AnyElement; 2] {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let lane = theme::dot_lane_width();
+        let (from, width, disc) = match density {
+            Density::Comfortable => (lane, theme::avatar_size(), theme::avatar_size()),
+            Density::Compact => (Rems::default(), lane, theme::lane_check_size()),
+        };
+        let check = h_flex()
+            .id("row-check")
+            .test_support()
+            .aria_label(if checked { "Unselect" } else { "Select" })
+            .group("row-check")
+            .absolute()
+            .left(from)
+            .top_0()
+            .bottom_0()
+            .w(width)
+            .justify_center()
+            .when(!checked, |target| {
+                target.child(
+                    check_disc(false, theme)
+                        .size(disc)
+                        .invisible()
+                        .group_hover("row-check", gpui_kit::Styled::visible),
+                )
+            })
+            .on_click(cx.listener(move |list, _, _, cx| {
+                cx.stop_propagation();
+                list.delegate_mut().toggle_checked(at);
+                cx.notify();
+            }))
+            .into_any_element();
+        let over = match fill {
+            Some(fill) if fill == theme.background => theme.list_hover,
+            _ => theme.background,
+        };
+        let variant = ButtonCustomVariant::new(cx)
+            .foreground(theme.muted_foreground)
+            .hover(over)
+            .hover_foreground(theme.foreground)
+            .active(over);
+        let buttons = (self.row_buttons)(row, cx).into_iter().map(|button| {
+            let (id, icon, label) = button.parts();
+            let (act, row) = (self.on_row_button.clone(), row.clone());
+            Button::new(id)
+                .custom(variant)
+                .icon(icon)
+                .size(theme::row_button_size())
+                .tab_stop(false)
+                .accessibility_label(label)
+                .tooltip(label)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    act(button, row.clone(), window, cx);
+                })
+        });
+        let buttons = h_flex()
+            .absolute()
+            .top(theme::row_buttons_top(density))
+            .right(space.sm)
+            .pl(space.xs)
+            .bg(fill.unwrap_or(theme.list_hover))
+            .invisible()
+            .group_hover(ROW_GROUP, gpui_kit::Styled::visible)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(buttons)
+            .into_any_element();
+        [check, buttons]
+    }
+
+    /// Whether the rows just above and below the one at `at`, under the same heading, are marked.
+    fn marked_beside(&self, at: usize) -> (bool, bool) {
+        let marked = |beside: usize| {
+            section_of(&self.days, beside) == section_of(&self.days, at)
+                && self
+                    .rows
+                    .mark_at(beside)
+                    .is_some_and(|mark| self.checked.contains(&mark))
+        };
+        (at.checked_sub(1).is_some_and(marked), marked(at + 1))
+    }
+
+    /// The row that left, with only `left` of its height still showing as it closes.
+    fn closing_row(&self, leaving: &Leaving, left: Pixels, cx: &App) -> Div {
+        let density = crate::settings::density(cx);
+        let date = leaving.row.date;
+        let date = date.map_or_default(|date| dates::time(date, &self.zone));
+        div().w_full().h(left).overflow_hidden().child(
+            div()
+                .h(theme::message_row_height(density))
+                .flex_shrink_0()
+                .child(self.listed_row(&leaving.row, date).density(density)),
+        )
+    }
+
+    /// How far below its place everything after a collapsing row is still drawn.
+    fn collapse_offset(&self, window: &Window, cx: &App) -> Pixels {
+        let Some(leaving) = &self.leaving else {
+            return Pixels::ZERO;
+        };
+        let elapsed = leaving.since.elapsed();
+        if elapsed < COLLAPSE {
+            window.request_animation_frame();
+        }
+        let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
+        height * collapse_left(elapsed, cx.reduce_motion())
     }
 
     fn is_checked(&self, row: &ThreadRow) -> bool {
@@ -396,8 +660,12 @@ impl ThreadList {
                         .cloned()
                 })
                 .collect();
-            if self.pages.len() == PAGES_KEPT {
-                self.pages.remove(0);
+            let kept = match self.any_checked() {
+                true => PAGES_KEPT_MARKING,
+                false => PAGES_KEPT,
+            };
+            if self.pages.len() >= kept {
+                self.pages.drain(..=self.pages.len() - kept);
             }
             self.pages.push((page, rows));
         }
@@ -414,6 +682,24 @@ impl ThreadList {
             Rows::Snoozed(rows) => rows.iter().position(|(listed, _)| listed.thread == row.thread),
         }
     }
+}
+
+/// Scrolls `list` as little as shows the row the cursor is on, and the heading over the first.
+pub(crate) fn reveal_cursor(
+    list: &mut ListState<ThreadList>,
+    window: &mut Window,
+    cx: &mut Context<ListState<ThreadList>>,
+) {
+    if list.delegate().cursor == Some(0) {
+        list.scroll_to_item(IndexPath::default(), ScrollStrategy::Top, window, cx);
+    } else {
+        list.scroll_to_selected_item(window, cx);
+    }
+}
+
+/// Which of `days` the row at `index` is listed under: the first when there are none.
+fn section_of(days: &[Day], index: usize) -> usize {
+    days.partition_point(|day| day.first <= index).saturating_sub(1)
 }
 
 pub(crate) fn found(message: StoredMessage) -> ThreadRow {
@@ -433,19 +719,27 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
     }
 }
 
+/// Who a row is listed under, and their first address: its sender, or in an `outgoing` mailbox
+/// who it went to.
+pub(crate) fn listed_under(row: &ThreadRow, outgoing: bool) -> (String, Option<&Address>) {
+    match outgoing {
+        true => (labels::recipients(&row.to, "(no recipients)"), row.to.first()),
+        false => (labels::sender(row.from.first()), row.from.first()),
+    }
+}
+
 /// The row of a thread or message, dated `date`, under its sender's name.
 fn message_row(row: &ThreadRow, date: String) -> MessageRow {
-    row_under(labels::sender(row.from.first()), row.from.first(), row, date)
+    row_under(listed_under(row, false), row, date)
 }
 
 /// The row of a thread or message the user wrote, dated `date`, under the names of who it went to.
 fn outgoing_row(row: &ThreadRow, date: String) -> MessageRow {
-    let to = labels::recipients(&row.to, "(no recipients)");
-    row_under(to, row.to.first(), row, date)
+    row_under(listed_under(row, true), row, date)
 }
 
 /// The row of a thread or message under `name`, with `person`'s avatar.
-fn row_under(name: String, person: Option<&Address>, row: &ThreadRow, date: String) -> MessageRow {
+fn row_under((name, person): (String, Option<&Address>), row: &ThreadRow, date: String) -> MessageRow {
     MessageRow::new(name, labels::subject(row.subject.as_deref()), date)
         .address(person.map_or_default(|person| person.email.clone()))
         .count(row.count)
@@ -454,20 +748,55 @@ fn row_under(name: String, person: Option<&Address>, row: &ThreadRow, date: Stri
         .flagged(row.flagged)
 }
 
-/// `row`, `height` tall, with only `left` of it still showing as it closes.
-fn closing_row(row: MessageRow, left: Pixels, height: Pixels) -> Div {
-    div()
-        .w_full()
-        .h(left)
-        .overflow_hidden()
-        .child(div().h(height).flex_shrink_0().child(row))
-}
-
 impl ListDelegate for ThreadList {
     type Item = ListItem;
 
-    fn items_count(&self, _: usize, _: &App) -> usize {
-        self.len()
+    fn sections_count(&self, _: &App) -> usize {
+        self.days.len().max(1)
+    }
+
+    fn items_count(&self, section: usize, _: &App) -> usize {
+        let first = self.days.get(section).map_or(0, |day| day.first);
+        let next = self.days.get(section + 1).map_or(self.len(), |day| day.first);
+        next - first
+    }
+
+    fn render_section_header(
+        &mut self,
+        section: usize,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<impl IntoElement> {
+        let day = self.days.get(section)?;
+        let label = day.date.map_or_else(
+            || "No date".to_owned(),
+            |date| dates::day(date, self.now, &self.zone),
+        );
+        let moved = self
+            .leaving
+            .as_ref()
+            .is_some_and(|leaving| day.first > leaving.at);
+        let top = if moved {
+            self.collapse_offset(window, cx)
+        } else {
+            Pixels::ZERO
+        };
+        let theme = cx.theme();
+        Some(
+            div()
+                .id(("day", section))
+                .test_support()
+                .aria_label(label.clone())
+                .relative()
+                .top(top)
+                .h(theme::day_heading_height())
+                .pt(theme.spacing_tokens().sm)
+                .pl(theme::dot_lane_width())
+                .text_role(TextRole::Meta)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
     }
 
     fn render_item(
@@ -476,12 +805,20 @@ impl ListDelegate for ThreadList {
         window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
+        let at = self.index(index);
         let (zone, now) = (self.zone.clone(), self.now);
-        let keyboard = window.last_input_was_keyboard()
-            && self.focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        let cursor = self.cursor;
-        let focused = |at: usize| keyboard && cursor == Some(at);
-        if let Some(hit) = self.server_hit(index.row) {
+        let list_focused = self.focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let (keyboard, selecting) = (window.last_input_was_keyboard(), self.any_checked());
+        let (cursor, density) = (self.cursor == Some(at), crate::settings::density(cx));
+        let placed = |message: MessageRow| {
+            message
+                .density(density)
+                .cursor(cursor)
+                .list_focused(list_focused)
+                .focused(list_focused && keyboard)
+                .selecting(selecting)
+        };
+        if let Some(hit) = self.server_hit(at) {
             let envelope = &hit.summary.envelope;
             let date = envelope
                 .date
@@ -499,13 +836,10 @@ impl ListDelegate for ThreadList {
             )
             .address(envelope.from.first().map_or_default(|from| from.email.clone()))
             .unread(!hit.summary.flags.seen)
-            .flagged(hit.summary.flags.flagged)
-            .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(index.row))
-            .focused(focused(index.row));
-            return Some(message.list_item(id));
+            .flagged(hit.summary.flags.flagged);
+            return Some(placed(message).list_item(id, cx));
         }
-        if let Some((draft, at)) = self.scheduled(index.row) {
+        if let Some((draft, until)) = self.scheduled(at) {
             let to = labels::recipients(
                 draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
                 "(no recipients)",
@@ -513,14 +847,10 @@ impl ListDelegate for ThreadList {
             let message = MessageRow::new(
                 to,
                 labels::subject(Some(draft.subject.as_str())),
-                dates::when(*at, now, &zone),
-            )
-            .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(index.row))
-            .focused(focused(index.row));
-            return Some(message.list_item(("scheduled", draft.id)));
+                dates::when(*until, now, &zone),
+            );
+            return Some(placed(message).list_item(("scheduled", draft.id), cx));
         }
-        let at = index.row;
         let row = self.row(at, cx)?.clone();
         let checked = self.is_checked(&row);
         let marked = checked && self.checked.len() > 1;
@@ -537,15 +867,16 @@ impl ListDelegate for ThreadList {
             Rows::Snoozed(rows) => rows
                 .get(at)
                 .map_or_default(|(_, until)| dates::when(*until, now, &zone)),
+            Rows::Threads(_) => row.date.map_or_default(|date| dates::time(date, &zone)),
             _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
         };
         let id = row.message.0;
-        let message = self
-            .listed_row(row, date)
-            .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(at))
-            .focused(focused(at))
-            .checked(checked);
+        let (above, below) = self.marked_beside(at);
+        let message = placed(self.listed_row(row, date))
+            .checked(checked)
+            .joined(checked && above, checked && below)
+            .actions(true);
+        let controls = self.controls(at, row, density, checked, message.fill(cx.theme()), cx);
         let on_click = cx.listener(move |state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
             let modifiers = event.modifiers();
             let list = state.delegate_mut();
@@ -560,31 +891,23 @@ impl ListDelegate for ThreadList {
             cx.notify();
         });
         let item = message
-            .list_item(("message", id))
+            .list_item(("message", id), cx)
+            .group(ROW_GROUP)
             .on_click(on_click)
             .on_drag(dragged, move |_, _, _, cx| {
                 cx.new(|_| DragPreview(preview.clone().into()))
             })
-            .child(self.context_menu(index, row.clone(), cx));
+            .child(self.context_menu(index, row.clone(), cx))
+            .children(controls);
         let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
             return Some(item);
         };
-        let elapsed = leaving.since.elapsed();
-        if elapsed < COLLAPSE {
-            window.request_animation_frame();
-        }
-        let density = crate::settings::density(cx);
-        let height = theme::message_row_height(density).to_pixels(window.rem_size());
-        let left = height * collapse_left(elapsed, cx.reduce_motion());
+        let left = self.collapse_offset(window, cx);
         let item = item.relative().top(left);
         if at != leaving.at || f32::from(left) <= 0. {
             return Some(item);
         }
-        let date = leaving
-            .row
-            .date
-            .map_or_default(|date| dates::short(date, now, &zone));
-        let ghost = closing_row(self.listed_row(&leaving.row, date).density(density), left, height);
+        let ghost = self.closing_row(leaving, left, cx);
         Some(item.child(ghost.absolute().bottom(relative(1.)).left_0()))
     }
 
@@ -594,29 +917,14 @@ impl ListDelegate for ThreadList {
         if self.empty == Empty::Loading && !self.searching() {
             return LoadingRows::new(crate::settings::density(cx)).into_any_element();
         }
-        let Some(leaving) = self
-            .leaving
-            .as_ref()
-            .filter(|_| !window.last_input_was_keyboard())
-        else {
+        let Some(leaving) = &self.leaving else {
             return div().into_any_element();
         };
-        let elapsed = leaving.since.elapsed();
-        if elapsed < COLLAPSE {
-            window.request_animation_frame();
-        }
-        let density = crate::settings::density(cx);
-        let height = theme::message_row_height(density).to_pixels(window.rem_size());
-        let date = leaving
-            .row
-            .date
-            .map_or_default(|date| dates::short(date, self.now, &self.zone));
-        closing_row(
-            self.listed_row(&leaving.row, date).density(density),
-            height * collapse_left(elapsed, cx.reduce_motion()),
-            height,
-        )
-        .into_any_element()
+        let left = self.collapse_offset(window, cx);
+        div()
+            .pt(theme::day_heading_height())
+            .child(self.closing_row(leaving, left, cx))
+            .into_any_element()
     }
 
     fn set_selected_index(
@@ -625,7 +933,7 @@ impl ListDelegate for ThreadList {
         _: &mut Window,
         _: &mut Context<ListState<Self>>,
     ) {
-        self.cursor = index.map(|index| index.row);
+        self.cursor = index.map(|path| self.index(path));
     }
 }
 
@@ -634,6 +942,17 @@ mod tests {
     use engine::{Address, MessageId};
 
     use super::*;
+
+    #[test]
+    fn threads_are_headed_by_the_local_day_of_their_newest_message() {
+        let zone = TimeZone::fixed(jiff::tz::Offset::constant(9));
+        let hours = |hours: u64| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(hours * 3600));
+        let days = days([hours(40), hours(39), hours(38), hours(2), None, None], &zone);
+        let first: Vec<usize> = days.iter().map(|day| day.first).collect();
+        assert_eq!(first, [0, 2, 3, 4], "the day turns at 15:00 UTC");
+        assert!(days[3].date.is_none() && days[..3].iter().all(|day| day.date.is_some()));
+        assert_eq!([0, 1, 2, 3, 5].map(|at| section_of(&days, at)), [0, 0, 1, 2, 3]);
+    }
 
     #[test]
     fn the_collapse_takes_140_ms_and_eases_out() {

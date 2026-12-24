@@ -20,7 +20,7 @@ use gpui_kit::component::attachment::{
     Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup,
     AttachmentMedia, AttachmentStatus, AttachmentTitle,
 };
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
@@ -30,11 +30,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyboardButton, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point,
-    Render, RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div,
-    img, list, point, prelude::FluentBuilder as _, px, relative,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyboardButton, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _,
+    Pixels, Point, Render, RenderImage, Rgba, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Window, actions, canvas, div, fill, img, list, point, prelude::FluentBuilder as _, px, relative,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
@@ -42,7 +42,7 @@ use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, 
 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
-use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust, loading_bar};
+use crate::components::{Avatar, BodyNotice, EmptyState, ReaderHeader, Trust, loading_bar};
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -263,7 +263,7 @@ pub struct OpenMessage {
     /// The sender's name, or their address when they give none.
     pub sender: SharedString,
     pub date: SharedString,
-    /// The mailbox it is in, shown as a chip after the subject.
+    /// The mailbox it is in, shown as a chip after the subject; empty where the list says it.
     pub folder: SharedString,
     /// Who it went to: "to me" or the recipients.
     pub recipients: SharedString,
@@ -297,7 +297,10 @@ impl OpenMessage {
 pub struct ThreadEntry {
     pub message: MessageId,
     pub sender: SharedString,
-    pub subject: SharedString,
+    /// The sender's address, which picks the avatar's tint.
+    pub address: SharedString,
+    /// The start of its text, or its subject until that is here.
+    pub snippet: SharedString,
     pub date: SharedString,
     pub unread: bool,
 }
@@ -415,6 +418,10 @@ pub struct Reader {
     failure: Option<mail_render::Error>,
     markdown: Option<SharedString>,
     plain_text: Option<PlainText>,
+    /// Whether the shown thread is flagged; `None` where a message can't be.
+    flagged: Option<bool>,
+    /// Whether every message of a long thread is listed, rather than its first and last.
+    unfolded: bool,
     older_scroll: ScrollHandle,
     newer_scroll: ScrollHandle,
     markdown_in_flight: bool,
@@ -462,6 +469,8 @@ impl Reader {
             failure: None,
             markdown: None,
             plain_text: None,
+            flagged: None,
+            unfolded: false,
             older_scroll: ScrollHandle::new(),
             newer_scroll: ScrollHandle::new(),
             markdown_in_flight: false,
@@ -546,6 +555,11 @@ impl Reader {
             self.older_scroll.scroll_to_item(at.saturating_sub(1));
             self.newer_scroll.scroll_to_item(0);
         }
+        let same_thread = self
+            .message
+            .as_ref()
+            .is_some_and(|shown| message.thread.iter().any(|entry| entry.message == shown.message));
+        self.unfolded = self.unfolded && same_thread;
         self.remote = if message.loads_remote_content && !message.junk {
             Remote::Allowed
         } else {
@@ -811,6 +825,12 @@ impl Reader {
             }
             (Remote::Allowed, Some(_)) => RemoteState::Loaded,
         }
+    }
+
+    /// Whether the thread shown is flagged, for the star after its subject.
+    pub(crate) fn set_flagged(&mut self, flagged: bool, cx: &mut Context<Self>) {
+        self.flagged = Some(flagged);
+        cx.notify();
     }
 
     pub fn toggle_simplified(&mut self, cx: &mut Context<Self>) {
@@ -1607,72 +1627,39 @@ impl Reader {
     }
 
     fn render_header(&self, message: &OpenMessage, cx: &Context<Self>) -> impl IntoElement {
-        let simplified = self.view == BodyView::Simplified;
         let space = cx.theme().spacing_tokens();
-        let controls = h_flex()
-            .flex_shrink_0()
-            .gap(space.sm)
-            .when(message.body.quotes(), |row| {
-                row.child(
-                    Button::new("toggle-quoted")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::TextQuote))
-                        .label("Quoted text")
-                        .selected(self.quoted)
-                        .toggled(self.quoted)
-                        .tooltip_with_action(
-                            "Show the quoted messages",
-                            &ToggleQuoted,
-                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx))),
+        let star = self.flagged.map(|flagged| {
+            let (icon, label) = match flagged {
+                true => (IconName::StarFill, "Unflag"),
+                false => (IconName::Star, "Flag"),
+            };
+            Button::new("flag-thread")
+                .ghost()
+                .size(theme::control_height())
+                .mr(-space.sm)
+                .icon(Icon::new(icon))
+                .accessibility_label(label)
+                .toggled(flagged)
+                .tooltip_with_action(
+                    label,
+                    &crate::inbox::ToggleFlag,
+                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
                 )
-            })
-            .when(matches!(message.body, Body::Html { .. }), |row| {
-                row.child(
-                    div().id("body-view").test_support().child(
-                        ButtonGroup::new("body-view-group")
-                            .outline()
-                            .small()
-                            .child(
-                                Button::new("show-original")
-                                    .label("Original")
-                                    .selected(!simplified)
-                                    .tooltip_with_action(
-                                        "Show the message as its sender laid it out",
-                                        &ToggleSimplified,
-                                        Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                                    ),
-                            )
-                            .child(
-                                Button::new("show-simplified")
-                                    .label("Simplified")
-                                    .selected(simplified)
-                                    .tooltip_with_action(
-                                        "Show the message as simplified text",
-                                        &ToggleSimplified,
-                                        Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                                    ),
-                            )
-                            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
-                                if (picked.first() == Some(&1)) != (this.view == BodyView::Simplified) {
-                                    this.toggle_simplified(cx);
-                                }
-                            })),
-                    ),
-                )
-            });
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::inbox::ToggleFlag), cx))
+        });
         let header = ReaderHeader::new(
             message.subject.clone(),
             message.sender.clone(),
             message.date.clone(),
         )
         .address(message.sender_email.clone().unwrap_or_default())
-        .folder(message.folder.clone())
         .recipients(message.recipients.clone())
-        .controls(controls)
         .on_review_key(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::ReviewKey)))
+        .when(!message.folder.is_empty(), |header| {
+            header.folder(message.folder.clone())
+        })
+        .when_some(star, ReaderHeader::controls)
+        .when_some(self.render_collapsed(message, true, cx), ReaderHeader::earlier)
         .when_some(message.trust.clone(), ReaderHeader::trust)
         .when(message.unsubscribe.is_some(), |header| {
             header.on_unsubscribe(cx.listener(|this, _, _, cx| this.unsubscribe(cx)))
@@ -1680,9 +1667,96 @@ impl Reader {
         column()
             .id("reader-header")
             .test_support()
-            .pt(space.md)
+            .pt(space.lg + space.xs)
             .pb(space.xl)
             .child(header)
+    }
+
+    /// The line over the body (docs/DESIGN.md, "Reader"): what became of its remote images, and
+    /// at the end how the body is shown.
+    fn render_note_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let remote = self.render_remote_bar(message, cx);
+        let laid_out = matches!(message.body, Body::Html { .. });
+        if remote.is_none() && !laid_out && !message.body.quotes() {
+            return None;
+        }
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let beside_note = remote.is_some();
+        let view = |id: &'static str, label: &'static str, view: BodyView, tooltip: &'static str| {
+            let shown = self.view == view;
+            Button::new(id)
+                .ghost()
+                .small()
+                .rounded(theme::chip_radius())
+                .label(label)
+                .text_color(theme.muted_foreground)
+                .when(shown, |button| {
+                    button.text_color(theme.foreground).bg(match theme.is_dark() {
+                        true => theme.border,
+                        false => theme.background,
+                    })
+                })
+                .selected(shown)
+                .toggled(shown)
+                .tooltip_with_action(tooltip, &ToggleSimplified, Some(crate::inbox::WINDOW_KEY_CONTEXT))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.view != view {
+                        this.toggle_simplified(cx);
+                    }
+                }))
+        };
+        let quoted = message.body.quotes().then(|| {
+            Button::new("toggle-quoted")
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::TextQuote))
+                .accessibility_label("Quoted text")
+                .when(!beside_note, |button| button.label("Quoted text"))
+                .selected(self.quoted)
+                .toggled(self.quoted)
+                .tooltip_with_action(
+                    "Show the quoted messages",
+                    &ToggleQuoted,
+                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx)))
+        });
+        let views = laid_out.then(|| {
+            h_flex()
+                .id("body-view")
+                .test_support()
+                .role(Role::Group)
+                .aria_label("How the message is shown")
+                .flex_shrink_0()
+                .p(theme::segment_inset())
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .child(view(
+                    "show-original",
+                    "Original",
+                    BodyView::Original,
+                    "Show the message as its sender laid it out",
+                ))
+                .child(view(
+                    "show-simplified",
+                    "Simplified",
+                    BodyView::Simplified,
+                    "Show the message as simplified text",
+                ))
+        });
+        Some(
+            column().pb(space.lg).child(
+                h_flex()
+                    .id("note-bar")
+                    .test_support()
+                    .h(theme::remote_bar_height())
+                    .gap(space.sm)
+                    .child(h_flex().flex_1().min_w_0().children(remote))
+                    .children(quoted)
+                    .children(views),
+            ),
+        )
     }
 
     /// The image previews in a row that scrolls sideways and the other attachments wrapped below,
@@ -1781,7 +1855,6 @@ impl Reader {
                 .test_support()
                 .w_full()
                 .max_w(theme::reader_column_width())
-                .mx_auto()
                 .px(theme::reader_inset())
                 .pb(space.md)
                 .gap(space.xs)
@@ -1790,44 +1863,46 @@ impl Reader {
         )
     }
 
-    /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
-    /// line each that opens it.
-    fn render_collapsed(
-        &self,
-        message: &OpenMessage,
-        older: bool,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
+    /// The thread's other messages before the shown one (`older`) or after it, folded to a line
+    /// each that opens it; the middle of a long thread is one line that lists it.
+    fn render_collapsed(&self, message: &OpenMessage, older: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let at = message
             .thread
             .iter()
             .position(|entry| entry.message == message.message)?;
-        let (entries, id, scroll) = if older {
-            (&message.thread[..at], "older-messages", &self.older_scroll)
+        let (side, id, scroll) = if older {
+            (0..at, "older-messages", &self.older_scroll)
         } else {
-            (&message.thread[at + 1..], "newer-messages", &self.newer_scroll)
+            (at + 1..message.thread.len(), "newer-messages", &self.newer_scroll)
         };
-        if entries.is_empty() {
+        if side.is_empty() {
             return None;
         }
+        let hidden = match self.unfolded {
+            true => 0..0,
+            false => folded_away(message.thread.len(), &side),
+        };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let rows = entries.iter().map(|entry| {
-            let id = entry.message;
-            MessageRow::new(entry.sender.clone(), entry.subject.clone(), entry.date.clone())
-                .unread(entry.unread)
-                .density(Density::Compact)
-                .list_item(("thread-message", id.0))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
-        });
+        let line = || div().mx(space.md).border_b_1().border_color(theme.border);
+        let rows = side
+            .filter(|at| *at == hidden.start || !hidden.contains(at))
+            .map(|at| {
+                let row = match hidden.contains(&at) {
+                    true => self.render_more(hidden.len(), cx).into_any_element(),
+                    false => render_fold(&message.thread[at], cx).into_any_element(),
+                };
+                v_flex()
+                    .flex_shrink_0()
+                    .when(!older, |stack| stack.child(line()))
+                    .child(row)
+                    .when(older, |stack| stack.child(line()))
+            });
         Some(
             div()
                 .relative()
                 .flex_shrink_0()
-                .mx(theme::reader_inset())
-                .when(older, |stack| stack.mt(space.md).border_b_1())
-                .when(!older, |stack| stack.mb(space.md).border_t_1())
-                .border_color(theme.border)
+                .mx(-space.md)
                 .child(
                     v_flex()
                         .id(id)
@@ -1842,8 +1917,38 @@ impl Reader {
                         .track_scroll(scroll)
                         .children(rows),
                 )
-                .vertical_scrollbar(scroll),
+                .vertical_scrollbar(scroll)
+                .into_any_element(),
         )
+    }
+
+    fn render_more(&self, hidden: usize, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Button::new("more-messages")
+            .ghost()
+            .w_full()
+            .h(theme::form_control_height())
+            .px(space.md)
+            .rounded(theme.radius_lg)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(space.lg)
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .w(theme::avatar_size())
+                            .justify_center()
+                            .child(Icon::new(IconName::Ellipsis).small()),
+                    )
+                    .child(format!("{hidden} more messages")),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.unfolded = true;
+                cx.notify();
+            }))
     }
 
     /// Notes where the page is drawn, and asks for the tiles the viewport has moved onto.
@@ -1897,7 +2002,6 @@ impl Reader {
                 .test_support()
                 .w_full()
                 .max_w(theme::reader_column_width())
-                .mx_auto()
                 .px(theme::reader_inset())
                 .mb(space.md)
                 .gap(space.sm)
@@ -1968,8 +2072,8 @@ impl Reader {
         )
     }
 
-    /// One quiet line in the body column (docs/DESIGN.md, "Remote-content bar"): "Images blocked
-    /// · Load · Always for this sender".
+    /// What the note bar says of remote images (docs/DESIGN.md, "Remote-content bar"): "Images
+    /// blocked · Load · Always for this sender".
     fn render_remote_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
         if !self.remote_bar_shown() {
             return None;
@@ -2001,85 +2105,82 @@ impl Reader {
         let dot = || div().flex_shrink_0().child("·");
         let button = |id: &'static str, label: &'static str| Button::new(id).ghost().small().label(label);
         Some(
-            column().pb(space.md).child(
-                h_flex()
-                    .id("remote-bar")
-                    .test_support()
-                    .h(theme::remote_bar_height())
-                    .px(space.sm)
-                    .gap(space.xs)
-                    .overflow_hidden()
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .text_role(TextRole::Chrome)
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(IconName::ImageOff).small())
-                    .child(
-                        div()
-                            .id("remote-bar-text")
-                            .min_w_0()
-                            .pr(space.sm)
-                            .truncate()
-                            .child(text)
-                            .when_some(why, |text, why| {
-                                text.tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
-                            }),
+            h_flex()
+                .id("remote-bar")
+                .test_support()
+                .min_w_0()
+                .h(theme::remote_bar_height())
+                .gap(space.xs)
+                .overflow_hidden()
+                .text_role(TextRole::Chrome)
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::ImageOff).small())
+                .child(
+                    div()
+                        .id("remote-bar-text")
+                        .min_w_0()
+                        .pr(space.sm)
+                        .truncate()
+                        .child(text)
+                        .when_some(why, |text, why| {
+                            text.tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+                        }),
+                )
+                .when(self.can_retry(), |bar| {
+                    bar.child(dot()).child(
+                        button("retry-remote-content", "Retry")
+                            .tooltip_with_action(
+                                "Retry loading remote content",
+                                &RetryRemoteContent,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
-                    .when(self.can_retry(), |bar| {
-                        bar.child(dot()).child(
-                            button("retry-remote-content", "Retry")
-                                .tooltip_with_action(
-                                    "Retry loading remote content",
-                                    &RetryRemoteContent,
-                                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
-                        )
-                    })
-                    .when(!always && !never, |bar| {
-                        let (label, tooltip) = if blocked {
-                            ("Load", "Load remote content")
-                        } else {
-                            ("Block", "Block remote content")
-                        };
-                        bar.child(dot()).child(
-                            button("toggle-remote-content", label)
-                                .tooltip_with_action(
-                                    tooltip,
-                                    &ToggleRemoteContent,
-                                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
-                        )
-                    })
-                    .when(sender.is_some() && blocked && !never, |bar| {
-                        bar.child(dot()).child(
-                            button("always-load-remote-content", "Always for this sender")
-                                .tooltip_with_action(
-                                    "Always load remote content from this sender",
-                                    &AlwaysLoadRemoteContent,
-                                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.load_remote_content_from_sender(true, cx);
-                                })),
-                        )
-                    })
-                    .when(always, |bar| {
-                        bar.child(dot()).child(
-                            button("ask-remote-content", "Ask every time")
-                                .tooltip("Block remote content from this sender until you load it")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.load_remote_content_from_sender(false, cx);
-                                })),
-                        )
-                    }),
-            ),
+                })
+                .when(!always && !never, |bar| {
+                    let (label, tooltip) = if blocked {
+                        ("Load", "Load remote content")
+                    } else {
+                        ("Block", "Block remote content")
+                    };
+                    bar.child(dot()).child(
+                        button("toggle-remote-content", label)
+                            .tooltip_with_action(
+                                tooltip,
+                                &ToggleRemoteContent,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
+                    )
+                })
+                .when(sender.is_some() && blocked && !never, |bar| {
+                    bar.child(dot()).child(
+                        button("always-load-remote-content", "Always for this sender")
+                            .tooltip_with_action(
+                                "Always load remote content from this sender",
+                                &AlwaysLoadRemoteContent,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_remote_content_from_sender(true, cx);
+                            })),
+                    )
+                })
+                .when(always, |bar| {
+                    bar.child(dot()).child(
+                        button("ask-remote-content", "Ask every time")
+                            .tooltip("Block remote content from this sender until you load it")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_remote_content_from_sender(false, cx);
+                            })),
+                    )
+                }),
         )
     }
 
-    /// Reply, Reply all and Forward under the body, or Edit under a draft (docs/DESIGN.md, "Reply"),
-    /// each dispatching the window's action so its key shows in the tooltip.
+    /// The bar at the reader's foot: Reply, Reply all and Forward, or Edit for a draft
+    /// (docs/DESIGN.md, "Reply"), each dispatching the window's action so its key shows in the
+    /// tooltip. A line parts it from the message only while more of that is beneath.
     fn render_reply(&self, draft: bool, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let button =
@@ -2116,7 +2217,32 @@ impl Reader {
                 )
                 .child(button("forward", IconName::Forward, "Forward", &crate::inbox::Forward).ghost()),
         };
-        column().flex_shrink_0().pt(space.lg).pb(space.xl).child(row)
+        let (line, body, lines) = (
+            cx.theme().border,
+            self.scroll.clone(),
+            self.plain_text.as_ref().map(|text| text.list.clone()),
+        );
+        // Read as it is painted, once the body above has been laid out.
+        let edge = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let (offset, end) = match &lines {
+                    Some(list) => (
+                        list.scroll_px_offset_for_scrollbar().y,
+                        list.max_offset_for_scrollbar().y,
+                    ),
+                    None => (body.offset().y, body.max_offset().y),
+                };
+                if end + offset >= theme::hairline() {
+                    window.paint_quad(fill(bounds, line));
+                }
+            },
+        );
+        v_flex()
+            .flex_shrink_0()
+            .h(theme::reader_footer_height())
+            .child(edge.w_full().h(theme::hairline()))
+            .child(column().flex_1().flex().items_center().child(row))
     }
 
     fn render_body(&self, message: &OpenMessage, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -2171,6 +2297,7 @@ impl Reader {
                 .gap(space.md)
                 .child(
                     render_page_element(page, id, &self.link_focus, window, cx)
+                        .when(page.layout.own_colours, |page| page.mb(space.md))
                         .child(self.tile_probe(page, cx))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
                         .on_mouse_move(cx.listener(|this, event, _, cx| this.drag(event, cx))),
@@ -2268,7 +2395,6 @@ impl Render for Reader {
         .size_full();
         let id = message.message.0;
         self.reveal_focused_link(window);
-        let body_focus_visible = self.focus_handle.is_focused(window) && window.last_input_was_keyboard();
         let body = div()
             .id(("message-body", id))
             .test_support()
@@ -2302,6 +2428,7 @@ impl Render for Reader {
                         .id(("message-content", id))
                         .relative()
                         .w_full()
+                        .max_w(theme::reader_text_width())
                         .text_role(TextRole::Reader)
                         .child(width_probe)
                         .child(self.render_body(&message, window, cx))
@@ -2314,11 +2441,10 @@ impl Render for Reader {
             .h_full()
             .min_w_0()
             .min_h_0()
-            .children(self.render_collapsed(&message, true, cx))
             .child(self.render_header(&message, cx))
             .children(self.render_junk_bar(&message, cx))
+            .children(self.render_note_bar(&message, cx))
             .children(self.render_attachments(&message, cx))
-            .children(self.render_remote_bar(&message, cx))
             .children(self.render_find_bar(cx))
             .child(
                 v_flex()
@@ -2326,32 +2452,83 @@ impl Render for Reader {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .when(body_focus_visible, |frame| {
-                        frame.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_1()
-                                .border_color(cx.theme().ring),
-                        )
-                    })
                     .when(self.plain_text.is_none(), |frame| {
                         frame.vertical_scrollbar(&self.scroll)
                     }),
             )
+            .children(
+                self.render_collapsed(&message, false, cx)
+                    .map(|newer| column().flex_shrink_0().child(newer)),
+            )
             .child(self.render_reply(message.draft, cx))
-            .children(self.render_collapsed(&message, false, cx))
     }
 }
 
-/// A block of the reader: inset from the pane's sides and centred, so the header, the bars, the
-/// body and the reply buttons share one column at most [`theme::reader_text_width`] wide.
+/// A block of the reader: inset from the pane's sides, so the header, the bars, the body and the
+/// reply buttons share one column at most [`theme::reader_column_width`] wide.
 fn column() -> Div {
     div()
         .w_full()
         .max_w(theme::reader_column_width())
-        .mx_auto()
         .px(theme::reader_inset())
+}
+
+/// Which messages on the `side` of the one open a thread of `len` hides behind one line: over
+/// four, all but its first and its last two, unless that is a single message.
+fn folded_away(len: usize, side: &Range<usize>) -> Range<usize> {
+    let middle = side.start.max(1)..side.end.min(len.saturating_sub(2));
+    match len > 4 && middle.len() > 1 {
+        true => middle,
+        false => 0..0,
+    }
+}
+
+/// A folded message of the thread: who wrote it, how it starts and when. A click opens it.
+fn render_fold(entry: &ThreadEntry, cx: &Context<Reader>) -> impl IntoElement {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let id = entry.message;
+    Button::new(("thread-message", id.0))
+        .ghost()
+        .w_full()
+        .h(theme::fold_height())
+        .px(space.md)
+        .rounded(theme.radius_lg)
+        .accessibility_label(format!("{}, {}", entry.sender, entry.date))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(space.lg)
+                .child(Avatar::new(&entry.sender, &entry.address))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.5))
+                        .truncate()
+                        .font_weight(match entry.unread {
+                            true => FontWeight::SEMIBOLD,
+                            false => FontWeight::MEDIUM,
+                        })
+                        .child(entry.sender.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(entry.snippet.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_role(TextRole::Meta)
+                        .text_color(theme.muted_foreground)
+                        .child(entry.date.clone()),
+                ),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
 }
 
 fn render_plain_text(plain_text: &PlainText, id: u64, cx: &App) -> impl IntoElement {
@@ -2364,8 +2541,9 @@ fn render_plain_text(plain_text: &PlainText, id: u64, cx: &App) -> impl IntoElem
             .text_role(TextRole::Reader)
             .child(SharedString::from(text[piece].to_owned()))
             .test_support();
-        // A list ignores the margins of its rows, which centre the column.
-        div().w_full().child(column().child(text)).into_any_element()
+        column()
+            .child(div().max_w(theme::reader_text_width()).child(text))
+            .into_any_element()
     })
     .size_full()
     .pb(space.xl);
@@ -2464,16 +2642,28 @@ fn render_page_element(
                 })
         });
     let scale = layout.scale;
+    let theme = cx.theme();
     div()
         .relative()
         .w(px(layout.width))
         .h(px(layout.height))
+        .when(layout.own_colours, |page| {
+            let around = theme.spacing_tokens().md;
+            page.mt(around).child(
+                div()
+                    .absolute()
+                    .inset(-around)
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme::paper()),
+            )
+        })
         .child(
             div()
                 .id(("page", id))
                 .relative()
                 .size_full()
-                .rounded(cx.theme().radius)
                 .overflow_hidden()
                 .children(page.tiles.iter().map(|(&index, image)| {
                     img(image.clone())
@@ -2573,6 +2763,27 @@ mod tests {
     use std::net::TcpListener;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn entry(uid: u32, unread: bool) -> ThreadEntry {
+        ThreadEntry {
+            message: MessageId(uid.into()),
+            sender: "Ada Lovelace".into(),
+            address: "ada@example.org".into(),
+            snippet: "Noon at the usual place?".into(),
+            date: "12:00".into(),
+            unread,
+        }
+    }
+
+    #[test]
+    fn a_long_thread_folds_to_its_first_its_last_two_and_the_open_message() {
+        let hidden =
+            |len: usize, open: usize| [folded_away(len, &(0..open)), folded_away(len, &(open + 1..len))];
+        assert_eq!(
+            [hidden(4, 3), hidden(6, 5), hidden(9, 4), hidden(5, 0)],
+            [[0..0, 0..0], [1..4, 0..0], [1..4, 5..7], [0..0, 1..3]]
+        );
+    }
 
     mod too_large {
         use super::*;
@@ -3500,16 +3711,6 @@ mod tests {
             reader.waits_for_body()
         });
         assert!(waiting);
-    }
-
-    fn entry(uid: u32, unread: bool) -> ThreadEntry {
-        ThreadEntry {
-            message: MessageId(uid.into()),
-            sender: "Ada Lovelace".into(),
-            subject: "Lunch".into(),
-            date: "12:00".into(),
-            unread,
-        }
     }
 
     #[gpui_kit::test]

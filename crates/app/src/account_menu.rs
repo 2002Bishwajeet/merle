@@ -89,7 +89,7 @@ impl Card {
         let theme = cx.theme();
         let (_, size) = theme::accounts::menu_avatars();
         menu_row(
-            Avatar::new(&self.title, &self.email),
+            Avatar::new(&self.title, &self.email).diameter(size),
             v_flex()
                 .w(theme::accounts::menu_text_width(size))
                 .child(match self.address() {

@@ -8,7 +8,7 @@ use app::components::{
 };
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
@@ -137,25 +137,13 @@ fn the_product_theme_replaces_the_kit_default(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| cx.theme().theme_name().clone()), "rust-mail Light");
 }
 
-#[gpui_kit::test]
-fn read_rows_are_mute_at_400_and_unread_rows_ink_at_600(cx: &mut TestAppContext) {
-    init(cx);
-    for mode in [ThemeMode::Light, ThemeMode::Dark] {
-        cx.update(|cx| {
-            Theme::change(mode, None, cx);
-            let theme = cx.theme();
-            let row = |unread| MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").unread(unread);
-            assert_eq!(
-                row(false).emphasis(theme),
-                (theme.muted_foreground, FontWeight::NORMAL)
-            );
-            assert_eq!(
-                row(true).emphasis(theme),
-                (theme.foreground, FontWeight::SEMIBOLD)
-            );
-            assert_ne!(theme.foreground, theme.muted_foreground, "{mode:?}");
-        });
-    }
+#[test]
+fn unread_rows_are_600_and_read_rows_400() {
+    let row = |unread| MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").unread(unread);
+    assert_eq!(
+        (row(true).weight(), row(false).weight()),
+        (FontWeight::SEMIBOLD, FontWeight::NORMAL)
+    );
 }
 
 #[gpui_kit::test]
@@ -445,15 +433,13 @@ async fn a_toolbar_tooltip_shows_the_key_bound_in_its_context(cx: &mut TestAppCo
 struct Rows(Vec<MessageRow>);
 
 impl Render for Rows {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w(app::theme::message_list_width(engine::DEFAULT_LIST_WIDTH))
-            .children(
-                self.0
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| row.clone().list_item(SharedString::from(format!("row-{index}")))),
-            )
+            .children(self.0.iter().enumerate().map(|(index, row)| {
+                row.clone()
+                    .list_item(SharedString::from(format!("row-{index}")), cx)
+            }))
     }
 }
 
@@ -497,7 +483,7 @@ fn row(density: Density) -> MessageRow {
 async fn rows_are_as_tall_as_their_density(cx: &mut TestAppContext) {
     let window = open_rows(cx, vec![row(Density::Comfortable), row(Density::Compact)]).await;
     let heights = [0, 1].map(|index| f32::from(row_bounds(cx, window, index).size.height).round());
-    assert_eq!(heights, [84., 36.]);
+    assert_eq!(heights, [68., 36.]);
 }
 
 #[gpui_kit::test]
@@ -512,8 +498,8 @@ async fn rows_keep_12_px_padding_inside_their_edges(cx: &mut TestAppContext) {
     let text = bounds_in_row(cx, window, 0, "message-text");
     assert_eq!(
         f32::from(text.origin.x - row.origin.x).round(),
-        12. + 32. + 12.,
-        "padding, avatar and gap"
+        24. + 36. + 12.,
+        "lane, avatar and gap"
     );
 }
 
@@ -527,7 +513,7 @@ async fn checked_rows_keep_the_text_where_it_was(cx: &mut TestAppContext) {
                 row(density),
                 row(density).checked(true),
                 row(density).unread(true).checked(true),
-                row(density).cursor(true).focused(true),
+                row(density).cursor(true).list_focused(true).focused(true),
             ]
         })
         .collect();
@@ -593,14 +579,12 @@ async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
         };
         assert!(
             filled(app::theme::selected_fill(theme)) >= 2,
-            "the cursor in each density"
+            "a checked row in each density"
         );
-        assert!(filled(theme.list_hover) >= 2, "a checked row in each density");
-        assert!(
-            filled(theme.chart_1) + filled(theme.chart_2) + filled(theme.chart_3) + filled(theme.chart_4)
-                >= 4,
-            "avatars"
-        );
+        let avatars: usize = (0..4)
+            .map(|index| filled(app::theme::avatar_colours(theme, index).0))
+            .sum();
+        assert!(avatars >= 4, "{avatars} avatars");
         // GPUI paints a plain border as its quad filled with the border colour and masked to each
         // edge in turn, so a ring shows as a bordered quad or as long thin masks in `ring`.
         let ringed = quads
@@ -619,7 +603,7 @@ async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_long_subject_leaves_room_in_the_list(cx: &mut TestAppContext) {
+async fn a_long_subject_takes_the_line_before_the_snippet(cx: &mut TestAppContext) {
     let long = |density| {
         MessageRow::new(
             "Margaret Hamilton",
@@ -633,8 +617,7 @@ async fn a_long_subject_leaves_room_in_the_list(cx: &mut TestAppContext) {
     let window = open_rows(cx, vec![long(Density::Comfortable), long(Density::Compact)]).await;
     let subject = bounds_in_row(cx, window, 0, "message-subject");
     let snippet = bounds_in_row(cx, window, 0, "message-snippet");
-    assert!(snippet.top() < subject.bottom(), "{snippet:?} beside {subject:?}");
-    assert!(f32::from(snippet.size.width) >= 56., "{snippet:?}");
+    assert!(snippet.top() >= subject.bottom(), "{snippet:?} after {subject:?}");
     let subject = bounds_in_row(cx, window, 1, "message-subject");
     assert!(f32::from(subject.size.width) >= 56., "compact {subject:?}");
 }

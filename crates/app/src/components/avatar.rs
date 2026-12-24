@@ -5,8 +5,7 @@ use gpui_kit::{
 
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// A sender's initial in `ink` on one of the four label tints, the same tint for an address
-/// every time, with a `line` edge that keeps it apart from a selected row and a near-black sheet.
+/// A sender's initial on one of the four avatar colours, the same one for an address every time.
 #[derive(IntoElement)]
 pub struct Avatar {
     initial: SharedString,
@@ -46,7 +45,7 @@ fn initial(name: &str) -> SharedString {
         .map_or_default(|c| c.to_uppercase().collect::<String>().into())
 }
 
-/// Which of `label-1` to `label-4` an address is drawn on: a hash of the lowercased address that
+/// Which of `avatar-1` to `avatar-4` an address is drawn on: a hash of the lowercased address that
 /// stays the same across runs and builds (FNV-1a).
 fn tint(address: &str) -> usize {
     let hash = address
@@ -61,17 +60,16 @@ fn tint(address: &str) -> usize {
 impl RenderOnce for Avatar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let (fill, initial) = theme::avatar_colours(theme, self.tint);
         h_flex()
             .size(self.diameter)
             .flex_shrink_0()
             .justify_center()
             .rounded(theme.radius_full())
-            .bg(theme::label_tint(theme, self.tint))
-            .border_1()
-            .border_color(theme.border)
+            .bg(fill)
             .text_role(self.text)
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.foreground)
+            .text_color(initial)
             .child(self.initial)
     }
 }

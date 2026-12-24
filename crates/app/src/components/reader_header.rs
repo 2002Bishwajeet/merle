@@ -155,7 +155,7 @@ impl Tone {
     /// The glyph's colour, and the text's.
     fn colors(self, theme: &Theme) -> (Hsla, Hsla) {
         match self {
-            Tone::Ok => (theme.success, theme.muted_foreground),
+            Tone::Ok => (theme.success, theme.success),
             Tone::Unchecked => (theme.muted_foreground, theme.muted_foreground),
             Tone::Failed => (theme.danger, theme.danger),
         }
@@ -178,6 +178,7 @@ pub struct ReaderHeader {
     /// `None` until the message is read, so no line claims what isn't known yet.
     trust: Option<Trust>,
     controls: Option<AnyElement>,
+    earlier: Option<AnyElement>,
     on_unsubscribe: Option<ClickHandler>,
     on_review_key: Option<ClickHandler>,
 }
@@ -197,6 +198,7 @@ impl ReaderHeader {
             recipients: None,
             trust: None,
             controls: None,
+            earlier: None,
             on_unsubscribe: None,
             on_review_key: None,
         }
@@ -225,9 +227,15 @@ impl ReaderHeader {
         self
     }
 
-    /// Controls at the end of the subject's line, such as how the body is shown.
+    /// Controls at the end of the subject's line, such as the star.
     pub fn controls(mut self, controls: impl IntoElement) -> Self {
         self.controls = Some(controls.into_any_element());
+        self
+    }
+
+    /// The thread's earlier messages, between its subject and this message's sender.
+    pub fn earlier(mut self, messages: impl IntoElement) -> Self {
+        self.earlier = Some(messages.into_any_element());
         self
     }
 
@@ -332,6 +340,9 @@ impl RenderOnce for ReaderHeader {
                 .items_start()
                 .gap(space.xs)
                 .text_role(TextRole::Chrome)
+                .when(line.tone == Tone::Failed, |line| {
+                    line.font_weight(FontWeight::MEDIUM)
+                })
                 .text_color(text)
                 .child(
                     h_flex()
@@ -351,46 +362,55 @@ impl RenderOnce for ReaderHeader {
                     )
                 })
         });
-        v_flex().gap(space.lg).child(subject).child(
-            h_flex()
-                .items_start()
-                .gap(space.md)
-                .child(
-                    div()
-                        .id("reader-avatar")
-                        .test_support()
-                        .flex_shrink_0()
-                        .child(Avatar::new(&self.sender, &tint).diameter(theme::reader_avatar_size())),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(sender)
-                        .when_some(self.recipients, |column, recipients| {
-                            column.child(
-                                div()
-                                    .id("reader-recipients")
-                                    .test_support()
-                                    .truncate()
-                                    .text_role(TextRole::Chrome)
-                                    .text_color(theme.muted_foreground)
-                                    .child(recipients),
+        let date = div()
+            .id("reader-date")
+            .test_support()
+            .flex_shrink_0()
+            .h(TextRole::List.line_height())
+            .text_role(TextRole::Meta)
+            .text_color(theme.muted_foreground)
+            .child(self.date);
+        v_flex()
+            .gap(space.lg)
+            .child(subject)
+            .children(self.earlier)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(space.md)
+                    .child(
+                        div()
+                            .id("reader-avatar")
+                            .test_support()
+                            .flex_shrink_0()
+                            .child(Avatar::new(&self.sender, &tint).diameter(theme::reader_avatar_size())),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .gap(space.md)
+                                    .child(sender)
+                                    .child(date),
                             )
-                        })
-                        .children(trust_line.map(|line| div().pt(space.xs).child(line))),
-                )
-                .child(
-                    div()
-                        .id("reader-date")
-                        .test_support()
-                        .flex_shrink_0()
-                        .h(TextRole::List.line_height())
-                        .text_role(TextRole::Meta)
-                        .text_color(theme.muted_foreground)
-                        .child(self.date),
-                ),
-        )
+                            .when_some(self.recipients, |column, recipients| {
+                                column.child(
+                                    div()
+                                        .id("reader-recipients")
+                                        .test_support()
+                                        .truncate()
+                                        .text_role(TextRole::Chrome)
+                                        .text_color(theme.muted_foreground)
+                                        .child(recipients),
+                                )
+                            })
+                            .children(trust_line.map(|line| div().pt(space.xs).child(line))),
+                    ),
+            )
     }
 }
 

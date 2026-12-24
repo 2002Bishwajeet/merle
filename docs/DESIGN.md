@@ -2,7 +2,7 @@
 
 The product is called **Merle** (owner, 21 Dec 2026; the repo keeps its name). Merle should feel calm, fast and quiet: a reading tool, not a dashboard. It should look familiar to anyone who has used Gmail, with the restraint of Apple Mail and Mimestream and the keyboard speed of Superhuman, on GPUI Kit's shadcn-like base.
 
-**Direction B, "Familiar" (owner, 21 Dec 2026).** The design session chose a Gmail-like layout on shadcn-shaped components, in the taste skill's *framed sheet* style. The tinted frame holds the top bar and sidebar. The work sits on one sheet. This replaces the "function first" rule of 10 Dec 2026: UI work now builds to this file.
+**Direction B, "Familiar" (owner, 21 Dec 2026).** The design session chose a Gmail-like layout on shadcn-shaped components, in the taste skill's *framed sheet* style. The tinted frame holds the top bar, the sidebar and the message list. The open message sits on one sheet (owner, 24 Dec 2026: the list moved off the sheet). This replaces the "function first" rule of 10 Dec 2026: UI work now builds to this file.
 
 **Style: shadcn (owner, 10 Dec 2026).** Quiet and content-first, built from GPUI Kit's own shadcn-style components. Not Material UI and not Material 3 Expressive: no Material shapes, elevation or ripples on desktop. **Colour (owner, 21 Dec 2026):** the Merle palette, a role table (see Colour).
 
@@ -12,87 +12,93 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 
 1. **Content first.** Mail text is the loudest thing on screen. Chrome (toolbars, borders, badges) is low contrast and sparse. No gradients, glows, glass or emoji. Shadows only on what floats (menus, popovers, dialogs, toasts).
 2. **Colour by role, monotone.** Every colour is a role from the Colour table, and nothing sets a colour outside it.
-   - Hue appears in at most one accent, in `unread-dot` (and `cta` if the owner wants it there).
+   - Hue appears in one accent, `cta` and `unread-dot`: the dot, the focus edge, the icon of the shown folder and of Compose. Avatars are the only other tints.
    - Selection uses `selected`.
    - Never violet or indigo.
    - `error` is used only for errors, failed signatures and confirmed destruction.
-3. **Unread is read at a glance.** Unread rows set the sender and subject at 600 in `ink`, and read rows at 400 in `mute`. The dot is a third cue, not the only one.
+3. **Unread is read at a glance.** Unread rows set the sender and subject at 600 in `ink`, and read rows at 400. The dot is a second cue, not the only one.
 4. **Keyboard everything.** Every action has a key and shows it in its tooltip and in the command palette (Ctrl/Cmd-K). The mouse is optional.
 5. **Instant.** Every interaction responds within one frame from local state, and the network catches up in the background. No spinners for local actions. Sync shows real counts, never a bare "Syncing…".
 6. **Trust is visible when it means something.** Encrypted or signed mail shows a trust line in the reader header ("Encrypted · Signed by Alice"). A failed or unverified signature shows in `error`, or with a warning glyph, plus its action. Plain mail shows no trust line at all, because a line that is always there teaches people to ignore it. Blocked remote content shows a quiet one-line bar, not a warning.
 7. **Agents are visible too.** Drafts or actions made through MCP carry a small "via agent" marker, and the activity log is one click away.
-8. **Placed space, not leftover space.** Content columns have a maximum width (reader body ~660 px, settings panel ~640 px). Controls sit next to their labels, never 1,000 px away.
+8. **Placed space, not leftover space.** Content columns have a maximum width (reader body 640 px, settings panel ~640 px). Controls sit next to their labels, never 1,000 px away.
 
 ## Shell
 
 ```
 ┌ frame ───────────────────────────────────────────────────────────┐
-│ [mark]        [ Search mail                         / ]   [acct] │ 48 px top bar, no rule
-│ ┌ sidebar ─┐ ┌ sheet (sheet, 1 px line, 16 px radius) ─────────┐ │
-│ │ Compose  │ │ list header │ reader toolbar                   │ │
-│ │ Inbox  5 │ │ tabs        │                                  │ │
-│ │ Snoozed 2│ │ rows…       │ subject / sender / body / reply  │ │
-│ │ …        │ │             │                                  │ │
-│ │ Settings │ │             │                                  │ │
-│ └──────────┘ └─────────────────────────────────────────────────┘ │
+│ [mark] merle  [ Search mail   / ]                         [acct] │ 48 px top bar, no rule
+│ ┌ sidebar ─┐ ┌ list ───────────┐ ┌ sheet (1 px line, 16 px) ───┐ │
+│ │ Compose  │ │ Inbox         ⋯ │ │ reader toolbar              │ │
+│ │ Inbox  5 │ │ 5 unread, …     │ │                             │ │
+│ │ Snoozed 2│ │ Today           │ │ subject / sender / body     │ │
+│ │ …        │ │ rows…           │ │                             │ │
+│ │ Settings │ │ [toast]         │ │ Reply  Reply all  Forward   │ │
+│ └──────────┘ └─────────────────┘ └─────────────────────────────┘ │
 └──────────────────────────────────────────────────────────────── 8 px inset right and bottom
 ```
 
-- **Frame.** The top bar and sidebar share one `frame` with no rule between them. The sheet butts against both and is inset 8 px from the window's right and bottom edges, with a 1 px `line` edge, 16 px radius and no shadow.
-- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button: the shown account's avatar (32 px) in a 40 px hit area, whose ring is `active` on hover. An 8 px `error` dot in a `frame` ring sits on it while that account needs the user (a refused password, sign-in or certificate, no password, sync stopped), never for a server out of reach; the tooltip says the address and what is wrong. Its menu (320 px) starts with that account: a 56 px avatar, the name at 16/24, the address, and any trouble in words with the button that ends it. The other accounts follow in 52 px rows with a 32 px avatar, their trouble in place of the address, and `Add account` comes last: the only place in the mail that adds one. Picking an account shows its Inbox. A long address is shortened before the @, never in its domain. Settings is not in the menu: the sidebar has it. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
+- **Frame.** The top bar, the sidebar and the list share one `frame` with no rule between them. The sheet holds the reader, 8 px from the list and from the window's right and bottom edges, with a 1 px `line` edge, 16 px radius and no shadow. Its edge turns `cta` while the reader has the focus.
+- **Top bar (48 px).** On the left, the mark (24 px) and the wordmark, the mark alone over the rail. The search field (32 px, 10 px radius) stands over the list and follows its width, at most 560 px where one pane is shown; it is `field` without an edge until focused, and shows a `/` key hint while it is empty. On the right, the account button: the shown account's avatar (32 px) in a 40 px hit area, whose ring is `active` on hover. An 8 px `error` dot in a `frame` ring sits on it while that account needs the user (a refused password, sign-in or certificate, no password, sync stopped), never for a server out of reach; the tooltip says the address and what is wrong. Its menu (320 px) starts with that account: a 56 px avatar, the name at 16/24, the address, and any trouble in words with the button that ends it. The other accounts follow in 52 px rows with a 32 px avatar, their trouble in place of the address, and `Add account` comes last: the only place in the mail that adds one. Picking an account shows its Inbox. A long address is shortened before the @, never in its domain. Settings is not in the menu: the sidebar has it.
 - **Sidebar (232 px).**
-  - A `Compose` button (40 px, `C`) in `cta` with `cta-ink` at the top.
+  - A `Compose` button (40 px, 10 px radius) at the top: `sheet` with a `line` edge, a `cta` icon, its label at 500 and its key `C` at the end.
   - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
-  - Then Labels when they exist, and Settings as one left-aligned row at the bottom.
-  - Rows are 36 px (generous spacing), with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with its label at 600 in `ink`. Group labels are 12/500 `mute`, in sentence case.
+  - Then Labels when they exist, and Settings as one row, 12 px under the last folder. When the folders don't fit, they scroll and Settings stays below them, on the icon rail too.
+  - Rows are 32 px, with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with a `cta` icon, its label at 600 and its count in `ink`. Group labels are 12/500 `mute`, in sentence case.
   - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
   - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a glyph beside the name, with a tooltip, only while its mail can't sync. There is no footer paragraph.
 - **List column.**
-  - A 48 px header holds the title (16/600) with its count in `mute` after an en space (nothing when there is nothing unread), and the list actions on the right.
+  - A 64 px header holds the title (16/600) over one `mute` 13 px line: "10 unread, updated 08:52", "All read", or how many a search found. On the right, `⋯` opens the row density, `Select all`, `Mark all as read` and `Check for new mail`. A 1 px `line` shows under it only while the list is scrolled.
+  - With rows checked the line reads "3 selected, Esc clears" and an ✕ takes the place of `⋯`. Where one pane is shown, the toolbar's buttons sit beside it.
   - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
-  - Width: preferred 392 px, min 308 px, max 504 px (a rem is 16 px), resizable and persisted.
+  - Width: preferred 392 px, min 308 px, max 504 px, resizable at its right edge, with no rule there, and persisted.
 - **Reader** fills the rest of the sheet (see Reader).
-- **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the sheet; Enter or a click pushes the reader over it, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.
+- **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the frame; Enter or a click puts the sheet with the reader in its place, with a button back that names the list, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.
 
 ## List row
 
 | | Comfortable (default) | Compact |
 |---|---|---|
-| Height | ~84 px, 12 px padding | 36 px |
-| Leading lane | 32 px avatar (initial on its tint, 1 px `line` edge) | 8 px unread dot lane |
-| Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 168 px) · subject — snippet · time |
+| Height | 68 px | 36 px |
+| Leading lane | 24 px dot lane, then a 36 px avatar | 24 px dot lane |
+| Lines | ① sender, thread count, time ② subject, snippet, label chip at the end | sender (fixed 122 px), subject, snippet, time |
 
-- **Avatar.** The sender's initial at 13/600 in `ink` on `label-n`. `n` is a stable hash of the address over the four label tints. Saturated discs are not allowed.
+- **Days.** A mailbox lists its rows under a 28 px heading for each local day, 12/500 in `mute`: "Today", "Yesterday", "Tuesday 8 December", with the year once it isn't this one. The rows then show the time alone. Searches and the other lists have no headings and show the date.
+- **Avatar.** A disc with the sender's initial at 13/600, in one of four pairs of tint and a deep ink of the same hue, picked by a stable hash of the address. Light: `#d3e5dc`/`#2e5e4e`, `#f1d9dc`/`#7a1f2b`, `#dfe6cf`/`#4f552d`, `#d2e2f3`/`#1b558f`. Dark: `#1f3b31`/`#a6d8c4`, `#46242c`/`#efb9c0`, `#323a20`/`#d0d7a4`, `#203a57`/`#b9d6f5`. No edge. Saturated discs are not allowed.
 - **Sent and Drafts** name who the message went to in place of the sender, with their avatar. Search results keep the sender.
-- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the gutter before the avatar (comfortable) or in the dot lane (compact).
-- **Read.** The sender and subject are at 400 in `mute`, and the time is in `mute`.
-- **The snippet** is 13/400 `mute` on one line with an ellipsis.
-- **The time** is 12 px with tabular figures, right-aligned in a fixed slot; the flag sits in its own slot and never moves it.
+- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. An 8 px `unread-dot` sits in the dot lane.
+- **Read.** The sender and subject are at 400 in `ink`, and the time is in `mute`.
+- **The snippet** is 13/400 `mute` on one line with an ellipsis, in the room the subject leaves; under 56 px of it, it is left out.
+- **The time** is 12 px with tabular figures, right-aligned in a fixed slot; the star of a flagged thread sits before it and never moves it.
 - **Label chip.** 11/500, 20 px tall, 4 px radius, on `chip` (or `label-n` for user labels) in `ink`.
-- **The thread count** is a `mute` "· 3" after the sender, never "(3)" in `ink`.
+- **The thread count** is a `mute` "3" at 12 px after the sender, never "(3)" in `ink`.
 - **States**, each distinct:
-  - hover: `active` fill;
-  - selected (the cursor): `selected` fill plus a 2 px `ink` bar inside the left edge;
-  - checked (multi-select): `active` fill, with a check replacing the avatar in the same lane so the text never moves;
-  - keyboard focus: the focus ring.
+  - hover: `active` fill, and three 28 px buttons over the time (Archive, Delete and Snooze, or what fits the folder), which act on that row alone;
+  - open (the cursor): `sheet` fill with a 1 px `line` edge, `cta` while the list has the focus;
+  - keyboard focus: the open row's edge at 2 px in `cta` once a key was pressed, drawn over the row so nothing moves;
+  - checked (multi-select): `selected` fill, with a check replacing the avatar, or in the dot lane of a compact row. Neighbouring checked rows join into one block, rounded at its ends. The pointer over an avatar shows an empty check to click.
+- **Rows are 12 px round**, 8 px from the column's sides, with no rules between them.
 
 ## Reader
 
 - **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` `Junk` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). `Junk` is always an icon, so the labels fit at 1200 px, and becomes `Not junk` in the Junk mailbox. In Trash, `Delete` becomes `Delete forever` and the list header has `Empty Trash`; both ask first, since neither can be undone. Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
 - **Header.**
-  - The subject at 22/600, with its folder as a `chip` after it.
+  - The subject at 22/600, with the star at the end of its line. Its folder follows as a `chip` only where the list doesn't say it, as in a search.
   - Below the subject:
     - a 40 px avatar;
     - the sender name at 14/600 and the address in `mute`;
     - "to me" or the recipients in `mute` below the name;
-    - the date right-aligned in `mute`.
+    - the date right-aligned in `mute`: "Today, 08:49".
   - Unsubscribe is a quiet text button next to the sender.
-  - Original / Simplified is a two-option segmented control.
-- **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", with an `ok` seal glyph. A failed signature is in `error`, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line.
-- **Body.** 15 px, 1.7 line height, max ~660 px (about 70 characters), centred in the pane. The reader has 36–48 px of padding.
-- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`. It shows only when there is something to see: tracking pixels are dropped, never offered.
-- **Junk banner.** One line above the attachments of mail in Junk or marked junk, in the remote-content bar's shape but in `ink`: "This looks like junk · Not junk". Its images never load.
-- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`). Mail in Drafts has `Edit draft` (outline, `Shift E`) instead, and opening it with Return or a click goes straight to compose.
+- **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", in `ok` with a seal glyph. A failed signature is in `error` at 500, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line.
+- **Column.** Everything in the reader starts at one left edge, 36 px in, under the toolbar's first icon. The column is at most 836 px wide, its sides included, and stays at the left of a wide window.
+- **Body.** 15 px, 1.7 line height, max 640 px (about 70 characters). Mail that sets its own colours sits on a white card, 12 px round with a 1 px `line` edge, which reaches 12 px past the column so its text keeps the column's edge.
+- **Thread.** The other messages of a thread fold to 56 px lines, split by 1 px `line` rules: avatar, sender at 500 (600 unread), how it starts, and when. Earlier ones come between the subject and the sender, later ones under the body. Over four messages, only the first and the last two are listed, around "3 more messages".
+- **Several checked.** Beside the list, the checked rows take the reader's place: "3 messages selected" in the subject's style over one 52 px line each, with an ✕ that unchecks it. The toolbar stays and acts on all of them.
+- **Note bar.** One 28 px line over the body, without a fill. On the right, for HTML mail, Original / Simplified as a two-option segmented control, and before it the toggle for quoted text.
+- **Remote-content bar.** At the left of the note bar: "Images blocked · Load · Always for this sender", in `mute`. It shows only when there is something to see: tracking pixels are dropped, never offered.
+- **Junk banner.** One line above the attachments of mail in Junk or marked junk, 28 px on `field` in `ink`: "This looks like junk · Not junk". Its images never load.
+- **Reply.** A fixed 60 px bar at the foot of the reader, with a 1 px `line` over it only while more of the message is beneath: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`). Mail in Drafts has `Edit draft` (outline, `Shift E`) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
 
 ## Compose
@@ -154,18 +160,18 @@ Code and issues use **role names only**. A palette is one table of values for th
 |---|---|---|---|
 | `frame` | top bar, sidebar, onboarding page | `#f5f7fa` | `#0b0c0e` |
 | `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#131417` |
-| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1a1c20` |
+| `field` | inputs, the search field, settings panels, the junk banner, segmented controls, loading bars | `#edf1f6` | `#1a1c20` |
 | `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#24262b` |
-| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#ececee` |
-| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
-| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
-| `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
+| `ink` | primary text, unread rows, the active tab underline | `#19202a` | `#ececee` |
+| `mute` | secondary text: snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
+| `selected` | checked rows (multi-select), the active nav pill | `#e3ecf6` | `#1a1e25` |
+| `active` | hover, pressed | `#e9eef4` | `#1b1d21` |
 | `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding; equals `field`, whose GPUI Kit key it shares | `#edf1f6` | `#1a1c20` |
 | `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
-| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
+| `cta` / `cta-ink` | the one filled button per screen (Send, Sign in), toggles on, the focus ring and edges, the icons of Compose and the shown folder, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
 | `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
 | `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
-| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |
+| `label-1…4` | user label colours | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |
 | `error` | errors, failed signature, confirmed destruction (added: the owner's list has no red role, but DESIGN needs one) | `#a8202a` | `#f2a7a7` |
 
 **Rules:**
@@ -173,12 +179,12 @@ Code and issues use **role names only**. A palette is one table of values for th
 - Never violet or indigo, and no gradients or glows.
 - Dark is near-black with only a hint of blue (owner, 21 Dec 2026), never navy: Aegean appears only as the accent (`cta`, `unread-dot`, `selected`, the mark).
 - **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd as `field`, chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
-- One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
+- One accent, Aegean blue, in `cta`, `unread-dot` and `selected`. The four avatar pairs sit outside the roles, and a theme test holds their initials to 4.5:1.
 - Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
 
 ## Type, shape and space
 
-**Type.** Inter, bundled (Regular 400, Medium 500, Semibold 600; OFL-1.1), with the system face as fallback for other scripts (Noto: CJK, Arabic, Hebrew, Devanagari, Thai). The base size is 14. Tabular figures are used for times, counts and sizes. Sentence case throughout, with no tracked capitals. No serif in the app: the Fraunces wordmark ships as the drawn mark's companion in brand assets only.
+**Type.** Inter, bundled (Regular 400, Medium 500, Semibold 600; OFL-1.1), with the system face as fallback for other scripts (Noto: CJK, Arabic, Hebrew, Devanagari, Thai). The base size is 14. Tabular figures are used for times, counts and sizes. Sentence case throughout, with no tracked capitals. No serif in the app: the wordmark is a drawing beside the mark, in the top bar and on the welcome.
 
 | Size | Line | Weight | Role |
 |---|---|---|---|
@@ -198,13 +204,13 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 | Token | Value |
 |---|---|
-| Radius | 8 / 12 / 16, tight or soft: to be decided with the palette (chip, control, card / sheet); avatar full |
+| Radius | 8 controls, 10 search and Compose, 12 rows, cards and the toast, 16 the sheet; 4 chips; avatar full |
 | Spacing | 4 px base: 4, 8, 12, 16, 24, 32 |
-| Pane inset | 16 in the list; 36–48 in the reader; 24 inside settings; sheet inset 8 |
+| Pane inset | 8 beside the list's rows, 32 to its text; 36 in the reader; 24 inside settings; sheet inset 8 |
 | Control height | 32 (toolbar, top bar, chrome), 40 (forms, Compose); onboarding's fields 52 and its pill button 48 |
-| Header height | 48 for the top bar and every pane header, so titles share a baseline |
-| Rows | list ~84 comfortable (two lines, 12 px padding) / 36 compact; sidebar 36 |
-| Widths | sidebar 232 (rail 56); list 392 (308–504); reader body ~660; settings panel ~640 |
+| Header height | 48 for the top bar and the toolbar, 64 for the list's, 60 for the reader's foot |
+| Rows | list 68 comfortable / 36 compact, day headings 28; sidebar 32 |
+| Widths | sidebar 232 (rail 56); list 392 (308–504); reader body 640; settings panel ~640 |
 
 **Where tokens live in code.**
 - Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.
@@ -238,7 +244,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 Short and functional: 120–180 ms ease-out, and only where it explains a change. Reduced motion turns all of it off.
 
 Allowed:
-- **Archive, delete, snooze.** The row collapses its height (~140 ms) while the next row moves up into the cursor. Then one bottom-centre toast for 5 s: "Archived · Undo  Ctrl Z".
+- **Archive, delete, snooze.** A click collapses the row's height (~140 ms) while the next row moves up into the cursor; a key, or the last row of a day, removes it at once. Then one toast at the foot of the list for 5 s: "Archived · Undo  Ctrl Z".
 - **Selection move.** The cursor fill moves at once, and the reader content cross-fades for ~100 ms.
 - **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
 - **Toggle.** The switch knob slides (120 ms).
@@ -253,7 +259,8 @@ Banned:
 - bounce or spring;
 - ripples or elevation changes on press;
 - animating list scroll, typing or theme switches;
-- hover-only toolbars;
+- anything a key press set off, but overlays and the pane slide;
+- toolbars that only show on hover, except the row buttons, whose actions all have a key and a place in the toolbar;
 - two toasts for one action.
 
 ## Copy
@@ -276,7 +283,7 @@ Plain, short, sentence case. "Archive", not "Move to archive folder". Errors say
   - Labels and buttons never wrap onto a second line; shorten the label or collapse to an icon with a tooltip.
   - The focus ring is never removed or hidden behind a hover style.
   - Nothing scrolls sideways at 900 px or wider, except a message body wider than the reader, and then only that body.
-  - The selection (`selected`) and the cursor bar stand out clearly from hover (`active`).
+  - The open row (`sheet` with its edge) and checked rows (`selected`) stand out clearly from hover (`active`).
   - Elements that overlap while animating (a toast over a row, a popover over the list) fade as one group, not one by one.
   - Motion is eased and runs at the display's frame rate; nothing steps or stutters below 24 fps.
   - Urgency is said in words ("The server refused the password"), never only by a red colour.
