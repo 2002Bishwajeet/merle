@@ -6181,6 +6181,7 @@ dependencies = [
  "mail-mcp",
  "mail-mime",
  "mail-pgp",
+ "mail-service",
  "mail-store",
  "quick-xml",
  "rmcp",
@@ -6269,6 +6270,24 @@ dependencies = [
  "parley",
  "peniko",
  "ureq",
+]
+
+[[package]]
+name = "mail-service"
+version = "0.2.0-alpha.4"
+dependencies = [
+ "engine",
+ "imap",
+ "log",
+ "mail-mime",
+ "mail-pgp",
+ "mail-smime",
+ "mail-smtp",
+ "mail-store",
+ "rustls",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

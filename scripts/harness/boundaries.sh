@@ -17,15 +17,16 @@ ALLOWED = {
     "mail-smime": {"mail-mime"},
     "mail-store": {"engine", "mail-mime"},
     "mail-render": {"mail-mime"},
-    "mail-mcp": {"engine", "mail-mime", "mail-pgp", "mail-store", "imap", "mail-smtp"},
-    "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-smime", "mail-smtp", "mail-store", "fixture"},
+    "mail-service": {"engine", "imap", "mail-mime", "mail-pgp", "mail-smime", "mail-smtp", "mail-store"},
+    "mail-mcp": {"engine", "mail-mime", "mail-pgp", "mail-store", "imap", "mail-smtp", "mail-service"},
+    "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-service", "mail-smime", "mail-smtp", "mail-store", "fixture"},
 }
 WHY = {
     "app": "The app and the MCP server depend on the engine, never on each other (ADR-0006, #102).",
     "mail-mcp": "The app and the MCP server depend on the engine, never on each other (ADR-0006, #102).",
     "engine": "The engine depends on no other workspace crate, so UniFFI can wrap it alone (ADR-0005).",
 }
-LAYERS = "Layers: engine <- protocol crates (imap, mime, smtp, pgp, store) <- app / mcp."
+LAYERS = "Layers: engine <- protocol crates (imap, mime, smtp, pgp, smime, store) <- service <- app / mcp."
 UI = ("gpui", "gpui-kit", "blitz", "blitz-dom", "blitz-html", "blitz-paint")
 UI_OK = {"app", "mail-render"}
 bad = []
