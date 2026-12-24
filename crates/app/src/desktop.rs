@@ -12,6 +12,8 @@ mod windows;
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::show_about_panel;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

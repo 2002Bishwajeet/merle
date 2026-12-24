@@ -1201,7 +1201,7 @@ impl Inbox {
     }
 
     /// Opens Settings, if they are not open, at `area`.
-    pub(crate) fn show_settings_at(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_settings_at(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings(window, cx);
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.show(area, window, cx));

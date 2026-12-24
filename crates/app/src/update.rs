@@ -18,7 +18,10 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
-use gpui_kit::{Anchor, App, AsyncApp, Context, Entity, Global, WeakEntity};
+use gpui_kit::{
+    Anchor, AnyWindowHandle, App, AsyncApp, Context, Entity, Global, PromptButton, PromptLevel, WeakEntity,
+    Window,
+};
 use tempfile::NamedTempFile;
 
 use crate::mail::Mail;
@@ -347,6 +350,14 @@ impl State {
             Self::Checking | Self::Downloading(_) | Self::Ready(_) | Self::Installing(_)
         )
     }
+
+    /// Whether a check has ended with an answer.
+    fn found_out(&self) -> bool {
+        matches!(
+            self,
+            Self::UpToDate | Self::Ready(_) | Self::Available(_) | Self::Failed
+        )
+    }
 }
 
 /// What the About page says about updates.
@@ -388,6 +399,8 @@ pub(crate) struct Updates {
     state: State,
     requests: async_channel::Sender<Request>,
     toasted: bool,
+    /// The window to tell what the check finds, once the user asked from the menu.
+    asked: Option<AnyWindowHandle>,
 }
 
 impl Global for Updates {}
@@ -398,6 +411,7 @@ impl Updates {
             state: State::Idle,
             requests,
             toasted: false,
+            asked: None,
         }
     }
 }
@@ -512,6 +526,14 @@ fn set_state(state: State, cx: &mut App) {
     }
     let updates = cx.global_mut::<Updates>();
     updates.state = state;
+    if updates.state.found_out()
+        && let Some(window) = updates.asked.take()
+        && window.update(cx, |_, window, cx| tell(window, cx)).is_ok()
+    {
+        cx.refresh_windows();
+        return;
+    }
+    let updates = cx.global_mut::<Updates>();
     let toast = if updates.toasted {
         None
     } else {
@@ -531,12 +553,60 @@ fn show_toast(text: String, cx: &mut App) {
     let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
         return;
     };
-    let toast = Notification::new()
+    let _ = window.update(cx, |_, window, cx| window.push_notification(toast(text), cx));
+}
+
+fn toast(text: String) -> Notification {
+    Notification::new()
         .id::<UpdateToast>()
         .placement(Anchor::BottomLeft)
         .message(text)
-        .autohide(true);
-    let _ = window.update(cx, |_, window, cx| window.push_notification(toast, cx));
+        .autohide(true)
+}
+
+/// Checks now and says in a dialog of `window` what it found. The dialog can also restart into an
+/// update, as Settings is out of reach until an account is added.
+pub(crate) fn check_and_tell(window: &mut Window, cx: &mut App) {
+    let state = cx.try_global::<Updates>().map(|updates| &updates.state);
+    if matches!(state, None | Some(State::Ready(_))) {
+        tell(window, cx);
+        return;
+    }
+    let under_way = state.filter(|state| state.busy()).unwrap_or(&State::Checking);
+    let text = headline(Some(under_way));
+    cx.global_mut::<Updates>().asked = Some(window.window_handle());
+    window.push_notification(toast(text), cx);
+    check_now(cx);
+}
+
+/// Says where the updater is in a dialog of `window`, which offers the restart once an update is ready.
+fn tell(window: &mut Window, cx: &mut App) {
+    let state = cx.try_global::<Updates>().map(|updates| &updates.state);
+    let ready = matches!(state, Some(State::Ready(_)));
+    let message = headline(state);
+    let detail = match state {
+        None => "Download new versions from Merle's page on GitHub.".to_owned(),
+        Some(State::Ready(_)) => "Merle restarts to install it.".to_owned(),
+        Some(State::Available(_)) => format!("{PACKAGE_MANAGER}."),
+        Some(State::Failed) => "Check your internet connection and try again.".to_owned(),
+        Some(_) => format!("You have version {}.", env!("CARGO_PKG_VERSION")),
+    };
+    let answers = if ready {
+        cx.global_mut::<Updates>().toasted = true;
+        vec![PromptButton::ok(RESTART), PromptButton::cancel("Later")]
+    } else {
+        vec![PromptButton::ok("OK")]
+    };
+    window.remove_notification::<UpdateToast>(cx);
+    let answer = window.prompt(PromptLevel::Info, &message, Some(&detail), &answers, cx);
+    if ready {
+        cx.spawn(async move |cx| {
+            if answer.await == Ok(0) {
+                cx.update(restart);
+            }
+        })
+        .detach();
+    }
 }
 
 /// Shows `version` as downloaded and ready, for the driver's screenshots. Its package is empty
@@ -1489,5 +1559,70 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!((shown, hidden, toasts(cx)), (1, 0, 0));
+    }
+
+    /// Asks for a check as the menu does, then has the updater end in `state`.
+    fn ask_and_end(cx: &mut TestAppContext, window: AnyWindowHandle, state: State) {
+        cx.update_window(window, |_, window, cx| check_and_tell(window, cx))
+            .unwrap();
+        cx.update(|cx| set_state(state, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn only_a_check_from_the_menu_says_merle_is_up_to_date(cx: &mut TestAppContext) {
+        let (_directory, window, _mail, received) = open_settings(cx).await;
+        cx.update(|cx| set_state(State::UpToDate, cx));
+        let unasked = cx.has_pending_prompt();
+        ask_and_end(cx, window, State::UpToDate);
+        assert_eq!(
+            (unasked, received.try_recv().ok(), cx.pending_prompt()),
+            (
+                false,
+                Some(Request::Now),
+                Some((
+                    "Merle is up to date".to_owned(),
+                    format!("You have version {}.", env!("CARGO_PKG_VERSION"))
+                ))
+            )
+        );
+        cx.simulate_prompt_answer("OK");
+        cx.update(|cx| set_state(State::UpToDate, cx));
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui_kit::test]
+    async fn a_failed_check_from_the_menu_says_so(cx: &mut TestAppContext) {
+        let (_directory, window, _mail, _received) = open_settings(cx).await;
+        ask_and_end(cx, window, State::Failed);
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Couldn't check for updates")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_menu_offers_a_ready_update_and_restarts_only_when_told(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, window, _mail, _received) = open_settings(cx).await;
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let ready = fetch(&server, &signer).unwrap();
+        // The install refuses it, so choosing the restart ends in `Failed` and restarts nothing.
+        std::fs::write(ready.package.path(), b"changed").unwrap();
+        ask_and_end(cx, window, State::Ready(Box::new(ready)));
+        let offered = cx.pending_prompt().map(|(message, _)| message);
+        cx.simulate_prompt_answer("Later");
+        cx.run_until_parked();
+        let waits = cx.update(|cx| matches!(cx.global::<Updates>().state, State::Ready(_)));
+        cx.update_window(window, |_, window, cx| check_and_tell(window, cx))
+            .unwrap();
+        cx.simulate_prompt_answer(RESTART);
+        cx.run_until_parked();
+        let tried = cx.update(|cx| matches!(cx.global::<Updates>().state, State::Failed));
+        assert_eq!(
+            (offered.as_deref(), waits, tried),
+            (Some("Merle 0.4.0 is ready"), true, true)
+        );
     }
 }

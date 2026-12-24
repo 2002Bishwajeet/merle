@@ -111,6 +111,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a dialog with one Save.
 - **Destruction** (Remove account) comes last, in an outline `error` button inside the account's `⋯` menu. It is confirmed by a dialog that names the object, with a solid `error` button.
 - Fingerprints and keys are in monospace.
+- **macOS app menu.** About Merle opens the system's About panel (icon, name, version, tagline, licence), never Settings. Check for Updates… answers in a system dialog. Both leave the window's screen as it is, so neither skips the onboarding (owner, 24 Dec 2026).
 
 ## Onboarding
 
