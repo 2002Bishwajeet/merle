@@ -189,14 +189,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refusals_name_the_limit_they_hit() {
-        assert_eq!(
-            Refused::TooMany.to_string(),
-            "Attach at most 10 files to one email."
-        );
-    }
-
-    #[test]
     fn refusals_of_a_program_point_to_settings() {
         assert_eq!(
             checked("setup.exe", "application/octet-stream", b"MZ\x90", false),

@@ -26,11 +26,10 @@ attachments:
 <h1>Photos from Lisbon</h1>
 <p>Hi Ada, here are the two photos I promised, the plan for the weekend and the agenda.
 The banner above is part of this message; nothing is loaded from the web.</p>
-<p><img src="remote:0" width="1" height="1" alt=""></p>
+<p></p>
 <p>See you on Friday,<br>Grace</p>
 
 --- remote resources ---
-  remote:0 = https://tracker.example.com/open.gif
 --- html as text ---
 [Lisbon trip]
 
@@ -39,7 +38,6 @@ The banner above is part of this message; nothing is loaded from the web.</p>
 Hi Ada, here are the two photos I promised, the plan for the weekend and the
 agenda. The banner above is part of this message; nothing is loaded from the
 web.
-
 
 See you on Friday,
 Grace

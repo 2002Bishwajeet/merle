@@ -1,16 +1,18 @@
-//! The menu bar, which GPUI shows on macOS only: the app menu with About, Settings, Hide and Quit.
+//! The menu bar, which GPUI shows on macOS only: the app menu with About, Check for
+//! Updates, Settings, Hide and Quit.
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::inbox::OpenSettings;
 use crate::keys;
-use crate::settings::Area;
 
 actions!(
     merle,
     [
-        /// Opens Settings at About: Merle's version, licence and updates.
+        /// Shows the system's About panel over whatever is open.
         About,
+        /// Checks for updates and says what it found, also before an account is added.
+        CheckForUpdates,
         Hide,
         Quit
     ]
@@ -18,7 +20,14 @@ actions!(
 
 /// Handles the app menu's actions and sets the menu bar; binds Cmd-H and Cmd-Q on macOS.
 pub(crate) fn init(cx: &mut App) {
-    cx.on_action(|_: &About, cx| crate::open_settings(Area::About, cx));
+    // From a task of its own: AppKit tells GPUI's window at once that it is no longer the key window.
+    #[cfg(target_os = "macos")]
+    cx.on_action(|_: &About, cx| {
+        cx.spawn(async |_| crate::desktop::show_about_panel()).detach();
+    });
+    // Deferred: GPUI runs this inside an update of the active window, which can't be updated again
+    // until that ends.
+    cx.on_action(|_: &CheckForUpdates, cx| cx.defer(crate::check_for_updates));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &Quit, cx| cx.quit());
     if cfg!(target_os = "macos") {
@@ -34,6 +43,7 @@ pub(crate) fn init(cx: &mut App) {
 fn app_menu() -> Menu {
     Menu::new("Merle").items([
         MenuItem::action("About Merle", About),
+        MenuItem::action("Check for Updates…", CheckForUpdates),
         MenuItem::separator(),
         MenuItem::action("Settings…", OpenSettings),
         MenuItem::separator(),
@@ -47,6 +57,7 @@ mod tests {
     use gpui_kit::{Keystroke, TestAppContext};
 
     use super::*;
+    use crate::settings::Area;
     use crate::{Mail, MainWindow, Profile};
 
     /// Starts the app on a new profile, with the Inbox window open when `open` says so.
@@ -77,20 +88,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn about_opens_the_inbox_window_at_settings_about(cx: &mut TestAppContext) {
-        let _directory = start(cx, false);
+    fn about_leaves_the_first_launch_on_screen(cx: &mut TestAppContext) {
+        let _directory = start(cx, true);
         cx.update(|cx| cx.dispatch_action(&About));
         cx.run_until_parked();
-        assert_eq!(shown(cx), (1, Some(Area::About)));
+        assert_eq!((shown(cx), first_launch(cx)), ((1, None), true));
     }
 
     #[gpui_kit::test]
-    fn about_shows_settings_about_in_the_open_inbox_window(cx: &mut TestAppContext) {
+    fn check_for_updates_answers_over_the_first_launch(cx: &mut TestAppContext) {
         let _directory = start(cx, true);
-        let before = shown(cx);
-        cx.update(|cx| cx.dispatch_action(&About));
+        cx.update(|cx| crate::open_inbox(None, cx));
         cx.run_until_parked();
-        assert_eq!((before, shown(cx)), ((1, None), (1, Some(Area::About))));
+        assert!(cx.update(|cx| cx.active_window()).is_some());
+        cx.update(|cx| cx.dispatch_action(&CheckForUpdates));
+        cx.run_until_parked();
+        assert_eq!((shown(cx), first_launch(cx)), ((1, None), true));
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("This build doesn't update itself")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn check_for_updates_opens_a_closed_window_to_answer(cx: &mut TestAppContext) {
+        let _directory = start(cx, false);
+        cx.update(|cx| cx.dispatch_action(&CheckForUpdates));
+        cx.run_until_parked();
+        assert_eq!((shown(cx), cx.has_pending_prompt()), ((1, None), true));
+    }
+
+    /// Whether the Inbox window shows the first launch.
+    fn first_launch(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| match cx.try_global::<MainWindow>() {
+            Some(MainWindow::Open { inbox, .. }) => inbox
+                .upgrade()
+                .is_some_and(|inbox| inbox.read(cx).onboarding().is_some()),
+            _ => false,
+        })
     }
 
     fn names(menu: &Menu) -> Vec<String> {
@@ -104,15 +139,21 @@ mod tests {
     }
 
     #[test]
-    fn the_app_menu_has_about_settings_hide_and_quit() {
+    fn the_app_menu_has_about_updates_settings_hide_and_quit() {
         assert_eq!(
             names(&app_menu()),
-            ["About Merle", "Settings…", "Hide Merle", "Quit Merle"]
+            [
+                "About Merle",
+                "Check for Updates…",
+                "Settings…",
+                "Hide Merle",
+                "Quit Merle"
+            ]
         );
     }
 
     #[gpui_kit::test]
-    fn the_app_menu_shows_the_settings_quit_and_hide_keys(cx: &mut TestAppContext) {
+    fn the_app_menu_shows_keys_for_settings_hide_and_quit_only(cx: &mut TestAppContext) {
         let shown = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -142,7 +183,13 @@ mod tests {
         };
         assert_eq!(
             shown,
-            [None, key(keys::SETTINGS), macos(keys::HIDE), macos(keys::QUIT)]
+            [
+                None,
+                None,
+                key(keys::SETTINGS),
+                macos(keys::HIDE),
+                macos(keys::QUIT)
+            ]
         );
     }
 }

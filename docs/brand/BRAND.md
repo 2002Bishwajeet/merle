@@ -69,7 +69,7 @@ Don't:
 ## Tone of voice
 
 - Plain: say what happened and what to do next, in short sentences. "Draft by your agent. Review before sending."
-- Calm: no exclamation marks, no urgency we didn't need. "You're all caught up."
+- Calm: no exclamation marks, no urgency we didn't need. "No mail waiting."
 - No hype: no "magic", no "supercharge", no "AI-powered". Say what the agent did, and stop there.
 
 ## Polish rules
@@ -106,3 +106,17 @@ The first launch shows five etchings by Charles Meryon, one per step, each prepa
 | Getting your mail | *Saint-Étienne-du-Mont, Paris*, 1852 | Rijksmuseum, RP-P-1985-497, via Wikimedia Commons, public domain |
 
 None of the licences asks for a credit, so the pictures carry no caption; Settings › About names the artist and the museums.
+
+## Empty folder etchings
+
+An empty folder shows a single object cut out of one of the same prints. Each ships once, as a grey WebP of its ink in `crates/app/assets/quiet/`, and the app tints it with `cta` for the theme. All are in the public domain, from the sources above.
+
+| Folder | Object | Print |
+|---|---|---|
+| Inbox | Birds | *Le Pont-au-Change* |
+| Snoozed, Scheduled | The bell tower | *Saint-Étienne-du-Mont* |
+| Sent | An arch of the bridge | *Le Pont-au-Change* |
+| Drafts | Tracery, half drawn | *La Galerie Notre-Dame* |
+| Archive | Two towers of the Conciergerie | *Le Pont-au-Change* |
+| Junk | The chimera | *Le Stryge* |
+| Trash | A plume of smoke | *Le Pont-au-Change* |

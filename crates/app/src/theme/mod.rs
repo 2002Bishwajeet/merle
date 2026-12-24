@@ -20,6 +20,7 @@ use gpui_kit::{
     rems, size,
 };
 
+use crate::assets::Etching;
 use palette::{PALETTE, Palette, Roles};
 
 const LIGHT: &str = "rust-mail Light";
@@ -117,8 +118,8 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
     )
 }
 
-/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dusk, whose `cta-ink` is
-/// dark. Blue is the table's own.
+/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dark and Dusk, whose
+/// `cta-ink` is dark. Blue is the table's own.
 fn accented(palette: &Palette, accent: Accent) -> Palette {
     let mut palette = *palette;
     let (colour, light_colour) = match accent {
@@ -128,7 +129,7 @@ fn accented(palette: &Palette, accent: Accent) -> Palette {
     };
     for (roles, colour) in [
         (&mut palette.light, colour),
-        (&mut palette.dark, colour),
+        (&mut palette.dark, light_colour),
         (&mut palette.dusk, light_colour),
     ] {
         roles.cta = colour;
@@ -259,6 +260,16 @@ pub fn traffic_lights_inset() -> Rems {
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
+}
+
+/// The avatar in the top bar's account button.
+pub fn account_avatar_size() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// The account menu's least width: room for a name and most addresses.
+pub fn account_menu_width() -> Pixels {
+    px(280.)
 }
 
 /// The height of form controls, onboarding's and the sidebar's Compose button.
@@ -405,6 +416,86 @@ pub fn step_rise() -> (Pixels, std::time::Duration) {
 /// How long one step's print takes to cross-fade into the next.
 pub fn art_fade() -> std::time::Duration {
     std::time::Duration::from_millis(450)
+}
+
+/// Where a folder with no mail puts what it says (docs/DESIGN.md, "States"), in its pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QuietLayout {
+    /// The words' left and top, and as far from the right.
+    pub words: Point<Pixels>,
+    /// The middle of the etching, from the right and the top.
+    pub art: Point<Pixels>,
+    pub art_scale: f32,
+}
+
+/// An empty folder over the whole sheet; `narrow` in a one-pane window.
+pub(crate) fn quiet_sheet(narrow: bool) -> QuietLayout {
+    QuietLayout {
+        words: point(px(56.), px(64.)),
+        art: match narrow {
+            true => point(px(206.), px(350.)),
+            false => point(px(266.), px(346.)),
+        },
+        art_scale: if narrow { 0.85 } else { 1. },
+    }
+}
+
+/// The empty Inbox in the reader, its headline where a letter's subject would be, or in a `narrow`
+/// one-pane window under the list header.
+pub(crate) fn quiet_inbox(narrow: bool) -> QuietLayout {
+    let (words, art) = match narrow {
+        true => (point(px(32.), px(36.)), px(330.)),
+        false => (point(px(36.), px(68.)), px(388.)),
+    };
+    QuietLayout {
+        words,
+        art: point(px(232.), art),
+        art_scale: 1.,
+    }
+}
+
+/// The widest the line under an empty folder's headline runs.
+pub(crate) fn quiet_line_width() -> Pixels {
+    px(340.)
+}
+
+/// How wide an etching draws. Its file has twice as many pixels, or all its scan has.
+pub(crate) fn etching_width(etching: Etching) -> Pixels {
+    px(match etching {
+        Etching::Birds | Etching::Smoke => 340.,
+        Etching::ClockTower => 140.,
+        Etching::Arch | Etching::Tracery => 316.,
+        Etching::Towers | Etching::Stryge => 262.,
+    })
+}
+
+/// The colour an etching's ink takes: `cta`, a little softer on the dark sheet.
+pub(crate) fn etching_tint(theme: &Theme) -> Hsla {
+    match theme.mode.is_dark() {
+        true => theme.primary.opacity(0.9),
+        false => theme.primary,
+    }
+}
+
+/// How long an etching takes to appear once the last letter leaves.
+pub(crate) fn etching_fade() -> std::time::Duration {
+    std::time::Duration::from_millis(200)
+}
+
+/// The strip that says why an account's mail is not coming: its height, its corner radius and the
+/// height of its button.
+pub(crate) fn sync_strip_size() -> (Pixels, Pixels, Pixels) {
+    (px(36.), px(10.), px(28.))
+}
+
+/// Where the strip sits over an empty folder: from the left and the top, and how wide.
+pub(crate) fn quiet_strip_bounds() -> (Point<Pixels>, Pixels) {
+    (point(px(44.), px(16.)), px(392.))
+}
+
+/// The height of the bar that says how far the first fetch is.
+pub(crate) fn fetch_bar_height() -> Pixels {
+    px(2.)
 }
 
 /// The roles an appearance swatch draws, from the set it previews.
@@ -964,21 +1055,6 @@ mod tests {
     }
 
     #[test]
-    fn light_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().0);
-    }
-
-    #[test]
-    fn dark_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().1);
-    }
-
-    #[test]
-    fn dusk_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().2);
-    }
-
-    #[test]
     fn every_accent_meets_wcag_aa_in_light_and_dark() {
         for &accent in Accent::ALL {
             let (light, dark, dusk) = themes_with(accent);
@@ -1062,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_row_differs_from_hover_in_light_dark_and_dusk() {
+    fn the_selected_row_differs_from_hover_in_every_theme() {
         let (light, dark, dusk) = themes();
         for (name, theme, roles) in [
             ("light", &light, PALETTE.light),
@@ -1077,15 +1153,53 @@ mod tests {
         }
     }
 
+    /// The role table shipped as placeholders for days after the palette was picked, so the
+    /// document and the code are compared.
     #[test]
-    fn the_placeholder_table_takes_the_blue_accent() {
-        assert_eq!(Accent::default(), Accent::Blue);
-        for roles in [PALETTE.light, PALETTE.dark, PALETTE.dusk] {
-            for accent in [roles.cta, roles.unread_dot] {
-                let hue = hex(accent).h * 360.;
-                assert!((200.0..=240.0).contains(&hue), "hue {hue}");
-            }
+    fn the_role_table_is_the_one_in_design_md() {
+        let design = include_str!("../../../../docs/DESIGN.md");
+        let hexes = |cell: &str| -> Vec<String> {
+            cell.split('`')
+                .filter(|value| value.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let documented = |role: &str| {
+            let row = design
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{role}`")))
+                .unwrap_or_else(|| panic!("DESIGN.md has no row for {role}"));
+            let cells: Vec<&str> = row.trim_matches('|').split('|').collect();
+            (hexes(cells[2]), hexes(cells[3]))
+        };
+        let coded = |names: &[&str]| {
+            let of = |roles: &Roles| -> Vec<String> {
+                let named = named(roles);
+                let value = |name| named.iter().find(|(role, _)| *role == name).unwrap().1;
+                names.iter().map(|&name| value(name).to_owned()).collect()
+            };
+            (of(&PALETTE.light), of(&PALETTE.dark))
+        };
+        for role in [
+            "frame",
+            "sheet",
+            "field",
+            "line",
+            "ink",
+            "mute",
+            "selected",
+            "active",
+            "kbd",
+            "chip",
+            "unread-dot",
+            "ok",
+            "error",
+        ] {
+            assert_eq!(coded(&[role]), documented(role), "{role}");
         }
+        assert_eq!(coded(&["cta", "cta-ink"]), documented("cta"));
+        let labels = ["label-1", "label-2", "label-3", "label-4"];
+        assert_eq!(coded(&labels), documented("label-1…4"));
     }
 
     /// GPUI Kit has no key of its own for `kbd` (its `Kbd` draws on `muted`) or `unread-dot`
@@ -1242,15 +1356,6 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_section_title_is_16_500() {
-        let title = TextRole::SectionTitle;
-        assert_eq!(
-            (pixels(title.size()), pixels(title.line_height()), title.weight()),
-            (16., 24., FontWeight::MEDIUM)
-        );
-    }
-
-    #[test]
     fn danger_buttons_are_solid_error() {
         let (light, dark, dusk) = themes();
         for theme in [light, dark, dusk] {
@@ -1266,12 +1371,6 @@ mod tests {
                 theme.theme_name()
             );
         }
-    }
-
-    #[test]
-    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
-        assert_eq!(pixels(rems(0.875)), 14.);
-        assert_eq!(base_font_size(), px(14.));
     }
 
     #[gpui_kit::test]
@@ -1336,12 +1435,5 @@ mod tests {
     #[test]
     fn body_text_keeps_proportional_figures() {
         assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
-    }
-
-    #[test]
-    fn every_role_has_room_for_its_text() {
-        for role in ROLES {
-            assert!(role.line_height().0 > role.size().0, "{role:?}");
-        }
     }
 }

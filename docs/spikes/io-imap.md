@@ -13,7 +13,7 @@
 
 | Acceptance check | Test | Result |
 |---|---|---|
-| Login | `wrong_password_is_an_auth_error`, and every other test | pass; a NO maps to `Error::Auth` |
+| Login | `sign_in_with_a_wrong_password_is_an_auth_error`, and every other test | pass; a NO maps to `Error::Auth` |
 | LIST with special-use | `list_reports_special_use_roles` | pass; all six roles found (`Sent Items`, `Deleted Items`, `Junk Mail` are Stalwart's names) |
 | SELECT with CONDSTORE returns HIGHESTMODSEQ | `select_with_condstore_reports_highest_modseq` | pass |
 | Envelopes for a UID range | `fetch_summaries_returns_envelopes_for_a_uid_range` | pass; RFC 2047 subjects and names decoded, References read |

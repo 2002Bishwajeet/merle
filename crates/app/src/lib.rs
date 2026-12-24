@@ -10,9 +10,9 @@ mod compose;
 mod dates;
 pub mod demo;
 pub mod desktop;
-#[cfg(feature = "driver")]
+#[cfg(any(test, feature = "driver"))]
 pub mod driver;
-#[cfg(any(debug_assertions, feature = "driver"))]
+#[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
 mod inbox;
 mod keys;
@@ -25,6 +25,7 @@ pub mod onboarding;
 pub mod openpgp;
 mod palette;
 pub mod profile;
+mod quiet;
 mod reader;
 mod recipients;
 pub mod settings;
@@ -41,7 +42,6 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
 };
-use settings::Area;
 
 pub use assets::AppAssets;
 pub use inbox::{
@@ -113,15 +113,16 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
 #[derive(Clone, Copy)]
 enum Show {
     Message(MailKey),
-    Settings(Area),
+    /// What a check for updates finds.
+    Updates,
 }
 
 impl Show {
     fn apply(self, inbox: &Entity<Inbox>, window: &mut gpui_kit::Window, cx: &mut App) {
-        inbox.update(cx, |inbox, cx| match self {
-            Self::Message(key) => inbox.open_message(key, window, cx),
-            Self::Settings(area) => inbox.show_settings_at(area, window, cx),
-        });
+        match self {
+            Self::Message(key) => inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx)),
+            Self::Updates => update::check_and_tell(window, cx),
+        }
     }
 }
 
@@ -142,9 +143,9 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
     bring_up(message.map(Show::Message), cx);
 }
 
-/// Brings the Inbox window up as [`open_inbox`] does, with Settings open at `area`.
-pub(crate) fn open_settings(area: Area, cx: &mut App) {
-    bring_up(Some(Show::Settings(area)), cx);
+/// Brings the Inbox window up as [`open_inbox`] does, checks for updates and says there what it found.
+pub(crate) fn check_for_updates(cx: &mut App) {
+    bring_up(Some(Show::Updates), cx);
 }
 
 fn bring_up(show: Option<Show>, cx: &mut App) {
@@ -233,12 +234,6 @@ mod tests {
             counts.push(cx.windows().len());
         }
         assert_eq!(counts, [0, 1, 1]);
-    }
-
-    #[gpui_kit::test]
-    fn window_title_is_merle(cx: &mut TestAppContext) {
-        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
-        assert_eq!(title.as_deref(), Some("Merle"));
     }
 
     #[gpui_kit::test]

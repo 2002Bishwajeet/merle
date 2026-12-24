@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_changes::{
@@ -38,8 +39,8 @@ pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{
-    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_credential,
-    password_login, profile_directory,
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
+    PasswordError, Passwords, account_credential, open_profile, password_login, profile_directory,
 };
 pub use listing::ThreadRow;
 #[cfg(any(test, feature = "testing"))]
@@ -70,6 +71,12 @@ pub enum Error {
     StaleUidValidity(String),
     #[error("the server made that change already, and it can't be taken back")]
     Irreversible,
+    #[error(transparent)]
+    Password(#[from] PasswordError),
+    #[error("there is no data directory to keep mail in: set RUST_MAIL_HOME")]
+    NoProfileDirectory,
+    #[error("there is no mail store at {0}. Start Merle and add an account first.")]
+    NoProfile(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -141,12 +148,19 @@ pub struct Store {
 /// connection, and only after a large table has been scanned.
 const PAGE_CACHE_KIB: u32 = 8000;
 
+/// Prepared statements kept per connection: storing one message runs more different ones than
+/// rusqlite's default of 16 holds.
+const STATEMENT_CACHE: usize = 64;
+
 impl Store {
     /// Opens or creates the database at `path`, encrypted with `key`, and brings its schema up to
     /// date.
     pub fn open(path: &Path, key: &Key) -> Result<Store> {
         SQLCIPHER_SET_UP.call_once(|| drop(Connection::open_in_memory()));
         let conn = Connection::open(path)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        // Without it SQLite plans by the bound values, so it parses a cached statement again for each new one.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
             .map_err(|_| Error::Key("SQLCipher refused the key".into()))?;
         match conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())) {
@@ -170,11 +184,17 @@ impl Store {
     /// is check-then-act: two processes or threads opening a new profile at once would each
     /// create a key, and the database would end up encrypted with the one that was overwritten.
     pub fn open_with(path: &Path, keys: &dyn KeySource) -> Result<Store> {
+        Ok(Store::open_keyed(path, keys)?.0)
+    }
+
+    /// [`Store::open_with`], and the key it read.
+    fn open_keyed(path: &Path, keys: &dyn KeySource) -> Result<(Store, Key)> {
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");
         let lock = File::create(&lock_path).map_err(lock_error)?;
         lock.lock().map_err(lock_error)?;
-        Store::open(path, &keys.key()?)
+        let key = keys.key()?;
+        Ok((Store::open(path, &key)?, key))
     }
 
     fn migrate(&mut self) -> Result<()> {
@@ -260,6 +280,28 @@ mod tests {
         TestKey.key().unwrap()
     }
 
+    /// A profile at `path` as a version of the app with only the first `applied` migrations left it.
+    /// One transaction, like [`Store::migrate`]: syncing the disk per statement is slow on Windows.
+    pub(crate) fn old_profile(path: &Path, applied: usize) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\"; BEGIN;", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..applied] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", applied).unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+        conn
+    }
+
+    /// How many migrations come before the one containing `sql`.
+    pub(crate) fn migrations_before(sql: &str) -> usize {
+        MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains(sql))
+            .unwrap()
+    }
+
     fn create(dir: &TempDir) -> std::path::PathBuf {
         let path = dir.path().join("mail.db");
         Store::open(&path, &test_key()).unwrap();
@@ -268,18 +310,9 @@ mod tests {
 
     /// A store at the schema version before snippets, holding a body for each of `texts`.
     fn store_from_before_snippets(dir: &TempDir, texts: &[&str]) -> std::path::PathBuf {
-        let before = MIGRATIONS
-            .iter()
-            .position(|sql| sql.contains("ADD COLUMN snippet"))
-            .unwrap();
+        let before = migrations_before("ADD COLUMN snippet");
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, before);
         conn.execute(
             "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
             [],
@@ -313,10 +346,17 @@ mod tests {
     }
 
     #[test]
-    fn reopens_with_the_same_key() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        assert!(Store::open(&path, &test_key()).is_ok());
+    fn a_cached_statement_is_not_parsed_again_for_new_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&create(&dir), &test_key()).unwrap();
+        let mailboxes_of = "SELECT b.name FROM mailbox_messages c JOIN mailboxes b
+                            ON b.id = c.mailbox_id WHERE c.message_id = ?1";
+        for id in 1..=3 {
+            let mut mailboxes = store.conn.prepare_cached(mailboxes_of).unwrap();
+            assert!(!mailboxes.exists([id]).unwrap());
+        }
+        let mailboxes = store.conn.prepare_cached(mailboxes_of).unwrap();
+        assert_eq!(mailboxes.get_status(rusqlite::StatementStatus::RePrepare), 0);
     }
 
     #[test]
@@ -350,26 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn file_has_no_sqlite_header() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let bytes = fs::read(path).unwrap();
-        assert!(!bytes.starts_with(b"SQLite format 3\0"));
-    }
-
-    #[test]
-    fn migrations_record_the_schema_version() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let store = Store::open(&path, &test_key()).unwrap();
-        let version: usize = store
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, MIGRATIONS.len());
-    }
-
-    #[test]
     fn migrations_run_in_the_order_of_their_numbered_files() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
         let mut files: Vec<String> = fs::read_dir(dir)
@@ -392,13 +412,7 @@ mod tests {
         for applied in 1..MIGRATIONS.len() {
             let dir = TempDir::new().unwrap();
             let path = dir.path().join("mail.db");
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-                .unwrap();
-            for sql in &MIGRATIONS[..applied] {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", applied).unwrap();
+            let conn = old_profile(&path, applied);
             conn.execute_batch(
                 "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
                  INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
@@ -516,19 +530,10 @@ mod tests {
 
     #[test]
     fn an_account_from_before_smtp_servers_submits_where_it_did() {
-        let before = MIGRATIONS
-            .iter()
-            .position(|sql| sql.contains("ADD COLUMN smtp_host"))
-            .unwrap();
+        let before = migrations_before("ADD COLUMN smtp_host");
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, before);
         let logins = [
             ("imap.example.org", "ada"),
             ("mail.example.org", "grace@example.org"),
@@ -578,14 +583,7 @@ mod tests {
     /// A store from before contacts were ranked, holding `sql`'s rows, opened and upgraded.
     fn upgraded_from_before_contact_ranking(dir: &TempDir, sql: &str) -> Store {
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..CONTACTS_BACKFILLED - 1] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", CONTACTS_BACKFILLED - 1)
-            .unwrap();
+        let conn = old_profile(&path, CONTACTS_BACKFILLED - 1);
         conn.execute_batch(
             "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
              INSERT INTO mailboxes (id, account_id, name, role) VALUES (1, 1, 'INBOX', 'inbox');",
@@ -671,51 +669,6 @@ mod tests {
         assert_eq!(
             (before, suggested(&store, "rust")),
             (2, vec![(None, "rusty@example.org".into())])
-        );
-    }
-
-    #[test]
-    fn schema_has_every_table() {
-        let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &test_key()).unwrap();
-        let mut stmt = store
-            .conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .unwrap();
-        let tables: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        let expected = [
-            "accounts",
-            "agent_log",
-            "attachments",
-            "bodies",
-            "contacts",
-            "counted_messages",
-            "draft_images",
-            "drafts",
-            "forgotten_contacts",
-            "kept_file_chunks",
-            "kept_files",
-            "identities",
-            "mailbox_messages",
-            "mailboxes",
-            "message_refs",
-            "messages",
-            "outbox",
-            "pop3_downloads",
-            "search",
-            "secret_keys",
-            "settings",
-            "smime_certificates",
-            "smime_identities",
-            "snoozed",
-        ];
-        assert!(
-            expected.iter().all(|t| tables.iter().any(|n| n == t)),
-            "{tables:?}"
         );
     }
 

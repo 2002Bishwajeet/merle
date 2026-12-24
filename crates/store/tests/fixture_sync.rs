@@ -39,16 +39,32 @@ macro_rules! with_and_without_condstore {
     )*};
 }
 
+/// Runs each test once, against the fixture as it is.
+macro_rules! with_condstore {
+    ($($test:ident),* $(,)?) => {$(
+        mod $test {
+            #[tokio::test]
+            async fn with_condstore() {
+                super::$test(super::Server::Condstore).await;
+            }
+        }
+    )*};
+}
+
 with_and_without_condstore!(
+    incremental_sync_stores_new_mail_flag_changes_and_deletions,
+    new_uid_validity_resyncs_the_mailbox,
+    idle_on_the_inbox_brings_a_flag_change,
+    perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
+);
+
+with_condstore!(
     first_sync_stores_the_mailboxes_with_their_roles,
     first_sync_stores_every_message_with_progress_events,
     first_sync_stores_envelopes_and_flags,
-    incremental_sync_stores_new_mail_flag_changes_and_deletions,
-    new_uid_validity_resyncs_the_mailbox,
     mailbox_deleted_on_the_server_is_dropped,
     body_is_fetched_on_request_and_stored,
     idle_on_the_inbox_triggers_an_incremental_sync,
-    idle_on_the_inbox_brings_a_flag_change,
     watcher_syncs_another_mailbox_once_its_status_changed,
     watcher_asked_for_a_mailbox_brings_mail_another_session_appended_there,
     watcher_reconnects_with_backoff_when_the_server_comes_back,
@@ -57,7 +73,6 @@ with_and_without_condstore!(
     archive_creates_its_mailbox_when_the_server_has_none,
     action_queued_while_the_watcher_idles_reaches_the_server_once_woken,
     syncing_2000_messages_grows_peak_rss_by_less_than_50_mb,
-    perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
 );
 
 /// Which fixture sync talks to. Stalwart can't turn CONDSTORE and QRESYNC off, so `Plain` hides

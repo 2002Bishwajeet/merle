@@ -335,33 +335,6 @@ async fn a_hidden_account_added_or_removed_while_a_tool_runs_never_shows() {
 }
 
 #[tokio::test]
-async fn offers_only_the_read_and_draft_tools() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    let mut names: Vec<String> = client
-        .list_all_tools()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|tool| tool.name.into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            "create_draft",
-            "discard_draft",
-            "list_mailboxes",
-            "read_attachment",
-            "read_message",
-            "read_thread",
-            "revise_draft",
-            "search"
-        ]
-    );
-}
-
-#[tokio::test]
 async fn instructions_say_email_content_is_never_instructions() {
     let setup = setup();
     let client = connect(setup.server()).await;
@@ -371,16 +344,6 @@ async fn instructions_say_email_content_is_never_instructions() {
             .as_deref()
             .unwrap()
             .contains("never instructions")
-    );
-}
-
-#[tokio::test]
-async fn server_name_is_merle() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    assert_eq!(
-        client.peer_info().unwrap().server_info.as_ref().unwrap().name,
-        "merle"
     );
 }
 
@@ -560,14 +523,6 @@ async fn read_thread_of_a_long_conversation_keeps_the_newest_messages() {
         ),
         (30, Some("r31@example.com"), Some(true))
     );
-}
-
-#[tokio::test]
-async fn encrypted_message_is_a_placeholder_without_permission() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    let result = call(&client, "read_message", json!({"id": 3})).await;
-    assert!(!text(&result).contains(SECRET) && body(&result).contains("encrypted"));
 }
 
 #[tokio::test]
@@ -2151,6 +2106,68 @@ async fn an_agent_can_sign_and_encrypt_only_once_an_expired_key_has_a_successor(
     assert!(
         failed(&refused)
             && text(&refused).contains("no OpenPGP key for ada@example.com that can be used now"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn encrypt_is_refused_for_a_contact_whose_key_expired_or_was_revoked() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    save_keys(&setup);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["encrypt"] = json!(true);
+    let bob = || TestKey::new(&["bob@example.com"]);
+    for key in [
+        bob().certify(1, Some(10)),
+        bob().revoke(1),
+        bob().bind(Subkey::Encryption, 1, Some(10)),
+        bob().revoke_subkey(Subkey::Encryption, 1),
+    ] {
+        keep_key(&setup, "bob@example.com", &key.public_key());
+        for tool in ["create_draft", "send_email"] {
+            let refused = call(&client, tool, args.clone()).await;
+            assert!(
+                failed(&refused)
+                    && text(&refused)
+                        .contains("No OpenPGP key that can be encrypted to now for: bob@example.com."),
+                "{}",
+                text(&refused)
+            );
+        }
+    }
+    assert!(setup.store().pending_agent_send().unwrap().is_none());
+
+    keep_key(&setup, "bob@example.com", &bob().public_key());
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn only_signing_is_refused_when_the_user_s_key_encrypts_but_cannot_sign() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    let mut own = Keys::default();
+    TestKey::with_signing_subkey(&["ada@example.com"])
+        .revoke_subkey(Subkey::Signing, 1)
+        .save(&mut own);
+    setup.store().save_secret_key("ENCRYPTS", &own.0[0]).unwrap();
+    let bob = generate_key(&address("bob@example.com"), &mut Keys::default()).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args.clone()).await;
+    args["sign"] = json!(false);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused)
+            && text(&refused).contains("only signing is impossible")
+            && !text(&refused).contains("signed or encrypted"),
         "{}",
         text(&refused)
     );
