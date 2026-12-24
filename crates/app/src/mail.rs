@@ -2163,7 +2163,7 @@ impl Mail {
         Ok(())
     }
 
-    fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
+    pub(crate) fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut changed = false;
         for report in reports {
             match report {
@@ -2238,7 +2238,7 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
-                Report::Filtered => changed = true,
+                Report::Filtered | Report::Delivering => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;
                     for (draft, outcome) in outcomes {

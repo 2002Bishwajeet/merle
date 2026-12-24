@@ -6971,7 +6971,7 @@ mod tests {
             .collect()
     }
 
-    fn click(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
+    fn click(demo: &Demo, cx: &mut TestAppContext, id: impl Into<ElementId>) {
         cx.update_window(demo.window, |_, window, cx| {
             window.render_frame(cx);
             window.click(id, cx);
@@ -7947,7 +7947,8 @@ mod tests {
     async fn mail_waiting_for_the_server_is_listed_in_scheduled_until_it_is_sent(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         waiting_for_the_server(&demo, cx, 41);
-        click(&demo, cx, "local/Scheduled");
+        let sidebar_row = ElementId::NamedChild(std::sync::Arc::new("local/Scheduled".into()), "0-0".into());
+        click(&demo, cx, sidebar_row);
         demo.run(cx, &select_first);
         let [row, departure] = labels_of(&demo, cx, [("scheduled", 41_u64).into(), "draft-note".into()]);
         demo.mail.update(cx, |mail, cx| {
@@ -8014,6 +8015,26 @@ mod tests {
                 false,
                 1
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn scheduled_says_mail_is_on_its_way_once_the_sender_takes_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        waiting_for_the_server(&demo, cx, 41);
+        open_local(&demo, cx, LocalView::Scheduled);
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.store_mut()
+                .take_drafts_due(account, SystemTime::now())
+                .unwrap();
+            mail.receive(vec![mail_service::Report::Delivering], cx);
+        });
+        cx.run_until_parked();
+        let [note, delete] = labels_of(&demo, cx, ["draft-note".into(), "delete-scheduled".into()]);
+        assert_eq!(
+            (note.as_deref(), delete),
+            (Some("On its way, so it can no longer be edited or deleted"), None)
         );
     }
 

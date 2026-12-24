@@ -68,7 +68,7 @@ pub(crate) async fn send_drafts(
         }
         let answers: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
         let outcomes = match &mut store {
-            Some(store) => sender.round(store, login, submission).await,
+            Some(store) => sender.round(store, login, submission, reports).await,
             None => Vec::new(),
         };
         for answer in answers {
@@ -122,6 +122,7 @@ impl Sender {
         store: &mut Store,
         login: &Login,
         submission: &Submission,
+        reports: &UnboundedSender<Report>,
     ) -> Vec<(u64, Sending)> {
         let account = submission.account.id;
         let mut outcomes: Vec<_> = store
@@ -134,7 +135,7 @@ impl Sender {
             .any_draft_due(account, SystemTime::now())
             .unwrap_or_default();
         if due || !self.sent_copies.is_empty() {
-            outcomes.extend(self.send_due(store, login, submission).await);
+            outcomes.extend(self.send_due(store, login, submission, reports).await);
         }
         self.forget_settled(store, account);
         outcomes
@@ -147,6 +148,7 @@ impl Sender {
         store: &mut Store,
         login: &Login,
         submission: &Submission,
+        reports: &UnboundedSender<Report>,
     ) -> Vec<(u64, Sending)> {
         let account = submission.account.id;
         let connected = login.connect().await;
@@ -159,7 +161,7 @@ impl Sender {
             Err(_) => self.wait(store, submission, drafts),
             Ok(mut imap) => match (submission.connect)(&submission.account.smtp, &login.credential) {
                 Ok(mut smtp) => {
-                    self.deliver(store, submission, &mut imap, &mut smtp, drafts)
+                    self.deliver(store, submission, &mut imap, &mut smtp, drafts, reports)
                         .await
                 }
                 Err(error) => failed_all(store, drafts, &error),
@@ -212,7 +214,11 @@ impl Sender {
         imap: &mut impl ImapSession,
         smtp: &mut impl Transport,
         drafts: Vec<LocalDraft>,
+        reports: &UnboundedSender<Report>,
     ) -> Vec<(u64, Sending)> {
+        if !drafts.is_empty() {
+            drop(reports.send(Report::Delivering));
+        }
         for copies in &mut self.sent_copies {
             drop(copies.flush(imap, smtp).await);
         }
