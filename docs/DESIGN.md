@@ -78,7 +78,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 
 ## Reader
 
-- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` `Junk` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). `Junk` is always an icon, so the labels fit at 1200 px, and becomes `Not junk` in the Junk mailbox. Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
+- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` `Junk` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). `Junk` is always an icon, so the labels fit at 1200 px, and becomes `Not junk` in the Junk mailbox. In Trash, `Delete` becomes `Delete forever` and the list header has `Empty Trash`; both ask first, since neither can be undone. Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
 - **Header.**
   - The subject at 22/600, with its folder as a `chip` after it.
   - Below the subject:
@@ -92,7 +92,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Body.** 15 px, 1.7 line height, max ~660 px (about 70 characters), centred in the pane. The reader has 36–48 px of padding.
 - **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`.
 - **Junk banner.** One line above the attachments of mail in Junk or marked junk, in the remote-content bar's shape but in `ink`: "This looks like junk · Not junk". Its images never load.
-- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`).
+- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`). Mail in Drafts has `Edit draft` (outline, `Shift E`) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
 
 ## Compose
