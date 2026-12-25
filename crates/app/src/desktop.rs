@@ -15,7 +15,7 @@ use macos as platform;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{panel_takes, show_about_panel};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use engine::{
@@ -244,8 +244,9 @@ fn wait_for_filing(cx: &mut App) {
     .detach();
 }
 
-/// Raises the waiting mail that is filed by now. That among `overdue` counts as filed in Primary
-/// if it isn't.
+/// Raises the waiting mail of each account that has it all filed by now, so mail that came together
+/// is announced together. That among `overdue` waits for no other, and counts as filed in Primary if
+/// it isn't.
 fn raise_filed(overdue: &[MailKey], cx: &mut App) {
     let waiting = cx
         .try_global::<Desktop>()
@@ -254,14 +255,21 @@ fn raise_filed(overdue: &[MailKey], cx: &mut App) {
         return;
     };
     let store = kept.read(cx).store();
-    let filed: Vec<(NewMail, Category)> = waiting
+    let mail: Vec<(NewMail, Option<Category>)> = waiting
         .into_iter()
         .filter_map(|key| {
             let message = store.message_at(key.mailbox, key.uid).ok().flatten()?;
             let filed = store.filed_under(message.id).ok().flatten();
-            let category = filed.or(overdue.contains(&key).then_some(Category::Primary))?;
+            let category = filed.or(overdue.contains(&key).then_some(Category::Primary));
             Some((NewMail::of(key, &message.envelope, message.flags.seen), category))
         })
+        .collect();
+    let unfiled = mail.iter().filter(|(_, category)| category.is_none());
+    let unfiled: HashSet<AccountId> = unfiled.map(|(mail, _)| mail.key.account).collect();
+    let filed: Vec<(NewMail, Category)> = mail
+        .into_iter()
+        .filter(|(mail, _)| overdue.contains(&mail.key) || !unfiled.contains(&mail.key.account))
+        .filter_map(|(mail, category)| Some((mail, category?)))
         .collect();
     if filed.is_empty() {
         return;
@@ -1162,14 +1170,14 @@ mod tests {
         let mut mail: Vec<NewMail> = (0..6)
             .map(|_| store_mail(cx, crate::demo::UNDOWNLOADED, inbox))
             .collect();
-        let quiet = mail.split_off(5);
-        let four = mail.split_off(1);
-        arrive(cx, mail);
-        arrive(cx, four);
+        let four = mail.split_off(2);
+        let one = mail.split_off(1);
         cx.update(|cx| set_notifies(false, cx));
-        arrive(cx, quiet);
+        arrive(cx, mail);
         cx.update(|cx| set_notifies(true, cx));
-        let expected = ["New mail", "4 new messages", "1 new message"];
+        arrive(cx, one);
+        arrive(cx, four);
+        let expected = ["1 new message", "New mail", "4 new messages"];
         assert_eq!(told(cx), expected.map(|title| (title.to_owned(), String::new())));
     }
 
@@ -1239,6 +1247,23 @@ mod tests {
         let filed = told(cx);
         pass(cx, FILING_WAIT);
         assert_eq!((before, filed, told(cx)), (vec![], minutes_from_grace(), vec![]));
+    }
+
+    #[gpui_kit::test]
+    fn mail_that_came_together_and_is_filed_in_parts_raises_one_summary(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let inbox = keep_primary_only(crate::Profile::scratch(directory.path()), cx);
+        choose(cx, |settings| {
+            settings.notify_shows = NotifyShows::OnlyThatMailCame;
+        });
+        let filed = [(); 2].map(|()| store_mail(cx, crate::demo::UNDOWNLOADED, inbox));
+        file(cx);
+        let unfiled = [(); 2].map(|()| store_mail(cx, crate::demo::UNDOWNLOADED, inbox));
+        arrive(cx, [filed, unfiled].concat());
+        let before = told(cx);
+        file(cx);
+        let summary = ("4 new messages".to_owned(), String::new());
+        assert_eq!((before, told(cx)), (vec![], vec![summary]));
     }
 
     #[gpui_kit::test]

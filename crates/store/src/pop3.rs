@@ -206,9 +206,10 @@ pub(crate) fn save_draft_local(
 
 fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Result<(Uid, Envelope)> {
     let uid = next_uid(tx, mailbox)?;
-    let parsed = mail_mime::parse(raw);
+    let mut parsed = mail_mime::parse(raw);
     let text = parsed.agent_text().text;
     let sealed = parsed.is_encrypted();
+    parsed.envelope.marks.encrypted |= sealed;
     let summary = MessageSummary {
         uid,
         flags,

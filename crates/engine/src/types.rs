@@ -275,7 +275,7 @@ pub struct HeaderMarks {
     /// Has a field that services for sending campaigns add, such as Feedback-ID.
     pub campaign: bool,
     /// Its Content-Type says it is encrypted as a whole, with OpenPGP (RFC 3156) or S/MIME
-    /// (RFC 8551 §3.2).
+    /// (RFC 8551 §3.2), or it came over POP3 with an armored OpenPGP message in its text.
     pub encrypted: bool,
 }
 
