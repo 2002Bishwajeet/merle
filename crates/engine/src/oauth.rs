@@ -558,8 +558,8 @@ fn wait_for_code(
     ))
 }
 
-/// Reads one request and, when it is the redirect, answers it with a page to close and returns
-/// its code, or the refusal it carries.
+/// Reads one request and, when it is the redirect, sends the browser on to a page of merle.email
+/// and returns its code, or the refusal it carries. The website gets neither.
 fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<String>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
@@ -572,22 +572,15 @@ fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<
         ));
         return None;
     };
-    let text = match code {
-        Ok(_) => "You're signed in. You can close this tab and go back to Merle.",
-        Err(_) => "The sign-in was cancelled. You can close this tab and go back to Merle.",
+    let page = match code {
+        Ok(_) => "signed-in",
+        Err(_) => "sign-in-cancelled",
     };
-    let page = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Merle</title></head>\
-         <body style=\"font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh\">\
-         <p>{text}</p></body></html>"
-    );
     drop(
         stream.write_all(
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
-             Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
-             Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\r\n{page}",
-                page.len()
+                "HTTP/1.1 303 See Other\r\nLocation: https://merle.email/{page}\r\nContent-Length: 0\r\n\
+             Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n"
             )
             .as_bytes(),
         ),
@@ -850,7 +843,11 @@ mod tests {
         assert_eq!(
             (
                 refused,
-                answered.starts_with("HTTP/1.1 200") && answered.contains("signed in"),
+                answered.starts_with("HTTP/1.1 303")
+                    && answered.contains("\r\nLocation: https://merle.email/signed-in\r\n")
+                    && answered.contains("\r\nReferrer-Policy: no-referrer\r\n")
+                    && !answered.contains("c0de")
+                    && !answered.contains(&state),
                 tokens.access_token.as_str(),
                 endpoint.requests().len()
             ),

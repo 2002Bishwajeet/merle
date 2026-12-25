@@ -1859,7 +1859,7 @@ mod tests {
                 waiting,
                 url.starts_with("https://login.invalid/authorize?"),
                 url.contains("code_challenge_method=S256") && url.contains("login_hint=ada%40gmail.com"),
-                page.contains("The sign-in was cancelled."),
+                page.contains("\r\nLocation: https://merle.email/sign-in-cancelled\r\n"),
                 error
             ),
             (
