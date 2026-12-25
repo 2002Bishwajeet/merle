@@ -295,6 +295,42 @@ impl Keys {
     }
 }
 
+const UNLOCKED: &str = "the passphrase unlocked the profile";
+
+/// Puts `message`, which names no secret, in the journal when stderr doesn't go there, as with a command
+/// typed at a terminal (docs/SECURITY-SERVER.md, LOG-5).
+#[cfg(target_os = "linux")]
+fn to_journal(priority: u8, message: &str) {
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::net::UnixDatagram;
+
+    // What systemd names the journal's stream, as `device:inode`.
+    let stderr_is_journal = std::env::var("JOURNAL_STREAM").is_ok_and(|stream| {
+        std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .and_then(|stderr| File::from(stderr).metadata())
+            .is_ok_and(|file| stream == format!("{}:{}", file.dev(), file.ino()))
+    });
+    // Tests never write to the machine's journal.
+    #[cfg(any(test, feature = "testing"))]
+    let socket = std::env::var_os("MERLE_TEST_JOURNAL").map(PathBuf::from);
+    #[cfg(not(any(test, feature = "testing")))]
+    let socket = Some(PathBuf::from("/run/systemd/journal/socket"));
+    let Some(socket) = socket.filter(|_| !stderr_is_journal) else {
+        return;
+    };
+    let entry = format!("PRIORITY={priority}\nSYSLOG_IDENTIFIER=merle-server\nMESSAGE={message}\n");
+    let sent = UnixDatagram::unbound().and_then(|journal| journal.send_to(entry.as_bytes(), socket));
+    if let Err(error) = sent {
+        log::warn!("the journal didn't get the unlock's outcome: {error}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn to_journal(_priority: u8, _message: &str) {}
+
 /// The key file beside a store, and the root key a server was started with.
 pub(crate) struct KeyFile {
     pub(crate) database: PathBuf,
@@ -320,9 +356,16 @@ impl KeyFile {
             Ok(keys) => {
                 let wrapped = keys.wrapped.ok_or(Error::NoPassphrase)?;
                 let passphrase = ask(Passphrase::Unlock)?;
-                let root = wrapped.open(&passphrase)?;
-                log::info!("the passphrase unlocked the profile");
-                (root, passphrase)
+                let opened = wrapped.open(&passphrase);
+                // A failure is the caller's to log; a success has no other line.
+                match &opened {
+                    Ok(_) => {
+                        log::info!("{UNLOCKED}");
+                        to_journal(6, UNLOCKED);
+                    }
+                    Err(error) => to_journal(4, &format!("the profile was not unlocked: {error}")),
+                }
+                (opened?, passphrase)
             }
             Err(Error::NoKeyFile(_)) if !create && !database.exists() => {
                 return Err(Error::NoProfile(database.display().to_string()));
