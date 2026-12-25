@@ -148,7 +148,8 @@ impl Setup {
             .unwrap();
     }
 
-    /// A server following the settings, with agents on, every account open to read and `change` made to what they may do.
+    /// A server following the settings, with agents on, every account open to read and `change` made to what
+    /// they may do.
     fn server_with(&self, change: impl FnOnce(&mut Agents)) -> MailServer<Fake> {
         let accounts = self.store().accounts().unwrap();
         self.change_agents(|agents| {
