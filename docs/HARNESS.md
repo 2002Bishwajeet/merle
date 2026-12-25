@@ -93,4 +93,4 @@ rust-mail keeps its own checks in `scripts/harness/`:
 - `migrations.sh` (+ `migrations-test.sh`): migration numbers;
 - `boundaries.sh`: crate edges;
 - `pinned-actions.sh`: workflow actions pinned to commit SHAs;
-- `serial.sh`: the machine-wide build lock (Ergane's `throttle.command`).
+- `serial.sh`: the machine-wide build lock (Ergane's `throttle.command`); called in a lane, it hands over to the lane's Ergane, which builds in the slot with the dependencies other lanes have compiled.

@@ -168,6 +168,9 @@ async fn forward_off_the_allowlist_leaves_no_draft_on_the_server() {
     seed(&mut store).await;
     let mut settings = store.settings().unwrap();
     settings.agents.enabled = true;
+    for account in store.accounts().unwrap() {
+        settings.agents.set_access(account.id, engine::AgentAccess::Draft);
+    }
     settings.agents.allow_recipient("bob@rust-mail.test", true);
     store.save_settings(&settings).unwrap();
     let client = connect(MailServer::new(store, Alice)).await;

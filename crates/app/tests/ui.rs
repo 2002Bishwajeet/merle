@@ -221,9 +221,8 @@ async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &
     let Opened {
         window, directory, ..
     } = &open_inbox(cx).await;
-    let (picture, text) = (directory.path().join("ada.png"), directory.path().join("ada.txt"));
+    let picture = directory.path().join("ada.png");
     image::RgbaImage::new(300, 200).save(&picture).unwrap();
-    std::fs::write(&text, "Not a picture.").unwrap();
     press(cx, *window, "ctrl-,");
     let photos = |cx: &mut TestAppContext| {
         cx.update_window(*window, |_, window, cx| {
@@ -232,23 +231,26 @@ async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &
         })
         .unwrap()
     };
-    let choose = |cx: &mut TestAppContext, path: &std::path::Path| {
+    let in_dialog = |cx: &mut TestAppContext, step: &dyn Fn(&mut TestAppContext)| {
         click(cx, *window, "account-menu-1");
         click(cx, *window, "photo-account-1");
-        cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+        step(cx);
+        // A dialog that is closing keeps its buttons until its transition ends.
+        cx.executor().advance_clock(Duration::from_secs(1));
         settle(cx, *window);
-        (photos(cx), is_shown(cx, *window, "account-check-1"))
+        photos(cx)
     };
-    let refused = choose(cx, &text);
-    let chosen = choose(cx, &picture);
-    let kept = choose(cx, &text);
-    click(cx, *window, "account-menu-1");
-    click(cx, *window, "remove-photo-account-1");
-    let removed = (photos(cx), is_shown(cx, *window, "account-check-1"));
+    let chosen = in_dialog(cx, &|cx| {
+        click(cx, *window, "photo-file");
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        settle(cx, *window);
+        click(cx, *window, "photo-save");
+    });
+    let removed = in_dialog(cx, &|cx| click(cx, *window, "photo-remove"));
     assert_eq!(
-        (refused, chosen, kept, removed),
-        ((0, true), (2, false), (2, true), (0, false)),
-        "photos shown (the row's and the top bar's), and whether the row says why not"
+        (chosen, removed),
+        (2, 0),
+        "photos shown: the row's and the top bar's"
     );
 }
 
@@ -1076,7 +1078,11 @@ async fn open_two_accounts(cx: &mut TestAppContext) -> Opened {
 /// The tree item of `account`'s `mailbox` in the sidebar, and the id of its row, which the sidebar
 /// names after the row's own id and its menu.
 fn sidebar_item(window: &Window, account: &str, mailbox: &str) -> (ElementId, ElementSnapshot) {
-    let own = ElementId::Name(format!("{account}/{mailbox}").into());
+    sidebar_item_named(window, format!("{account}/{mailbox}"))
+}
+
+fn sidebar_item_named(window: &Window, own: String) -> (ElementId, ElementSnapshot) {
+    let own = ElementId::Name(own.into());
     window
         .find_all("sidebar-item")
         .into_iter()
@@ -1250,7 +1256,7 @@ async fn the_account_menu_names_each_account_offers_the_fix_and_shows_the_inbox_
     let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
     click(cx, *window, "account");
     let items = menu_items(cx, *window);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(cx, *window, "down");
     }
     press(cx, *window, "enter");
@@ -1261,6 +1267,7 @@ async fn the_account_menu_names_each_account_offers_the_fix_and_shows_the_inbox_
         [
             "Ada Lovelace, demo1@example.org, No password saved",
             "Update password",
+            "Your photo…",
             "Ada Lovelace, demo2@example.org, No password saved",
             "Add account",
         ]
@@ -1312,7 +1319,7 @@ async fn sidebar_rows_are_32_px(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx: &mut TestAppContext) {
+async fn settings_stays_at_the_sidebars_foot_however_many_folders_there_are(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_with(cx, |store| {
         for _account in 0..3 {
             app::demo::seed(store, 0).unwrap();
@@ -1333,15 +1340,31 @@ async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx:
         .unwrap()
     };
     let (last_folder, settings) = at(cx, 1280., 1200.);
-    assert_eq!(settings.top() - last_folder, px(12.));
     assert!(
-        settings.bottom() < px(1188.),
-        "at the window's foot: {settings:?}"
+        settings.top() - last_folder > px(12.),
+        "the folders should leave room here: {settings:?}"
     );
-    for (width, height) in [(1280., 800.), (900., 800.)] {
+    for (width, height) in [(1280., 1200.), (900., 1200.), (1280., 800.), (900., 800.)] {
         let (_, settings) = at(cx, width, height);
-        assert_eq!(settings.bottom(), px(height - 12.), "{width}");
+        assert_eq!(settings.bottom(), px(height - 12.), "{width} x {height}");
     }
+}
+
+#[gpui_kit::test]
+async fn settings_opens_while_a_toast_offers_undo(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "e");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let offered = is_shown(cx, *window, "undo");
+    cx.update_window(*window, |_, window, cx| {
+        let (row, _) = sidebar_item_named(window, "open-settings".into());
+        window.click(row, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let opened = cx.update(|cx| inbox.read(cx).settings().is_some());
+    assert_eq!((offered, opened), (true, true));
 }
 
 #[gpui_kit::test]
@@ -3188,7 +3211,7 @@ async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx:
                 "Test connection",
                 "Edit account\u{2026}",
                 "Rename",
-                "Choose photo\u{2026}",
+                "Your photo\u{2026}",
                 "Remove account\u{2026}"
             ]
             .map(str::to_owned)
@@ -3808,36 +3831,6 @@ async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut Tes
             (kept, px(f32::from(u16::try_from(kept).unwrap())))
         );
     }
-}
-
-#[gpui_kit::test]
-async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_settings(cx: &mut TestAppContext) {
-    let mut accounts = Vec::new();
-    let Opened { window, inbox, .. } = &open_with(cx, |store| {
-        accounts.push(app::demo::seed(store, 0).unwrap());
-        store
-            .change_settings(|settings| settings.agents.enabled = true)
-            .unwrap();
-        accounts.push(app::demo::seed(store, 0).unwrap());
-    })
-    .await;
-    press(cx, *window, "ctrl-,");
-    let settings = cx.update(|cx| inbox.read(cx).settings().cloned()).unwrap();
-    cx.update_window(*window, |_, window, cx| {
-        settings.update(cx, |settings, cx| {
-            settings.show(app::settings::Area::Agents, window, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, *window);
-    let switches: Vec<_> = accounts
-        .iter()
-        .map(|id| {
-            let id = ElementId::Name(format!("agents-account-{}", id.0).into());
-            find_in(cx, *window, id).and_then(|switch| switch.checked())
-        })
-        .collect();
-    assert_eq!(switches, [Some(true), Some(false)]);
 }
 
 #[gpui_kit::test]

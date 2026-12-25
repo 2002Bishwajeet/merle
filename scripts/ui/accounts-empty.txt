@@ -29,7 +29,8 @@ wait-idle
 expect-label quiet Nothing half-written.
 click account
 wait 300
-# Past the account, to Add account.
+# Past the account and its photo, to Add account.
+key down
 key down
 key down
 key enter

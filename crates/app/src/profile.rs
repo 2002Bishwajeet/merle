@@ -14,6 +14,7 @@ use mail_store::{Backend, DATABASE, Key, OpenedProfile, open_profile, profile_di
 use rustls::ClientConfig;
 
 use crate::autoconfig::Offline;
+use crate::gravatar::Gravatar;
 
 pub use mail_store::{HOME_VARIABLE, Passwords};
 
@@ -30,6 +31,8 @@ pub struct Profile {
     pub autoconfig: Arc<dyn Net>,
     /// Where recipients' OpenPGP keys are looked up.
     pub keys: Arc<dyn KeyClient + Send + Sync>,
+    /// Where the user's own photo is looked up when they ask.
+    pub(crate) gravatar: Gravatar,
 }
 
 impl Profile {
@@ -48,11 +51,12 @@ impl Profile {
             oauth: Arc::new(Provider::client),
             autoconfig: Arc::new(HttpNet::new()),
             keys: Arc::new(HttpsKeys::default()),
+            gravatar: Gravatar::default(),
         })
     }
 
     /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
-    /// kept in memory only, and no OAuth clients, autoconfig or key lookups.
+    /// kept in memory only, and no OAuth clients, autoconfig, key or photo lookups.
     pub fn scratch(directory: &Path) -> Profile {
         Profile {
             database: directory.join(DATABASE),
@@ -66,6 +70,7 @@ impl Profile {
             oauth: Arc::new(|_| None),
             autoconfig: Arc::new(Offline),
             keys: Arc::new(Offline),
+            gravatar: Gravatar::offline(),
         }
     }
 }

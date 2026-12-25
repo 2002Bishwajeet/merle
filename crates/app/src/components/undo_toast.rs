@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, App, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
 };
@@ -38,9 +38,10 @@ pub fn undo_toast(
     window: &Window,
     message: impl Into<SharedString>,
     on_undo: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &mut App,
 ) -> Notification {
     let on_undo = Rc::new(on_undo);
-    status_toast(window, message)
+    status_toast(window, message, cx)
         .action(move |_, _, cx| {
             let on_undo = on_undo.clone();
             Button::new("undo")
@@ -63,13 +64,14 @@ pub fn undo_toast(
 }
 
 /// A toast with no Undo, in the undo toast's place: it replaces the undo toast, so one action
-/// never shows two.
-pub fn status_toast(window: &Window, message: impl Into<SharedString>) -> Notification {
+/// never shows two. The whole stack of toasts moves beside the sidebar, not the toast inside it: a
+/// click on the stack's empty part takes the focus, and the row under it then does nothing.
+pub fn status_toast(window: &Window, message: impl Into<SharedString>, cx: &mut App) -> Notification {
     let message = message.into();
+    Theme::global_mut(cx).notification.margins.left = theme::toast_left(window);
     Notification::new()
         .id::<UndoToast>()
         .placement(Anchor::BottomLeft)
-        .left(theme::toast_left(window))
         .h(theme::toast_height())
         .content(move |_, _, _| sentence(&message).into_any_element())
         .autohide(true)

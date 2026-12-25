@@ -2,10 +2,11 @@ mod common;
 
 use common::{Fixture, account, message, open};
 use engine::{
-    Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, Categories, Category,
-    ComposeCorner, ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH,
-    MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, NotifyAccounts, NotifyMail, NotifyShows, NotifySound,
-    ReplyPlace, SenderPhotos, Settings, SyncState, TextSize, ToolAccess, Uid, UidValidity, UpdateChannel,
+    Accent, Acceptance, AccountAccess, AccountId, Action, AgentAccess, AgentTool, Agents, Appearance,
+    Categories, Category, ComposeCorner, ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk,
+    KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, MailboxRole, Messages, NotifyAccounts,
+    NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings, SyncState, TextSize,
+    ToolAccess, Uid, UidValidity, UpdateChannel,
 };
 use mail_store::{KeptKey, Store};
 
@@ -50,9 +51,11 @@ fn changed() -> Settings {
         },
         agents: Agents {
             enabled: true,
-            send_with_approval: true,
             executable_attachments: true,
-            hidden_accounts: vec![AccountId(2)],
+            accounts: vec![AccountAccess {
+                account: AccountId(1),
+                access: AgentAccess::Send,
+            }],
             decrypt_accounts: vec![AccountId(1)],
             mailboxes: vec![MailboxAccess {
                 account: AccountId(1),
@@ -174,6 +177,8 @@ fn agent_tool_switches_are_kept_per_account() {
     let off = fixture.store.settings().unwrap().agents.tools;
     let mut settings = Settings::default();
     settings.agents.enabled = true;
+    settings.agents.set_access(AccountId(1), AgentAccess::Read);
+    settings.agents.set_access(AccountId(2), AgentAccess::Send);
     settings.agents.allow_tool(AccountId(1), AgentTool::Move, true);
     settings.agents.allow_tool(AccountId(2), AgentTool::Trash, true);
     fixture.store.save_settings(&settings).unwrap();
@@ -249,7 +254,9 @@ fn removing_an_account_removes_its_mail_and_what_agents_may_see_of_it() {
         .store
         .add_messages(fixture.inbox, &[message(1, "Hello")])
         .unwrap();
-    fixture.store.save_settings(&changed()).unwrap();
+    let mut settings = changed();
+    settings.agents.set_access(AccountId(2), AgentAccess::Read);
+    fixture.store.save_settings(&settings).unwrap();
     fixture.store.remove_account(AccountId(1)).unwrap();
     let accounts: Vec<AccountId> = fixture.store.accounts().unwrap().iter().map(|a| a.id).collect();
     let agents = fixture.store.settings().unwrap().agents;
@@ -259,9 +266,18 @@ fn removing_an_account_removes_its_mail_and_what_agents_may_see_of_it() {
             fixture.store.mailboxes(AccountId(1)).unwrap().len(),
             agents.decrypt_accounts,
             agents.mailboxes,
-            agents.hidden_accounts
+            agents.accounts
         ),
-        (vec![AccountId(2)], 0, vec![], vec![], vec![AccountId(2)])
+        (
+            vec![AccountId(2)],
+            0,
+            vec![],
+            vec![],
+            vec![AccountAccess {
+                account: AccountId(2),
+                access: AgentAccess::Read
+            }]
+        )
     );
 }
 
@@ -833,58 +849,51 @@ fn sees(store: &Store, ids: [u64; 3]) -> [bool; 3] {
     ids.map(|id| agents.sees_account(AccountId(id)))
 }
 
-#[test]
-fn an_account_added_while_agent_access_is_on_starts_hidden_and_the_others_stay_as_they_were() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store.save_account(&account(2)).unwrap();
+/// Turns agents on and gives `account` the level `access`.
+fn open_to_agents(store: &mut Store, account: u64, access: AgentAccess) {
     store
         .change_settings(|settings| {
             settings.agents.enabled = true;
-            settings.agents.show_account(AccountId(2), false);
+            settings.agents.set_access(AccountId(account), access);
         })
         .unwrap();
+}
+
+#[test]
+fn an_account_added_while_agent_access_is_on_starts_closed_and_the_others_stay_as_they_were() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_account(&account(2)).unwrap();
+    open_to_agents(store, 1, AgentAccess::Read);
     let before = sees(store, [1, 2, 3]);
     store.save_account(&account(3)).unwrap();
-    assert_eq!(
-        (before, sees(store, [1, 2, 3])),
-        ([true, false, true], [true, false, false])
-    );
+    assert_eq!((before, sees(store, [1, 2, 3])), ([true, false, false], before));
 }
 
 #[test]
 fn saving_an_account_again_keeps_what_agents_see_of_it() {
     let mut fixture = open();
-    fixture
-        .store
-        .change_settings(|settings| settings.agents.enabled = true)
-        .unwrap();
     fixture.store.save_account(&account(2)).unwrap();
+    open_to_agents(&mut fixture.store, 2, AgentAccess::Draft);
     fixture.store.save_account(&account(3)).unwrap();
-    fixture
-        .store
-        .change_settings(|settings| settings.agents.show_account(AccountId(2), true))
-        .unwrap();
     drop(fixture.store);
     let mut store = Store::open(&fixture.path, &common::key()).unwrap();
-    let reopened = sees(&store, [1, 2, 3]);
+    let reopened = store.settings().unwrap().agents;
     for id in 1..=3 {
         store.save_account(&account(id)).unwrap();
     }
     assert_eq!(
-        (reopened, sees(&store, [1, 2, 3])),
-        ([true, true, false], reopened)
+        (sees(&store, [1, 2, 3]), store.settings().unwrap().agents),
+        ([false, true, false], reopened)
     );
 }
 
 #[test]
-fn turning_agent_access_on_shows_the_accounts_added_while_it_was_off() {
+fn turning_agent_access_on_opens_no_account() {
     let mut fixture = open();
     let store = &mut fixture.store;
     store.save_account(&account(2)).unwrap();
-    store
-        .change_settings(|settings| settings.agents.enabled = true)
-        .unwrap();
+    open_to_agents(store, 2, AgentAccess::Read);
     let first = sees(store, [1, 2, 3]);
     store
         .change_settings(|settings| settings.agents.enabled = false)
@@ -893,19 +902,251 @@ fn turning_agent_access_on_shows_the_accounts_added_while_it_was_off() {
     store
         .change_settings(|settings| settings.agents.enabled = true)
         .unwrap();
-    assert_eq!(
-        (first[..2].to_vec(), sees(store, [1, 2, 3])),
-        (vec![true; 2], [true; 3])
-    );
+    assert_eq!((first, sees(store, [1, 2, 3])), ([false, true, false], first));
+}
+
+/// What the switches from before the levels said of one account.
+#[derive(Debug, Clone, Copy)]
+struct Before {
+    on: bool,
+    allowlisted: bool,
+    sending: bool,
+    hidden: bool,
+    decrypt: bool,
+    /// Junk and Trash shown to agents, and Private hidden from them.
+    folders: bool,
+    tools: bool,
+}
+
+impl Before {
+    /// The switches all accounts share, as bits 0 to 2 of `shared`, and those of one account, as
+    /// bits 0 to 3 of `own`.
+    fn new(shared: u64, own: u64) -> Before {
+        let on = |bits: u64, at: u64| bits >> at & 1 == 1;
+        Before {
+            on: on(shared, 0),
+            allowlisted: on(shared, 1),
+            sending: on(shared, 2),
+            hidden: on(own, 0),
+            decrypt: on(own, 1),
+            folders: on(own, 2),
+            tools: on(own, 3),
+        }
+    }
+
+    /// What agents were allowed: reading INBOX, Junk, Trash and Private, decrypting, drafting,
+    /// asking to send, and changing mail.
+    fn allowed(self) -> [bool; 8] {
+        let seen = self.on && !self.hidden;
+        [
+            seen,
+            seen && self.folders,
+            seen && self.folders,
+            seen && !self.folders,
+            seen && self.decrypt,
+            seen && self.allowlisted,
+            seen && self.allowlisted && self.sending,
+            seen && self.tools,
+        ]
+    }
+
+    fn level(self) -> AgentAccess {
+        match self {
+            Before { on: false, .. } | Before { hidden: true, .. } => AgentAccess::Nothing,
+            Before {
+                allowlisted: false, ..
+            } => AgentAccess::Read,
+            Before { sending: false, .. } => AgentAccess::Draft,
+            _ => AgentAccess::Send,
+        }
+    }
+}
+
+/// What the settings say agents may do with `account`, as [`Before::allowed`] lists it.
+fn allowed(agents: &Agents, account: AccountId) -> [bool; 8] {
+    let sees = |name, role| agents.sees_mailbox(account, name, role);
+    let writes = |access| agents.allows(account, access) && agents.allows_recipient("bob@example.com");
+    [
+        sees("INBOX", Some(MailboxRole::Inbox)),
+        sees("Junk", Some(MailboxRole::Junk)),
+        sees("Trash", Some(MailboxRole::Trash)),
+        sees("Private", None),
+        agents.decrypts(account),
+        writes(AgentAccess::Draft),
+        writes(AgentAccess::Send),
+        agents.allows_tool(account, AgentTool::Trash),
+    ]
+}
+
+/// A profile from before the levels per account, with account 1 and on having the switches `before`
+/// lists, which share those for all accounts.
+fn from_before_levels(before: &[Before]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("mail.db");
+    let old = common::database_at(&path);
+    old.execute_batch("BEGIN").unwrap();
+    let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files: Vec<_> = std::fs::read_dir(migrations)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    let before_levels = files
+        .iter()
+        .position(|file| file.ends_with("0049_agent_access.sql"))
+        .unwrap();
+    for file in &files[..before_levels] {
+        old.execute_batch(&std::fs::read_to_string(file).unwrap())
+            .unwrap();
+    }
+    old.pragma_update(None, "user_version", before_levels).unwrap();
+    let shared = before[0];
+    for (name, on) in [
+        ("agents", shared.on),
+        ("agents_send", shared.sending),
+        ("agents_executables", true),
+    ] {
+        old.execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)",
+            [name, if on { "1" } else { "0" }],
+        )
+        .unwrap();
+    }
+    if shared.allowlisted {
+        old.execute_batch("INSERT INTO agent_recipients (address) VALUES ('bob@example.com')")
+            .unwrap();
+    }
+    for (id, account) in (1u64..).zip(before) {
+        old.execute(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (?1, 'h', 993, 'implicit', 'u' || ?1)",
+            [id],
+        )
+        .unwrap();
+        // The app kept no row for an account it neither hid nor decrypted.
+        if account.hidden || account.decrypt {
+            old.execute(
+                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, account.hidden, account.decrypt],
+            )
+            .unwrap();
+        }
+        if account.folders {
+            old.execute(
+                "INSERT INTO agent_mailboxes (account_id, mailbox, visible)
+                 VALUES (?1, 'Junk', 1), (?1, 'Trash', 1), (?1, 'Private', 0)",
+                [id],
+            )
+            .unwrap();
+        }
+        if account.tools {
+            old.execute(
+                "INSERT INTO agent_tools (account_id, tool) VALUES (?1, 'trash')",
+                [id],
+            )
+            .unwrap();
+        }
+    }
+    old.execute_batch("COMMIT").unwrap();
+    (dir, path)
 }
 
 #[test]
-fn an_account_another_process_adds_during_a_settings_change_stays_hidden() {
-    let mut fixture = open();
-    fixture
-        .store
-        .change_settings(|settings| settings.agents.enabled = true)
+fn the_migration_to_agent_levels_allows_nothing_that_was_refused_before() {
+    for shared in 0..8 {
+        let before: Vec<Before> = (0..16).map(|own| Before::new(shared, own)).collect();
+        let (_dir, path) = from_before_levels(&before);
+        let agents = Store::open(&path, &common::key())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .agents;
+        for (id, before) in (1..).map(AccountId).zip(before) {
+            let after = allowed(&agents, id);
+            let widened = after.iter().zip(before.allowed()).any(|(&now, was)| now && !was);
+            assert!(!widened, "{before:?}: {after:?}");
+            assert_eq!(
+                (agents.access(id), after),
+                (before.level(), before.allowed()),
+                "{before:?}"
+            );
+        }
+        assert_eq!(
+            (
+                agents.enabled,
+                agents.recipients.len(),
+                agents.executable_attachments
+            ),
+            (shared & 1 == 1, usize::from(shared >> 1 & 1 == 1), true)
+        );
+    }
+}
+
+#[test]
+fn an_account_the_migration_closed_gets_nothing_back_when_opened() {
+    let every_choice = |on, hidden| Before {
+        on,
+        allowlisted: true,
+        sending: true,
+        hidden,
+        decrypt: true,
+        folders: true,
+        tools: true,
+    };
+    for closed in [every_choice(true, true), every_choice(false, false)] {
+        let (_dir, path) = from_before_levels(&[closed]);
+        let mut store = Store::open(&path, &common::key()).unwrap();
+        let kept = store.settings().unwrap().agents;
+        open_to_agents(&mut store, 1, AgentAccess::Read);
+        assert_eq!(
+            (
+                kept.tools,
+                kept.decrypt_accounts,
+                kept.mailboxes,
+                allowed(&store.settings().unwrap().agents, AccountId(1))
+            ),
+            (
+                vec![],
+                vec![],
+                vec![MailboxAccess {
+                    account: AccountId(1),
+                    mailbox: "Private".into(),
+                    visible: false
+                }],
+                [true, false, false, false, false, false, false, false]
+            ),
+            "{closed:?}"
+        );
+    }
+}
+
+#[test]
+fn an_older_build_finds_a_migrated_store_closed_to_agents() {
+    let (_dir, path) = from_before_levels(&[Before::new(0b111, 0)]);
+    let mut store = Store::open(&path, &common::key()).unwrap();
+    let raw = common::database_at(&path);
+    let old_rows = || {
+        let names: Vec<String> = raw
+            .prepare("SELECT name FROM settings WHERE name IN ('agents', 'agents_send')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let hidden = raw.prepare("SELECT account_id, hidden, decrypt FROM agent_accounts");
+        (names, hidden.is_err())
+    };
+    let migrated = old_rows();
+    store
+        .change_settings(|settings| settings.density = Density::Compact)
         .unwrap();
+    assert!(store.settings().unwrap().agents.enabled);
+    assert_eq!([migrated, old_rows()], [(vec![], true), (vec![], true)]);
+}
+
+#[test]
+fn an_account_another_process_adds_during_a_settings_change_stays_closed() {
+    let mut fixture = open();
+    open_to_agents(&mut fixture.store, 1, AgentAccess::Read);
     let mut other = Store::open(&fixture.path, &common::key()).unwrap();
     let (added, wait) = std::sync::mpsc::channel();
     let mut adding = None;

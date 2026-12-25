@@ -10,7 +10,8 @@ use std::time::SystemTime;
 
 use engine::autoconfig::{self, Net};
 use engine::{
-    Account, AccountId, Credential, Identities, Identity, MailboxId, Protocol, Secret, SmtpServer, TlsMode,
+    Account, AccountId, AgentAccess, Credential, Identities, Identity, MailboxId, Protocol, Secret,
+    SmtpServer, TlsMode,
 };
 use jiff::Timestamp;
 use mail_mcp::{ScopeError, check_scope};
@@ -39,7 +40,7 @@ pub(crate) enum Command {
     List,
     Remove(AccountId),
     LetAgents(bool),
-    /// Shows an account, or one of its mailboxes, to agents, or hides it.
+    /// Opens an account to agents, to read, or closes it; or shows or hides one of its mailboxes.
     ShowAgents(AccountId, Option<String>, bool),
     ListAgents,
     /// A label and scopes.
@@ -96,6 +97,8 @@ pub(crate) enum Failed {
     Scope(#[from] ScopeError),
     #[error("there is no token {0}")]
     NoToken(u64),
+    #[error("agents can't see account {id}: open it to them first with `agents show {id}`", id = .0.0)]
+    Closed(AccountId),
     #[error("it is done, but isn't in the client log: {0}")]
     Unlogged(mail_store::Error),
     #[error("the export can't be read: {0}")]
@@ -530,9 +533,17 @@ fn show_agents(store: &mut Store, id: AccountId, mailbox: Option<&str>, visible:
             })?)
         }
     };
-    store.change_settings(|settings| match &mailbox {
-        Some((_, mailbox)) => settings.agents.show_mailbox(id, &mailbox.name, visible),
-        None => settings.agents.show_account(id, visible),
+    // Opening the account clears the mailboxes shown while it was closed.
+    if visible && mailbox.is_some() && store.settings()?.agents.access(id) == AgentAccess::Nothing {
+        return Err(Failed::Closed(id));
+    }
+    store.change_settings(|settings| {
+        let agents = &mut settings.agents;
+        match &mailbox {
+            Some((_, mailbox)) => agents.show_mailbox(id, &mailbox.name, visible),
+            None if visible => agents.set_access(id, agents.access(id).max(AgentAccess::Read)),
+            None => agents.set_access(id, AgentAccess::Nothing),
+        }
     })?;
     let action = if visible { "agents.show" } else { "agents.hide" };
     logged(store, action, Some(id), mailbox.map(|(id, _)| id))
@@ -547,8 +558,7 @@ fn list_agents(store: &Store) -> Result<(), Failed> {
     for account in store.accounts()? {
         let id = account.id.0.to_string();
         let email = account.identities.default_identity().email;
-        let visible = word(agents.sees_account(account.id));
-        lines += &record(&["account", &id, &email, visible]);
+        lines += &record(&["account", &id, &email, agents.access(account.id).key()]);
         for (_, mailbox) in store.mailboxes(account.id)? {
             let visible = word(agents.sees_mailbox(account.id, &mailbox.name, mailbox.purpose()));
             lines += &record(&["mailbox", &id, &mailbox.name, visible]);

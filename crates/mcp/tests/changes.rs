@@ -4,11 +4,11 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{call, connect, failed, sending_is_off, text};
+use common::{Client, call, connect, failed, sending_is_off, text};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, AgentTool, Agents, Connect, Flags, Identities, Identity, ImapSession, MailboxRole,
-    MessageSummary, Protocol, TlsMode,
+    Account, AccountId, AgentAccess, AgentTool, Agents, Connect, Flags, Identities, Identity, ImapSession,
+    MailboxRole, MessageSummary, Protocol, TlsMode,
 };
 use mail_mcp::MailServer;
 use mail_store::{AGENT_CHANGES_PER_MINUTE, Key, Store};
@@ -148,10 +148,15 @@ impl Setup {
             .unwrap();
     }
 
-    /// A server following the settings, with agents on and `change` made to what they may do.
+    /// A server following the settings, with agents on, every account open to read and `change` made to what
+    /// they may do.
     fn server_with(&self, change: impl FnOnce(&mut Agents)) -> MailServer<Fake> {
+        let accounts = self.store().accounts().unwrap();
         self.change_agents(|agents| {
             agents.enabled = true;
+            for account in accounts {
+                agents.set_access(account.id, AgentAccess::Read);
+            }
             change(agents);
         });
         MailServer::new(self.store(), Fake(self.imap.clone()))
@@ -481,11 +486,173 @@ async fn change_tools_are_off_by_default_and_refused_with_a_typed_reason() {
     );
 }
 
+/// Which of the tools a level opens `account` allows: reading its message `id`, a draft to an
+/// address on the allowlist and one to nobody, revising and discarding its draft `draft`, asking to
+/// send, and marking the message read.
+async fn accepted(setup: &Setup, client: &Client, account: AccountId, id: u64, draft: u64) -> [bool; 7] {
+    let message = |to: &[&str]| json!({"account": account.0, "to": to, "subject": "Hi", "body": "Hi"});
+    let sending = async {
+        let asked = call(client, "send_email", message(&["bob@example.com"]));
+        tokio::pin!(asked);
+        loop {
+            tokio::select! {
+                answer = &mut asked => return !failed(&answer),
+                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                    let mut store = setup.store();
+                    if let Some((pending, _)) = store.pending_agent_send().unwrap() {
+                        store.decide_agent_send(pending.id, true).unwrap();
+                    }
+                }
+            }
+        }
+    };
+    [
+        !failed(&call(client, "read_message", json!({ "id": id })).await),
+        !failed(&call(client, "create_draft", message(&["bob@example.com"])).await),
+        !failed(&call(client, "create_draft", message(&[])).await),
+        !failed(
+            &call(
+                client,
+                "revise_draft",
+                json!({"draft": draft, "subject": "Hello"}),
+            )
+            .await,
+        ),
+        !failed(&call(client, "discard_draft", json!({ "draft": draft })).await),
+        sending.await,
+        !failed(&call(client, "mark_read", json!({ "ids": [id] })).await),
+    ]
+}
+
+/// The agent's draft in `account`, made through `client`.
+async fn drafted(client: &Client, account: AccountId) -> u64 {
+    let args = json!({"account": account.0, "to": ["bob@example.com"], "subject": "Hi", "body": "Hi"});
+    let made = call(client, "create_draft", args).await;
+    assert!(!failed(&made), "{}", text(&made));
+    serde_json::from_str::<Value>(text(&made)).unwrap()["draft"]
+        .as_u64()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn each_level_allows_its_tools_on_its_own_account_only() {
+    let expected = |access: AgentAccess| {
+        let (read, draft) = (access >= AgentAccess::Read, access >= AgentAccess::Draft);
+        let send = access == AgentAccess::Send && !sending_is_off();
+        [read, draft, false, draft, draft, send, read]
+    };
+    let levels = AgentAccess::ALL.iter();
+    let pairs = levels.flat_map(|&probed| AgentAccess::ALL.iter().map(move |&other| (probed, other)));
+    for (probed, other) in pairs {
+        for (account, neighbour) in [(ADA, POP), (POP, ADA)] {
+            let setup = setup().await;
+            let local = pop3_message(&setup);
+            let id = if account == ADA { setup.ids()[0] } else { local };
+            let client = connect(setup.server_with(|agents| {
+                agents.allow_recipient("bob@example.com", true);
+                agents.set_access(account, AgentAccess::Draft);
+            }))
+            .await;
+            let draft = drafted(&client, account).await;
+            setup.change_agents(|agents| {
+                for (account, access) in [(account, probed), (neighbour, other)] {
+                    agents.set_access(account, access);
+                    agents.allow_tool(account, AgentTool::MarkRead, true);
+                }
+            });
+            assert_eq!(
+                accepted(&setup, &client, account, id, draft).await,
+                expected(probed),
+                "account {account:?} at {probed:?}, the other at {other:?}"
+            );
+        }
+    }
+}
+
+async fn listed(client: &Client) -> Vec<String> {
+    let tools = client.list_all_tools().await.unwrap();
+    tools.into_iter().map(|tool| tool.name.into_owned()).collect()
+}
+
+#[tokio::test]
+async fn only_tools_an_account_allows_are_listed() {
+    const READING: [&str; 5] = [
+        "list_mailboxes",
+        "read_attachment",
+        "read_message",
+        "read_thread",
+        "search",
+    ];
+    const DRAFTING: [&str; 3] = ["create_draft", "discard_draft", "revise_draft"];
+    let setup = setup().await;
+    pop3_message(&setup);
+    let client = connect(setup.server_with(|_| {})).await;
+    let mut tools = Vec::new();
+    for (ada, pop) in [
+        (AgentAccess::Nothing, AgentAccess::Nothing),
+        (AgentAccess::Nothing, AgentAccess::Read),
+        (AgentAccess::Draft, AgentAccess::Read),
+        (AgentAccess::Draft, AgentAccess::Send),
+    ] {
+        setup.change_agents(|agents| {
+            agents.set_access(ADA, ada);
+            agents.set_access(POP, pop);
+        });
+        let mut names = listed(&client).await;
+        names.sort();
+        tools.push(names);
+    }
+    setup.change_agents(|agents| agents.enabled = false);
+    tools.push(listed(&client).await);
+    let expected = |parts: &[&[&str]]| {
+        let mut names: Vec<String> = parts.concat().into_iter().map(str::to_owned).collect();
+        names.sort();
+        names
+    };
+    let sends: &[&str] = if sending_is_off() { &[] } else { &["send_email"] };
+    assert_eq!(
+        tools,
+        [
+            expected(&[]),
+            expected(&[&READING]),
+            expected(&[&READING, &DRAFTING]),
+            expected(&[&READING, &DRAFTING, sends]),
+            expected(&[])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_lowered_level_applies_to_the_next_call() {
+    let setup = setup().await;
+    let client = connect(setup.server_with(|agents| {
+        agents.allow_recipient("bob@example.com", true);
+        agents.set_access(ADA, AgentAccess::Draft);
+        agents.allow_tool(ADA, AgentTool::MarkRead, true);
+    }))
+    .await;
+    let id = setup.ids()[0];
+    let mut answers = Vec::new();
+    for access in [AgentAccess::Draft, AgentAccess::Read, AgentAccess::Nothing] {
+        setup.change_agents(|agents| agents.set_access(ADA, access));
+        let draft = json!({"to": ["bob@example.com"], "subject": "Hi", "body": "Hi"});
+        answers.push([
+            !failed(&call(&client, "read_message", json!({ "id": id })).await),
+            !failed(&call(&client, "create_draft", draft).await),
+            !failed(&call(&client, "mark_read", json!({ "ids": [id] })).await),
+        ]);
+    }
+    assert_eq!(
+        answers,
+        [[true, true, true], [true, false, false], [false, false, false]]
+    );
+}
+
 #[tokio::test]
 async fn the_server_threat_model_names_the_boundary_of_every_tool() {
     let setup = setup().await;
     let server = setup.server_with(|agents| {
-        agents.send_with_approval = true;
+        agents.set_access(ADA, AgentAccess::Send);
         for &tool in AgentTool::ALL {
             agents.allow_tool(ADA, tool, true);
         }
@@ -675,7 +842,7 @@ async fn undo_action_is_refused_once_the_user_switched_the_tool_off_or_hid_the_m
     let revoked: [fn(&mut Agents); 5] = [
         |agents| agents.allow_tool(ADA, AgentTool::Move, false),
         |agents| agents.enabled = false,
-        |agents| agents.show_account(ADA, false),
+        |agents| agents.set_access(ADA, AgentAccess::Nothing),
         |agents| agents.show_mailbox(ADA, "INBOX", false),
         |agents| agents.show_mailbox(ADA, "Projects", false),
     ];

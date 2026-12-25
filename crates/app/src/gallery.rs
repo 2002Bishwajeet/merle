@@ -66,7 +66,7 @@ impl Gallery {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         cx.defer_in(window, |_, window, cx| {
-            let toast = undo_toast(window, "Message archived.", |_, _| {}).autohide(false);
+            let toast = undo_toast(window, "Message archived.", |_, _| {}, cx).autohide(false);
             window.push_notification(toast, cx);
         });
         Self {
