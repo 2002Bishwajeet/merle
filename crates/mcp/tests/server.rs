@@ -1595,6 +1595,9 @@ async fn send_email_waits_for_approval_and_says_it_was_approved() {
 
 #[tokio::test]
 async fn a_send_that_waits_stays_with_the_user_when_the_level_is_lowered() {
+    if sending_is_off() {
+        return;
+    }
     for (lowered, approve) in [
         (AgentAccess::Draft, true),
         (AgentAccess::Read, false),

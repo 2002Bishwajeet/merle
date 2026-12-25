@@ -275,14 +275,19 @@ but not every gateway marks them.
    mcp-port = 8025
    ```
 
-2. Turn agent access on, and make a token for each agent. As root:
+2. Turn agent access on, open each account that agents may read, and make a token for each agent. As root:
 
    ```sh
    merle-ctl agents on
+   merle-ctl account list
+   merle-ctl agents show <id>
    merle-ctl token create notes
    ```
 
-   It prints `token`, the token's id and the token itself, this once. Merle keeps only its HMAC. The server
+   Every account starts closed to agents, also one added later. Until `agents show <id>` opens one, with its id
+   from the list, an agent with a valid token is offered no tools.
+
+   The last command prints `token`, the token's id and the token itself, this once. Merle keeps only its HMAC. The server
    opens the port within 10 seconds of the first token, and closes it after the last one is revoked.
 
 3. Give the agent the address and the token, as the header `Authorization: Bearer <token>`. Most agents
@@ -321,9 +326,9 @@ never replaces them: a tool that changes mail also has to be switched on for the
 `send_email` is not offered on a server until it has an approval page of its own
 ([#664](https://github.com/2002Bishwajeet/merle/issues/664)).
 
-**For now only `read` is of use on a server.** `merle-ctl` has no command yet to switch on a tool that changes
-mail, or to add an address to the recipient allowlist. Until it has, a token's agent is not offered the
-tools that change mail, whatever its scopes, and `create_draft` refuses every recipient.
+**For now only `read` is of use on a server.** `merle-ctl` opens an account to Read and no further, and
+has no command yet to switch on a tool that changes mail. Until it has, a token's agent is offered neither the
+draft tools nor the tools that change mail, whatever its scopes.
 
 **Which agent is which.** Over HTTP the token says who an agent is, not the name the agent gives. Its drafts,
 the changes it can undo and the limits above go by the token, and the log names both. A new token
