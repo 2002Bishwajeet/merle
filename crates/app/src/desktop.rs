@@ -100,7 +100,7 @@ pub(crate) fn start_detached(cx: &mut App) {
 /// Has notifications kept in the state file at `path`, without a tray.
 #[cfg(test)]
 pub(crate) fn start_on(path: PathBuf, cx: &mut App) {
-    let (notifier, _, keep_running) = load(&std::fs::read_to_string(&path).unwrap_or_default());
+    let (notifier, keep_running) = load(&std::fs::read_to_string(&path).unwrap_or_default());
     cx.set_global(Desktop {
         notifier,
         keep_running,
@@ -407,7 +407,7 @@ fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, St
         return;
     }
     let kept = written.map_err(|(error, still)| {
-        let (notifier, _, keep_running) = load(&still);
+        let (notifier, keep_running) = load(&still);
         set_notifies(!notifier.quiet(), cx);
         set_keep_running(keep_running, cx);
         error
@@ -1539,7 +1539,7 @@ mod tests {
         std::fs::create_dir(path.with_extension("new")).unwrap();
         let [first, second] = cx.update(|cx| {
             start_on(path, cx);
-            [false, true].map(|on| change(|cx| set_notifies(on, cx), cx))
+            [false, true].map(|on| super::change(|cx| set_notifies(on, cx), cx))
         });
         cx.run_until_parked();
         assert!(first.try_recv().is_err_and(|error| error.is_closed()));

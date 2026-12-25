@@ -27,6 +27,9 @@ appearance light
 screenshot gallery-settings-hover-light.png
 appearance dark
 screenshot gallery-settings-hover-dark.png
+hover part-radio-1
+wait 200
+screenshot gallery-settings-hover-radio-dark.png
 hover part-tile-1
 wait 200
 screenshot gallery-settings-hover-tile-dark.png
