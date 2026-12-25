@@ -2223,6 +2223,7 @@ impl Reader {
                 .child(
                     div()
                         .id("remote-bar-text")
+                        .test_support()
                         .min_w_0()
                         .pr(space.sm)
                         .truncate()
@@ -2270,8 +2271,14 @@ impl Reader {
                     )
                 })
                 .when(sender.is_some() && blocked && !never && !in_all_mail, |bar| {
+                    let label = if message.body.quotes() {
+                        "Always"
+                    } else {
+                        "Always for this sender"
+                    };
                     bar.child(dot()).child(
-                        button("always-load-remote-content", "Always for this sender")
+                        button("always-load-remote-content", label)
+                            .accessibility_label("Always for this sender")
                             .tooltip_with_action(
                                 "Always load remote content from this sender",
                                 &AlwaysLoadRemoteContent,
@@ -3366,6 +3373,37 @@ mod tests {
         assert_eq!(loaded, (Remote::Allowed, 1, [false; 4]));
         assert_eq!(blocked, (Remote::Blocked, [true, true, false, false]));
         assert_eq!(failed, [true, true, false, true]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_quoted_text_toggle_leaves_the_remote_content_bar_its_words(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let shown = |uid, quoted: &str| {
+            let raw = format!(
+                "Content-Type: text/html\r\n\r\n<p>Hello</p>\
+                 <img src=\"http://127.0.0.1:9/a.png\" width=\"40\" height=\"40\">{quoted}\r\n"
+            );
+            message(uid, Body::parse(raw.as_bytes()).body)
+        };
+        let (window, reader) = open_reader(cx, shown(1, "")).await;
+        // The reader's width beside the list in a 1280 px window.
+        cx.simulate_window_resize(window, gpui_kit::size(gpui_kit::px(638.), gpui_kit::px(800.)));
+        let bar = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let toggle = window.try_find("toggle-quoted").is_some();
+                (toggle, window.find("remote-bar-text").bounds().size.width)
+            })
+            .unwrap()
+        };
+        let (alone, words) = bar(cx);
+        let reply = shown(
+            2,
+            "<div class=\"gmail_quote\"><div class=\"gmail_attr\">Ada wrote:</div><blockquote>Hi</blockquote></div>",
+        );
+        reader.update(cx, |reader, cx| reader.show(reply, cx));
+        assert_eq!((alone, bar(cx)), (false, (true, words)));
     }
 
     #[gpui_kit::test]
