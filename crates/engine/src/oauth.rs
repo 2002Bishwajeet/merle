@@ -1322,7 +1322,7 @@ mod tests {
     #[test]
     fn a_pasted_sign_in_opens_no_port() {
         let google = Provider::Google.client_from(Some("id"), None).unwrap();
-        let sign_in = PastedSignIn::start(google, "ada@gmail.com").unwrap();
+        let sign_in = PastedSignIn::start(google, "ada@example.org").unwrap();
         let (port, _) = redirect_parts(sign_in.url());
         assert!(port >= 0xc000, "{port}");
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());

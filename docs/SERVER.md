@@ -9,7 +9,7 @@ Don't make it reachable from outside the machine until [#378](https://github.com
 The server has no browser, so you sign in on another device, such as your phone. As root on the server:
 
 ```sh
-merle-ctl account add --oauth ada@gmail.com
+merle-ctl account add --oauth you@gmail.com
 ```
 
 - **Outlook and Microsoft 365** use a code. The command prints `device`, a page and a code. Open the page on any device, type the code and sign in. The command waits, and goes on by itself.
