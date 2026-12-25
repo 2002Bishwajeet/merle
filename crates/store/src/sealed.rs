@@ -313,7 +313,6 @@ fn to_journal(priority: u8, message: &str) {
             .and_then(|stderr| File::from(stderr).metadata())
             .is_ok_and(|file| stream == format!("{}:{}", file.dev(), file.ino()))
     });
-    // Tests never write to the machine's journal.
     #[cfg(any(test, feature = "testing"))]
     let socket = std::env::var_os("MERLE_TEST_JOURNAL").map(PathBuf::from);
     #[cfg(not(any(test, feature = "testing")))]
@@ -356,16 +355,12 @@ impl KeyFile {
             Ok(keys) => {
                 let wrapped = keys.wrapped.ok_or(Error::NoPassphrase)?;
                 let passphrase = ask(Passphrase::Unlock)?;
-                let opened = wrapped.open(&passphrase);
-                // A failure is the caller's to log; a success has no other line.
-                match &opened {
-                    Ok(_) => {
-                        log::info!("{UNLOCKED}");
-                        to_journal(6, UNLOCKED);
-                    }
-                    Err(error) => to_journal(4, &format!("the profile was not unlocked: {error}")),
-                }
-                (opened?, passphrase)
+                let root = wrapped.open(&passphrase).inspect_err(|error| {
+                    to_journal(4, &format!("the profile was not unlocked: {error}"));
+                })?;
+                log::info!("{UNLOCKED}");
+                to_journal(6, UNLOCKED);
+                (root, passphrase)
             }
             Err(Error::NoKeyFile(_)) if !create && !database.exists() => {
                 return Err(Error::NoProfile(database.display().to_string()));
