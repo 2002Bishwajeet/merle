@@ -715,22 +715,23 @@ mod tests {
         })
         .await;
         opened.show(Area::Agents, cx);
-        let shown = |cx: &mut TestAppContext| -> Vec<String> {
-            cx.update_window(opened.window, |_, window, _| {
+        let controls: Vec<String> = accounts
+            .iter()
+            .map(|account| format!("agents-access-{}", account.0))
+            .collect();
+        let before: Vec<_> = controls
+            .iter()
+            .map(|control| opened.find(control, cx).unwrap().label().map(str::to_owned))
+            .collect();
+        let level_controls = cx
+            .update_window(opened.window, |_, window, _| {
                 gpui_kit::base::test_support::snapshots(window)
                     .iter()
                     .filter_map(|element| element.label())
-                    .filter_map(|label| label.strip_prefix("What agents may do: "))
-                    .map(str::to_owned)
-                    .collect()
+                    .filter(|label| label.starts_with("What agents may do: "))
+                    .count()
             })
-            .unwrap()
-        };
-        let before = shown(cx);
-        let controls = accounts
-            .iter()
-            .map(|account| format!("agents-access-{}", account.0));
-        let controls: Vec<String> = controls.collect();
+            .unwrap();
         for control in &controls {
             let mut focused = false;
             for _ in 0..60 {
@@ -756,6 +757,7 @@ mod tests {
         assert_eq!(
             (
                 before,
+                level_controls,
                 offered,
                 accounts
                     .iter()
@@ -764,7 +766,10 @@ mod tests {
                 opened.find("agents-send", cx).is_none()
             ),
             (
-                vec!["Read and draft".to_owned(), "Nothing".to_owned()],
+                ["Read and draft", "Nothing"]
+                    .map(|level| Some(format!("What agents may do: {level}")))
+                    .to_vec(),
+                2,
                 vec![true; 4],
                 vec![AgentAccess::Draft, AgentAccess::Send],
                 true
