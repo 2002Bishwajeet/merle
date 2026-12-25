@@ -385,7 +385,7 @@ fn an_expiry_set_twice_in_a_second_is_the_later_one() {
 
 #[test]
 fn extending_a_key_leaves_its_revoked_subkey_revoked() {
-    // The subkeys: a new one that encrypts, one that signs and expired, the revoked one.
+    const REVOKED: usize = 2;
     let key = TestKey::with_signing_subkey(&[ANN])
         .revoke_subkey(Subkey::Encryption, 1)
         .renew_encryption_subkey(2)
@@ -397,7 +397,7 @@ fn extending_a_key_leaves_its_revoked_subkey_revoked() {
     };
     let mut store = MemoryStore::default();
     let before = key.save(&mut store);
-    let revoked = subkeys(&store)[2].clone();
+    let revoked = subkeys(&store)[REVOKED].clone();
 
     let extended = set_expiry(&before.fingerprint(), Some(in_two_years()), &mut store).unwrap();
 
@@ -406,8 +406,8 @@ fn extending_a_key_leaves_its_revoked_subkey_revoked() {
         (
             uses_now(&before),
             uses_now(&extended),
-            subkeys(&store)[2] == revoked,
-            open(&raw, &[], &only_subkey(&store, 2)).err()
+            subkeys(&store)[REVOKED] == revoked,
+            open(&raw, &[], &only_subkey(&store, REVOKED)).err()
         ),
         ((false, true), (true, true), true, Some(Error::NoDecryptionKey))
     );

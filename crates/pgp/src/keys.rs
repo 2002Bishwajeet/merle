@@ -252,7 +252,7 @@ pub fn set_expiry(
 
     let (primary, details) = (&key.primary_key, &mut key.details);
     let (public, unlocked) = (primary.public_key(), Password::empty());
-    let lifetime = lifetime(primary.created_at(), until)?;
+    let lifetime = lifetime_until(primary.created_at(), until)?;
     renew(&mut details.direct_signatures, primary, lifetime, |config| {
         config.sign_key(primary, &unlocked, public)
     })
@@ -269,15 +269,18 @@ pub fn set_expiry(
         })
         .map_err(refused)?;
     }
-    let without_secrets = key.public_subkeys.iter_mut();
     let subkeys = key
         .secret_subkeys
         .iter_mut()
         .map(|subkey| (subkey.key.public_key(), &mut subkey.signatures))
-        .chain(without_secrets.map(|subkey| (&subkey.key, &mut subkey.signatures)))
+        .chain(
+            key.public_subkeys
+                .iter_mut()
+                .map(|subkey| (&subkey.key, &mut subkey.signatures)),
+        )
         .filter(|(_, signatures)| !revoked(signatures));
     for (subkey, signatures) in subkeys {
-        let lifetime = self::lifetime(subkey.created_at(), until)?;
+        let lifetime = lifetime_until(subkey.created_at(), until)?;
         renew(signatures, primary, lifetime, |config| {
             config.sign_subkey_binding(primary, public, &unlocked, subkey)
         })
@@ -288,7 +291,7 @@ pub fn set_expiry(
 }
 
 /// How long a key made at `created` lasts to expire at `until`.
-fn lifetime(created: Timestamp, until: Option<SystemTime>) -> Result<Option<ExpirationDuration>> {
+fn lifetime_until(created: Timestamp, until: Option<SystemTime>) -> Result<Option<ExpirationDuration>> {
     let lasts = |until: SystemTime| until.duration_since(created.into()).ok()?.try_into().ok();
     until
         .map(|until| lasts(until).ok_or(Error::BadExpiry))
