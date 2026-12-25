@@ -113,7 +113,7 @@ impl Login {
         let Credential::Password(password) = &self.credential else {
             return Err(Error::Protocol("POP3 signs in with a password only".into()));
         };
-        let opening = mail_pop3::open(&self.account, password, self.tls.clone());
+        let opening = mail_pop3::open(&self.account, password.expose(), self.tls.clone());
         answer_within(imap::CONNECT_TIMEOUT, opening).await
     }
 

@@ -18,6 +18,9 @@ use crate::testing::Clock;
 use std::time::Instant as Clock;
 
 const UIDS_PER_FETCH: usize = 200;
+/// The most new UIDs fetched range by range. A server may skip as many as it likes, up to four
+/// billion (RFC 3501 §2.3.1.1), so past this it is asked which there are.
+const NEW_UIDS_UNLISTED: usize = 10_000;
 /// How long the watcher goes at most between syncs of every mailbox, which also bounds IDLE:
 /// under the 29 minutes after which RFC 2177 lets a server log out an idle client.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -370,7 +373,13 @@ async fn update(
             let left = local.len() - gone.len();
             let unstored = usize::try_from(state.message_count).map_or(0, |n| n.saturating_sub(left));
             let arrived = state.uid_next.get().saturating_sub(uid_next.get()) as usize;
-            let new = new_uid_batches(uid_next, state.uid_next);
+            let new = if arrived > NEW_UIDS_UNLISTED {
+                let mut server = imap.list_uids().await?;
+                server.retain(|&uid| uid >= uid_next);
+                unstored_batches(&server, &local)
+            } else {
+                new_uid_batches(uid_next, state.uid_next)
+            };
             (gone, new, unstored.min(arrived))
         }
         _ => {

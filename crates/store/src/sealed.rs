@@ -11,6 +11,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use engine::Secret;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -46,25 +47,6 @@ const STORE_KEY: &str = "store-key";
 /// The associated data of an account's password or refresh token.
 fn account(login: &str) -> String {
     format!("account:{login}")
-}
-
-/// An unsealed password or refresh token, wiped when dropped. `Debug` never prints it.
-pub(crate) struct Secret(Zeroizing<String>);
-
-impl Secret {
-    pub(crate) fn new(secret: String) -> Secret {
-        Secret(Zeroizing::new(secret))
-    }
-
-    pub(crate) fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(redacted)")
-    }
 }
 
 /// The key that seals every other secret of a server.
@@ -258,7 +240,7 @@ impl Sealed {
             .unseal(&account(login), &sealed)
             .ok_or(PasswordError::Sealed)?;
         let secret = std::str::from_utf8(&secret).map_err(|_| PasswordError::Sealed)?;
-        Ok(Some(Secret::new(secret.to_owned())))
+        Ok(Some(secret.into()))
     }
 
     pub(crate) fn set(&self, login: &str, secret: &str) -> std::result::Result<(), PasswordError> {

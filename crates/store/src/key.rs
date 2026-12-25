@@ -4,11 +4,11 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use engine::oauth::{Client, Grant, RefreshKeeper};
-use engine::{Credential, Provider};
+use engine::{Credential, Provider, Secret};
 use keyring_core::CredentialStore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::sealed::{KeyFile, RootKey, Sealed, Secret};
+use crate::sealed::{KeyFile, RootKey, Sealed};
 use crate::{Error, Result, Store, holds_mail};
 
 pub(crate) const KEY_LEN: usize = 32;
@@ -277,23 +277,13 @@ impl Passwords {
     }
 
     /// The password saved for `username` at `host`, or `None` if there is none.
-    pub fn get(&self, host: &str, username: &str) -> std::result::Result<Option<String>, PasswordError> {
-        let secret = self.secret(host, username)?;
-        Ok(secret.map(|secret| secret.expose().to_owned()))
-    }
-
-    /// [`Passwords::get`], wiped when dropped.
-    pub(crate) fn secret(
-        &self,
-        host: &str,
-        username: &str,
-    ) -> std::result::Result<Option<Secret>, PasswordError> {
+    pub fn get(&self, host: &str, username: &str) -> std::result::Result<Option<Secret>, PasswordError> {
         let store = match &self.0 {
             Keeper::Keyring(store) => store,
             Keeper::Sealed(sealed) => return sealed.get(&password_login(host, username)),
         };
         match entry(store, host, username).and_then(|entry| entry.get_password()) {
-            Ok(password) => Ok(Some(Secret::new(password))),
+            Ok(password) => Ok(Some(password.into())),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(error) => Err(PasswordError::Read(error.to_string())),
         }
@@ -355,10 +345,10 @@ pub(crate) fn credential_in(
     client: Option<Client>,
 ) -> Result<Credential> {
     let secret = passwords
-        .secret(&account.host, &account.username)?
+        .get(&account.host, &account.username)?
         .ok_or(Error::NoSuchSecret(account.id.0))?;
     let Some(provider) = account.oauth else {
-        return Ok(Credential::Password(secret.expose().to_owned()));
+        return Ok(Credential::Password(secret));
     };
     let client =
         client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
@@ -368,7 +358,7 @@ pub(crate) fn credential_in(
         username: account.username.clone(),
     };
     Ok(Credential::OAuth(
-        Grant::new(client, secret.expose().to_owned()).kept_by(Arc::new(keeper)),
+        Grant::new(client, secret).kept_by(Arc::new(keeper)),
     ))
 }
 
@@ -379,10 +369,9 @@ struct RotatedToken {
 }
 
 impl RefreshKeeper for RotatedToken {
-    fn keep(&self, refresh_token: String) {
-        let token = Secret::new(refresh_token);
+    fn keep(&self, refresh_token: &Secret) {
         // ponytail: a failed save keeps the old token, which the provider still takes for a while.
-        if let Err(error) = self.passwords.set(&self.host, &self.username, token.expose()) {
+        if let Err(error) = self.passwords.set(&self.host, &self.username, refresh_token.expose()) {
             log::warn!("a new refresh token wasn't saved: {error}");
         }
     }
@@ -516,7 +505,7 @@ pub(crate) mod tests {
         let passwords = Passwords::in_memory();
         passwords.set("imap.example.com", "ada", "hunter2").unwrap();
         let credential = credential_in(passwords, &account(1), None).unwrap();
-        assert_eq!(credential.secret(), "hunter2");
+        assert_eq!(credential.secret().expose(), "hunter2");
     }
 
     #[test]
@@ -562,7 +551,7 @@ pub(crate) mod tests {
                 passwords.get("imap.example.org", "grace"),
                 passwords.get("imap.example.com", "ada")
             ),
-            (Ok(Some("one".to_owned())), Ok(Some("two".to_owned())), Ok(None))
+            (Ok(Some("one".into())), Ok(Some("two".into())), Ok(None))
         );
     }
 
@@ -635,11 +624,11 @@ pub(crate) mod tests {
         let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
         assert_eq!(
             (
-                access.as_str(),
+                access.expose(),
                 sent.as_deref(),
                 passwords.get("imap.example.com", "ada")
             ),
-            ("access", Some("first"), Ok(Some("rotated".to_owned())))
+            ("access", Some("first"), Ok(Some("rotated".into())))
         );
     }
 

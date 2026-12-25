@@ -367,7 +367,7 @@ fn sealed_passwords_are_kept_per_login_and_there_is_none_for_another() {
             passwords.get("imap.example.org", "grace"),
             passwords.get(HOST, "ada")
         ),
-        (Ok(Some("one".to_owned())), Ok(Some("two".to_owned())), Ok(None))
+        (Ok(Some("one".into())), Ok(Some("two".into())), Ok(None))
     );
 }
 
@@ -390,7 +390,7 @@ fn a_sealed_password_signs_its_account_in() {
     passwords.set(HOST, "ada", "hunter2").unwrap();
     let credential = credential_in(passwords, &account, None).unwrap();
     assert_eq!(
-        (refused, credential.secret().as_str()),
+        (refused, credential.secret().expose()),
         (Error::NoSuchSecret(7), "hunter2")
     );
 }
@@ -441,7 +441,7 @@ fn a_rotated_refresh_token_is_read_back_after_the_store_is_reopened() {
     drop(passwords);
     assert_eq!(
         server.passwords().get(HOST, "ada"),
-        Ok(Some("rotated".to_owned()))
+        Ok(Some("rotated".into()))
     );
 }
 
@@ -477,10 +477,9 @@ fn secrets_redact_debug_and_are_wiped_on_drop() {
     fn wiped_on_drop(_: &impl ZeroizeOnDrop) {}
     let key = Key::from_bytes([0x5a; KEY_LEN]);
     let root = RootKey(key.clone());
-    let secret = Secret::new("hunter2".into());
+    let secret = Secret::from("hunter2");
     wiped_on_drop(&key);
     wiped_on_drop(&root.0);
-    wiped_on_drop(&secret.0);
     assert_eq!(
         format!("{key:?} {root:?} {secret:?}"),
         "Key(redacted) RootKey(Key(redacted)) Secret(redacted)"
@@ -569,7 +568,7 @@ fn log_everything_fail_and_crash() {
     let (opened, passwords) = open_profile(Backend::Tpm2, true).unwrap();
     let passwords = passwords.unwrap();
     passwords.set(HOST, "ada", &password).unwrap();
-    let held = passwords.secret(HOST, "ada").unwrap().unwrap();
+    let held = passwords.get(HOST, "ada").unwrap().unwrap();
     assert_eq!(held.expose(), password);
     log::trace!(
         "{held:?} {:?} {:?}",

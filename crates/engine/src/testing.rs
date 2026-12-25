@@ -298,6 +298,12 @@ impl FakeServer {
             .deliver(raw.to_vec(), Flags::default()))
     }
 
+    /// Has the next message in `mailbox` get `uid`, as a server that skips UIDs does.
+    pub fn skip_to_uid(&self, mailbox: &str, uid: Uid) -> Result<()> {
+        self.lock().mailbox_mut(mailbox)?.uid_next = uid.get();
+        Ok(())
+    }
+
     /// Expunges `uid` from `mailbox`, without a session.
     pub fn expunge(&self, mailbox: &str, uid: Uid) -> Result<()> {
         self.lock()

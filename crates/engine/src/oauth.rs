@@ -18,7 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
 
-use crate::{Error, Result};
+use crate::{Error, Result, Secret};
 
 /// How long the browser has to come back with the redirect.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -315,13 +315,13 @@ pub struct Grant {
 
 /// Saves a refresh token the provider rotated, where the one it replaces was kept.
 pub trait RefreshKeeper: Send + Sync {
-    fn keep(&self, refresh_token: String);
+    fn keep(&self, refresh_token: &Secret);
 }
 
 struct Held {
-    refresh_token: String,
+    refresh_token: Secret,
     /// The access token, and when it expires in seconds since the Unix epoch.
-    access: Option<(String, u64)>,
+    access: Option<(Secret, u64)>,
 }
 
 fn unix_now() -> u64 {
@@ -339,7 +339,7 @@ impl fmt::Debug for Grant {
 }
 
 impl Grant {
-    pub fn new(client: Client, refresh_token: String) -> Grant {
+    pub fn new(client: Client, refresh_token: Secret) -> Grant {
         Grant {
             client,
             held: Arc::new(Mutex::new(Held {
@@ -361,7 +361,7 @@ impl Grant {
     /// An access token valid for a while yet, refreshed first if there is none or it is about to
     /// expire. A refresh the provider refuses, as for a revoked grant, is [`Error::Auth`]: the
     /// user signs in again. Blocks while it refreshes.
-    pub fn access_token(&self) -> Result<String> {
+    pub fn access_token(&self) -> Result<Secret> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((token, expires_at)) = &held.access
             && unix_now() + EARLY.as_secs() < *expires_at
@@ -371,22 +371,24 @@ impl Grant {
         let refresh_token = held.refresh_token.clone();
         let mut form = vec![
             ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token.as_str()),
+            ("refresh_token", refresh_token.expose()),
             ("scope", self.client.scope.as_str()),
         ];
         let tokens = request_tokens(&self.client, &mut form)?;
-        if let Some(rotated) = tokens.refresh_token.filter(|new| *new != held.refresh_token) {
+        let rotated = tokens.refresh_token.map(Secret::from);
+        if let Some(rotated) = rotated.filter(|new| *new != held.refresh_token) {
             if let Some(keep) = &self.keep {
-                keep.keep(rotated.clone());
+                keep.keep(&rotated);
             }
             held.refresh_token = rotated;
         }
-        held.access = Some((tokens.access_token.clone(), tokens.expires_at));
-        Ok(tokens.access_token)
+        let token = Secret::from(tokens.access_token);
+        held.access = Some((token.clone(), tokens.expires_at));
+        Ok(token)
     }
 
     /// The refresh token it holds: the one it was given, or the last the provider rotated to.
-    pub fn refresh_token(&self) -> String {
+    pub fn refresh_token(&self) -> Secret {
         self.held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -404,13 +406,13 @@ impl Grant {
 /// OAuth grant.
 #[derive(Clone)]
 pub enum Credential {
-    Password(String),
+    Password(Secret),
     OAuth(Grant),
 }
 
 impl Credential {
     /// What the keyring keeps for it: the password, or the grant's current refresh token.
-    pub fn secret(&self) -> String {
+    pub fn secret(&self) -> Secret {
         match self {
             Credential::Password(password) => password.clone(),
             Credential::OAuth(grant) => grant.refresh_token(),
@@ -958,14 +960,14 @@ mod tests {
         assert_eq!(
             (
                 long,
-                short.as_str(),
-                after_short.as_str(),
+                short.expose(),
+                after_short.expose(),
                 endpoint.requests().len(),
                 TokenEndpoint::field(request, "grant_type").as_deref(),
                 TokenEndpoint::field(request, "refresh_token").as_deref(),
             ),
             (
-                ["long".to_owned(), "long".to_owned()],
+                ["long".into(), "long".into()],
                 "short",
                 "next",
                 3,
@@ -987,8 +989,8 @@ mod tests {
         shared.refused();
         assert_eq!(
             (
-                first.as_str(),
-                grant.access_token().unwrap().as_str(),
+                first.expose(),
+                grant.access_token().unwrap().expose(),
                 endpoint.requests().len()
             ),
             ("first", "second", 2)
@@ -1020,10 +1022,10 @@ mod tests {
             (200, TokenEndpoint::tokens("a2", Some("r2"), 60)),
         ]);
         let kept = Arc::new(Mutex::new(Vec::new()));
-        struct Keeper(Arc<Mutex<Vec<String>>>);
+        struct Keeper(Arc<Mutex<Vec<Secret>>>);
         impl RefreshKeeper for Keeper {
-            fn keep(&self, refresh_token: String) {
-                self.0.lock().unwrap().push(refresh_token);
+            fn keep(&self, refresh_token: &Secret) {
+                self.0.lock().unwrap().push(refresh_token.clone());
             }
         }
         let grant = Grant::new(test_client(&endpoint), "r1".into()).kept_by(Arc::new(Keeper(kept.clone())));
@@ -1039,8 +1041,8 @@ mod tests {
             (sent, kept.lock().unwrap().clone(), credential.secret()),
             (
                 vec![Some("r1".to_owned()), Some("r2".to_owned())],
-                vec!["r2".to_owned()],
-                "r2".to_owned()
+                vec!["r2".into()],
+                "r2".into()
             )
         );
     }

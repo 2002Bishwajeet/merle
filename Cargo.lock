@@ -2887,6 +2887,7 @@ dependencies = [
  "tokio",
  "unicode-properties",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]

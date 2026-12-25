@@ -1,13 +1,14 @@
 //! SMTP submission with `lettre` over rustls (ADR-0002), and building outgoing mail with the
 //! mime crate.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 pub use engine::SmtpServer;
 use engine::oauth::Grant;
-use engine::{Address, Credential, Error, Outgoing, Result, TlsMode, Transport};
+use engine::{Address, Credential, Error, Outgoing, Result, Secret, TlsMode, Transport};
 use lettre::address::Envelope;
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
 use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters, TlsParametersBuilder};
@@ -16,8 +17,12 @@ use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter,
 use lettre::transport::smtp::response::Severity;
 use mail_mime::{Draft, build_message};
 
-/// How long any one step of a submission may take, the server's answer to the message included.
+/// How long the server gets to let us log in, and to answer each command after that.
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a message may take to go out and be answered: a large one crosses a slow link in minutes.
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long the server gets to answer our goodbye, which changes nothing.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// An SMTP submission client. It opens a connection per message and keeps none open.
 pub struct Smtp {
@@ -30,7 +35,8 @@ pub struct Smtp {
 
 impl Smtp {
     /// Logs in with `credential` (an app password or an OAuth grant), trusting certificates that
-    /// chain to the Mozilla root store.
+    /// chain to the Mozilla root store. [`TlsMode::Plain`] is refused for any server but one on this
+    /// machine, so the credential never crosses the network in clear text.
     pub fn new(server: &SmtpServer, credential: &Credential) -> Result<Self> {
         Self::build(server, credential, TlsParameters::builder(server.host.clone()))
     }
@@ -49,7 +55,12 @@ impl Smtp {
         let tls = match server.tls {
             TlsMode::Implicit => Tls::Wrapper(tls),
             TlsMode::StartTls => Tls::Required(tls),
-            TlsMode::Plain => Tls::None,
+            TlsMode::Plain if is_loopback(&server.host) => Tls::None,
+            TlsMode::Plain => {
+                return Err(Error::Protocol(
+                    "SMTP needs TLS or STARTTLS to send a password".into(),
+                ));
+            }
         };
         Ok(Self {
             host: server.host.clone(),
@@ -63,12 +74,16 @@ impl Smtp {
     /// Logs in and closes the connection, which checks the server and the login without sending
     /// anything.
     pub async fn sign_in(&self) -> Result<()> {
-        self.connect().await?.abort().await;
+        quit(self.connect().await?).await;
         Ok(())
     }
 
     /// A connection, encrypted as the server asks and logged in.
     async fn connect(&self) -> Result<AsyncSmtpConnection> {
+        in_time(TIMEOUT, self.log_in()).await?
+    }
+
+    async fn log_in(&self) -> Result<AsyncSmtpConnection> {
         let hello = ClientId::default();
         let implicit = match &self.tls {
             Tls::Wrapper(tls) => Some(tls.clone()),
@@ -87,7 +102,7 @@ impl Smtp {
         }
         match &self.credential {
             Credential::Password(password) => {
-                let credentials = Credentials::new(self.username.clone(), password.clone());
+                let credentials = Credentials::new(self.username.clone(), password.expose().to_owned());
                 connection
                     .auth(DEFAULT_MECHANISMS, &credentials)
                     .await
@@ -117,11 +132,11 @@ impl Smtp {
                 && words.any(|word| word.eq_ignore_ascii_case("OAUTHBEARER"))
         });
         let token = access_token(grant).await?;
-        match self.offer_token(connection, bearer, &token).await {
+        match self.offer_token(connection, bearer, token.expose()).await {
             Err(Error::Auth(_)) => {
                 grant.refused();
                 let token = access_token(grant).await?;
-                self.offer_token(connection, bearer, &token).await
+                self.offer_token(connection, bearer, token.expose()).await
             }
             signed_in => signed_in,
         }
@@ -156,7 +171,7 @@ impl Smtp {
 }
 
 /// `grant`'s access token, from a thread that may block while it is refreshed.
-async fn access_token(grant: &Grant) -> Result<String> {
+async fn access_token(grant: &Grant) -> Result<Secret> {
     let grant = grant.clone();
     tokio::task::spawn_blocking(move || grant.access_token())
         .await
@@ -193,9 +208,24 @@ impl Transport for Smtp {
         let envelope = envelope(message)?;
         let mut connection = self.connect().await?;
         let sent = submit(&mut connection, &envelope, &message.message, point_of_no_return).await;
-        connection.abort().await;
+        quit(connection).await;
         sent
     }
+}
+
+/// `work`, or [`Error::Network`] once `limit` has passed without it finishing.
+async fn in_time<T>(limit: Duration, work: impl Future<Output = T>) -> Result<T> {
+    tokio::time::timeout(limit, work)
+        .await
+        .map_err(|_| Error::Network(format!("no answer within {limit:?}")))
+}
+
+async fn quit(mut connection: AsyncSmtpConnection) {
+    in_time(QUIT_TIMEOUT, connection.abort()).await.ok();
+}
+
+fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(|ip: IpAddr| ip.is_loopback())
 }
 
 /// MAIL, RCPT and DATA as lettre's `AsyncSmtpConnection::send` makes them (MIT), but with the
@@ -227,17 +257,15 @@ async fn submit(
         }
         options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
     }
-    connection
-        .command(Mail::new(envelope.from().cloned(), options))
-        .await
-        .map_err(engine_error)?;
+    let mail = connection.command(Mail::new(envelope.from().cloned(), options));
+    in_time(TIMEOUT, mail).await?.map_err(engine_error)?;
     for recipient in envelope.to() {
-        connection
-            .command(Rcpt::new(recipient.clone(), Vec::new()))
-            .await
-            .map_err(engine_error)?;
+        let rcpt = connection.command(Rcpt::new(recipient.clone(), Vec::new()));
+        in_time(TIMEOUT, rcpt).await?.map_err(engine_error)?;
     }
-    let data = connection.command(Data).await.map_err(engine_error)?;
+    let data = in_time(TIMEOUT, connection.command(Data))
+        .await?
+        .map_err(engine_error)?;
     if data.code().severity != Severity::PositiveIntermediate {
         return Err(Error::Protocol(format!(
             "unexpected reply {} to DATA",
@@ -254,7 +282,12 @@ async fn submit(
             message: Some(message),
             point_of_no_return: &mut noting,
         };
-        connection.message_iter(ending).await
+        in_time(MESSAGE_TIMEOUT, connection.message_iter(ending)).await
+    };
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(late) if passed => return Err(Error::Uncertain(late.to_string())),
+        Err(late) => return Err(late),
     };
     match answer {
         Ok(answer) if answer.code().severity == Severity::PositiveCompletion => Ok(()),
@@ -438,7 +471,8 @@ mod tests {
     /// Serves one SMTP session on a free port, answering a command that starts with one of
     /// `replies`' verbs with that verb's next reply (its last one once they run out), an empty
     /// line (the end of a SASL challenge) with 535, and any other with `250 OK`. The verb `.` scripts the
-    /// answer to the end of the data, where an empty reply closes the connection unanswered.
+    /// answer to the end of the data, where an empty reply closes the connection unanswered and
+    /// `SILENCE` keeps it open until the client goes.
     fn scripted(replies: &[(&str, &str)]) -> (u16, mpsc::Receiver<Session>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -487,6 +521,10 @@ mod tests {
                     line.clear();
                     match replies.iter().find(|(verb, _)| verb == ".") {
                         Some((_, reply)) if reply.is_empty() => break,
+                        Some((_, reply)) if reply == "SILENCE" => {
+                            reader.read_line(&mut line).unwrap();
+                            break;
+                        }
                         Some((_, reply)) => reply.clone(),
                         None => "250 queued".into(),
                     }
@@ -531,6 +569,44 @@ mod tests {
     async fn a_connection_lost_at_the_end_of_the_data_leaves_the_message_uncertain() {
         let (sent, passed) = send_noting(&[(".", "")]).await;
         assert!(matches!(sent, Err(Error::Uncertain(_))) && passed, "{sent:?}");
+    }
+
+    /// A server that takes a connection and says nothing.
+    fn silent() -> (u16, TcpListener) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        (listener.local_addr().unwrap().port(), listener)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stops_answering_fails_the_send_in_time() {
+        let (port, _listener) = silent();
+        let started = tokio::time::Instant::now();
+        let error = send_to(port, &outgoing(&draft(), &[])).await.unwrap_err();
+        assert!(matches!(error, Error::Network(_)), "{error:?}");
+        assert_eq!(started.elapsed(), TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_the_message_leaves_it_uncertain() {
+        let (port, _seen) = scripted(&[(".", "SILENCE")]);
+        let mut smtp = Smtp::new(&server(port), &password()).unwrap();
+        // The clock jumps to the next timeout from here on, as nothing else is left to do.
+        let mut ended = || tokio::time::pause();
+        let sent = smtp.send(&outgoing(&draft(), &[]), &mut ended).await;
+        assert!(matches!(sent, Err(Error::Uncertain(_))), "{sent:?}");
+    }
+
+    #[test]
+    fn a_password_in_clear_text_goes_to_loopback_only() {
+        let refused = |host: &str| {
+            let server = SmtpServer {
+                host: host.into(),
+                ..server(25)
+            };
+            Smtp::new(&server, &password()).is_err()
+        };
+        let hosts = ["127.0.0.1", "::1", "localhost", "192.168.1.5", "mail.example.org"];
+        assert_eq!(hosts.map(refused), [false, false, false, true, true]);
     }
 
     #[tokio::test]
