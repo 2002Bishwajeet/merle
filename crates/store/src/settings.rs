@@ -29,7 +29,6 @@ const COMPOSE_PLACE: &str = "compose_place";
 const COMPOSE_CORNER: &str = "compose_corner";
 const REPLY_PLACE: &str = "reply_place";
 const NOTIFY_SHOWS: &str = "notify_shows";
-/// Followed by the account's id.
 const NOTIFY_MAIL: &str = "notify_mail:";
 const NOTIFY_SOUND: &str = "notify_sound";
 const ICON_NUMBER: &str = "icon_number";
