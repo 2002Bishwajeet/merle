@@ -274,6 +274,9 @@ pub struct HeaderMarks {
     pub automatic: bool,
     /// Has a field that services for sending campaigns add, such as Feedback-ID.
     pub campaign: bool,
+    /// Its Content-Type says it is encrypted as a whole, with OpenPGP (RFC 3156) or S/MIME
+    /// (RFC 8551 §3.2), or it came over POP3 with an armored OpenPGP message in its text.
+    pub encrypted: bool,
 }
 
 /// The fields that name a discussion's software: GitHub's, Discourse's and Google Groups'.
@@ -291,6 +294,7 @@ impl HeaderMarks {
             "List-Unsubscribe",
             "Precedence",
             "Auto-Submitted",
+            "Content-Type",
         ]
         .into_iter()
         .chain(DISCUSSION_FIELDS)
@@ -317,6 +321,11 @@ impl HeaderMarks {
             bulk: value("Precedence").is_some_and(|value| matches!(value.as_str(), "bulk" | "list" | "junk")),
             automatic: value("Auto-Submitted").is_some_and(|value| !value.is_empty() && value != "no"),
             campaign,
+            encrypted: value("Content-Type").is_some_and(|kind| {
+                let smime = kind.starts_with("application/pkcs7-mime")
+                    || kind.starts_with("application/x-pkcs7-mime");
+                kind.starts_with("multipart/encrypted") || smime && !kind.contains("signed-data")
+            }),
         }
     }
 
@@ -506,6 +515,20 @@ mod tests {
 
     fn uid(n: u32) -> Uid {
         Uid::new(n).unwrap()
+    }
+
+    #[test]
+    fn a_header_says_whether_the_whole_message_is_encrypted() {
+        let encrypted = [
+            "multipart/encrypted; protocol=\"application/pgp-encrypted\"",
+            "Application/PKCS7-MIME; smime-type=enveloped-data",
+            "application/x-pkcs7-mime; name=smime.p7m",
+            "application/pkcs7-mime; smime-type=signed-data",
+            "multipart/signed; protocol=\"application/pgp-signature\"",
+            "text/plain",
+        ]
+        .map(|kind| HeaderMarks::of(&[("Content-type".into(), kind.into())]).encrypted);
+        assert_eq!(encrypted, [true, true, true, false, false, false]);
     }
 
     #[test]

@@ -243,7 +243,7 @@ impl Tray {
         self.quiet.set_checked(state.quiet);
         self.keep_running.set_checked(state.keep_running);
         let tooltip = format!("{APP_NAME}\n{}", unread_label(state.unread));
-        if let Err(error) = self.icon.set_tooltip(Some(tooltip)) {
+        if let Err(error) = self.icon.set_tooltip(Some(tooltip.trim_end())) {
             log::warn!("can't update the tray icon: {error}");
         }
     }
