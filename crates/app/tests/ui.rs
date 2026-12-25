@@ -1347,6 +1347,18 @@ async fn settings_stays_at_the_sidebars_foot_however_many_folders_there_are(cx: 
 }
 
 #[gpui_kit::test]
+async fn settings_opens_while_a_toast_offers_undo(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "e");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let offered = is_shown(cx, *window, "undo");
+    click(cx, *window, "open-settings");
+    let opened = cx.update(|cx| inbox.read(cx).settings().is_some());
+    assert_eq!((offered, opened), (true, true));
+}
+
+#[gpui_kit::test]
 async fn pressing_c_and_clicking_compose_open_a_new_message(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let composing = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).compose().is_some());
