@@ -68,7 +68,7 @@ pub fn appearance(cx: &App) -> Appearance {
         .map_or_else(Appearance::default, |current| current.0.appearance)
 }
 
-pub(crate) fn checks_updates(cx: &App) -> bool {
+fn checks_updates(cx: &App) -> bool {
     cx.try_global::<Current>().map_or_else(
         || Settings::default().check_updates,
         |current| current.0.check_updates,
