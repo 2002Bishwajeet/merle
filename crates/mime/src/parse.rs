@@ -22,8 +22,8 @@ pub struct ParsedMessage {
     /// How the message is protected with OpenPGP: only by its top-level part (RFC 3156 §4, §5),
     /// or an armored block in its text.
     pub pgp: Option<Pgp>,
-    /// The message is S/MIME encrypted as a whole (RFC 8551 §3.3, §3.4). Apart from
-    /// [`Self::is_encrypted`], which only knows OpenPGP.
+    /// The message is S/MIME encrypted as a whole (RFC 8551 §3.3, §3.4), also when then signed
+    /// (§3.7). Apart from [`Self::is_encrypted`], which only knows OpenPGP.
     pub smime_encrypted: bool,
     /// The first signed or encrypted part below the top, which protects only itself.
     pub protected_part: Option<ProtectedPart>,
@@ -406,23 +406,43 @@ fn protected_part(part: MessagePart<'_>) -> Option<ProtectedPart> {
     })
 }
 
-/// Whether the top part of a message is S/MIME encrypted. Without the optional `smime-type`
-/// (RFC 8551 §3.2.2) its CMS content tells, and it is taken as encrypted unless that says signed:
-/// a large message is stored without it.
+/// Whether a message is S/MIME encrypted as a whole: its top part is the encrypted object, or
+/// that object is what an S/MIME `multipart/signed` top part signs (RFC 8551 §3.7).
 fn smime_message_encrypted(root: &MessagePart<'_>) -> bool {
-    let declared = root.content_type().and_then(|ct| ct.attribute("smime-type"));
-    smime_enveloped(root) || smime_opaque(root) && declared.is_none() && !cms_signed_data(&root.decoded())
+    smime_object_encrypted(root)
+        || smime_signed(root)
+            && root
+                .children()
+                .next()
+                .is_some_and(|signed| smime_object_encrypted(&signed))
 }
 
-/// Whether the content type of the CMS `ContentInfo` in `der` is signed data (RFC 5652 §3, §5.1).
-fn cms_signed_data(der: &[u8]) -> bool {
-    const SIGNED_DATA: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
-    let sequence_header = match der.get(1) {
-        Some(&length) if length > 0x80 => 2 + usize::from(length & 0x7f),
-        _ => 2,
+/// Without the optional `smime-type` (RFC 8551 §3.2.2) the CMS content tells, and it is taken as
+/// encrypted unless that says signed: a large message is stored without it.
+fn smime_object_encrypted(part: &MessagePart<'_>) -> bool {
+    const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+    let declared = part.content_type().and_then(|ct| ct.attribute("smime-type"));
+    smime_enveloped(part)
+        || smime_opaque(part) && declared.is_none() && cms_content_type(&part.decoded()) != Some(SIGNED_DATA)
+}
+
+/// The value of the content type OID a CMS `ContentInfo` starts with (RFC 5652 §3), read from
+/// its first bytes, so even from what is left of a truncated object.
+pub fn cms_content_type(cms: &[u8]) -> Option<&[u8]> {
+    let (&0x30, rest) = cms.split_first()? else {
+        return None;
     };
-    der.get(sequence_header..)
-        .is_some_and(|rest| rest.starts_with(SIGNED_DATA))
+    let (&length, rest) = rest.split_first()?;
+    let skipped = if length > 0x80 {
+        usize::from(length & 0x7f)
+    } else {
+        0
+    };
+    let (&0x06, rest) = rest.get(skipped..)?.split_first()? else {
+        return None;
+    };
+    let (&length, rest) = rest.split_first()?;
+    rest.get(..usize::from(length))
 }
 
 /// An opaque S/MIME part whose `smime-type` says it is encrypted. A signed `.p7m` attachment,
@@ -1020,6 +1040,35 @@ mod tests {
                 encrypted("", SIGNED),
             ],
             [true, true, true, true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn smime_encrypted_then_signed_is_encrypted() {
+        let signed = |inner: &str| {
+            let raw = crlf(&[
+                "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b",
+                "",
+                "--b",
+                inner,
+                "",
+                "",
+                "--b",
+                "Content-Type: application/pkcs7-signature",
+                "",
+                "",
+                "--b--",
+                "",
+            ]);
+            parse(&raw).smime_encrypted
+        };
+        assert_eq!(
+            [
+                signed("Content-Type: application/pkcs7-mime; smime-type=enveloped-data"),
+                signed("Content-Type: application/pkcs7-mime"),
+                signed("Content-Type: text/plain"),
+            ],
+            [true, true, false]
         );
     }
 

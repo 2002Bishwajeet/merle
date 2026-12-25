@@ -551,6 +551,20 @@ fn smime_encrypted() -> Vec<u8> {
     .into_bytes()
 }
 
+/// The same, then signed (RFC 8551 §3.7).
+fn smime_encrypted_then_signed() -> Vec<u8> {
+    format!(
+        "From: bob@example.com\r\nTo: ada@example.com\r\nSubject: Sealed\r\n\
+         Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b\r\n\r\n\
+         --b\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\r\n\
+         Content-Disposition: attachment; filename=smime.p7m\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{CIPHERTEXT}\r\n--b\r\n\
+         Content-Type: application/pkcs7-signature\r\nContent-Transfer-Encoding: base64\r\n\r\n\
+         AQID\r\n--b--\r\n"
+    )
+    .into_bytes()
+}
+
 /// A setup whose message 2 is `raw`.
 fn with_second_message(raw: &[u8]) -> Setup {
     let setup = setup();
@@ -563,7 +577,11 @@ async fn an_smime_enveloped_message_is_encrypted_whatever_the_decryption_setting
     let setup = with_second_message(&smime_encrypted());
     save_keys(&setup);
     let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
-    for allowed in [false, true] {
+    for (raw, allowed) in [smime_encrypted(), smime_encrypted_then_signed()]
+        .iter()
+        .flat_map(|raw| [(raw, false), (raw, true)])
+    {
+        setup.store().save_body(MessageId(2), raw).unwrap();
         allow_decryption(&setup, allowed);
         let message = unfenced(&call(&client, "read_message", json!({"id": 2})).await);
         let body = message["body"].as_str().unwrap();
@@ -603,11 +621,19 @@ async fn a_message_only_signed_with_smime_is_not_encrypted() {
     );
     setup.store().save_body(MessageId(2), opaque.as_bytes()).unwrap();
     assert_eq!(read().await["encrypted"].as_bool(), Some(false));
+    setup.store().save_body(MessageId(2), &smime_encrypted()).unwrap();
+    assert_eq!(read().await["encrypted"].as_bool(), Some(true));
 }
 
 #[tokio::test]
 async fn replying_to_or_forwarding_an_smime_encrypted_message_takes_nothing_from_it() {
-    let setup = with_second_message(&smime_encrypted());
+    for raw in [smime_encrypted(), smime_encrypted_then_signed()] {
+        takes_nothing_from(&raw).await;
+    }
+}
+
+async fn takes_nothing_from(raw: &[u8]) {
+    let setup = with_second_message(raw);
     let client = connect(setup.server()).await;
     for original in ["in_reply_to", "forward"] {
         let mut args = lunch();
