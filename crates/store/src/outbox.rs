@@ -338,11 +338,34 @@ impl Store {
             params![account.0, draft],
             |row| row.get::<_, bool>(0),
         )?;
+        // Whether Drafts lists no older copy of the draft, nor will at its next sync.
+        let alone = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM draft_blind_saves WHERE draft = ?2)
+             AND NOT EXISTS (SELECT 1 FROM draft_versions v
+                 JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
+                 LEFT JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
+                 WHERE v.account_id = ?1 AND v.draft = ?2 AND b.role = 'drafts'
+                 AND (c.uid IS NOT NULL OR (v.alone = 0 AND v.uid >= b.uid_next)))",
+            params![account.0, draft],
+            |row| row.get::<_, bool>(0),
+        )?;
         tx.execute(
             "DELETE FROM draft_versions WHERE account_id = ?1 AND draft = ?2",
             params![account.0, draft],
         )?;
         add_draft_versions(&tx, account, draft, versions)?;
+        tx.execute(
+            "UPDATE draft_versions SET alone = ?3 WHERE account_id = ?1 AND draft = ?2",
+            params![account.0, draft, alone],
+        )?;
+        if versions.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO draft_blind_saves (draft) SELECT id FROM drafts WHERE id = ?1",
+                [draft],
+            )?;
+        } else {
+            tx.execute("DELETE FROM draft_blind_saves WHERE draft = ?1", [draft])?;
+        }
         follow_to_trash(&tx, account, draft, versions)?;
         tx.commit()?;
         Ok(if cancelled { versions.to_vec() } else { Vec::new() })
@@ -431,7 +454,32 @@ fn restore_trashed_drafts(tx: &Transaction, action: u64) -> Result<()> {
         "UPDATE trashed_drafts SET restored = 1 WHERE action = ?1",
         [action],
     )?;
+    tx.execute(
+        "UPDATE draft_versions SET moved_out = 0 WHERE moved_out = 1 AND EXISTS (SELECT 1 FROM mailboxes b
+             JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = draft_versions.uid
+             WHERE b.account_id = draft_versions.account_id AND b.uid_validity = draft_versions.uid_validity
+             AND b.role = 'drafts')",
+        [],
+    )?;
     settle_trashed_drafts(tx)
+}
+
+/// Notes that the copies of drafts among `messages` leave Drafts for another mailbox, so that they
+/// aren't taken for deleted. Undoing the action brings them back.
+fn mark_moved_out(tx: &Transaction, account: AccountId, messages: &Messages) -> Result<()> {
+    let mut mark = tx.prepare_cached(
+        "UPDATE draft_versions SET moved_out = 1 WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3
+         AND EXISTS (SELECT 1 FROM mailboxes WHERE account_id = ?1 AND name = ?4 AND role = 'drafts')",
+    )?;
+    for uid in &messages.uids {
+        mark.execute(params![
+            account.0,
+            messages.uid_validity.get(),
+            uid.get(),
+            messages.mailbox
+        ])?;
+    }
+    Ok(())
 }
 
 /// Brings back the drafts whose copy is in the mailbox it left again, as the version their next
@@ -630,6 +678,13 @@ fn file_locally(
 pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) -> Result<Undo> {
     let local = is_local(tx, account)?;
     let mut filed_under = None;
+    if let Action::Move { messages, .. }
+    | Action::Archive { messages, .. }
+    | Action::Junk { messages, .. }
+    | Action::Trash { messages } = action
+    {
+        mark_moved_out(tx, account, messages)?;
+    }
     let (changed, reverse) = match action {
         Action::Flag {
             messages,

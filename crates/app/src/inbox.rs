@@ -252,6 +252,7 @@ enum Listing {
     Search(String),
     Snoozed,
     Scheduled,
+    LocalDrafts,
 }
 
 /// A list of every account's mail kept here rather than in a mailbox (#23).
@@ -259,6 +260,8 @@ enum Listing {
 pub(crate) enum LocalView {
     Snoozed,
     Scheduled,
+    /// The drafts of the accounts with no Drafts mailbox to list them in.
+    Drafts,
 }
 
 impl LocalView {
@@ -266,6 +269,7 @@ impl LocalView {
         match self {
             LocalView::Snoozed => "Snoozed",
             LocalView::Scheduled => "Scheduled",
+            LocalView::Drafts => "Local drafts",
         }
     }
 
@@ -273,6 +277,7 @@ impl LocalView {
         match self {
             LocalView::Snoozed => IconName::AlarmClock,
             LocalView::Scheduled => IconName::CalendarClock,
+            LocalView::Drafts => role_icon(Some(MailboxRole::Drafts)),
         }
     }
 }
@@ -362,6 +367,7 @@ struct FiledUnder {
 pub struct Inbox {
     mail: Entity<Mail>,
     mailboxes: Vec<MailboxEntry>,
+    local_drafts: usize,
     current: Option<Place>,
     /// The tab chosen over an Inbox's list.
     category: Category,
@@ -511,6 +517,7 @@ impl Inbox {
         let mut inbox = Self {
             mail,
             mailboxes: Vec::new(),
+            local_drafts: 0,
             current: None,
             category: Category::default(),
             local: None,
@@ -700,6 +707,11 @@ impl Inbox {
             self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
+        let mail = self.mail.read(cx);
+        self.local_drafts = self
+            .accounts_without_drafts_mailbox(mail)
+            .map(|account| mail.store().count_drafts_kept_here(account).unwrap_or_default())
+            .sum();
         self.retrying = self.retrying.take().filter(|(account, _)| {
             let mut accounts = self.mail.read(cx).accounts().iter();
             accounts.any(|state| {
@@ -735,6 +747,7 @@ impl Inbox {
             _ if !query.is_empty() => Listing::Search(text),
             (Some(LocalView::Snoozed), _) => Listing::Snoozed,
             (Some(LocalView::Scheduled), _) => Listing::Scheduled,
+            (Some(LocalView::Drafts), _) => Listing::LocalDrafts,
             (None, Some(place)) => Listing::Place(place, self.shown_category(place, cx)),
             (None, None) => Listing::Nothing,
         };
@@ -787,6 +800,15 @@ impl Inbox {
                     days = thread_list::days(threads.iter().map(|&(_, date)| date), &self.zone);
                     Rows::Threads(threads.into_iter().map(|(thread, _)| thread).collect())
                 }
+            }
+            Listing::LocalDrafts => {
+                let kept = self
+                    .accounts_without_drafts_mailbox(self.mail.read(cx))
+                    .flat_map(|account| store.drafts_kept_here(account).unwrap_or_default())
+                    .collect();
+                let rows = thread_list::draft_rows(Vec::new(), kept);
+                days = thread_list::days(rows.iter().map(|&(_, date)| date), &self.zone);
+                Rows::Drafts(rows.into_iter().map(|(row, _)| row).collect())
             }
             Listing::Snoozed => Rows::Snoozed(store.snoozed().unwrap_or_default()),
             Listing::Scheduled => Rows::Scheduled(store.scheduled_drafts().unwrap_or_default()),
@@ -903,6 +925,16 @@ impl Inbox {
             .collect()
     }
 
+    fn accounts_without_drafts_mailbox<'a>(&'a self, mail: &'a Mail) -> impl Iterator<Item = AccountId> + 'a {
+        let accounts = mail.accounts().iter().map(|state| state.account.id);
+        accounts.filter(|&account| {
+            !self
+                .mailboxes
+                .iter()
+                .any(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Drafts))
+        })
+    }
+
     /// Whether `listing` shows `account`'s mail: a mailbox listed of the account's, or anything
     /// listed across accounts.
     fn lists_account(&self, listing: &Listing, account: AccountId) -> bool {
@@ -940,6 +972,7 @@ impl Inbox {
         match listing {
             Listing::Place(Place::Unified(role), _) => Some(*role),
             Listing::Place(Place::Mailbox(id), _) => self.account_of(*id)?.purpose(),
+            Listing::LocalDrafts => Some(MailboxRole::Drafts),
             _ => None,
         }
     }
@@ -952,6 +985,10 @@ impl Inbox {
         let place = match listing {
             Listing::Snoozed => return Empty::Quiet(Quiet::Snoozed),
             Listing::Scheduled => return Empty::Quiet(Quiet::Scheduled),
+            Listing::LocalDrafts => {
+                let drafts = Some(MailboxRole::Drafts);
+                return Empty::Quiet(Quiet::mailbox(LocalView::Drafts.label(), drafts, false));
+            }
             _ if accounts.iter().any(|state| self.fetches_listed(listing, state)) => return Empty::Loading,
             Listing::Place(place, _) => *place,
             Listing::Nothing | Listing::Search(_) => return Empty::Quiet(Quiet::NoFolders),
@@ -3687,8 +3724,13 @@ impl Inbox {
     }
 
     fn local_row(&self, view: LocalView, elsewhere: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
+        let count = match view {
+            LocalView::Drafts => Count::Total(self.local_drafts),
+            LocalView::Snoozed | LocalView::Scheduled => Count::None,
+        };
         MailboxRow::new(view.label(), view.icon())
             .id(SharedString::from(format!("local/{}", view.label())))
+            .count(count)
             .active(!elsewhere && self.local == Some(view))
             .item(cx)
             .on_click(cx.listener(move |this, _, window, cx| this.show_local(Some(view), window, cx)))
@@ -3704,6 +3746,9 @@ impl Inbox {
             self.local_row(LocalView::Snoozed, elsewhere, cx),
             self.local_row(LocalView::Scheduled, elsewhere, cx),
         ];
+        if self.local_drafts > 0 || self.local == Some(LocalView::Drafts) {
+            local.push(self.local_row(LocalView::Drafts, elsewhere, cx));
+        }
         let mut with_local = |mut rows: Vec<SidebarMenuItem>, inbox: Option<usize>| {
             let after_inbox = inbox.map_or(0, |inbox| inbox + 1).min(rows.len());
             rows.splice(after_inbox..after_inbox, local.drain(..));
@@ -4015,6 +4060,7 @@ impl Inbox {
                     (None, None) => String::new(),
                 }
             }
+            (0, _) if self.listing == Listing::LocalDrafts => messages(list.len(), "draft", "drafts"),
             (0, _) => messages(list.len(), "message", "messages"),
             (marked, _) => format!("{marked} selected, Esc clears"),
         }
@@ -4413,7 +4459,11 @@ impl Inbox {
             DraftState::KeptHere(_) => (
                 ("kept-here-draft", "edit-kept-here", "delete-kept-here"),
                 "Edit draft",
-                "Only on this computer: a draft to be encrypted isn't saved to the server".to_owned(),
+                match draft.encrypt {
+                    true => "Only on this computer: a draft to be encrypted isn't saved to the server",
+                    false => "Only on this computer: the server doesn't have this draft",
+                }
+                .to_owned(),
             ),
         };
         let theme = cx.theme();
@@ -8328,6 +8378,136 @@ mod tests {
             inbox.delete(&Delete, window, cx);
         });
         assert_eq!(listed_kept_here(&demo, cx).0, [Some(42)]);
+    }
+
+    /// Keeps a draft not to be encrypted and queues its save, which no server takes here.
+    fn plain_draft(demo: &Demo, cx: &mut TestAppContext, id: u64, subject: &str) -> engine::LocalDraft {
+        let draft = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let draft = kept_draft(id, account, subject);
+            mail.keep_draft(&draft).unwrap();
+            mail.save_draft_to_server(draft.clone(), cx);
+            draft
+        });
+        cx.run_until_parked();
+        draft
+    }
+
+    fn kept_note(demo: &Demo, cx: &mut TestAppContext) -> String {
+        let [note] = labels_of(demo, cx, ["draft-note".into()]);
+        note.unwrap_or_default()
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_draft_is_listed_once_before_and_after_the_server_has_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = plain_draft(&demo, cx, 41, "Lunch on Friday");
+        open_drafts(&demo, cx);
+        let queued = listed_kept_here(&demo, cx);
+        let note = kept_note(&demo, cx);
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.mail.update(cx, |mail, cx| {
+            let account = draft.account;
+            let store = mail.store_mut();
+            let mailboxes = store.mailboxes(account).unwrap();
+            let (_, mailbox) = mailboxes.into_iter().find(|(id, _)| *id == drafts).unwrap();
+            let copy = engine::SavedDraft {
+                uid_validity: mailbox.sync.unwrap().uid_validity,
+                uid: Uid::new(1).unwrap(),
+            };
+            let save = store.next_action(account).unwrap().unwrap().id;
+            store.draft_saved(account, save, draft.id, &[copy]).unwrap();
+            let envelope = engine::Envelope {
+                subject: Some(draft.subject.clone()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            };
+            let saved = crate::mail::tests::summary(1, envelope);
+            store.add_messages(drafts, &[saved]).unwrap();
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            (queued, note.as_str(), listed_kept_here(&demo, cx)),
+            (
+                (vec![Some(41)], Count::Total(1)),
+                "Only on this computer: the server doesn't have this draft",
+                (vec![None], Count::Total(1))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_draft_kept_here_opens_with_its_latest_text(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = plain_draft(&demo, cx, 41, "Lunch on Friday");
+        demo.mail.update(cx, |mail, _| {
+            let latest = engine::LocalDraft {
+                text: "Make it one o'clock.".into(),
+                ..draft.clone()
+            };
+            mail.keep_draft(&latest).unwrap();
+        });
+        open_drafts(&demo, cx);
+        demo.press(cx, "enter");
+        let opened = cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose()?;
+            let resumed = compose.read(cx).draft(cx);
+            Some((resumed.id, resumed.text))
+        });
+        assert_eq!(opened, Some((41, "Make it one o'clock.".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_a_plain_draft_kept_here_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        plain_draft(&demo, cx, 41, "Lunch on Friday");
+        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        open_drafts(&demo, cx);
+        demo.press(cx, "#");
+        demo.press(cx, "enter");
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        undo(&demo, cx);
+        let kept = cx.update(|cx| demo.mail.read(cx).store().draft(41).unwrap());
+        assert_eq!(
+            (
+                listed_kept_here(&demo, cx),
+                kept,
+                demo.held(cx, [MailboxRole::Archive])
+            ),
+            ((vec![], Count::Total(0)), None, [1])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_on_an_account_without_a_drafts_mailbox_is_found_and_opened(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.mail.update(cx, |mail, cx| {
+            mail.store_mut().remove_mailbox(drafts).unwrap();
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+        plain_draft(&demo, cx, 41, "Lunch on Friday");
+        let sidebar_row =
+            ElementId::NamedChild(std::sync::Arc::new("local/Local drafts".into()), "0-0".into());
+        click(&demo, cx, sidebar_row);
+        demo.run(cx, &|inbox, window, cx| {
+            select_first(inbox, window, cx);
+            inbox.list.update(cx, |list, cx| list.focus(window, cx));
+        });
+        let listed = cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            (inbox.row_count(cx), inbox.local_drafts, inbox.list_status(cx))
+        });
+        demo.press(cx, "enter");
+        let opened = cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose()?;
+            Some(compose.read(cx).draft(cx).id)
+        });
+        assert_eq!((listed, opened), ((1, 1, "1 draft".to_owned()), Some(41)));
     }
 
     fn in_an_hour() -> SystemTime {
