@@ -37,9 +37,9 @@ screenshot gallery-settings-hover-menu-light.png
 click part-switch-on
 key tab
 screenshot gallery-settings-focus-light.png
-key tab 4
+key tab 3
 screenshot gallery-settings-focus-row-light.png
-key tab 2
+key tab
 appearance dark
 screenshot gallery-settings-focus-radio-dark.png
 key tab

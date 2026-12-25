@@ -55,11 +55,16 @@ appearance light
 screenshot settings-03c-inbox-open-light.png
 click category-row-forums
 expect-gone category-name-forums
+scroll settings-view/Inbox 900
+wait 300
 click max-body
 wait 300
 screenshot settings-03d-inbox-menu-light.png
 click max-body-10485760
 wait 400
+screenshot settings-03e-inbox-junk-light.png
+scroll settings-view/Inbox -900
+wait 300
 expect settings-saved
 screenshot settings-03b-inbox-light.png
 appearance dark

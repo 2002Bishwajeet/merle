@@ -466,7 +466,7 @@ impl Choice {
     }
 }
 
-/// Radios with a line under each that says what it does.
+/// Radios with a line under each that says what it does. Their focus ring stands 4 px clear of them.
 pub(crate) fn radios(
     id: &'static str,
     choices: impl IntoIterator<Item = Choice>,
@@ -478,11 +478,13 @@ pub(crate) fn radios(
     RadioGroup::new(id)
         .selected_index(chosen)
         .on_click(move |at, window, cx| choose(*at, window, cx))
+        .mx(-space.xs)
         .children(choices.into_iter().map(|choice| {
             Radio::new(choice.id.clone())
                 .disabled(choice.disabled)
                 .accessibility_label(choice.spoken())
                 .gap_x(space.md)
+                .px(space.xs)
                 .py(space.xxs)
                 .child(choice.words(TextRole::Label, false, cx))
         }))
