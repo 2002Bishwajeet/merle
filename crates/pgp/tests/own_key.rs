@@ -3,13 +3,17 @@
 mod common;
 
 use std::slice;
+use std::time::{Duration, SystemTime};
 
 use common::{MemoryStore, address, draft};
 use mail_pgp::testing::{Subkey, TestKey, day};
 use mail_pgp::{
-    Error, Fingerprint, Protection, PublicKey, SignatureStatus, open, own_encryption_key, own_signing_key,
-    protect, public_keys,
+    Error, Fingerprint, Protection, PublicKey, SignatureStatus, Unusable, open, own_encryption_key,
+    own_signing_key, protect, public_keys, set_expiry,
 };
+use pgp::composed::{Deserializable, SignedSecretKey};
+use pgp::ser::Serialize;
+use pgp::types::Password;
 
 const ANN: &str = "ann@example.org";
 const WORK: &str = "ann@work.example";
@@ -277,4 +281,198 @@ fn mail_to_an_address_whose_user_id_you_revoked_needs_that_address_s_own_key() {
         protect(&message, Protection::Encrypt, &[], &store),
         Err(Error::NoPublicKey(WORK.into()))
     );
+}
+
+/// Two years from now, in whole seconds as OpenPGP keeps dates.
+fn in_two_years() -> SystemTime {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    SystemTime::UNIX_EPOCH + Duration::from_secs(now + 2 * 365 * 24 * 60 * 60)
+}
+
+/// `key` extended to `until`: the store it is in, and its public key as [`set_expiry`] returned it.
+fn extended(key: &TestKey, until: Option<SystemTime>) -> (MemoryStore, PublicKey) {
+    let mut store = MemoryStore::default();
+    let fingerprint = key.save(&mut store).fingerprint();
+    let public = set_expiry(&fingerprint, until, &mut store).unwrap();
+    (store, public)
+}
+
+fn uses_now(key: &PublicKey) -> (bool, bool) {
+    let now = SystemTime::now();
+    (key.signs_for(ANN, now), key.encrypts_for(ANN, now))
+}
+
+#[test]
+fn an_extended_key_opens_old_mail_and_signs_and_encrypts_new_mail() {
+    let mut store = MemoryStore::default();
+    let ann = ann().save(&mut store);
+    let old = ann_to_bob(Protection::SignAndEncrypt, &store).0.unwrap();
+
+    let extended = set_expiry(&ann.fingerprint(), Some(in_two_years()), &mut store).unwrap();
+    let new = ann_to_bob(Protection::SignAndEncrypt, &store).0.unwrap();
+
+    assert_eq!(extended.fingerprint(), ann.fingerprint());
+    assert_eq!(public_keys(&store).unwrap(), slice::from_ref(&extended));
+    for raw in [old, new] {
+        let read = open(&raw, slice::from_ref(&extended), &store).unwrap();
+        let signature = read.signature.unwrap();
+        assert_eq!(
+            (read.message.text.as_deref(), signature.status, signature.signer),
+            (
+                Some("Meet at noon.\r\n"),
+                SignatureStatus::Valid,
+                Some(ann.fingerprint())
+            )
+        );
+    }
+}
+
+#[test]
+fn an_expired_key_works_again_once_extended() {
+    let expiring = [
+        ann().certify(1, Some(10)).bind(Subkey::Encryption, 1, Some(10)),
+        ann().sign_directly(1, Some(10)).certify(2, None),
+        TestKey::with_signing_subkey(&[ANN])
+            .certify(1, Some(10))
+            .bind(Subkey::Encryption, 1, Some(10))
+            .bind(Subkey::Signing, 1, Some(10)),
+        ann().certify(1, Some(10)).certify_briefly(2, 15),
+    ];
+    for key in expiring {
+        let until = in_two_years();
+        let (_, extended) = extended(&key, Some(until));
+        let just_before = until - Duration::from_secs(1);
+        assert_eq!(
+            (
+                uses_now(&key.public_key()),
+                uses_now(&extended),
+                extended.expires(SystemTime::now()),
+                extended.created(),
+                extended.signs_for(ANN, just_before) && extended.encrypts_for(ANN, just_before),
+                extended.signs_for(ANN, until) || extended.encrypts_for(ANN, until),
+            ),
+            ((false, false), (true, true), Some(until), day(0), true, false)
+        );
+    }
+}
+
+#[test]
+fn an_expiry_of_never_removes_the_date() {
+    let key = ann()
+        .certify(1, Some(10))
+        .sign_directly(1, Some(10))
+        .bind(Subkey::Encryption, 1, Some(10));
+    let (_, extended) = extended(&key, None);
+    assert_eq!(
+        (
+            key.public_key().expires(day(20)),
+            extended.expires(SystemTime::now()),
+            uses_now(&extended)
+        ),
+        (Some(day(10)), None, (true, true))
+    );
+}
+
+#[test]
+fn an_expiry_set_twice_in_a_second_is_the_later_one() {
+    let (mut store, key) = extended(&ann(), Some(in_two_years()));
+    let key = set_expiry(&key.fingerprint(), None, &mut store).unwrap();
+    assert_eq!(key.expires(SystemTime::now()), None);
+}
+
+#[test]
+fn extending_a_key_leaves_its_revoked_subkey_revoked() {
+    const REVOKED: usize = 2;
+    let key = TestKey::with_signing_subkey(&[ANN])
+        .revoke_subkey(Subkey::Encryption, 1)
+        .renew_encryption_subkey(2)
+        .bind(Subkey::Signing, 3, Some(10));
+    let subkeys = |store: &MemoryStore| {
+        SignedSecretKey::from_bytes(store.0[0].1.as_slice())
+            .unwrap()
+            .secret_subkeys
+    };
+    let mut store = MemoryStore::default();
+    let before = key.save(&mut store);
+    let revoked = subkeys(&store)[REVOKED].clone();
+
+    let extended = set_expiry(&before.fingerprint(), Some(in_two_years()), &mut store).unwrap();
+
+    let raw = ann_to_bob(Protection::SignAndEncrypt, &store).0.unwrap();
+    assert_eq!(
+        (
+            uses_now(&before),
+            uses_now(&extended),
+            subkeys(&store)[REVOKED] == revoked,
+            open(&raw, &[], &only_subkey(&store, REVOKED)).err()
+        ),
+        ((false, true), (true, true), true, Some(Error::NoDecryptionKey))
+    );
+}
+
+/// The key in `store` with its `index`th subkey alone.
+fn only_subkey(store: &MemoryStore, index: usize) -> MemoryStore {
+    let (fingerprint, key) = &store.0[0];
+    let mut key = SignedSecretKey::from_bytes(key.as_slice()).unwrap();
+    key.secret_subkeys = vec![key.secret_subkeys.swap_remove(index)];
+    MemoryStore(vec![(fingerprint.clone(), key.to_bytes().unwrap())])
+}
+
+#[test]
+fn extending_a_key_leaves_its_revoked_user_id_revoked() {
+    let key = TestKey::new(&[ANN, WORK]).certify(1, Some(10)).revoke_user(1, 2);
+    let (_, extended) = extended(&key, None);
+    assert_eq!(
+        [ANN, WORK].map(|email| extended.encrypts_for(email, SystemTime::now())),
+        [true, false]
+    );
+}
+
+#[test]
+fn a_key_that_cannot_sign_for_itself_is_refused_and_stays_as_it_was() {
+    let mut store = MemoryStore::default();
+    let fingerprint = ann().certify(1, Some(10)).save(&mut store).fingerprint();
+    let mut locked = SignedSecretKey::from_bytes(store.0[0].1.as_slice()).unwrap();
+    locked
+        .primary_key
+        .set_password(rand::thread_rng(), &Password::from("kept elsewhere"))
+        .unwrap();
+    store.0[0].1 = locked.to_bytes().unwrap();
+    let before = store.0.clone();
+
+    let refused = set_expiry(&fingerprint, Some(in_two_years()), &mut store).unwrap_err();
+
+    assert!(
+        matches!(&refused, Error::CannotSignItself(key, _) if *key == fingerprint.0),
+        "{refused}"
+    );
+    assert_eq!(store.0, before);
+}
+
+#[test]
+fn an_expiry_that_would_not_extend_the_key_is_refused() {
+    let mut store = MemoryStore::default();
+    let key = ann().save(&mut store).fingerprint();
+    let revoked = ann().revoke(1).save(&mut store).fingerprint();
+    let before = store.0.clone();
+    let century = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+    let mut set = |key: &Fingerprint, until| set_expiry(key, until, &mut store).unwrap_err();
+    assert_eq!(
+        [
+            set(&key, Some(SystemTime::now())),
+            set(&key, Some(day(0) + century + century)),
+            set(&revoked, None),
+            set(&Fingerprint("AB12".into()), None),
+        ],
+        [
+            Error::BadExpiry,
+            Error::BadExpiry,
+            Error::UnusableKey(revoked.0.clone(), Unusable::Revoked),
+            Error::NoSecretKey("AB12".into()),
+        ]
+    );
+    assert_eq!(store.0, before);
 }

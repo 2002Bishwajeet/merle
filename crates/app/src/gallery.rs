@@ -3,26 +3,37 @@
 //! toolbar button's tooltip. The undo toast stays open at the bottom left, below the first
 //! two columns' content, so it covers nothing down to 900x700.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, actions, div,
+    TestSupportExt as _, Window, actions, div,
 };
 
 use crate::components::{
     BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton,
-    Trust, undo_toast,
+    Trust, error_line, undo_toast,
 };
 use crate::reader::Body;
+use crate::settings::controls::{
+    Choice, Choose, Group, Row, choice_menu, menu_button, radios, rows, tiles, view_title,
+};
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(gallery, [Archive, Delete, Reply]);
 
 /// The key context the gallery binds its toolbar keys in.
 const KEY_CONTEXT: &str = "Gallery";
+
+/// What the gallery's menu offers.
+const MENU: [&str; 3] = ["One", "Two", "Three"];
 
 /// Binds the keys the gallery's toolbar buttons show in their tooltips.
 pub fn init(cx: &mut App) {
@@ -36,7 +47,18 @@ pub fn init(cx: &mut App) {
 /// The component gallery window.
 pub struct Gallery {
     focus_handle: FocusHandle,
+    settings: SettingsParts,
     _appearance: Subscription,
+}
+
+/// What the settings parts in the gallery are set to.
+struct SettingsParts {
+    on: bool,
+    /// The row that is open.
+    opened: Option<usize>,
+    radio: usize,
+    tile: usize,
+    menu: usize,
 }
 
 impl Gallery {
@@ -49,6 +71,13 @@ impl Gallery {
         });
         Self {
             focus_handle,
+            settings: SettingsParts {
+                on: false,
+                opened: Some(0),
+                radio: 0,
+                tile: 0,
+                menu: 0,
+            },
             _appearance: theme::follow_system_appearance(window, cx),
         }
     }
@@ -227,6 +256,133 @@ impl Gallery {
             }))
     }
 
+    /// What sets a part of the settings to the choice picked.
+    fn choose(set: fn(&mut SettingsParts, usize), cx: &Context<Self>) -> Choose {
+        let this = cx.weak_entity();
+        Rc::new(move |at, _, cx| {
+            this.update(cx, |this, cx| {
+                set(&mut this.settings, at);
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// The parts every settings view is built from: chosen or not, and disabled. gallery.txt hovers
+    /// them and goes through them with Tab.
+    fn settings_parts(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let parts = &self.settings;
+        let switch = |id: &'static str, on: bool| {
+            Switch::new(id)
+                .small()
+                .checked(on)
+                .accessibility_label("A setting")
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.settings.on = *on;
+                    cx.notify();
+                }))
+        };
+        let settings = rows(
+            [
+                Row::new("A setting")
+                    .note("What it does, in one line.")
+                    .control(switch("part-switch", parts.on)),
+                Row::new("A setting that is on").control(switch("part-switch-on", true)),
+                Row::new("A setting that can't be changed now")
+                    .disabled(true)
+                    .control(switch("part-switch-disabled", false).disabled(true)),
+                Row::new("A setting that wasn't saved")
+                    .control(switch("part-switch-failed", false))
+                    .failed(Some(
+                        error_line("Not saved: the disk is full", cx).into_any_element(),
+                    )),
+                Row::new("One of a few").control(choice_menu(
+                    menu_button("part-menu", "One of a few", MENU[parts.menu], cx),
+                    MENU.iter()
+                        .map(|&name| (format!("part-menu-{name}").to_lowercase().into(), name.into()))
+                        .collect(),
+                    Some(parts.menu),
+                    Self::choose(|parts, at| parts.menu = at, cx),
+                )),
+                Row::new("One of a few, not now")
+                    .disabled(true)
+                    .control(menu_button("part-menu-disabled", "Not now", MENU[0], cx).disabled(true)),
+            ],
+            cx,
+        );
+        let opening = rows(
+            ["part-row-0", "part-row-1", "part-row-disabled"]
+                .into_iter()
+                .enumerate()
+                .map(|(at, id)| {
+                    let this = cx.weak_entity();
+                    let body = (parts.opened == Some(at)).then(|| div().child("What the row holds."));
+                    Row::new("A row that opens")
+                        .note("One at a time.")
+                        .disabled(id == "part-row-disabled")
+                        .opens(id, body, move |open, _, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.settings.opened = open.then_some(at);
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                }),
+            cx,
+        );
+        let choices = |part: &str| {
+            [
+                ("0", "First", "What the first does."),
+                ("1", "Second", "What the second does."),
+                ("disabled", "Third", "It can't be chosen now."),
+            ]
+            .map(|(key, name, line)| {
+                Choice::new(format!("part-{part}-{key}"), name, line).disabled(key == "disabled")
+            })
+        };
+        let picture = || {
+            div()
+                .size_full()
+                .p(space.md)
+                .child(div().size_full().rounded(theme.radius).bg(theme.background))
+                .into_any_element()
+        };
+        v_flex()
+            .w_full()
+            .gap(space.xl)
+            .child(view_title("A settings view", true, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(space.xxl)
+                    .child(div().flex_1().min_w_0().child(settings))
+                    .child(v_flex().flex_1().min_w_0().gap(space.xl).child(opening).child(
+                        Group::new("Radios").child(radios(
+                            "part-radios",
+                            choices("radio"),
+                            Some(parts.radio),
+                            Self::choose(|parts, at| parts.radio = at, cx),
+                            cx,
+                        )),
+                    )),
+            )
+            .child(
+                Group::new("Tiles").child(tiles(
+                    "part-tiles",
+                    choices("tile")
+                        .into_iter()
+                        .map(|choice| (choice, picture()))
+                        .collect(),
+                    Some(parts.tile),
+                    &Self::choose(|parts, at| parts.tile = at, cx),
+                    cx,
+                )),
+            )
+    }
+
     fn toolbar(&self, cx: &App) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         h_flex()
@@ -281,40 +437,49 @@ impl Render for Gallery {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let column = || v_flex().flex_1().gap(space.xl).min_w_0();
-        h_flex()
+        let settings = section("Settings", self.settings_parts(cx), cx);
+        v_flex()
             .id("gallery")
+            .test_support()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
-            .items_start()
             .overflow_y_scroll()
             .p(space.xl)
             .gap(space.xl)
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
-                column()
-                    .child(section(
-                        "Message rows, comfortable",
-                        self.message_rows(Density::Comfortable, cx),
-                        cx,
-                    ))
-                    .child(section(
-                        "Message rows, compact",
-                        self.message_rows(Density::Compact, cx),
-                        cx,
-                    )),
+                h_flex()
+                    .flex_none()
+                    .w_full()
+                    .items_start()
+                    .gap(space.xl)
+                    .child(
+                        column()
+                            .child(section(
+                                "Message rows, comfortable",
+                                self.message_rows(Density::Comfortable, cx),
+                                cx,
+                            ))
+                            .child(section(
+                                "Message rows, compact",
+                                self.message_rows(Density::Compact, cx),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        column()
+                            .child(section("Mailboxes", self.mailboxes(cx), cx))
+                            .child(section("Empty states", self.empty_states(cx), cx))
+                            .child(section("Toolbar", self.toolbar(cx), cx)),
+                    )
+                    .child(
+                        column()
+                            .child(section("Reader header", self.reader_headers(cx), cx))
+                            .child(section("Reader body, not shown yet", self.body_notices(cx), cx)),
+                    ),
             )
-            .child(
-                column()
-                    .child(section("Mailboxes", self.mailboxes(cx), cx))
-                    .child(section("Empty states", self.empty_states(cx), cx))
-                    .child(section("Toolbar", self.toolbar(cx), cx)),
-            )
-            .child(
-                column()
-                    .child(section("Reader header", self.reader_headers(cx), cx))
-                    .child(section("Reader body, not shown yet", self.body_notices(cx), cx)),
-            )
+            .child(div().flex_none().w_full().child(settings))
     }
 }

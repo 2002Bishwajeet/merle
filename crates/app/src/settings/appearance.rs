@@ -4,58 +4,67 @@ use engine::{Accent, Appearance, Density};
 use gpui_kit::Context;
 
 use super::SettingsScreen;
-use super::controls::Section;
+use super::controls::Group;
 
 impl SettingsScreen {
-    pub(super) fn appearance(&self, cx: &Context<Self>) -> Vec<Section> {
-        let appearances = [
-            (Appearance::System, "System"),
-            (Appearance::Light, "Light"),
-            (Appearance::Dark, "Dark"),
-            (Appearance::Dusk, "Dusk"),
-        ]
-        .map(|(value, label)| (value, label, format!("appearance-{}", value.key())));
-        let densities = [
-            (Density::Comfortable, "Comfortable"),
-            (Density::Compact, "Compact"),
-        ]
-        .map(|(value, label)| (value, label, format!("density-{}", value.key())));
+    pub(super) fn appearance(&self, cx: &Context<Self>) -> Vec<Group> {
+        let settings = self.mail.read(cx).settings();
+        let appearance = |value: Appearance, name, line| (value, value.key(), name, line);
+        let density = |value: Density, name, line| (value, value.key(), name, line);
         let accents = [
             (Accent::Blue, "Blue"),
             (Accent::Green, "Green"),
             (Accent::Orange, "Orange"),
-        ]
-        .map(|(value, label)| (value, label, format!("accent-{}", value.key())));
+        ];
+        let accent = accents
+            .iter()
+            .find(|(accent, _)| *accent == settings.accent)
+            .map_or_default(|(_, name)| *name);
         vec![
-            Section::new("Theme")
-                .description(
-                    "Light, dark, dusk with more separation between surfaces, or light or dark as the system has it.",
-                )
-                .child(self.segmented(
-                    "appearance",
-                    |settings| settings.appearance,
-                    appearances,
-                    |settings, value| settings.appearance = value,
-                    cx,
-                )),
-            Section::new("Density")
-                .description("Comfortable shows the subject under the sender; compact fits more messages.")
-                .child(self.segmented(
-                    "density",
-                    |settings| settings.density,
-                    densities,
-                    |settings, value| settings.density = value,
-                    cx,
-                )),
-            Section::new("Accent")
-                .description("For the unread dot and the main button.")
-                .child(self.segmented(
-                    "accent",
-                    |settings| settings.accent,
-                    accents,
+            self.radio_setting(
+                ("appearance", "Theme"),
+                settings.appearance,
+                &[
+                    appearance(
+                        Appearance::System,
+                        "System",
+                        "Light or dark, as the system has it.",
+                    ),
+                    appearance(Appearance::Light, "Light", "Dark text on light surfaces."),
+                    appearance(Appearance::Dark, "Dark", "Light text on near-black surfaces."),
+                    appearance(
+                        Appearance::Dusk,
+                        "Dusk",
+                        "Dark, with more separation between surfaces.",
+                    ),
+                ],
+                |settings, value| settings.appearance = value,
+                cx,
+            ),
+            self.radio_setting(
+                ("density", "Density"),
+                settings.density,
+                &[
+                    density(
+                        Density::Comfortable,
+                        "Comfortable",
+                        "The subject stands under the sender.",
+                    ),
+                    density(Density::Compact, "Compact", "A line each, so more messages fit."),
+                ],
+                |settings, value| settings.density = value,
+                cx,
+            ),
+            Group::default().child(
+                self.menu_setting(
+                    ("accent", "Accent"),
+                    (settings.accent, accent.into()),
+                    &accents.map(|(value, name)| (value, value.key().to_owned(), name.into())),
                     |settings, value| settings.accent = value,
                     cx,
-                )),
+                )
+                .note("For the unread dot and the main button."),
+            ),
         ]
     }
 }

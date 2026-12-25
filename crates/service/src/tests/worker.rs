@@ -1,9 +1,15 @@
 use std::time::SystemTime;
 
 use engine::{Error, Pacing, Query, ServerSearch, SyncEvent, Wake};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
-use crate::worker::{WAKE_CHECK, Wakes, next_check, next_wake, stopped};
+use crate::download::{Downloads, download_files, download_inline_images};
+use crate::fetch::{BodyRequest, fetch_bodies};
+use crate::inbox::{file_inbox, filter_inbox};
+use crate::outbox::send_drafts;
+use crate::worker::{IDLE_STORE, WAKE_CHECK, Wakes, next_check, next_wake, stopped};
 use crate::{Download, Report, Status, Worker, wait_for};
 
 #[test]
@@ -171,4 +177,64 @@ fn a_server_search_out_of_reach_ends_in_a_network_error() {
     let search = ServerSearch::new(login.account.id, &Query::parse("invoice"), &[]);
     let (_search, page) = runtime().block_on(login.next_page(search));
     assert!(matches!(page, Err(Error::Network(_))), "{page:?}");
+}
+
+/// SQLite deletes a database's log once its last connection closes, so the log tells whether any is open.
+#[test]
+fn idle_jobs_close_their_store_connections() {
+    let (directory, profile, store, submission) = handed_over();
+    drop(store);
+    let account = submission.account.id;
+    let login = login(&out_of_reach(submission.account.clone()), &profile);
+    let keys = (profile.database.as_path(), &profile.key);
+    let log = directory.path().join("mail.db-wal");
+    let (reports, _reported) = unbounded_channel();
+    let (_changes, changed) = unbounded_channel();
+    let (_rounds, asked) = unbounded_channel();
+    let (bodies, body_requests) = unbounded_channel();
+    let (files, files_wanted) = unbounded_channel();
+    let (inline, inline_wanted) = unbounded_channel();
+    let (due, wake) = (Notify::new(), Notify::new());
+    let downloads = Downloads { files, inline };
+    let request = BodyRequest {
+        message: MessageId(1),
+        up_to: 1,
+    };
+    bodies.send(request).unwrap();
+    let download = Download {
+        account,
+        message: MessageId(1),
+        attachment: agenda(),
+        to: directory.path().join("agenda.csv"),
+        transfer: Arc::default(),
+    };
+    let jobs = async {
+        tokio::join!(
+            filter_inbox(account, || login.connect(), keys, changed, &wake, &reports),
+            file_inbox(account, &login, keys, &due, &wake, &reports),
+            fetch_bodies(account, &login, keys.0, keys.1, body_requests, &reports),
+            download_files(&login, keys, files_wanted),
+            download_inline_images(&login, keys, inline_wanted),
+            send_drafts(&login, &submission, keys.0, keys.1, (&wake, asked), &reports),
+        );
+    };
+    let clock = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let open = clock.block_on(async {
+        let watching = async {
+            let images = vec![(0, agenda())];
+            tokio::join!(downloads.file(download), downloads.inline(MessageId(1), images));
+            let while_busy = log.exists();
+            tokio::time::sleep(2 * IDLE_STORE).await;
+            (while_busy, log.exists())
+        };
+        tokio::select! {
+            _ = jobs => unreachable!("the jobs wait for more until their channels close"),
+            open = watching => open,
+        }
+    });
+    assert_eq!(open, (true, false));
 }

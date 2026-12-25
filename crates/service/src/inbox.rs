@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::fetch::answer_within;
-use crate::worker::{BATCH_PAUSE, Login, Report, opened};
+use crate::worker::{BATCH_PAUSE, IDLE_STORE, Login, Report, next_or_let_go, opened};
 
 /// The longest new mail waits for the junk filter before it is announced unjudged.
 const FILTER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -54,7 +54,7 @@ pub(crate) async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Resu
         if let Some(change) = change.and_then(|change| still_in_inbox(change, store.as_ref())) {
             drop(reports.send(Report::Inbox(change)));
         }
-        change = changes.recv().await;
+        change = next_or_let_go(&mut store, IDLE_STORE, changes.recv()).await;
         if change.is_none() {
             return;
         }
@@ -94,7 +94,7 @@ pub(crate) async fn file_inbox(
         if let Err(error) = filing.await {
             log::warn!("mail wasn't filed under a category yet: {}", error.kind());
         }
-        due.notified().await;
+        next_or_let_go(&mut store, IDLE_STORE, due.notified()).await;
     }
 }
 

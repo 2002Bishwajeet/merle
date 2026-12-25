@@ -9,7 +9,7 @@ use app::components::{
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScaledPixels,
@@ -620,4 +620,152 @@ async fn a_long_subject_takes_the_line_before_the_snippet(cx: &mut TestAppContex
     assert!(snippet.top() >= subject.bottom(), "{snippet:?} after {subject:?}");
     let subject = bounds_in_row(cx, window, 1, "message-subject");
     assert!(f32::from(subject.size.width) >= 56., "compact {subject:?}");
+}
+
+/// The gallery in a window tall enough for the settings parts at its end.
+async fn open_whole_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
+    let window = open_gallery(cx).await;
+    let mut whole = app::theme::window_size();
+    whole.height *= 4.;
+    cx.simulate_window_resize(window, whole);
+    render(cx, window);
+    window
+}
+
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    cx.update_window(window, |_, window, cx| window.press(key, cx))
+        .unwrap();
+    cx.run_until_parked();
+    render(cx, window);
+}
+
+fn part(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> ElementSnapshot {
+    cx.update_window(window, |_, window, _| window.find(id)).unwrap()
+}
+
+/// Presses Tab until the settings part `id` in the gallery has the focus.
+fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    for _ in 0..80 {
+        if part(cx, window, id).focused() == Some(true) {
+            return;
+        }
+        press(cx, window, "tab");
+    }
+    panic!("Tab never reached {id}");
+}
+
+/// The boxes of the focus rings painted.
+fn focus_rings(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds<ScaledPixels>> {
+    cx.update_window(window, |_, window, cx| {
+        let ring = cx.theme().ring.alpha(0.5);
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                let bordered = quad.border_color == ring && quad.border_widths.left.as_f32() > 0.;
+                bordered || quad.background == Background::from(ring)
+            })
+            .map(|quad| quad.bounds)
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn the_arrows_move_through_radios_and_tiles_and_tab_leaves_them(cx: &mut TestAppContext) {
+    let window = open_whole_gallery(cx).await;
+    for group in [
+        ["part-radio-0", "part-radio-1", "part-radio-disabled"],
+        ["part-tile-0", "part-tile-1", "part-tile-disabled"],
+    ] {
+        let states = |cx: &mut TestAppContext| {
+            group.map(|id| {
+                let part = part(cx, window, id);
+                (part.checked() == Some(true), part.focused() == Some(true))
+            })
+        };
+        let (off, on) = ((false, false), (true, true));
+        tab_to(cx, window, group[0]);
+        let mut seen = vec![states(cx)];
+        for key in ["down", "down", "up", "up"] {
+            press(cx, window, key);
+            seen.push(states(cx));
+        }
+        let (first, second) = ([on, off, off], [off, on, off]);
+        assert_eq!(seen, [first, second, first, second, first], "{group:?}");
+        press(cx, window, "tab");
+        assert_eq!(states(cx), [(true, false), off, off], "{group:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn each_settings_part_shows_a_focus_ring_to_the_keyboard(cx: &mut TestAppContext) {
+    let window = open_whole_gallery(cx).await;
+    assert_eq!(focus_rings(cx, window), []);
+    for id in [
+        "part-switch",
+        "part-menu",
+        "part-row-0",
+        "part-radio-0",
+        "part-tile-0",
+    ] {
+        tab_to(cx, window, id);
+        let scale = cx
+            .update_window(window, |_, window, _| window.scale_factor())
+            .unwrap();
+        let bounds = part(cx, window, id).bounds().scale(scale);
+        let rings = focus_rings(cx, window);
+        assert!(
+            rings.iter().any(|ring| ring.intersects(&bounds)),
+            "{id} at {bounds:?}: {rings:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn the_gallery_shows_each_settings_part_in_each_state(cx: &mut TestAppContext) {
+    let window = open_whole_gallery(cx).await;
+    let state = |cx: &mut TestAppContext, id| {
+        let part = part(cx, window, id);
+        (part.checked().or(part.expanded()), part.disabled() == Some(true))
+    };
+    let shown = [
+        "part-switch",
+        "part-switch-on",
+        "part-switch-disabled",
+        "part-row-1",
+        "part-row-0",
+        "part-row-disabled",
+        "part-radio-1",
+        "part-radio-0",
+        "part-radio-disabled",
+        "part-tile-1",
+        "part-tile-0",
+        "part-tile-disabled",
+    ]
+    .map(|id| state(cx, id));
+    let (default, chosen, disabled) = ((Some(false), false), (Some(true), false), (Some(false), true));
+    assert_eq!(
+        shown,
+        [
+            default, chosen, disabled, default, chosen, disabled, default, chosen, disabled, default, chosen,
+            disabled
+        ]
+    );
+    assert_eq!(
+        ["part-menu", "part-menu-disabled"].map(|id| state(cx, id).1),
+        [false, true]
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.hover("part-row-1", cx);
+        window.render_frame(cx);
+        let hovered = Background::from(cx.theme().accent);
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == hovered)
+        );
+    })
+    .unwrap();
 }

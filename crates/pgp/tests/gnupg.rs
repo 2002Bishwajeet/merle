@@ -7,12 +7,13 @@ mod photo;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{MemoryStore, address, draft};
 use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
 use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
-    open, protect,
+    open, protect, set_expiry,
 };
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::packet::SignatureType;
@@ -415,12 +416,9 @@ fn gpg_decrypts_and_verifies_our_encrypted_message() {
     );
 }
 
-#[test]
-fn gpg_verifies_our_signed_message() {
-    let Some(gpg) = GnuPg::with_alice("signed") else {
-        return;
-    };
-    let raw = protect(&alice_to_bob(), Protection::Sign, &[], &alice_store()).unwrap();
+/// Asserts that `gpg` verifies a message signed with the key in `store`.
+fn verifies_a_message_signed_with(gpg: &GnuPg, store: &MemoryStore) {
+    let raw = protect(&alice_to_bob(), Protection::Sign, &[], store).unwrap();
     let Some(PgpPayload::Signed { content, signature }) = pgp_payload(&raw) else {
         panic!("not PGP/MIME signed");
     };
@@ -429,6 +427,41 @@ fn gpg_verifies_our_signed_message() {
     let output = gpg.run(&["--verify", &signature, &content]);
     let status = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success() && status.contains("GOODSIG"), "{status}");
+}
+
+#[test]
+fn gpg_verifies_our_signed_message() {
+    let Some(gpg) = GnuPg::with_alice("signed") else {
+        return;
+    };
+    verifies_a_message_signed_with(&gpg, &alice_store());
+}
+
+#[test]
+fn gpg_reads_the_new_expiry_and_verifies_a_signature_made_after_it() {
+    let Some(gpg) = GnuPg::with_alice("expiry") else {
+        return;
+    };
+    let mut store = alice_store();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let date = now + 2 * 365 * 24 * 60 * 60;
+    let mut set = |until| {
+        let key = set_expiry(&fingerprint("alice"), until, &mut store).unwrap();
+        gpg.import("extended.asc", &key.to_armored().unwrap());
+        gpg.expiries("alice@example.org")
+    };
+
+    let never = set(None);
+    let dated = set(Some(UNIX_EPOCH + Duration::from_secs(date)));
+
+    assert_eq!(
+        (never, dated),
+        (
+            vec![String::new(), String::new()],
+            vec![date.to_string(), date.to_string()]
+        )
+    );
+    verifies_a_message_signed_with(&gpg, &store);
 }
 
 /// The JPEG image header of RFC 9580 §5.12.1, which `gpg --attribute-file` writes before the image.
@@ -462,6 +495,17 @@ impl GnuPg {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// When `email`'s primary key and each of its subkeys expire, in Unix seconds; empty for never.
+    fn expiries(&self, email: &str) -> Vec<String> {
+        let listed = self.run(&["--with-colons", "--list-keys", email]);
+        assert!(listed.status.success(), "{listed:?}");
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|line| line.starts_with("pub:") || line.starts_with("sub:"))
+            .filter_map(|line| line.split(':').nth(6).map(str::to_owned))
+            .collect()
     }
 
     /// The image of `email`'s key as gpg hands it to a photo viewer.
@@ -639,5 +683,43 @@ fn gpg_refuses_a_key_with_a_five_megabyte_photo() {
     assert!(
         !import.status.success() && status.contains("keyblock too large"),
         "{status}"
+    );
+}
+
+#[test]
+fn a_key_whose_primary_secret_gpg_left_out_is_refused_an_expiry() {
+    let Some(gpg) = GnuPg::with_alice("no-primary") else {
+        return;
+    };
+    let export = gpg.run(&["--export-secret-subkeys", "alice@example.org"]);
+    assert!(export.status.success(), "{export:?}");
+    let mut store = MemoryStore(vec![(fingerprint("alice"), export.stdout)]);
+    let before = store.0.clone();
+
+    let refused = set_expiry(&fingerprint("alice"), None, &mut store);
+
+    assert!(matches!(refused, Err(Error::CannotSignItself(..))), "{refused:?}");
+    assert_eq!(store.0, before);
+}
+
+#[test]
+fn gpg_reads_no_expiry_once_it_is_removed_from_a_key_with_a_photo() {
+    let Some(gpg) = GnuPg::with_alice("photo-expiry") else {
+        return;
+    };
+    gpg.add_alice_photo(JPEG_96);
+    gpg.edit_key("alice@example.org", "expire\n1y\nsave\n");
+    let dated = gpg.expiries("alice@example.org");
+    let secret = gpg.run(&["--armor", "--export-secret-keys", "alice@example.org"]);
+    let mut store = MemoryStore::default();
+    let secret = String::from_utf8(secret.stdout).unwrap();
+    import_secret_key(&secret, ALICE_PASSPHRASE, &mut store).unwrap();
+
+    let key = set_expiry(&fingerprint("alice"), None, &mut store).unwrap();
+    gpg.import("extended.asc", &key.to_armored().unwrap());
+
+    assert_eq!(
+        (dated[0].is_empty(), gpg.expiries("alice@example.org")),
+        (false, vec![String::new(), String::new()])
     );
 }

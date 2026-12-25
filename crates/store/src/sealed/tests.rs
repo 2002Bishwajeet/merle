@@ -1248,7 +1248,8 @@ fn a_private_key_copied_to_another_fingerprint_does_not_open() {
     assert_eq!(store.smime_identities(), Err(copied));
 
     let swap = "DELETE FROM secret_keys;
-                INSERT INTO secret_keys SELECT fingerprint, key, sealed FROM smime_identities WHERE fingerprint = 'AB12'";
+                INSERT INTO secret_keys (fingerprint, key, sealed)
+                SELECT fingerprint, key, sealed FROM smime_identities WHERE fingerprint = 'AB12'";
     store.conn.execute_batch(swap).unwrap();
     assert_eq!(
         store.secret_keys(),
