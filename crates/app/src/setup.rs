@@ -519,7 +519,7 @@ impl AccountSetup {
             (&filled.smtp_host, servers.smtp_host),
         ]
         .into_iter()
-        .filter(|(found, in_form)| *found == in_form)
+        .filter(|(found, in_form)| !found.is_empty() && *found == in_form)
         .map(|(found, _)| found.clone())
         .collect()
     }
@@ -659,17 +659,37 @@ impl AccountSetup {
         }
     }
 
-    /// Has the account download over POP3 or sync over IMAP, on that protocol's usual port unless
-    /// the user typed another.
+    /// Has the account download over POP3 or sync over IMAP: on the server the lookup found for that
+    /// protocol while the form holds the one it found for the other, and else on the protocol's usual
+    /// port unless the user typed another.
     fn choose_protocol(&mut self, pop3: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pop3 == pop3 {
+            return;
+        }
         let (from, to) = match pop3 {
             true => (IMAPS_PORT, POP3S_PORT),
             false => (POP3S_PORT, IMAPS_PORT),
         };
-        if self.port.read(cx).value().trim() == from {
-            self.port.update(cx, |port, cx| port.set_value(to, window, cx));
+        let mut servers = self.servers(cx);
+        servers.pop3 = pop3;
+        match (&mut self.filled, &self.looked_up) {
+            (Some(filled), Some((_, Some(found)))) if filled.host == servers.host => {
+                let (host, port, starttls) = match (pop3, &found.pop3) {
+                    (false, _) => (found.host.clone(), found.port.to_string(), found.starttls),
+                    (true, Some(server)) => (server.host.clone(), server.port.to_string(), server.starttls),
+                    (true, None) => (String::new(), to.to_owned(), false),
+                };
+                for form in [filled, &mut servers] {
+                    form.pop3 = pop3;
+                    form.host.clone_from(&host);
+                    form.port.clone_from(&port);
+                    form.starttls = starttls;
+                }
+            }
+            _ if servers.port == from => servers.port = to.to_owned(),
+            _ => {}
         }
-        self.set_pop3(pop3, window, cx);
+        self.set_servers(servers, window, cx);
         self.error = None;
         cx.notify();
     }
@@ -992,32 +1012,29 @@ impl AccountSetup {
         )
     }
 
-    fn protocol_field(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// IMAP or POP3, beside the incoming server of an account being added.
+    fn protocol_buttons(&self, cx: &Context<Self>) -> impl IntoElement {
         let choice = |id: &'static str, label, pop3| {
             Button::new(id)
                 .h(theme::form_control_height())
                 .label(label)
                 .selected(self.pop3 == pop3)
         };
-        v_form().child(
-            field().label("Incoming mail").child(
-                div().id("setup-protocol").test_support().child(
-                    ButtonGroup::new("setup-protocol-group")
-                        .outline()
-                        .disabled(self.checking.is_some())
-                        .child(choice("setup-protocol-imap", "IMAP", false))
-                        .child(choice("setup-protocol-pop3", "POP3", true))
-                        .on_click(cx.listener(|this, picked: &Vec<usize>, window, cx| {
-                            this.choose_protocol(picked.first() == Some(&1), window, cx);
-                        })),
-                ),
-            ),
+        div().id("setup-protocol").test_support().flex_shrink_0().child(
+            ButtonGroup::new("setup-protocol-group")
+                .outline()
+                .disabled(self.checking.is_some())
+                .child(choice("setup-protocol-imap", "IMAP", false))
+                .child(choice("setup-protocol-pop3", "POP3", true))
+                .on_click(cx.listener(|this, picked: &Vec<usize>, window, cx| {
+                    this.choose_protocol(picked.first() == Some(&1), window, cx);
+                })),
         )
     }
 
-    fn server_fields(&self, protocol: &'static str, cx: &Context<Self>) -> impl IntoElement {
+    fn server_fields(&self, smtp: bool, cx: &Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
         let checking = self.checking.is_some();
-        let smtp = protocol == "SMTP";
         let (host, port, username, starttls) = match smtp {
             true => (
                 &self.smtp_host,
@@ -1053,22 +1070,32 @@ impl AccountSetup {
         };
         let [host_error, port_error, security_error, username_error] =
             errors.map(|fields| fields.iter().find_map(|field| self.error_under(*field, cx)));
-        // Two to a row, so both servers and the password fit the step.
+        let host_input = div()
+            .flex_1()
+            .min_w_0()
+            .child(named(host_id, input(host, checking)));
+        // Two to a row and the protocol beside its server, so both servers and the password fit the
+        // step. The port is narrow at the sides, so five digits fit.
         v_form()
             .columns(5)
             .child(
                 field()
-                    .col_span(3)
-                    .label(format!("{protocol} server"))
-                    .child(named(host_id, input(host, checking)))
+                    .col_span(4)
+                    .label(if smtp { "SMTP server" } else { "Incoming server" })
+                    .child(
+                        h_flex()
+                            .gap(space.sm)
+                            .when(!smtp, |row| row.child(self.protocol_buttons(cx)))
+                            .child(host_input),
+                    )
                     .children(host_error)
                     .children(self.anyway_button(cx).filter(|_| smtp)),
             )
             .child(
                 field()
-                    .col_span(2)
+                    .col_span(1)
                     .label("Port")
-                    .child(named(port_id, input(port, checking)))
+                    .child(named(port_id, input(port, checking).px(space.sm)))
                     .children(port_error),
             )
             .child(
@@ -1275,9 +1302,8 @@ impl AccountSetup {
                         .map(|line| muted_line(line, cx).id("setup-lookup").test_support()),
                 )
             })
-            .child(self.protocol_field(cx))
-            .child(self.server_fields(self.protocol(), cx))
-            .child(self.server_fields("SMTP", cx))
+            .child(self.server_fields(false, cx))
+            .child(self.server_fields(true, cx))
             .into_any_element()
     }
 
@@ -1479,7 +1505,9 @@ mod tests {
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
-                 </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
+                 </socketType><username>%EMAILADDRESS%</username></incomingServer><incomingServer \
+                 type=\"pop3\"><hostname>pop.example.com</hostname><port>110</port><socketType>\
+                 STARTTLS</socketType></incomingServer><outgoingServer \
                  type=\"smtp\"><hostname>smtp.office365.com</hostname><port>587</port><socketType>\
                  STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
                  </emailProvider></clientConfig>"
@@ -2104,6 +2132,53 @@ mod tests {
         };
         let expected = ("995".to_owned(), Ok(account));
         assert_eq!([first_run, on_the_sheet], [expected.clone(), expected]);
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_setup_takes_the_pop3_server_found_or_asks_for_one(cx: &mut TestAppContext) {
+        let mut seen = Vec::new();
+        for email in ["grace@example.com", "grace@example.net", "grace@mono.test"] {
+            let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
+            go_to_sign_in(cx, window, &setup, email);
+            let mut choose = |pop3| {
+                cx.update_window(window, |_, window, cx| {
+                    setup.update(cx, |setup, cx| setup.choose_protocol(pop3, window, cx));
+                })
+                .unwrap();
+                cx.update(|cx| {
+                    let setup = setup.read(cx);
+                    let servers = setup.servers(cx);
+                    let unchecked = setup.unchecked_servers(cx).unwrap_or_default();
+                    seen.push((servers.host, servers.port, servers.starttls, unchecked.join(" ")));
+                });
+            };
+            choose(true);
+            choose(false);
+        }
+        let row = |host: &str, port: &str, starttls, unchecked: &str| {
+            (host.to_owned(), port.to_owned(), starttls, unchecked.to_owned())
+        };
+        assert_eq!(
+            seen,
+            [
+                row("pop.example.com", "110", true, ""),
+                row("imap.example.com", "993", false, ""),
+                row(
+                    "pop.example.com",
+                    "110",
+                    true,
+                    "pop.example.com smtp.office365.com"
+                ),
+                row(
+                    "imap.example.com",
+                    "993",
+                    false,
+                    "imap.example.com smtp.office365.com"
+                ),
+                row("", "995", false, ""),
+                row("mail.mono.test", "993", false, ""),
+            ]
+        );
     }
 
     #[gpui_kit::test]
