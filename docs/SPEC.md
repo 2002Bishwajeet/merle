@@ -55,7 +55,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ### 3.7 MCP server (ADR-0006)
 - `rust-mail-mcp` (its own binary; the app never links the MCP server) serves MCP over stdio; optional localhost HTTP.
-- Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`; `send` only when the user enables it, and then only after approval in the app.
+- Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`; `send` only for the accounts where the user enables it, and then only after approval in the app.
 - Email content returned to the agent is wrapped in untrusted-content tags.
 - Decrypted content is exposed only for accounts/folders where the user allowed it.
 - Every agent action is logged and visible in the app.
@@ -66,7 +66,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ## 4. Non-goals (for now)
 
-JMAP, Gmail/Graph APIs, Exchange/EWS, calendar, contacts sync, web or WASM builds, mobile apps, rich-text compose, mail filters/rules, plugins.
+JMAP, Gmail/Graph APIs, Exchange/EWS, calendar, contacts sync, web or WASM builds, mobile apps, rich-text compose, mail filters/rules, plugins. Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
 
 ## 5. Quality bars
 
