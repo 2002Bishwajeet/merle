@@ -1371,7 +1371,7 @@ async fn a_message_to_an_rsa_key_is_not_decrypted_over_http() {
     let mut store = setup.store();
     store.save_secret_key("RSA", &keys.0[0]).unwrap();
     store.save_body(MessageId(3), &encrypted).unwrap();
-    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let client = connect(follow_settings(&setup, reading)).await;
     allow_decryption(&setup, true);
     let read = call(&client, "read_message", json!({"id": 3})).await;
     assert_eq!(
