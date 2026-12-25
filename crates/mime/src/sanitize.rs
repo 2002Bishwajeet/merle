@@ -1274,7 +1274,10 @@ mod tests {
             include_bytes!("../tests/corpus/32-newsletter-promo-columns.eml"),
         ] {
             let message = crate::parse(raw);
-            let html = message.html.as_deref().expect("the newsletters have an HTML part");
+            let html = message
+                .html
+                .as_deref()
+                .expect("the newsletters have an HTML part");
             // With no colour property left, the rule has nothing to act on.
             let before = visible_text(&html.replace("color", "x-ink"), &message.attachments);
             assert_eq!(visible_text(html, &message.attachments), before);
