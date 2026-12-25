@@ -228,7 +228,7 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
   - `Ask before sending`: "Also ask to send. You read and approve each message first."
 - A lower level applies at once. A higher one waits ([picture](design/settings-agents-widen.webp)): a `selected` strip under it says what it adds, "Agents will also be able to write drafts to 4 people and ask you to send.", with `Allow` and `Cancel`; nothing changes before `Allow`, and leaving the page is `Cancel`.
 - `Folders, encrypted mail and changes`, closed: which folders (Junk and Trash hidden until the user shows them), `Open encrypted mail`, and each kind of change with its own checkbox, all off. No level turns any of them on. Going below `Read and draft` clears the changes, and `Nothing` clears encrypted mail and the folders shown against their default too. A folder the user hid from agents stays hidden.
-- A message waiting for the user is a strip under the card: "claude-code asks to send a message to Marek Dvořák" with `Read it`.
+- A message waiting for the user is a strip under the card: "my-agent asks to send a message to Marek Dvořák" with `Read it`, by the name the agent gives. Merle's own text, demo mail and pictures name no agent product: any of them can connect (owner, 25 Dec 2026).
 - `People agents may write to`: chips and a field. Empty: "Agents can't write to anyone."
 - `Lately`: the last three lines of the activity log and `Show everything`. "The names are what agents call themselves."
 - `Let agents attach programs and scripts`, off, and `Connect an agent` with `Show how…`.

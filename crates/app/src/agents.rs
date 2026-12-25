@@ -342,7 +342,7 @@ pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) ->
         quoted_html: quoted_html.into(),
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())
     };
-    let client = "claude-code";
+    let client = "my-agent";
     let asked = store
         .ask_to_send(&mut draft, client, SystemTime::now())
         .map_err(|error| error.to_string())?
