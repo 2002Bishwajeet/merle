@@ -36,11 +36,20 @@ pub struct Found {
     pub starttls: bool,
     pub username: String,
     pub smtp: SmtpServer,
+    /// The POP3 server listed beside the IMAP one.
+    pub pop3: Option<Pop3Server>,
     pub provider: Option<String>,
     pub source: Source,
     /// The provider whose IMAP server this is, when it signs in with OAuth 2.0 (Gmail, Microsoft
     /// 365): it is offered instead of a password where the build has the provider's client.
     pub oauth: Option<Provider>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pop3Server {
+    pub host: String,
+    pub port: u16,
+    pub starttls: bool,
 }
 
 impl Found {
@@ -160,9 +169,9 @@ fn provider_of(exchanger: &str) -> Option<String> {
 }
 
 /// The IMAP server in an autoconfig or ISPDB document (they share a format), and its SMTP server:
-/// of each, the first one over TLS, else the first over STARTTLS. Servers without encryption are
-/// never suggested. A document without an encrypted SMTP server gets the one named like the IMAP
-/// server.
+/// of each, the first one over TLS, else the first over STARTTLS, and so for a POP3 server it lists
+/// too. Servers without encryption are never suggested. A document without an encrypted SMTP server
+/// gets the one named like the IMAP server.
 pub fn parse(xml: &str, email: &str, source: Source) -> Option<Found> {
     let (server, starttls) = encrypted(xml, "incomingServer", "imap")?;
     let host = text_in(server, "hostname").filter(|host| !host.is_empty())?;
@@ -173,10 +182,20 @@ pub fn parse(xml: &str, email: &str, source: Source) -> Option<Found> {
         starttls,
         username,
         smtp,
+        pop3: pop3_server(xml),
         provider: text_in(xml, "displayName").filter(|name| !name.is_empty()),
         source,
         oauth: Provider::for_host(&host),
         host,
+    })
+}
+
+fn pop3_server(xml: &str) -> Option<Pop3Server> {
+    let (server, starttls) = encrypted(xml, "incomingServer", "pop3")?;
+    Some(Pop3Server {
+        host: text_in(server, "hostname").filter(|host| !host.is_empty())?,
+        port: port(server, if starttls { 110 } else { 995 }),
+        starttls,
     })
 }
 
@@ -356,6 +375,11 @@ mod tests {
                     tls: TlsMode::Implicit,
                     username: "ada@example.org".into(),
                 },
+                pop3: Some(Pop3Server {
+                    host: "pop.example.org".into(),
+                    port: 995,
+                    starttls: false,
+                }),
                 provider: Some("Example & Co".into()),
                 source: Source::Ispdb,
                 oauth: None,

@@ -202,7 +202,13 @@ fn mail_the_sender_stopped_on_after_its_data_ended_is_reported_and_not_sent_agai
     let outcomes = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
-        .block_on(Sender::default().round(&mut store, &login, &submission, &unheard()));
+        .block_on(Sender::default().round(
+            &mut store,
+            (&profile.database, &profile.key),
+            &login,
+            &submission,
+            &unheard(),
+        ));
     assert_eq!(
         (outcomes, afterwards(&store).0),
         (vec![(41, Sending::Failed(MAYBE_SENT.into()))], Some(false))
@@ -315,7 +321,13 @@ fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggeste
         .enable_all()
         .build()
         .unwrap()
-        .block_on(sender.round(&mut store, &login, &submission, &unheard()));
+        .block_on(sender.round(
+            &mut store,
+            (&profile.database, &profile.key),
+            &login,
+            &submission,
+            &unheard(),
+        ));
     assert_eq!(
         (outcomes, afterwards(&store)),
         (
@@ -336,7 +348,13 @@ fn offline_round(
     profile: &Profile,
 ) -> Vec<(u64, Sending)> {
     let login = login(&out_of_reach(submission.account.clone()), profile);
-    runtime().block_on(sender.round(store, &login, submission, &unheard()))
+    runtime().block_on(sender.round(
+        store,
+        (&profile.database, &profile.key),
+        &login,
+        submission,
+        &unheard(),
+    ))
 }
 
 /// Delivers the drafts handed over through `smtp`, as a round that reached both servers does.
@@ -450,7 +468,13 @@ fn mail_can_be_taken_back_while_the_server_does_not_answer() {
     let login = login(&account, &profile);
     let (mut sender, reports) = (Sender::default(), unheard());
     let over = runtime().block_on(async {
-        let round = sender.round(&mut store, &login, &submission, &reports);
+        let round = sender.round(
+            &mut store,
+            (&profile.database, &profile.key),
+            &login,
+            &submission,
+            &reports,
+        );
         tokio::time::timeout(Duration::from_millis(200), round)
             .await
             .is_ok()

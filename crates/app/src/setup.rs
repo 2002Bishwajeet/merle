@@ -8,7 +8,7 @@
 mod sheet;
 
 use engine::autoconfig::{Found, Source};
-use engine::{Account, AccountId, Provider, SmtpServer, TlsMode};
+use engine::{Account, AccountId, Protocol, Provider, SmtpServer, TlsMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -30,6 +30,7 @@ use crate::mail::{AccountError, AccountField, Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const IMAPS_PORT: &str = "993";
+const POP3S_PORT: &str = "995";
 const SMTPS_PORT: &str = "465";
 
 /// What the user typed, before it is checked.
@@ -37,16 +38,18 @@ const SMTPS_PORT: &str = "465";
 pub struct AccountForm {
     pub email: String,
     pub password: String,
+    /// The incoming server speaks POP3 rather than IMAP.
+    pub pop3: bool,
     pub host: String,
     pub port: String,
     pub starttls: bool,
     /// Empty for the email address.
     pub username: String,
-    /// Empty for one named like the IMAP server.
+    /// Empty for one named like the incoming server.
     pub smtp_host: String,
     pub smtp_port: String,
     pub smtp_starttls: bool,
-    /// Empty for the IMAP username.
+    /// Empty for the incoming server's username.
     pub smtp_username: String,
     /// Editing a saved account, whose saved password an empty one keeps.
     pub editing: bool,
@@ -72,15 +75,20 @@ impl AccountForm {
             ));
         }
         if host.is_empty() {
-            return error(
-                AccountField::ImapHost,
-                "Enter the IMAP server, like imap.example.org.",
-            );
+            let message = match self.pop3 {
+                true => "Enter the POP3 server, like pop.example.org.",
+                false => "Enter the IMAP server, like imap.example.org.",
+            };
+            return error(AccountField::ImapHost, message);
         }
         let Some(port) = parse_port(&self.port) else {
-            return error(AccountField::ImapPort, "The IMAP port is a number, usually 993.");
+            let message = match self.pop3 {
+                true => "The POP3 port is a number, usually 995.",
+                false => "The IMAP port is a number, usually 993.",
+            };
+            return error(AccountField::ImapPort, message);
         };
-        if self.starttls {
+        if self.starttls && !self.pop3 {
             return error(
                 AccountField::ImapSecurity,
                 "STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993.",
@@ -98,11 +106,7 @@ impl AccountForm {
                 Some(SmtpServer {
                     host: smtp_host.to_owned(),
                     port: smtp_port,
-                    tls: if self.smtp_starttls {
-                        TlsMode::StartTls
-                    } else {
-                        TlsMode::Implicit
-                    },
+                    tls: tls_mode(self.smtp_starttls),
                     username: Some(self.smtp_username.trim())
                         .filter(|name| !name.is_empty())
                         .unwrap_or(username)
@@ -113,12 +117,26 @@ impl AccountForm {
         Ok(NewAccount {
             email: email.to_owned(),
             password: self.password.clone(),
+            protocol: match self.pop3 {
+                true => Protocol::Pop3 {
+                    delete_after_days: None,
+                },
+                false => Protocol::Imap,
+            },
             host: host.to_owned(),
             port,
+            tls: tls_mode(self.starttls),
             username: username.to_owned(),
             smtp,
             oauth: self.oauth,
         })
+    }
+}
+
+fn tls_mode(starttls: bool) -> TlsMode {
+    match starttls {
+        true => TlsMode::StartTls,
+        false => TlsMode::Implicit,
     }
 }
 
@@ -151,6 +169,7 @@ pub struct AccountSetup {
     editing: Option<AccountId>,
     email: Entity<InputState>,
     password: Entity<InputState>,
+    pop3: bool,
     host: Entity<InputState>,
     port: Entity<InputState>,
     username: Entity<InputState>,
@@ -163,7 +182,7 @@ pub struct AccountSetup {
     on_sheet: bool,
     /// Only the password of the saved account is asked for.
     password_only: bool,
-    /// The IMAP and SMTP fields are shown.
+    /// The fields of the incoming and the SMTP server are shown.
     servers_shown: bool,
     error: Option<AccountError>,
     details_shown: bool,
@@ -192,6 +211,7 @@ pub struct AccountSetup {
 /// The server fields, trimmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Servers {
+    pop3: bool,
     host: String,
     port: String,
     username: String,
@@ -205,6 +225,7 @@ struct Servers {
 impl Servers {
     fn empty() -> Self {
         Self {
+            pop3: false,
             host: String::new(),
             port: IMAPS_PORT.to_owned(),
             username: String::new(),
@@ -286,6 +307,7 @@ impl AccountSetup {
             editing: None,
             email,
             password,
+            pop3: false,
             host,
             port,
             username,
@@ -406,10 +428,11 @@ impl AccountSetup {
             .update(cx, |input, cx| input.set_value(email, window, cx));
         setup.set_servers(
             Servers {
+                pop3: account.protocol != Protocol::Imap,
                 host: account.host.clone(),
                 port: account.port.to_string(),
                 username,
-                starttls: false,
+                starttls: account.tls == TlsMode::StartTls,
                 smtp_host: account.smtp.host.clone(),
                 smtp_port: account.smtp.port.to_string(),
                 smtp_username: unless_same(&account.smtp.username, &account.username),
@@ -431,6 +454,7 @@ impl AccountSetup {
         AccountForm {
             email: value(&self.email),
             password: value(&self.password),
+            pop3: self.pop3,
             host: value(&self.host),
             port: value(&self.port),
             starttls: self.starttls,
@@ -448,7 +472,8 @@ impl AccountSetup {
     /// browser.
     fn oauth(&self, cx: &App) -> Option<Provider> {
         let host = self.host.read(cx).value();
-        Provider::for_host(host.trim()).filter(|provider| self.mail.read(cx).signs_in_with(*provider))
+        Provider::for_host(host.trim())
+            .filter(|provider| !self.pop3 && self.mail.read(cx).signs_in_with(*provider))
     }
 
     /// Whether the address's server is being looked up.
@@ -456,7 +481,7 @@ impl AccountSetup {
         self.looking_up.is_some()
     }
 
-    /// Whether the IMAP and SMTP fields show.
+    /// Whether the fields of the incoming and the SMTP server show.
     pub fn servers_shown(&self) -> bool {
         self.servers_shown
     }
@@ -464,6 +489,7 @@ impl AccountSetup {
     fn servers(&self, cx: &App) -> Servers {
         let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         Servers {
+            pop3: self.pop3,
             host: value(&self.host),
             port: value(&self.port),
             username: value(&self.username),
@@ -493,7 +519,7 @@ impl AccountSetup {
             (&filled.smtp_host, servers.smtp_host),
         ]
         .into_iter()
-        .filter(|(found, in_form)| *found == in_form)
+        .filter(|(found, in_form)| !found.is_empty() && *found == in_form)
         .map(|(found, _)| found.clone())
         .collect()
     }
@@ -591,6 +617,7 @@ impl AccountSetup {
             found.username.clone()
         };
         let servers = Servers {
+            pop3: false,
             smtp_username: unless_same(&found.smtp.username, &found.username),
             smtp_host: found.smtp.host,
             smtp_port: found.smtp.port.to_string(),
@@ -618,6 +645,61 @@ impl AccountSetup {
         }
         self.starttls = servers.starttls;
         self.smtp_starttls = servers.smtp_starttls;
+        self.set_pop3(servers.pop3, window, cx);
+    }
+
+    fn set_pop3(&mut self, pop3: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pop3 = pop3;
+        let [host, smtp_username] = match pop3 {
+            true => ["pop.example.org", "Same as for POP3"],
+            false => ["imap.example.org", "Same as for IMAP"],
+        };
+        for (input, placeholder) in [(&self.host, host), (&self.smtp_username, smtp_username)] {
+            input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
+    }
+
+    /// Has the account download over POP3 or sync over IMAP: on the server the lookup found for that
+    /// protocol while the form holds the one it found for the other, and else on the protocol's usual
+    /// port unless the user typed another.
+    fn choose_protocol(&mut self, pop3: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pop3 == pop3 {
+            return;
+        }
+        let (from, to) = match pop3 {
+            true => (IMAPS_PORT, POP3S_PORT),
+            false => (POP3S_PORT, IMAPS_PORT),
+        };
+        let mut servers = self.servers(cx);
+        servers.pop3 = pop3;
+        match (&mut self.filled, &self.looked_up) {
+            (Some(filled), Some((_, Some(found)))) if filled.host == servers.host => {
+                let (host, port, starttls) = match (pop3, &found.pop3) {
+                    (false, _) => (found.host.clone(), found.port.to_string(), found.starttls),
+                    (true, Some(server)) => (server.host.clone(), server.port.to_string(), server.starttls),
+                    (true, None) => (String::new(), to.to_owned(), false),
+                };
+                for form in [filled, &mut servers] {
+                    form.pop3 = pop3;
+                    form.host.clone_from(&host);
+                    form.port.clone_from(&port);
+                    form.starttls = starttls;
+                }
+            }
+            _ if servers.port == from => servers.port = to.to_owned(),
+            _ => {}
+        }
+        self.set_servers(servers, window, cx);
+        self.error = None;
+        cx.notify();
+    }
+
+    /// What the incoming server speaks, as the form names it.
+    fn protocol(&self) -> &'static str {
+        match self.pop3 {
+            true => "POP3",
+            false => "IMAP",
+        }
     }
 
     /// The line under the password about the lookup: "Found settings for example.com · IMAP 993
@@ -930,9 +1012,29 @@ impl AccountSetup {
         )
     }
 
-    fn server_fields(&self, protocol: &'static str, cx: &Context<Self>) -> impl IntoElement {
+    /// IMAP or POP3, beside the incoming server of an account being added.
+    fn protocol_buttons(&self, cx: &Context<Self>) -> impl IntoElement {
+        let choice = |id: &'static str, label, pop3| {
+            Button::new(id)
+                .h(theme::form_control_height())
+                .label(label)
+                .selected(self.pop3 == pop3)
+        };
+        div().id("setup-protocol").test_support().flex_shrink_0().child(
+            ButtonGroup::new("setup-protocol-group")
+                .outline()
+                .disabled(self.checking.is_some())
+                .child(choice("setup-protocol-imap", "IMAP", false))
+                .child(choice("setup-protocol-pop3", "POP3", true))
+                .on_click(cx.listener(|this, picked: &Vec<usize>, window, cx| {
+                    this.choose_protocol(picked.first() == Some(&1), window, cx);
+                })),
+        )
+    }
+
+    fn server_fields(&self, smtp: bool, cx: &Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
         let checking = self.checking.is_some();
-        let smtp = protocol == "SMTP";
         let (host, port, username, starttls) = match smtp {
             true => (
                 &self.smtp_host,
@@ -968,22 +1070,32 @@ impl AccountSetup {
         };
         let [host_error, port_error, security_error, username_error] =
             errors.map(|fields| fields.iter().find_map(|field| self.error_under(*field, cx)));
-        // Two to a row, so both servers and the password fit the step.
+        let host_input = div()
+            .flex_1()
+            .min_w_0()
+            .child(named(host_id, input(host, checking)));
+        // Two to a row and the protocol beside its server, so both servers and the password fit the
+        // step. The port is narrow at the sides, so five digits fit.
         v_form()
             .columns(5)
             .child(
                 field()
-                    .col_span(3)
-                    .label(format!("{protocol} server"))
-                    .child(named(host_id, input(host, checking)))
+                    .col_span(4)
+                    .label(if smtp { "SMTP server" } else { "Incoming server" })
+                    .child(
+                        h_flex()
+                            .gap(space.sm)
+                            .when(!smtp, |row| row.child(self.protocol_buttons(cx)))
+                            .child(host_input),
+                    )
                     .children(host_error)
                     .children(self.anyway_button(cx).filter(|_| smtp)),
             )
             .child(
                 field()
-                    .col_span(2)
+                    .col_span(1)
                     .label("Port")
-                    .child(named(port_id, input(port, checking)))
+                    .child(named(port_id, input(port, checking).px(space.sm)))
                     .children(port_error),
             )
             .child(
@@ -1190,8 +1302,8 @@ impl AccountSetup {
                         .map(|line| muted_line(line, cx).id("setup-lookup").test_support()),
                 )
             })
-            .child(self.server_fields("IMAP", cx))
-            .child(self.server_fields("SMTP", cx))
+            .child(self.server_fields(false, cx))
+            .child(self.server_fields(true, cx))
             .into_any_element()
     }
 
@@ -1393,7 +1505,9 @@ mod tests {
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
-                 </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
+                 </socketType><username>%EMAILADDRESS%</username></incomingServer><incomingServer \
+                 type=\"pop3\"><hostname>pop.example.com</hostname><port>110</port><socketType>\
+                 STARTTLS</socketType></incomingServer><outgoingServer \
                  type=\"smtp\"><hostname>smtp.office365.com</hostname><port>587</port><socketType>\
                  STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
                  </emailProvider></clientConfig>"
@@ -1975,6 +2089,124 @@ mod tests {
         );
     }
 
+    /// The sign-in page of `setup` for an address no lookup knows, switched to POP3 by a click, its
+    /// server typed in and STLS chosen; the port POP3 brought and the account the form then makes.
+    async fn pop3_form(
+        cx: &mut TestAppContext,
+        setup: impl FnOnce(Entity<Mail>, &mut Window, &mut Context<AccountSetup>) -> AccountSetup + 'static,
+    ) -> (String, Result<NewAccount, AccountError>) {
+        let (_directory, window, setup) = open_screen(cx, None, setup).await;
+        go_to_sign_in(cx, window, &setup, "grace@other.org");
+        let click = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx);
+            })
+            .unwrap();
+        };
+        click(cx, "setup-protocol-pop3");
+        let port = cx.update(|cx| setup.read(cx).servers(cx).port);
+        click(cx, "setup-security-starttls");
+        type_in(cx, window, &setup, |setup| &setup.host, "pop.other.org");
+        type_in(cx, window, &setup, |setup| &setup.port, "110");
+        type_in(cx, window, &setup, |setup| &setup.password, "secret");
+        (port, cx.update(|cx| setup.read(cx).form(cx).validate()))
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_setup_takes_a_server_with_its_port_and_stls_and_guesses_smtp(cx: &mut TestAppContext) {
+        let first_run = pop3_form(cx, AccountSetup::first_run).await;
+        let on_the_sheet = pop3_form(cx, AccountSetup::add).await;
+        let account = NewAccount {
+            email: "grace@other.org".into(),
+            password: "secret".into(),
+            protocol: Protocol::Pop3 {
+                delete_after_days: None,
+            },
+            host: "pop.other.org".into(),
+            port: 110,
+            tls: TlsMode::StartTls,
+            username: "grace@other.org".into(),
+            smtp: None,
+            oauth: None,
+        };
+        let expected = ("995".to_owned(), Ok(account));
+        assert_eq!([first_run, on_the_sheet], [expected.clone(), expected]);
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_setup_takes_the_pop3_server_found_or_asks_for_one(cx: &mut TestAppContext) {
+        let mut seen = Vec::new();
+        for email in ["grace@example.com", "grace@example.net", "grace@mono.test"] {
+            let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
+            go_to_sign_in(cx, window, &setup, email);
+            let mut choose = |pop3| {
+                cx.update_window(window, |_, window, cx| {
+                    setup.update(cx, |setup, cx| setup.choose_protocol(pop3, window, cx));
+                })
+                .unwrap();
+                cx.update(|cx| {
+                    let setup = setup.read(cx);
+                    let servers = setup.servers(cx);
+                    let unchecked = setup.unchecked_servers(cx).unwrap_or_default();
+                    seen.push((servers.host, servers.port, servers.starttls, unchecked.join(" ")));
+                });
+            };
+            choose(true);
+            choose(false);
+        }
+        let row = |host: &str, port: &str, starttls, unchecked: &str| {
+            (host.to_owned(), port.to_owned(), starttls, unchecked.to_owned())
+        };
+        assert_eq!(
+            seen,
+            [
+                row("pop.example.com", "110", true, ""),
+                row("imap.example.com", "993", false, ""),
+                row(
+                    "pop.example.com",
+                    "110",
+                    true,
+                    "pop.example.com smtp.office365.com"
+                ),
+                row(
+                    "imap.example.com",
+                    "993",
+                    false,
+                    "imap.example.com smtp.office365.com"
+                ),
+                row("", "995", false, ""),
+                row("mail.mono.test", "993", false, ""),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_setup_edits_a_saved_account_as_it_was_saved(cx: &mut TestAppContext) {
+        let account = Account {
+            protocol: Protocol::Pop3 {
+                delete_after_days: None,
+            },
+            port: 110,
+            tls: TlsMode::StartTls,
+            ..demo_account()
+        };
+        let saved = account.clone();
+        let (_directory, window, setup) = open_screen(cx, None, move |mail, window, cx| {
+            AccountSetup::edit(mail, &saved, window, cx)
+        })
+        .await;
+        let offers_imap = cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("setup-protocol").is_some()
+        });
+        let form = cx.update(|cx| setup.read(cx).form(cx).validate().unwrap());
+        assert_eq!(
+            (offers_imap.unwrap(), form.protocol, form.port, form.tls),
+            (false, account.protocol, 110, TlsMode::StartTls)
+        );
+    }
+
     /// Sets the input `field` picks to `value`.
     fn type_in(
         cx: &mut TestAppContext,
@@ -1994,6 +2226,7 @@ mod tests {
         AccountForm {
             email: " alice@example.org ".into(),
             password: "app password".into(),
+            pop3: false,
             host: "imap.example.org".into(),
             port: "993".into(),
             starttls: false,
@@ -2029,8 +2262,10 @@ mod tests {
             Ok(NewAccount {
                 email: "alice@example.org".into(),
                 password: "app password".into(),
+                protocol: Protocol::Imap,
                 host: "imap.example.org".into(),
                 port: 993,
+                tls: TlsMode::Implicit,
                 username: "alice@example.org".into(),
                 smtp: Some(smtp),
                 oauth: None,
@@ -2051,6 +2286,38 @@ mod tests {
                 AccountField::SmtpPort,
                 "The SMTP port is a number, usually 465."
             ))
+        );
+    }
+
+    #[test]
+    fn pop3_setup_without_a_server_or_a_port_names_the_pop3_ones() {
+        let form = AccountForm {
+            pop3: true,
+            ..alice()
+        };
+        let refused = [
+            AccountForm {
+                host: String::new(),
+                ..form.clone()
+            },
+            AccountForm {
+                port: "pop3s".into(),
+                ..form
+            },
+        ]
+        .map(|form| form.validate());
+        assert_eq!(
+            refused,
+            [
+                Err(AccountError::new(
+                    AccountField::ImapHost,
+                    "Enter the POP3 server, like pop.example.org."
+                )),
+                Err(AccountError::new(
+                    AccountField::ImapPort,
+                    "The POP3 port is a number, usually 995."
+                ))
+            ]
         );
     }
 

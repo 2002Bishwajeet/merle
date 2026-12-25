@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::pin::pin;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::sync::{INBOX, POLL_INTERVAL, first_of, wait_out};
-use crate::{AccountId, Check, Error, Pacing, Result, SyncEvent};
+use crate::{AccountId, Check, Error, NewMail, Pacing, Result, SyncEvent};
 
 /// POP3 servers lock the maildrop for a session (RFC 1939 §8), so one session does at most this
 /// much, and the next takes up the rest after [`NEXT_SESSION`].
@@ -72,7 +73,11 @@ pub trait Pop3Store {
 
     /// Stores `raw` in the local Inbox of `account` and records `listed` as downloaded now, in
     /// one transaction that is on disk when this returns.
-    fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<()>;
+    fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<NewMail>;
+
+    /// Hears of the `mail` a poll just stored, without the history: what the maildrop held when it
+    /// was first polled.
+    fn arrived(&mut self, _mail: Vec<NewMail>) {}
 
     /// Drops the download records of `uidls`, which the server no longer lists.
     fn forget_downloads(&mut self, account: AccountId, uidls: &[String]) -> Result<()>;
@@ -100,15 +105,26 @@ pub async fn poll_pop3(
     delete_after_days: Option<u32>,
     mut on_event: impl FnMut(SyncEvent),
 ) -> Result<bool> {
-    poll(pop3, store, account, delete_after_days, &LIMITS, &mut on_event).await
+    poll(
+        pop3,
+        store,
+        account,
+        delete_after_days,
+        &LIMITS,
+        false,
+        &mut on_event,
+    )
+    .await
 }
 
+/// [`poll_pop3`] within `limits`; `caught_up` says an earlier poll left nothing to download.
 async fn poll(
     pop3: &mut impl Pop3Session,
     store: &mut impl Pop3Store,
     account: AccountId,
     delete_after_days: Option<u32>,
     limits: &Limits,
+    caught_up: bool,
     on_event: &mut impl FnMut(SyncEvent),
 ) -> Result<bool> {
     let started = Instant::now();
@@ -132,8 +148,10 @@ async fn poll(
             size: message.size,
         });
     }
+    let newest_known = newest_downloaded(&listing, &downloads);
     let mut more = new.len() > limits.downloads;
-    let mut stored = 0;
+    let mut saved = Vec::new();
+    let mut failure = None;
     for message in new.iter().take(limits.downloads) {
         if out_of_time() {
             more = true;
@@ -141,16 +159,31 @@ async fn poll(
         }
         let raw = match pop3.retrieve(message.number).await {
             Ok(raw) => raw,
-            Err(error @ Error::Network(_)) => return Err(error),
+            Err(error @ Error::Network(_)) => {
+                failure = Some(error);
+                break;
+            }
             Err(_) => continue,
         };
-        store.save_download(account, message, &raw)?;
-        stored += 1;
+        match store.save_download(account, message, &raw) {
+            Ok(mail) => saved.push((message.number, mail)),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
         on_event(SyncEvent::Progress {
             mailbox: INBOX.to_owned(),
-            done: stored,
+            done: saved.len(),
             total: new.len(),
         });
+    }
+    let arrived = without_history(saved, newest_known, caught_up);
+    if !arrived.is_empty() {
+        store.arrived(arrived);
+    }
+    if let Some(error) = failure {
+        return Err(error);
     }
     if let Some(days) = delete_after_days {
         let due = due_for_removal(&listing, &store.downloads(account)?, days, SystemTime::now());
@@ -177,6 +210,31 @@ fn new_messages<'a>(listing: &'a [Listed], downloads: &[Download]) -> Vec<&'a Li
     newest_first
         .into_iter()
         .filter(|l| !known.contains(l.uidl.as_str()) && seen.insert(l.uidl.as_str()))
+        .collect()
+}
+
+/// The highest number of a listed message downloaded before.
+fn newest_downloaded(listing: &[Listed], downloads: &[Download]) -> Option<u32> {
+    let known: HashSet<&str> = downloads.iter().map(|d| d.uidl.as_str()).collect();
+    listing
+        .iter()
+        .filter(|l| known.contains(l.uidl.as_str()))
+        .map(|l| l.number)
+        .max()
+}
+
+/// The messages `saved` by a poll, by number, that came after the first one. The history downloads
+/// newest first, so what is older than a download known before is still history. With none listed,
+/// it is history unless an earlier poll `caught_up` or the local Inbox held mail before.
+fn without_history(saved: Vec<(u32, NewMail)>, newest_known: Option<u32>, caught_up: bool) -> Vec<NewMail> {
+    let inbox_was_empty = saved.first().is_none_or(|(_, mail)| mail.key.uid.get() == 1);
+    saved
+        .into_iter()
+        .filter(|(number, _)| match newest_known {
+            Some(known) => *number > known,
+            None => caught_up || !inbox_was_empty,
+        })
+        .map(|(_, mail)| mail)
         .collect()
 }
 
@@ -209,8 +267,10 @@ fn due_for_removal(listing: &[Listed], downloads: &[Download], days: u32, now: S
 ///
 /// A failed session is retried after the pause `pacing` sets for the failure, such as for a
 /// maildrop in use ([`Error::Busy`]), and never sooner than the LOGIN-DELAY of the last session
-/// that logged in. A wake during a pause is a manual check ([`Check::Manual`]). Called again, it
-/// first waits out the pause `pacing` still holds.
+/// that logged in. A wake during a pause is a manual check ([`Check::Manual`]); while the server
+/// must still be left alone, each is answered with the state again, [`SyncEvent::Watching`] or
+/// [`SyncEvent::Retrying`] with the time left. Called again, it first waits out the pause `pacing`
+/// still holds.
 ///
 /// Returns only when the server refuses the login with `[AUTH]` (RFC 3206 §4), or twice in a row
 /// without a response code, with [`Pacing::needs_password`] on: retrying a refused password risks
@@ -238,6 +298,7 @@ where
     }
     let mut login_delay = Duration::ZERO;
     let mut refused_without_code = false;
+    let mut caught_up = false;
     loop {
         let polled = match connect().await {
             Ok(mut pop3) => {
@@ -249,6 +310,7 @@ where
                     account,
                     delete_after_days,
                     &LIMITS,
+                    caught_up,
                     &mut on_event,
                 )
                 .await
@@ -263,11 +325,13 @@ where
                     sleep(NEXT_SESSION.max(login_delay)).await;
                     continue;
                 }
+                caught_up = true;
                 on_event(SyncEvent::Watching);
-                if !login_delay.is_zero() {
-                    sleep(login_delay).await;
+                let asked = !login_delay.is_zero()
+                    && sleep_through(sleep(login_delay), &mut wake, || on_event(SyncEvent::Watching)).await;
+                if !asked {
+                    first_of(sleep(POLL_INTERVAL.saturating_sub(login_delay)), wake()).await;
                 }
-                first_of(sleep(POLL_INTERVAL.saturating_sub(login_delay)), wake()).await;
             }
             Err(Error::Auth(text)) if refused_without_code || text.starts_with("[AUTH]") => {
                 let refused = Error::Auth(text);
@@ -280,18 +344,53 @@ where
                     Error::Auth(reason) => Error::Busy { reason, wait: None },
                     other => other,
                 };
-                let after = pacing.failed(&error, Instant::now()).max(login_delay);
-                on_event(SyncEvent::Retrying { after, error });
-                if !login_delay.is_zero() {
-                    sleep(login_delay).await;
-                }
+                let failed = Instant::now();
+                let after = pacing.failed(&error, failed).max(login_delay);
+                let mut report = |after| {
+                    let error = error.clone();
+                    on_event(SyncEvent::Retrying { after, error });
+                };
+                report(after);
+                let mut answer = || report(after.saturating_sub(failed.elapsed()));
+                let asked =
+                    !login_delay.is_zero() && sleep_through(sleep(login_delay), &mut wake, &mut answer).await;
                 let rest = after.saturating_sub(login_delay);
-                if !rest.is_zero() {
-                    wait_out(rest, pacing, &mut sleep, &mut wake).await;
+                if !rest.is_zero()
+                    && (asked || first_of(slept(sleep(rest)), woken(&mut wake)).await)
+                    && let Some(left) = pacing.wait(Instant::now(), Check::Manual)
+                {
+                    answer();
+                    sleep_through(sleep(left), &mut wake, answer).await;
                 }
             }
         }
     }
+}
+
+/// Waits until `sleeping` ends, which no wake cuts short, calls `answer` at each wake and says
+/// whether there was one.
+async fn sleep_through<W: Future<Output = ()>>(
+    sleeping: impl Future<Output = ()>,
+    wake: &mut impl FnMut() -> W,
+    mut answer: impl FnMut(),
+) -> bool {
+    let mut sleeping = pin!(slept(sleeping));
+    let mut asked = false;
+    while first_of(sleeping.as_mut(), woken(wake)).await {
+        asked = true;
+        answer();
+    }
+    asked
+}
+
+async fn slept(sleeping: impl Future<Output = ()>) -> bool {
+    sleeping.await;
+    false
+}
+
+async fn woken<W: Future<Output = ()>>(wake: &mut impl FnMut() -> W) -> bool {
+    wake().await;
+    true
 }
 
 #[cfg(test)]
@@ -300,6 +399,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::{MailKey, MailboxId, Uid};
 
     const ACCOUNT: AccountId = AccountId(1);
 
@@ -461,6 +561,7 @@ mod tests {
     struct FakeStore {
         downloads: Vec<Download>,
         inbox: Vec<Vec<u8>>,
+        arrived: Vec<Vec<String>>,
         log: Log,
         full: bool,
     }
@@ -470,7 +571,7 @@ mod tests {
             Ok(self.downloads.clone())
         }
 
-        fn save_download(&mut self, _: AccountId, listed: &Listed, raw: &[u8]) -> Result<()> {
+        fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<NewMail> {
             if self.full {
                 return Err(Error::Store("disk full".into()));
             }
@@ -482,7 +583,22 @@ mod tests {
                 size: listed.size,
                 at: SystemTime::now(),
             });
-            Ok(())
+            let uid = u32::try_from(self.inbox.len()).ok().and_then(Uid::new);
+            Ok(NewMail {
+                key: MailKey {
+                    account,
+                    mailbox: MailboxId(1),
+                    uid: uid.ok_or_else(|| Error::Store("out of UIDs".into()))?,
+                },
+                from: None,
+                subject: Some(listed.uidl.clone()),
+                seen: false,
+            })
+        }
+
+        fn arrived(&mut self, mail: Vec<NewMail>) {
+            self.arrived
+                .push(mail.into_iter().filter_map(|mail| mail.subject).collect());
         }
 
         fn forget_downloads(&mut self, _: AccountId, uidls: &[String]) -> Result<()> {
@@ -512,7 +628,9 @@ mod tests {
         days: Option<u32>,
         limits: &Limits,
     ) -> bool {
-        poll(pop3, store, ACCOUNT, days, limits, &mut drop).await.unwrap()
+        poll(pop3, store, ACCOUNT, days, limits, false, &mut drop)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -558,6 +676,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.inbox.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mail_arrives_only_after_the_history_the_maildrop_held_at_first() {
+        let log = Log::default();
+        let mut store = store(&log);
+        let limits = Limits {
+            downloads: 2,
+            ..LIMITS
+        };
+        let history = ["a", "b", "c", "d"];
+        poll_limited(&mut FakePop3::new(&log, &history), &mut store, None, &limits).await;
+        let with_news = ["a", "b", "c", "d", "e"];
+        for _ in 0..2 {
+            poll_limited(&mut FakePop3::new(&log, &with_news), &mut store, None, &limits).await;
+        }
+        assert_eq!(
+            (store.inbox.len(), store.arrived),
+            (5, vec![vec!["e".to_owned()]])
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_arrives_in_a_maildrop_emptied_since_the_last_poll() {
+        let log = Log::default();
+        let mut store = store(&log);
+        for uidl in ["a", "b"] {
+            poll_limited(&mut FakePop3::new(&log, &[uidl]), &mut store, None, &LIMITS).await;
+        }
+        assert_eq!(store.arrived, [["b"]]);
+    }
+
+    #[tokio::test]
+    async fn mail_stored_before_a_lost_connection_still_arrives() {
+        let log = Log::default();
+        let mut store = store(&log);
+        poll_limited(&mut FakePop3::new(&log, &["a"]), &mut store, None, &LIMITS).await;
+        let mut pop3 = FakePop3::new(&log, &["a", "b", "c"]);
+        pop3.fail_retrieve = Some((2, Error::Network("connection reset".into())));
+        poll_pop3(&mut pop3, &mut store, ACCOUNT, None, drop)
+            .await
+            .unwrap_err();
+        assert_eq!(store.arrived, [["c"]]);
     }
 
     #[tokio::test]
@@ -786,6 +947,82 @@ mod tests {
             error,
             pacing,
         }
+    }
+
+    /// The events and the number of sleeps of a watcher that is woken once, during its first sleep.
+    async fn watch_woken_in_first_sleep(sessions: Vec<Result<FakePop3>>) -> (Vec<SyncEvent>, usize) {
+        let mut sessions = sessions.into_iter();
+        let (mut sleeps, mut events, mut wakes) = (0, Vec::new(), 0);
+        let log = Log::default();
+        watch_pop3(
+            || {
+                let refused = Err(Error::Auth("[AUTH] refused".into()));
+                ready(sessions.next().unwrap_or(refused))
+            },
+            |_| {
+                sleeps += 1;
+                let first = sleeps == 1;
+                async move {
+                    if first {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            },
+            || {
+                wakes += 1;
+                let first = wakes == 1;
+                async move {
+                    if !first {
+                        pending::<()>().await;
+                    }
+                }
+            },
+            &mut Pacing::default(),
+            &mut store(&log),
+            ACCOUNT,
+            None,
+            |e| events.push(e),
+        )
+        .await;
+        (events, sleeps)
+    }
+
+    #[tokio::test]
+    async fn a_check_asked_for_while_the_maildrop_is_in_use_is_told_so_again() {
+        let (events, sleeps) = watch_woken_in_first_sleep(vec![busy("[IN-USE] locked")]).await;
+        let told = |event: &SyncEvent| matches!(event, SyncEvent::Retrying { after, error: Error::Busy { .. } } if *after > 50 * SECOND);
+        assert!(
+            events.len() == 2 && events.iter().all(told) && sleeps == 2,
+            "{events:?}, {sleeps} sleeps"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_check_asked_for_during_the_login_delay_is_answered_and_made_right_after_it() {
+        let log = Log::default();
+        let mut pop3 = FakePop3::new(&log, &[]);
+        pop3.login_delay = Some(MINUTE);
+        let watched = watch_woken_in_first_sleep(vec![Ok(pop3)]).await;
+        assert_eq!(watched, (vec![SyncEvent::Watching, SyncEvent::Watching], 1));
+    }
+
+    #[tokio::test]
+    async fn mail_arrives_in_a_maildrop_first_polled_empty() {
+        let log = Log::default();
+        let mut store = store(&log);
+        let mut sessions = [FakePop3::new(&log, &[]), FakePop3::new(&log, &["a"])].into_iter();
+        watch_pop3(
+            || ready(sessions.next().ok_or(Error::Auth("[AUTH] refused".into()))),
+            |_| ready(()),
+            pending::<()>,
+            &mut Pacing::default(),
+            &mut store,
+            ACCOUNT,
+            None,
+            drop,
+        )
+        .await;
+        assert_eq!(store.arrived, [["a"]]);
     }
 
     async fn watch(sessions: Vec<Result<FakePop3>>, woken: bool) -> Watched {

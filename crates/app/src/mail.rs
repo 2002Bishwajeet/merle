@@ -14,8 +14,8 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, Identities, Identity,
-    InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Provider, ServerHit, ServerSearch,
-    Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
+    InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider, ServerHit,
+    ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use mail_mime::{Attachment, build_message};
@@ -190,6 +190,10 @@ impl AccountState {
                 "Can't reach {}. Working offline; changes will sync when it's back.",
                 self.account.host
             )),
+            Status::InUse => Some(format!(
+                "The mailbox at {} is in use elsewhere. Merle tries again by itself.",
+                self.account.host
+            )),
             Status::Untrusted => Some(format!(
                 "Can't verify the certificate of {}, so nothing syncs.",
                 self.account.host
@@ -309,16 +313,19 @@ pub enum InDrafts {
 pub struct NewAccount {
     pub email: String,
     pub password: String,
+    pub protocol: Protocol,
     pub host: String,
     pub port: u16,
+    pub tls: TlsMode,
     pub username: String,
-    /// The SMTP server in the form; `None` for one named like the IMAP server.
+    /// The SMTP server in the form; `None` for one named like the incoming server.
     pub smtp: Option<SmtpServer>,
     /// Signs in with this provider's OAuth grant, whose refresh token `password` then holds.
     pub oauth: Option<Provider>,
 }
 
-/// The field of the account form a failed check concerns.
+/// The field of the account form a failed check concerns. The IMAP fields are those of a POP3
+/// server too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountField {
     Email,
@@ -326,7 +333,7 @@ pub enum AccountField {
     ImapHost,
     ImapPort,
     ImapSecurity,
-    /// The IMAP server, whose certificate didn't pass the check.
+    /// The incoming server, whose certificate didn't pass the check.
     Certificate,
     SmtpHost,
     /// The SMTP server, which can't be reached for now: the account may be saved all the same.
@@ -1634,7 +1641,11 @@ impl Mail {
     /// connecting. After a network failure the worker skips the rest of the pause. A sync that
     /// stopped starts afresh with the saved password.
     pub fn retry_sync(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        self.sync_now(account, Wake::Replay, cx);
+        let wake = match self.is_pop3(account) {
+            true => Wake::Everything,
+            false => Wake::Replay,
+        };
+        self.sync_now(account, wake, cx);
     }
 
     /// Has every account look for new mail in all its mailboxes now, and says so in
@@ -1774,10 +1785,10 @@ impl Mail {
         let account = Account {
             id: self.next_account_id(),
             name: None,
-            protocol: engine::Protocol::Imap,
+            protocol: new.protocol,
             host: new.host.clone(),
             port: new.port,
-            tls: TlsMode::Implicit,
+            tls: new.tls,
             username: new.username.clone(),
             smtp: smtp_server(&new),
             identities: Identities::new(Identity {
@@ -1788,6 +1799,14 @@ impl Mail {
             }),
             oauth: new.oauth,
         };
+        let mut accounts = self.accounts.iter().map(|state| &state.account);
+        if let Some(there) = accounts.find(|there| same_login(there, &account))
+            && (there.protocol == Protocol::Imap) != (account.protocol == Protocol::Imap)
+        {
+            let (there, new) = (protocol_name(there), protocol_name(&account));
+            let message = format!("This account is already here over {there}. Remove it first to use {new}.");
+            return Task::ready(Err(message.into()));
+        }
         self.check_and_save(account, new.password, smtp_anyway, None, cx)
     }
 
@@ -1842,11 +1861,11 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
-            protocol: engine::Protocol::Imap,
+            protocol: previous.protocol,
             smtp,
             host: edited.host,
             port: edited.port,
-            tls: TlsMode::Implicit,
+            tls: edited.tls,
             username: edited.username,
             identities,
             oauth: edited.oauth,
@@ -2055,7 +2074,7 @@ impl Mail {
         })
     }
 
-    /// Logs in to the account's IMAP server with `login` and out again, then to its SMTP server
+    /// Logs in to the account's incoming server with `login` and out again, then to its SMTP server
     /// unless it is saved `smtp_anyway`, explaining a refusal.
     fn log_in(
         &self,
@@ -2067,7 +2086,7 @@ impl Mail {
         let submission = self.profile.smtp;
         async move {
             let account = &login.account;
-            let imap = async {
+            let incoming = async {
                 #[cfg(test)]
                 if let Some(server) = fake {
                     let mut imap = server.session();
@@ -2077,9 +2096,9 @@ impl Mail {
                     };
                     return imap.login(&account.username, &secret).await;
                 }
-                login.connect().await.map(drop)
+                login.check().await
             };
-            imap.await.map_err(|error| explain(&error, account))?;
+            incoming.await.map_err(|error| explain(&error, account))?;
             if smtp_anyway {
                 return Ok(());
             }
@@ -2118,9 +2137,21 @@ impl Mail {
         if let Some(index) = existing {
             account.id = self.accounts[index].account.id;
             account.name = self.accounts[index].account.name.clone();
-            if !same_login(&self.accounts[index].account, &account) {
+            account.protocol = self.accounts[index].account.protocol;
+            let store_mirrors_server = account.protocol == Protocol::Imap;
+            if store_mirrors_server && !same_login(&self.accounts[index].account, &account) {
                 self.store
                     .forget_server(account.id)
+                    .map_err(|error| error.to_string())?;
+            }
+            // Another user's maildrop may give new mail the UIDLs of mail downloaded from this one.
+            if !store_mirrors_server && self.accounts[index].account.username != account.username {
+                self.store
+                    .downloads(account.id)
+                    .and_then(|known| {
+                        let uidls: Vec<_> = known.into_iter().map(|download| download.uidl).collect();
+                        self.store.forget_downloads(account.id, &uidls)
+                    })
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -2180,6 +2211,10 @@ impl Mail {
                             error: Error::Certificate(_),
                             ..
                         } => Status::Untrusted,
+                        SyncEvent::Retrying {
+                            error: Error::Busy { .. } | Error::TooManyConnections(_),
+                            ..
+                        } if self.is_pop3(account) => Status::InUse,
                         SyncEvent::Retrying { .. } => Status::Offline,
                         SyncEvent::Refused { action, error, .. } => {
                             cx.emit(MailEvent::Problem(refusal(&action, &error)));
@@ -2193,7 +2228,17 @@ impl Mail {
                             }
                             continue;
                         }
-                        SyncEvent::TooLarge { .. } => continue,
+                        SyncEvent::TooLarge { uidl, size } => {
+                            if self.announced_failures.insert((account, uidl)) {
+                                let email = self.email(account).unwrap_or_default();
+                                let size = crate::compose::format_size(size);
+                                cx.emit(MailEvent::Problem(format!(
+                                    "A message of {size} for {email} is too large to download, so it stays \
+                                     on the server."
+                                )));
+                            }
+                            continue;
+                        }
                     };
                     let caught_up = status == Status::UpToDate;
                     if caught_up {
@@ -2282,6 +2327,11 @@ impl Mail {
         }
     }
 
+    fn is_pop3(&self, account: AccountId) -> bool {
+        self.account(account)
+            .is_some_and(|account| account.protocol != Protocol::Imap)
+    }
+
     fn email(&self, account: AccountId) -> Option<String> {
         let state = self.accounts.iter().find(|state| state.account.id == account)?;
         Some(state.email())
@@ -2296,9 +2346,11 @@ impl Mail {
             let since = match status {
                 Status::UpToDate => None,
                 Status::Syncing | Status::NoPassword => state.failing_since,
-                Status::Offline | Status::Untrusted | Status::LoginRefused | Status::Stopped(_) => {
-                    state.failing_since.or_else(|| Some(SystemTime::now()))
-                }
+                Status::Offline
+                | Status::InUse
+                | Status::Untrusted
+                | Status::LoginRefused
+                | Status::Stopped(_) => state.failing_since.or_else(|| Some(SystemTime::now())),
             };
             state.status = status;
             self.set_failing_since(account, since);
@@ -2394,7 +2446,14 @@ fn same_login(one: &Account, other: &Account) -> bool {
     one.host.eq_ignore_ascii_case(&other.host) && one.username == other.username
 }
 
-/// Where `new` submits mail: the server in the form, else one named like the IMAP server.
+fn protocol_name(account: &Account) -> &'static str {
+    match account.protocol {
+        Protocol::Imap => "IMAP",
+        Protocol::Pop3 { .. } => "POP3",
+    }
+}
+
+/// Where `new` submits mail: the server in the form, else one named like the incoming server.
 fn smtp_server(new: &NewAccount) -> SmtpServer {
     new.smtp
         .clone()
@@ -2408,11 +2467,25 @@ fn explain(error: &Error, account: &Account) -> AccountError {
             format!("{} refused the sign-in. Sign in again.", provider.name()),
             None,
         ),
-        (Error::Auth(_), None) => (
+        (Error::Auth(reason), None) => (
             AccountField::Password,
             "The server refused the login. Check the username and app password.".to_owned(),
-            None,
+            // Without response codes, a POP3 server says only here that the mailbox is in use.
+            (account.protocol != Protocol::Imap).then(|| reason.clone()),
         ),
+        (Error::Busy { reason, .. } | Error::TooManyConnections(reason), _)
+            if account.protocol != Protocol::Imap =>
+        {
+            (
+                AccountField::Form,
+                format!(
+                    "The mailbox at {} is in use. Close other mail apps that read it, or try again in a few \
+                 minutes.",
+                    account.host
+                ),
+                Some(reason.clone()),
+            )
+        }
         (Error::Network(detail), _) => (
             AccountField::ImapHost,
             format!(
@@ -2443,7 +2516,7 @@ fn explain(error: &Error, account: &Account) -> AccountError {
     }
 }
 
-/// Why `account`'s SMTP server can't be used, though its IMAP server took the same credential.
+/// Why `account`'s SMTP server can't be used, though its incoming server took the same credential.
 fn explain_smtp(error: &Error, account: &Account) -> AccountError {
     let SmtpServer { host, port, .. } = &account.smtp;
     let (field, message, detail) = match error {
@@ -3676,6 +3749,8 @@ pub(crate) mod tests {
             password: password.into(),
             host: account.host.clone(),
             port: account.port,
+            protocol: account.protocol,
+            tls: account.tls,
             username: username.into(),
             smtp: None,
             oauth: None,
@@ -3722,6 +3797,157 @@ pub(crate) mod tests {
         });
         drop(server);
         smtp
+    }
+
+    fn pop3(account: Account) -> Account {
+        Account {
+            protocol: Protocol::Pop3 {
+                delete_after_days: Some(7),
+            },
+            ..account
+        }
+    }
+
+    #[test]
+    fn pop3_trouble_at_sign_in_names_the_password_the_server_or_the_mailbox_in_use() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = Account {
+            host: "pop.example.org".into(),
+            port: 995,
+            ..pop3(silent_account(&server))
+        };
+        let explained = [
+            Error::Auth("no such user or wrong password".into()),
+            Error::Network("connection refused".into()),
+            Error::Busy {
+                reason: "[IN-USE] locked".into(),
+                wait: None,
+            },
+        ]
+        .map(|error| explain(&error, &account));
+        let said = |field, message: &str, detail: &str| AccountError {
+            field,
+            message: message.into(),
+            detail: Some(detail.into()),
+        };
+        assert_eq!(
+            explained,
+            [
+                said(
+                    AccountField::Password,
+                    "The server refused the login. Check the username and app password.",
+                    "no such user or wrong password"
+                ),
+                said(
+                    AccountField::ImapHost,
+                    "Can't reach pop.example.org:995. Check the server and port.",
+                    "connection refused"
+                ),
+                said(
+                    AccountField::Form,
+                    "The mailbox at pop.example.org is in use. Close other mail apps that read it, or try \
+                     again in a few minutes.",
+                    "[IN-USE] locked"
+                ),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_setup_saves_the_account_with_its_password_and_refuses_it_over_imap_too(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let (takes, _seen) = crate::fake_smtp::serve(crate::fake_smtp::SIGNED_IN);
+        let over_imap = NewAccount {
+            smtp: Some(SmtpServer {
+                port: takes,
+                ..office365()
+            }),
+            ..edited(&account, "ada", "secret")
+        };
+        let over_pop3 = NewAccount {
+            protocol: Protocol::Pop3 {
+                delete_after_days: None,
+            },
+            tls: TlsMode::StartTls,
+            ..over_imap.clone()
+        };
+        let adding = mail.update(cx, |mail, cx| {
+            mail.fake_imap = Some(FakeServer::new("ada", "secret"));
+            mail.add_account(over_pop3, cx)
+        });
+        adding.await.unwrap();
+        let again = mail.update(cx, |mail, cx| mail.add_account(over_imap, cx));
+        let refused = again.await.map_err(|error| error.message);
+        let (saved, password) = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            let saved = mail.store.accounts().unwrap();
+            let password = mail.profile.passwords.get(&account.host, "ada").unwrap();
+            (saved, password)
+        });
+        drop(server);
+        assert_eq!(
+            (
+                saved.iter().map(|a| (a.protocol, a.tls)).collect::<Vec<_>>(),
+                password.as_deref(),
+                refused
+            ),
+            (
+                vec![(
+                    Protocol::Pop3 {
+                        delete_after_days: None
+                    },
+                    TlsMode::StartTls
+                )],
+                Some("secret"),
+                Err("This account is already here over POP3. Remove it first to use IMAP.".to_owned())
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_setup_edited_to_another_login_keeps_the_mail_and_forgets_only_another_users_uidls(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = pop3(silent_account(&server));
+        let (protocol, kept, known) = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            let listed = engine::Listed {
+                number: 1,
+                uidl: "first".into(),
+                size: 20,
+            };
+            mail.store
+                .save_download(account.id, &listed, b"Subject: Kept\r\n\r\nHi\r\n")
+                .unwrap();
+            let renamed = Account {
+                host: "localhost".into(),
+                ..account.clone()
+            };
+            let moved = Account {
+                username: "grace".into(),
+                ..renamed.clone()
+            };
+            let known = [renamed, moved].map(|edited| {
+                mail.save_account(edited, "new".into(), cx).unwrap();
+                mail.store.downloads(account.id).unwrap().len()
+            });
+            let mailboxes = mail.store.mailboxes(account.id).unwrap();
+            let kept: usize = mailboxes
+                .iter()
+                .map(|(id, _)| mail.store.uids(*id).unwrap().len())
+                .sum();
+            mail.runtime = None;
+            (mail.store.accounts().unwrap()[0].protocol, kept, known)
+        });
+        drop(server);
+        assert_eq!((protocol, kept, known), (account.protocol, 1, [1, 0]));
     }
 
     #[gpui_kit::test]
@@ -3989,7 +4215,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_refused_change_and_each_mailbox_that_does_not_sync_are_announced_once(
+    async fn a_refused_change_each_mailbox_that_does_not_sync_and_each_too_large_message_are_announced_once(
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
@@ -4017,9 +4243,14 @@ pub(crate) mod tests {
             mailbox: "Archive".into(),
             error: Error::Protocol("NO no such mailbox".into()),
         };
+        let too_large = || SyncEvent::TooLarge {
+            uidl: "big".into(),
+            size: 70_000_000,
+        };
         mail.update(cx, |mail, cx| {
             let account = online_account(mail);
-            let reports = [refused, failed(), failed()].map(|event| Report::Sync(account, event));
+            let events = [refused, failed(), failed(), too_large(), too_large()];
+            let reports = events.map(|event| Report::Sync(account, event));
             mail.receive(reports.into(), cx);
         });
         assert_eq!(
@@ -4027,6 +4258,7 @@ pub(crate) mod tests {
             [
                 "The server refused to move 1 message to Trash: protocol error: NO [OVERQUOTA] mailbox is full",
                 "Couldn't sync Archive for demo1@example.org: protocol error: NO no such mailbox",
+                "A message of 70.0 MB for demo1@example.org is too large to download, so it stays on the server.",
             ]
         );
     }

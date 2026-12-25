@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Credential, Delivery, Error, Identities, ImapSession, LocalDraft, Outbox, Outgoing,
-    Transport,
+    Account, AccountId, Credential, Delivery, Error, Identities, LocalDraft, LocalSent, Outbox, Outgoing,
+    Protocol, SentMailbox, Transport,
 };
 use mail_mime::{AttachmentUnreadable, Draft};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
@@ -19,7 +19,7 @@ use crate::worker::{Login, Report, wait_for};
 
 /// How long mail that couldn't be sent waits before the next try, unless sync wakes it sooner.
 const SEND_RETRY: Duration = Duration::from_secs(60);
-/// How many rounds that reach the IMAP server a draft may wait through before it goes back to
+/// How many rounds that reach the incoming server a draft may wait through before it goes back to
 /// the drafts: an SMTP server that is never reached may not be where it was guessed to be, and
 /// one may keep turning a message away.
 pub(crate) const SEND_TRIES: u32 = 5;
@@ -68,7 +68,11 @@ pub(crate) async fn send_drafts(
         }
         let answers: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
         let outcomes = match &mut store {
-            Some(store) => sender.round(store, login, submission, reports).await,
+            Some(store) => {
+                sender
+                    .round(store, (database, key), login, submission, reports)
+                    .await
+            }
             None => Vec::new(),
         };
         for answer in answers {
@@ -116,10 +120,27 @@ struct Waiting {
     tries: u32,
 }
 
+/// The local Sent mailbox of a POP3 account, on a store connection of its own for each copy: the
+/// one the drafts come from is busy while they are sent.
+struct SentHere<'a> {
+    database: &'a Path,
+    key: &'a Key,
+    account: AccountId,
+}
+
+impl SentMailbox for SentHere<'_> {
+    async fn file(&mut self, message: &[u8]) -> engine::Result<()> {
+        let store = &mut Store::open(self.database, self.key)?;
+        let account = self.account;
+        LocalSent { store, account }.file(message).await
+    }
+}
+
 impl Sender {
     pub(crate) async fn round(
         &mut self,
         store: &mut Store,
+        opened_from: (&Path, &Key),
         login: &Login,
         submission: &Submission,
         reports: &UnboundedSender<Report>,
@@ -135,7 +156,10 @@ impl Sender {
             .any_draft_due(account, SystemTime::now())
             .unwrap_or_default();
         if due || !self.sent_copies.is_empty() {
-            outcomes.extend(self.send_due(store, login, submission, reports).await);
+            outcomes.extend(
+                self.send_due(store, opened_from, login, submission, reports)
+                    .await,
+            );
         }
         self.forget_settled(store, account);
         outcomes
@@ -146,12 +170,16 @@ impl Sender {
     async fn send_due(
         &mut self,
         store: &mut Store,
+        (database, key): (&Path, &Key),
         login: &Login,
         submission: &Submission,
         reports: &UnboundedSender<Report>,
     ) -> Vec<(u64, Sending)> {
         let account = submission.account.id;
-        let connected = login.connect().await;
+        let connected = match submission.account.protocol {
+            Protocol::Imap => login.connect().await.map(Some),
+            Protocol::Pop3 { .. } => login.reach_pop3().await.map(|()| None),
+        };
         self.forget_settled(store, account);
         let drafts = store
             .take_drafts_due(account, SystemTime::now())
@@ -159,11 +187,22 @@ impl Sender {
         let outcomes = match connected {
             Err(error @ Error::Auth(_)) => failed_all(store, drafts, &error),
             Err(_) => self.wait(store, submission, drafts),
-            Ok(mut imap) => match (submission.connect)(&submission.account.smtp, &login.credential) {
-                Ok(mut smtp) => {
-                    self.deliver(store, submission, &mut imap, &mut smtp, drafts, reports)
-                        .await
-                }
+            Ok(imap) => match (submission.connect)(&submission.account.smtp, &login.credential) {
+                Ok(mut smtp) => match imap {
+                    Some(mut imap) => {
+                        self.deliver(store, submission, &mut imap, &mut smtp, drafts, reports)
+                            .await
+                    }
+                    None => {
+                        let mut here = SentHere {
+                            database,
+                            key,
+                            account,
+                        };
+                        self.deliver(store, submission, &mut here, &mut smtp, drafts, reports)
+                            .await
+                    }
+                },
                 Err(error) => failed_all(store, drafts, &error),
             },
         };
@@ -211,7 +250,7 @@ impl Sender {
         &mut self,
         store: &mut Store,
         submission: &Submission,
-        imap: &mut impl ImapSession,
+        sent_mailbox: &mut impl SentMailbox,
         smtp: &mut impl Transport,
         drafts: Vec<LocalDraft>,
         reports: &UnboundedSender<Report>,
@@ -220,10 +259,12 @@ impl Sender {
             drop(reports.send(Report::Delivering));
         }
         for copies in &mut self.sent_copies {
-            drop(copies.flush(imap, smtp).await);
+            drop(copies.flush(sent_mailbox, smtp).await);
         }
         self.sent_copies.retain(|copies| !copies.is_empty());
         let server = &submission.account.smtp;
+        // A copy the server saves never reaches the local Sent of a POP3 account.
+        let server_saves = submission.account.protocol == Protocol::Imap && server_saves_sent(&server.host);
         let mut outcomes = Vec::new();
         for draft in drafts {
             let message = match self.message(store, submission, &draft) {
@@ -233,13 +274,15 @@ impl Sender {
                     continue;
                 }
             };
-            let mut outbox = Outbox::new(server_saves_sent(&server.host));
+            let mut outbox = Outbox::new(server_saves);
             let mut uncertain = |_: &Outgoing| {
                 if let Err(error) = store.set_uncertain(draft.id, true) {
                     log::warn!("draft {} may be sent twice after a crash: {error}", draft.id);
                 }
             };
-            let sent = outbox.send(imap, smtp, message.clone(), &mut uncertain).await;
+            let sent = outbox
+                .send(sent_mailbox, smtp, message.clone(), &mut uncertain)
+                .await;
             let outcome = match sent {
                 Ok(Delivery::Sent) => Sending::Sent,
                 Ok(Delivery::Queued | Delivery::Held(_)) => Sending::Waiting,

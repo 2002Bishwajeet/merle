@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     Account, AccountId, Credential, Error, ImapSession, InboxChange, InboxChanges, MessageId, Pacing,
-    ServerHit, ServerSearch, SyncEvent, Wake, watch_inbox,
+    Pop3Session as _, Protocol, ServerHit, ServerSearch, SyncEvent, Wake, watch_inbox, watch_pop3,
 };
 use imap::Session;
 use mail_store::{Key, Store};
@@ -49,6 +49,9 @@ pub enum Status {
     Offline,
     /// The server's certificate didn't pass the check; sync tries again by itself.
     Untrusted,
+    /// The POP3 server can't open the mailbox now, as while another app reads it; sync tries again
+    /// by itself.
+    InUse,
     /// The server refused the password; sync stopped so as not to lock the account.
     LoginRefused,
     /// Sync stopped for another reason, such as the database failing.
@@ -77,7 +80,7 @@ pub enum Report {
     Sending(AccountId, Vec<(u64, Sending)>),
 }
 
-/// How an account signs in to its IMAP server.
+/// How an account signs in to its IMAP or POP3 server.
 #[derive(Clone)]
 pub struct Login {
     pub account: Account,
@@ -94,7 +97,7 @@ impl Login {
         }
     }
 
-    /// A session with the server, signed in.
+    /// A session with the IMAP server, signed in.
     pub async fn connect(&self) -> engine::Result<Session> {
         imap::sign_in(
             &self.account,
@@ -103,6 +106,34 @@ impl Login {
             imap::CONNECT_TIMEOUT,
         )
         .await
+    }
+
+    /// A session with the POP3 server, logged in, which holds the maildrop until it ends.
+    pub(crate) async fn connect_pop3(&self) -> engine::Result<mail_pop3::Session> {
+        let Credential::Password(password) = &self.credential else {
+            return Err(Error::Protocol("POP3 signs in with a password only".into()));
+        };
+        let opening = mail_pop3::open(&self.account, password, self.tls.clone());
+        answer_within(imap::CONNECT_TIMEOUT, opening).await
+    }
+
+    /// Whether the POP3 server can be reached, without logging in: a poll may hold the maildrop.
+    pub(crate) async fn reach_pop3(&self) -> engine::Result<()> {
+        let connecting = mail_pop3::connect(&self.account, self.tls.clone());
+        answer_within(imap::CONNECT_TIMEOUT, connecting).await.map(drop)
+    }
+
+    /// Signs in to the account's incoming server and out again.
+    pub async fn check(&self) -> engine::Result<()> {
+        match self.account.protocol {
+            Protocol::Imap => self.connect().await.map(drop),
+            Protocol::Pop3 { .. } => {
+                let mut pop3 = self.connect_pop3().await?;
+                // QUIT frees the maildrop for the poll that comes next; the login worked either way.
+                pop3.quit().await.ok();
+                Ok(())
+            }
+        }
     }
 
     /// The next page of `search` on a connection of its own, with the search to go on with.
@@ -329,21 +360,39 @@ async fn run(
                 return;
             }
         };
-        let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
         let mut pacing = Pacing::default();
-        let error = watch_inbox(
-            || login.connect(),
-            tokio::time::sleep,
-            || next_wake(&wake, account, &reports),
-            &mut pacing,
-            &mut store,
-            account,
-            |event| {
-                due.notify_one();
-                drop(reports.send(Report::Sync(account, event)));
-            },
-        )
-        .await;
+        let on_event = |event| {
+            due.notify_one();
+            drop(reports.send(Report::Sync(account, event)));
+        };
+        let error = match login.account.protocol {
+            Protocol::Imap => {
+                watch_inbox(
+                    || login.connect(),
+                    tokio::time::sleep,
+                    || next_wake(&wake, account, &reports),
+                    &mut pacing,
+                    &mut InboxChanges::new(store, |change| drop(changes.send(change))),
+                    account,
+                    on_event,
+                )
+                .await
+            }
+            Protocol::Pop3 { delete_after_days } => {
+                let arrived = |change| drop(reports.send(Report::Inbox(change)));
+                watch_pop3(
+                    || login.connect_pop3(),
+                    tokio::time::sleep,
+                    || next_check(&wake, account, &reports),
+                    &mut pacing,
+                    &mut InboxChanges::new(store, arrived),
+                    account,
+                    delete_after_days,
+                    on_event,
+                )
+                .await
+            }
+        };
         drop(reports.send(Report::Stopped(account, stopped(&error, &pacing))));
     };
     tokio::join!(
@@ -374,6 +423,12 @@ pub(crate) async fn next_wake(wakes: &Wakes, account: AccountId, reports: &Unbou
     wake
 }
 
+/// Waits until `account` is asked for a check for new mail, reported as [`next_wake`] does. The
+/// other wakes ask nothing of a POP3 server: actions stay local and it has only the Inbox.
+pub(crate) async fn next_check(wakes: &Wakes, account: AccountId, reports: &UnboundedSender<Report>) {
+    while next_wake(wakes, account, reports).await != Wake::Everything {}
+}
+
 pub(crate) fn opened<'a>(
     store: &'a mut Option<Store>,
     database: &Path,
@@ -385,7 +440,7 @@ pub(crate) fn opened<'a>(
     }
 }
 
-/// Where an account stands once `watch_inbox` gave up with `error`.
+/// Where an account stands once its sync gave up with `error`.
 pub(crate) fn stopped(error: &Error, pacing: &Pacing) -> Status {
     if pacing.needs_password() {
         Status::LoginRefused

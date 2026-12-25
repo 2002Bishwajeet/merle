@@ -1082,7 +1082,7 @@ impl Inbox {
             .filter(|state| {
                 matches!(
                     state.status,
-                    Status::Offline | Status::Untrusted | Status::Stopped(_)
+                    Status::Offline | Status::InUse | Status::Untrusted | Status::Stopped(_)
                 )
             })
             .map(|state| (account, state.status.clone()));
@@ -1800,6 +1800,7 @@ impl Inbox {
             searches: mail
                 .accounts()
                 .iter()
+                .filter(|state| state.account.protocol == Protocol::Imap)
                 .map(|state| {
                     let account = state.account.id;
                     let mailboxes: Vec<_> = (mail.store().mailboxes(account).unwrap_or_default())
@@ -4383,6 +4384,7 @@ impl Inbox {
         let sentence = match (status, several) {
             (Status::Stopped(error), false) => format!("Sync stopped: {error}"),
             (Status::Stopped(error), true) => format!("{} stopped syncing: {error}", state.label()),
+            (Status::InUse, _) => format!("The mailbox at {} is in use elsewhere", state.account.host),
             (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
             (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
             (_, false) => "Offline. Your changes are kept.".to_owned(),
@@ -5539,7 +5541,7 @@ fn unified_label(role: MailboxRole) -> &'static str {
 fn trouble_glyph(status: &Status) -> Option<IconName> {
     match status {
         Status::UpToDate | Status::Syncing => None,
-        Status::Offline => Some(IconName::CircleAlert),
+        Status::Offline | Status::InUse => Some(IconName::CircleAlert),
         Status::NoPassword | Status::LoginRefused | Status::Untrusted => Some(IconName::TriangleAlert),
         Status::Stopped(_) => Some(IconName::CircleX),
     }
@@ -6760,8 +6762,10 @@ mod tests {
                 crate::mail::NewAccount {
                     email: "ada@example.org".into(),
                     password: "secret".into(),
+                    protocol: Protocol::Imap,
                     host: "127.0.0.1".into(),
                     port,
+                    tls: engine::TlsMode::Implicit,
                     username: "ada".into(),
                     smtp: None,
                     oauth: None,
@@ -6913,6 +6917,14 @@ mod tests {
 
     impl Demo {
         async fn open(cx: &mut TestAppContext, count: usize) -> Demo {
+            Self::open_on(cx, |store| {
+                crate::demo::seed(store, count).unwrap();
+            })
+            .await
+        }
+
+        /// The window on the store `seed` fills.
+        async fn open_on(cx: &mut TestAppContext, seed: impl FnOnce(&mut mail_store::Store)) -> Demo {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::init(cx);
@@ -6920,7 +6932,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let profile = crate::Profile::scratch(directory.path());
             let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-            crate::demo::seed(&mut store, count).unwrap();
+            seed(&mut store);
             drop(store);
             let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
             let opening = cx.update(|cx| {
@@ -7443,6 +7455,71 @@ mod tests {
         let by_palette = demo.mail.update(cx, |mail, _| mail.asked(account));
         drop(server);
         assert_eq!([by_key, by_palette], [[Wake::Everything], [Wake::Everything]]);
+    }
+
+    /// Saves the demo account over POP3, with an empty store, and answers with its id.
+    fn seed_pop3(store: &mut mail_store::Store) -> AccountId {
+        let id = crate::demo::seed(store, 0).unwrap();
+        let mut account = store.accounts().unwrap().remove(0);
+        store.remove_account(id).unwrap();
+        account.protocol = Protocol::Pop3 {
+            delete_after_days: None,
+        };
+        store.save_account(&account).unwrap();
+        id
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_inbox_shows_downloaded_mail(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            let id = seed_pop3(store);
+            let listed = engine::Listed {
+                number: 1,
+                uidl: "first".into(),
+                size: 60,
+            };
+            let raw = b"From: bob@example.net\r\nSubject: Over POP3\r\n\r\nHello.\r\n";
+            store.save_download(id, &listed, raw).unwrap();
+        })
+        .await;
+        let rows = demo.run(cx, &|inbox, window, cx| {
+            inbox.select(role_place(inbox, MailboxRole::Inbox), window, cx);
+        });
+        let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
+        let subjects = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let messages = store.uids(mailbox).unwrap().into_iter();
+            messages
+                .map(|uid| store.message_at(mailbox, uid).unwrap().unwrap().envelope.subject)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!((rows, subjects), (1, vec![Some("Over POP3".to_owned())]));
+    }
+
+    #[gpui_kit::test]
+    async fn pop3_check_for_mail_by_key_and_palette_asks_for_a_poll(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            seed_pop3(store);
+        })
+        .await;
+        let (account, server) = demo.sync_with_a_silent_server(cx);
+        demo.press(cx, keys::CHECK_MAIL);
+        let by_key = demo.mail.update(cx, |mail, _| mail.asked(account));
+        demo.press(cx, keys::PALETTE);
+        cx.update_window(demo.window, |_, window, cx| window.input("check for new", cx))
+            .unwrap();
+        cx.run_until_parked();
+        demo.press(cx, "enter");
+        let by_palette = demo.mail.update(cx, |mail, _| mail.asked(account));
+        let retried = demo.mail.update(cx, |mail, cx| {
+            mail.retry_sync(account, cx);
+            mail.asked(account)
+        });
+        drop(server);
+        assert_eq!(
+            [by_key, by_palette, retried],
+            [[Wake::Everything], [Wake::Everything], [Wake::Everything]]
+        );
     }
 
     #[gpui_kit::test]

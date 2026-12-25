@@ -2,7 +2,7 @@
 # 900x700. The welcome over its etching, then Return on Get started: the address step; with
 # ada@gmail.com, signing in with Google; with grace@example.net, whose server is only guessed, the
 # notice and the checkbox trusting it, asked for before anything connects; with ada@example.com, whose settings autoconfig finds, the sign-in with the servers found; Change's
-# IMAP and SMTP fields; and signing in to a server that never answers. Each print decodes off the
+# IMAP and SMTP fields, then POP3's; and signing in to a server that never answers. Each print decodes off the
 # UI thread and cross-fades in, so every step waits until the onboarding is idle and the fade has
 # run. The seal and first sync steps need a server that answers, so
 # scripts/ui/fixture/first-launch/first-sync.txt takes them against the mail fixture.
@@ -70,6 +70,17 @@ appearance light
 wait-idle
 wait 600
 screenshot sign-in-servers-light.png
+click setup-protocol-pop3
+wait 300
+screenshot sign-in-pop3-light.png
+appearance dark
+wait-idle
+wait 600
+screenshot sign-in-pop3-dark.png
+click setup-protocol-imap
+appearance light
+wait-idle
+wait 600
 # A server that never answers (TEST-NET-1) keeps it signing in.
 click setup-host
 key ctrl-a

@@ -71,13 +71,16 @@ pub struct SmtpServer {
 }
 
 impl SmtpServer {
-    /// The SMTP server named like the IMAP server `imap_host`, as providers name them:
-    /// `imap.example.org` submits to `smtp.example.org`, over implicit TLS on port 465 (RFC 8314),
-    /// with the same login.
-    pub fn named_like(imap_host: &str, username: &str) -> Self {
-        let host = match imap_host.strip_prefix("imap.") {
+    /// The SMTP server named like the IMAP or POP3 server `incoming_host`, as providers name them:
+    /// `imap.example.org` and `pop.example.org` submit to `smtp.example.org`, over implicit TLS on
+    /// port 465 (RFC 8314), with the same login.
+    pub fn named_like(incoming_host: &str, username: &str) -> Self {
+        let domain = ["imap.", "pop.", "pop3."]
+            .into_iter()
+            .find_map(|prefix| incoming_host.strip_prefix(prefix));
+        let host = match domain {
             Some(domain) => format!("smtp.{domain}"),
-            None => imap_host.to_owned(),
+            None => incoming_host.to_owned(),
         };
         Self {
             host,
@@ -496,6 +499,26 @@ mod tests {
 
     fn uid(n: u32) -> Uid {
         Uid::new(n).unwrap()
+    }
+
+    #[test]
+    fn an_smtp_server_is_named_like_the_incoming_one() {
+        let named = |host| SmtpServer::named_like(host, "ada").host;
+        assert_eq!(
+            [
+                "imap.example.org",
+                "pop.example.org",
+                "pop3.example.org",
+                "mail.example.org"
+            ]
+            .map(named),
+            [
+                "smtp.example.org",
+                "smtp.example.org",
+                "smtp.example.org",
+                "mail.example.org"
+            ]
+        );
     }
 
     #[test]
