@@ -92,11 +92,11 @@ impl Paint {
     /// The paint inside a `name` element with these attributes, itself inside `self`.
     fn within(self, name: &str, attribute: impl Fn(&str) -> Option<String>) -> Self {
         let mut ink = None;
-        let fill = attribute("bgcolor").map(|value| Declared::new(legacy(&value)));
+        let fill = attribute("bgcolor").map(|value| legacy(&value));
         let mut image = None;
         let mut shorthand_image = attribute("background").is_some();
         if name == "font" {
-            ink = attribute("color").map(|value| Declared::new(legacy(&value)));
+            ink = attribute("color").map(|value| legacy(&value));
         }
         let style = attribute("style").unwrap_or_default().to_ascii_lowercase();
         // A presentational attribute gives way to any declaration.
@@ -124,7 +124,7 @@ impl Paint {
                 _ => {}
             }
         }
-        let ink = match styled_ink.or(ink).map(|declared| declared.value) {
+        let ink = match styled_ink.map(|declared| declared.value).or(ink) {
             Some(Parsed::Colour(colour)) => Ink::Set(colour),
             Some(Parsed::Unknown) => Ink::Unknown,
             Some(Parsed::Inherit) | None => self.ink,
@@ -132,7 +132,7 @@ impl Paint {
         let background = if shorthand_image || image.is_some_and(|image| image.value) {
             None
         } else {
-            match styled_fill.or(fill).map(|declared| declared.value) {
+            match styled_fill.map(|declared| declared.value).or(fill) {
                 Some(Parsed::Colour(colour)) if colour.alpha >= 1.0 => Some(colour.rgb),
                 Some(Parsed::Colour(colour)) => self.background.map(|under| colour.over(under)),
                 Some(Parsed::Unknown) => None,
@@ -151,13 +151,6 @@ struct Declared<T> {
 }
 
 impl<T> Declared<T> {
-    fn new(value: T) -> Self {
-        Self {
-            value,
-            important: false,
-        }
-    }
-
     /// The later declaration wins, unless only the earlier one is `!important`.
     fn set(slot: &mut Option<Self>, value: T, important: bool) {
         if important || !slot.as_ref().is_some_and(|earlier| earlier.important) {

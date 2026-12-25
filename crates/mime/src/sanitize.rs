@@ -76,7 +76,7 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         inline: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
-    let source = html;
+    let page = hide_invisible.then(|| page_paint(html));
     let shallow_input = shallow(html);
     let mut builder = builder();
     if hide_invisible {
@@ -89,9 +89,9 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         .to_string();
     let html = cut_deep_nesting(&html);
     let mut html = drop_tracking_pixels(&html);
-    if hide_invisible {
+    if let Some(page) = page {
         // Before captions leave their tables, and with them the colours the tables give them.
-        html = Cow::Owned(drop_unreadable(&html, page_paint(source)));
+        html = Cow::Owned(drop_unreadable(&html, page));
     }
     let html = show_missing_images(&lift_captions(&html));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
@@ -567,7 +567,8 @@ fn to_text(html: &str) -> String {
 }
 
 /// The text a human sees in an HTML body, for agents: the sanitised HTML without what its inline
-/// styles hide, by size, opacity, visibility or the colour of its background. Surface reduction, not a boundary: CSS from `<style>` blocks is not applied.
+/// styles hide, by size, opacity, visibility or the colour of its background. Surface reduction,
+/// not a boundary: CSS from `<style>` blocks is not applied.
 pub(crate) fn visible_text(html: &str, attachments: &[Attachment]) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     to_text(&sanitize(html, attachments, true).html)
