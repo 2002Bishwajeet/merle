@@ -58,8 +58,18 @@ const FLAT_DEPTH: usize = MAX_DEPTH / 2;
 /// Elements whose content ammonia removes, or writes out unescaped or in another namespace if
 /// it keeps them, so the agent path never does.
 const NEVER_KEPT: &[&str] = &[
-    "iframe", "math", "noembed", "noframes", "noscript", "plaintext", "script", "style", "svg", "template",
-    "title", "xmp",
+    "iframe",
+    "math",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+    "script",
+    "style",
+    "svg",
+    "template",
+    "title",
+    "xmp",
 ];
 
 pub(crate) const VOID_ELEMENTS: &[&str] = &[
