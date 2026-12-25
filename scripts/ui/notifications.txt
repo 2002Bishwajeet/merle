@@ -1,6 +1,7 @@
 # A click on a new-mail notification (#22) opens its message in its mailbox (#13): UID 1 of a
 # demo account of 200 messages, the oldest, at the bottom of the Inbox, selected and shown in
-# the reader, while the list showed the Archive.
+# the reader, while the list showed the Archive; then one whose message is gone. Then do not
+# disturb (#114): on with its key, which the top bar shows, off in the palette.
 seed 200
 wait-idle
 key ctrl-k
@@ -17,3 +18,39 @@ appearance light
 screenshot notification-open-light.png
 appearance dark
 screenshot notification-open-dark.png
+notification-click 9999
+# The toast slides in.
+wait 500
+screenshot notification-gone-dark.png
+appearance light
+screenshot notification-gone-light.png
+# The toast leaves.
+wait 6000
+expect-gone do-not-disturb
+key shift-d
+expect-label do-not-disturb Do not disturb is on
+screenshot do-not-disturb-light.png
+appearance dark
+screenshot do-not-disturb-dark.png
+hover do-not-disturb
+wait 1000
+screenshot do-not-disturb-tooltip-dark.png
+key ctrl-k
+type disturb
+wait 500
+expect dialog
+screenshot do-not-disturb-palette-dark.png
+appearance light
+screenshot do-not-disturb-palette-light.png
+key enter
+wait 500
+expect-gone do-not-disturb
+key shift-d
+resize 900x700
+wait-idle
+expect do-not-disturb
+screenshot do-not-disturb-900x700-light.png
+appearance dark
+screenshot do-not-disturb-900x700-dark.png
+click do-not-disturb
+expect-gone do-not-disturb
