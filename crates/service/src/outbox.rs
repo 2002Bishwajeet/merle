@@ -47,8 +47,8 @@ pub(crate) struct Submission {
 }
 
 /// Sends the account's drafts handed over to be sent, each time it is woken, once the undo-send
-/// window of each is over and, while some wait for the server, every [`SEND_RETRY`]. Each round
-/// answers the requests for one in `asked` that came before it started.
+/// window of each is over and, while some wait for the server or the store can't be opened, every
+/// [`SEND_RETRY`]. Each round answers the requests for one in `asked` that came before it started.
 pub(crate) async fn send_drafts(
     login: &Login,
     submission: &Submission,
@@ -87,7 +87,7 @@ pub(crate) async fn send_drafts(
             .as_ref()
             .and_then(|store| store.next_send_at(account).ok().flatten())
             .map(wait_for);
-        let retry = waiting.then_some(SEND_RETRY);
+        let retry = (waiting || store.is_none()).then_some(SEND_RETRY);
         let woken = next_or_let_go(&mut store, IDLE_STORE, wake.notified());
         match held.into_iter().chain(retry).min() {
             Some(wait) => drop(tokio::time::timeout(wait, woken).await),
