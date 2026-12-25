@@ -59,10 +59,10 @@ use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
-    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NewestMessage,
-    NextInThread, NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread,
-    PreviousMessage, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry,
-    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp,
+    LoadAllRemoteContent, NewestMessage, NextInThread, NextMessage, OpenMessage, PageDown, PageUp, Parsed,
+    Placeholder, PreviousInThread, PreviousMessage, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom,
+    ScrollTop, ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -152,6 +152,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("k", SelectUp, Some(LIST_KEY_CONTEXT)),
         KeyBinding::new("i", ToggleRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-i", RetryRemoteContent, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-l", LoadAllRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-v", ToggleSimplified, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("q", ToggleQuoted, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("n", NextInThread, Some(TYPING_FREE_CONTEXT)),
@@ -3682,6 +3683,7 @@ impl Inbox {
                 "Always load remote content from this sender",
                 AlwaysLoadRemoteContent,
             ),
+            Entry::action("Load all remote content in this message", LoadAllRemoteContent),
             Entry::action("Show or hide quoted text", ToggleQuoted),
             Entry::action("Find in message", FindInMessage),
             Entry::action("Unsubscribe", Unsubscribe),
@@ -5265,6 +5267,10 @@ impl Render for Inbox {
                     .on_action(cx.listener(|this, _: &RetryRemoteContent, _, cx| {
                         this.reader
                             .update(cx, super::reader::Reader::retry_remote_content);
+                    }))
+                    .on_action(cx.listener(|this, _: &LoadAllRemoteContent, _, cx| {
+                        this.reader
+                            .update(cx, super::reader::Reader::load_all_remote_content);
                     }))
                     .on_action(cx.listener(|this, _: &ToggleSimplified, _, cx| {
                         this.reader.update(cx, super::reader::Reader::toggle_simplified);
