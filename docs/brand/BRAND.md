@@ -124,3 +124,15 @@ An empty folder shows a single object cut out of one of the same prints. Each sh
 | Archive | Two towers of the Conciergerie | *Le Pont-au-Change* |
 | Junk | The chimera | *Le Stryge* |
 | Trash | A plume of smoke | *Le Pont-au-Change* |
+
+## Reference pictures
+
+The pictures in `docs/design/` are mock-ups with demo people, not screenshots of the app. Their faces are details of paintings in The Metropolitan Museum of Art, public domain (CC0). Nobody shown is a user, and none of these pictures ships in the app.
+
+| Painter | Met object numbers |
+|---|---|
+| Édouard Manet | 436953, 436955, 436958, 436959 |
+| Edgar Degas | 436124, 436158 |
+| Auguste Renoir | 437424 |
+
+Bea Moreau's photo is drawn for the mock-ups, and the company logos in them are invented. The print is *Le Pont-au-Change*, credited above.
