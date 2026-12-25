@@ -685,15 +685,14 @@ async fn takes_nothing_from(raw: &[u8], parts: &[u32]) {
 
 #[tokio::test]
 async fn no_text_of_the_server_calls_the_app_rust_mail() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let tools = serde_json::to_string(&client.list_all_tools().await.unwrap()).unwrap();
     let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
     assert!(
-        tools.contains("send_email") && !tools.contains("rust-mail") && !instructions.contains("rust-mail"),
+        writing_tools().iter().all(|tool| tools.contains(tool))
+            && !tools.contains("rust-mail")
+            && !instructions.contains("rust-mail"),
         "{tools}\n{instructions}"
     );
 }
@@ -893,9 +892,6 @@ async fn draft_body_is_not_logged() {
 
 #[tokio::test]
 async fn html_an_agent_writes_is_not_logged() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let html = "<p>Meet at noon by the fountain.</p>";
@@ -903,7 +899,11 @@ async fn html_an_agent_writes_is_not_logged() {
     let created = reply(&call(&client, "create_draft", args.clone()).await);
     let revision = json!({"draft": created["draft"], "html": html});
     call(&client, "revise_draft", revision).await;
-    tokio::join!(call(&client, "send_email", args), decide(&setup, false));
+    let mut called = vec!["create_draft", "revise_draft"];
+    if !sending_is_off() {
+        tokio::join!(call(&client, "send_email", args), decide(&setup, false));
+        called.push("send_email");
+    }
     let logged: Vec<(String, bool, bool)> = setup
         .log()
         .into_iter()
@@ -915,10 +915,11 @@ async fn html_an_agent_writes_is_not_logged() {
             )
         })
         .collect();
-    assert_eq!(
-        logged,
-        ["create_draft", "revise_draft", "send_email"].map(|tool| (tool.to_owned(), false, true))
-    );
+    let expected: Vec<_> = called
+        .iter()
+        .map(|tool| ((*tool).to_owned(), false, true))
+        .collect();
+    assert_eq!(logged, expected);
 }
 
 #[tokio::test]
@@ -2230,29 +2231,31 @@ async fn a_known_contact_off_the_allowlist_is_refused() {
 
 #[tokio::test]
 async fn an_address_on_the_allowlist_is_drafted_and_sent() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let client = connect(allowing(&setup, &["Bob@Example.com", "carol@example.com"])).await;
     let forward =
         json!({"to": ["BOB@example.com"], "bcc": ["carol@example.com"], "body": "FYI.", "forward": 2});
     let drafted = call(&client, "create_draft", forward).await;
+    assert_eq!(
+        (failed(&drafted), setup.drafts().await.len()),
+        (false, 1),
+        "{}",
+        text(&drafted)
+    );
+    if sending_is_off() {
+        return;
+    }
     let (sent, _) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, true));
     assert_eq!(
-        (failed(&drafted), failed(&sent), setup.drafts().await.len()),
-        (false, false, 1),
-        "{} {}",
-        text(&drafted),
+        (failed(&sent), setup.drafts().await.len()),
+        (false, 1),
+        "{}",
         text(&sent)
     );
 }
 
 #[tokio::test]
 async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let (bob, _) = with_keys(&setup);
     keep_key(&setup, "bob@example.com", &bob);
@@ -2267,13 +2270,12 @@ async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
         .unwrap()
         .unwrap()
         .1;
+    assert_eq!((saved.sign, saved.encrypt), (true, true), "{}", text(&drafted));
+    if sending_is_off() {
+        return;
+    }
     let (_, (_, sent)) = tokio::join!(call(&client, "send_email", args), decide(&setup, false));
-    assert_eq!(
-        ((saved.sign, saved.encrypt), (sent.sign, sent.encrypt)),
-        ((true, true), (true, true)),
-        "{}",
-        text(&drafted)
-    );
+    assert_eq!((sent.sign, sent.encrypt), (true, true));
 }
 
 fn unfenced_draft(result: &rmcp::model::CallToolResult) -> u64 {
@@ -2351,9 +2353,6 @@ async fn revising_a_draft_to_be_encrypted_deletes_its_clear_copy_from_drafts() {
 
 #[tokio::test]
 async fn encrypt_is_refused_naming_the_recipients_without_keys() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let (bob, _) = with_keys(&setup);
     keep_key(&setup, "bob@example.com", &bob);
@@ -2364,22 +2363,18 @@ async fn encrypt_is_refused_naming_the_recipients_without_keys() {
         "body": "Hi",
         "encrypt": true,
     });
-    let drafted = call(&client, "create_draft", args.clone()).await;
-    let sent = call(&client, "send_email", args).await;
-    assert!(
-        failed(&drafted) && failed(&sent) && setup.store().pending_agent_send().unwrap().is_none(),
-        "{} {}",
-        text(&drafted),
-        text(&sent)
-    );
-    for refusal in [text(&drafted), text(&sent)] {
+    for tool in writing_tools() {
+        let refused = call(&client, tool, args.clone()).await;
+        let refusal = text(&refused);
         assert!(
-            refusal.contains("carol@example.com")
+            failed(&refused)
+                && refusal.contains("carol@example.com")
                 && refusal.contains("dave@example.com")
                 && !refusal.contains("bob@example.com"),
-            "{refusal}"
+            "{tool}: {refusal}"
         );
     }
+    assert!(setup.store().pending_agent_send().unwrap().is_none());
 }
 
 #[tokio::test]

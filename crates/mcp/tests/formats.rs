@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{call, connect, failed, sending_is_off, text};
+use common::{call, connect, failed, sending_is_off, text, writing_tools};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
@@ -595,9 +595,6 @@ async fn a_revision_that_leaves_an_image_unheld_is_refused() {
 
 #[tokio::test]
 async fn html_over_the_limit_is_refused_by_every_writing_tool() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let client = connect(setup.server()).await;
     let html = |length: usize| format!("<p>{}</p>", "x".repeat(length - "<p></p>".len()));
@@ -618,31 +615,32 @@ async fn html_over_the_limit_is_refused_by_every_writing_tool() {
         revision(json!({"html": html(MAX_AGENT_HTML_BYTES)})),
     )
     .await;
-    let (sent, _) = tokio::join!(
-        call(
-            &client,
-            "send_email",
-            lunch(json!({"html": html(MAX_AGENT_HTML_BYTES)}))
-        ),
-        approve(&setup)
-    );
+    let mut allowed = vec![created, revised];
+    if !sending_is_off() {
+        let args = lunch(json!({"html": html(MAX_AGENT_HTML_BYTES)}));
+        allowed.push(tokio::join!(call(&client, "send_email", args), approve(&setup)).0);
+    }
     let mut refused = Vec::new();
     for over in [
         json!({"html": html(MAX_AGENT_HTML_BYTES + 1)}),
         json!({"body": "&".repeat(MAX_AGENT_HTML_BYTES / 5 + 1), "format": "markdown"}),
     ] {
-        refused.push(call(&client, "create_draft", lunch(over.clone())).await);
-        refused.push(call(&client, "send_email", lunch(over.clone())).await);
+        for tool in writing_tools() {
+            refused.push(call(&client, tool, lunch(over.clone())).await);
+        }
         refused.push(call(&client, "revise_draft", revision(over)).await);
     }
     assert_eq!(
         (
-            [&created, &revised, &sent].map(failed),
+            allowed.iter().any(failed),
             refused.iter().map(text).collect::<Vec<_>>()
         ),
         (
-            [false; 3],
-            vec!["The body may come to at most 128 KiB of HTML. Write less."; 6]
+            false,
+            vec![
+                "The body may come to at most 128 KiB of HTML. Write less.";
+                2 * (writing_tools().len() + 1)
+            ]
         )
     );
 }
