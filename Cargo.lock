@@ -436,6 +436,7 @@ dependencies = [
  "jiff 1.1.1",
  "jpeg-decoder",
  "ksni",
+ "libc",
  "log",
  "mail-mcp",
  "mail-mime",

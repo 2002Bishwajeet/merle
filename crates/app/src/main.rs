@@ -63,7 +63,9 @@ fn main() {
         gpui_kit::init(cx);
         app::init(cx);
         cx.on_window_closed(|cx, _| {
-            if !app::desktop::keeps_running(cx) {
+            if app::desktop::keeps_running(cx) {
+                app::memory::give_back_soon(cx);
+            } else {
                 cx.quit();
             }
         })
