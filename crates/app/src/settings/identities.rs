@@ -8,14 +8,14 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Textarea
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    Anchor, AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
 use super::accounts::item;
-use super::controls::{Section, form_buttons, labelled, on_screen};
+use super::controls::{Group, form_buttons, labelled, on_screen, rows};
 use crate::components::{error_line, muted_line};
 use crate::mail::AccountState;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -33,15 +33,18 @@ pub(super) struct IdentityForm {
 }
 
 impl SettingsScreen {
-    pub(super) fn identities(&self, cx: &Context<Self>) -> Section {
+    pub(super) fn identities(&self, cx: &Context<Self>) -> Group {
         let accounts = self.mail.read(cx).accounts();
-        let section = Section::new("Identities").description(
-            "The addresses you send from, each with its name and signature. A new message starts with the default; \
-             a reply uses the address the message was sent to.",
-        );
-        accounts.iter().fold(section, |section, state| {
-            section.child(self.account_identities(state, accounts.len() > 1, cx))
-        })
+        Group::new("Identities")
+            .note(
+                "The addresses you send from, each with its name and signature. A new message starts with the \
+                 default; a reply uses the address the message was sent to.",
+            )
+            .children(
+                accounts
+                    .iter()
+                    .map(|state| self.account_identities(state, accounts.len() > 1, cx)),
+            )
     }
 
     /// The identities of one account, under its name when there are `several`. Its id keeps the rows
@@ -58,7 +61,7 @@ impl SettingsScreen {
         let default = state.account.identities.default_identity();
         let all = state.account.identities.all();
         let removable = all.len() > 1;
-        let rows: Vec<AnyElement> = all
+        let listed: Vec<AnyElement> = all
             .into_iter()
             .map(|identity| match form {
                 Some(form)
@@ -67,11 +70,13 @@ impl SettingsScreen {
                         .as_ref()
                         .is_some_and(|old| old.email == identity.email) =>
                 {
-                    identity_form(form, cx).into_any_element()
+                    let space = cx.theme().spacing_tokens();
+                    identity_form(form, cx).py(space.lg).into_any_element()
                 }
                 _ => {
                     let is_default = identity.email == default.email;
-                    identity_row(account, identity, is_default, removable, cx).into_any_element()
+                    let failed = self.failed(&identity_id(&identity.email), cx);
+                    identity_row(account, identity, is_default, removable, failed, cx).into_any_element()
                 }
             })
             .collect();
@@ -91,10 +96,9 @@ impl SettingsScreen {
         v_flex()
             .id(SharedString::from(format!("identities-{}", account.0)))
             .w_full()
-            .gap(space.lg)
             .when(several, |group| group.child(muted_line(state.label(), cx)))
-            .children(rows)
-            .child(last)
+            .child(rows(listed, cx))
+            .child(div().w_full().pt(space.sm).child(last))
     }
 
     /// Opens the form on `editing`, or on a new identity named as the account's default one.
@@ -185,17 +189,11 @@ impl SettingsScreen {
         }
     }
 
-    fn set_default_identity(
-        &mut self,
-        account: AccountId,
-        email: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_default_identity(&mut self, account: AccountId, email: &str, cx: &mut Context<Self>) {
         let set = self
             .mail
             .update(cx, |mail, cx| mail.set_default_identity(account, email, cx));
-        self.stamp_or_say(set, window, cx);
+        self.report(identity_id(email), set, cx);
     }
 
     fn confirm_remove_identity(
@@ -215,25 +213,23 @@ impl SettingsScreen {
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .show_cancel(true)
-                .on_ok(move |_, window, cx| {
+                .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         let removed = this
                             .mail
                             .update(cx, |mail, cx| mail.remove_identity(account, &email, cx));
-                        this.stamp_or_say(removed, window, cx);
+                        this.report(identity_id(&email), removed, cx);
                     })
                     .ok();
                     true
                 })
         });
     }
+}
 
-    fn stamp_or_say(&mut self, done: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
-        match done {
-            Ok(()) => self.stamp(cx),
-            Err(problem) => window.push_notification(problem, cx),
-        }
-    }
+/// The id of the row of an address to send from.
+fn identity_id(email: &str) -> SharedString {
+    format!("identity-{email}").into()
 }
 
 /// An address over the name and the start of the signature it sends with, and the menu of what can
@@ -243,6 +239,7 @@ fn identity_row(
     identity: Identity,
     is_default: bool,
     removable: bool,
+    failed: Option<AnyElement>,
     cx: &Context<SettingsScreen>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -281,7 +278,7 @@ fn identity_row(
                 .disabled(is_default)
                 .on_click(on_screen(&this, {
                     let email = email.clone();
-                    move |this, window, cx| this.set_default_identity(account, &email, window, cx)
+                    move |this, _, cx| this.set_default_identity(account, &email, cx)
                 }));
             menu.item(edit).item(default).when(removable, |menu| {
                 menu.separator()
@@ -296,17 +293,20 @@ fn identity_row(
             })
         });
     h_flex()
-        .id(SharedString::from(format!("identity-{email}")))
+        .id(identity_id(&email))
         .test_support()
         .aria_label(format!("{email}, {line}"))
         .w_full()
+        .min_h(theme::settings_row_height())
+        .py(space.sm)
         .gap(space.md)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .child(div().truncate().text_role(TextRole::Label).child(email.clone()))
-                .child(muted_line(line, cx).truncate()),
+                .child(muted_line(line, cx).truncate())
+                .children(failed),
         )
         .when(is_default, |row| {
             row.child(
@@ -317,7 +317,7 @@ fn identity_row(
                     .h(theme::chip_height())
                     .px(space.sm)
                     .rounded(theme::chip_radius())
-                    .bg(theme.background)
+                    .bg(theme.secondary)
                     .text_role(TextRole::Chip)
                     .child("Default"),
             )
@@ -325,7 +325,7 @@ fn identity_row(
         .child(menu)
 }
 
-fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> impl IntoElement {
+fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> Div {
     let space = cx.theme().spacing_tokens();
     let input = |id: &'static str, label: &'static str, input: &Entity<InputState>| {
         labelled(

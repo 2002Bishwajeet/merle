@@ -2,6 +2,7 @@
 # through each area in the sheet, the sidebar listing the areas (screenshots are named
 # settings-<step>-<area>-<appearance>.png). Open the account's menu, which ends with Remove. Pick
 # compact rows and a green accent, see "Saved", and see the list change once back in the mail;
+# open a category in Inbox, then another, which closes it, and pick the size that waits (#671);
 # write new messages in plain text and switch back (#56); generate a key, find a contact's key
 # online and accept it, and open the import form; turn agents on and look at what they may see;
 # look at About, then at an update ready to install (#273). Then add an account whose server the
@@ -25,6 +26,8 @@ screenshot settings-01b-account-menu-light.png
 key escape
 click settings/Appearance
 click density-compact
+click accent
+wait 300
 click accent-green
 wait 400
 expect settings-saved
@@ -39,6 +42,32 @@ screenshot settings-03-compact-green-light.png
 appearance dark
 screenshot settings-03-compact-green-dark.png
 key ctrl-,
+click settings/Inbox
+expect-label settings-title Inbox
+screenshot settings-03b-inbox-dark.png
+click category-row-updates
+expect category-name-updates
+click category-row-forums
+expect-gone category-name-updates
+expect category-name-forums
+screenshot settings-03c-inbox-open-dark.png
+appearance light
+screenshot settings-03c-inbox-open-light.png
+click category-row-forums
+expect-gone category-name-forums
+scroll settings-view/Inbox 900
+wait 300
+click max-body
+wait 300
+screenshot settings-03d-inbox-menu-light.png
+click max-body-10485760
+wait 400
+screenshot settings-03e-inbox-junk-light.png
+scroll settings-view/Inbox -900
+wait 300
+expect settings-saved
+screenshot settings-03b-inbox-light.png
+appearance dark
 click settings/Notifications
 expect-label settings-title Notifications
 screenshot settings-04-notifications-dark.png
@@ -122,7 +151,10 @@ key escape
 expect settings-add-account
 click settings/Appearance
 click density-comfortable
+click accent
+wait 300
 click accent-blue
+wait 400
 key escape
 wait-idle
 expect-gone settings-title
@@ -144,13 +176,29 @@ click appearance-dark
 key escape
 wait-idle
 appearance light
-# The longest areas at 900x700.
+# Every area at 900x700.
 resize 900x700
 wait-idle
 key ctrl-,
 screenshot settings-900x700-accounts-light.png
 appearance dark
 screenshot settings-900x700-accounts-dark.png
+click settings/Appearance
+screenshot settings-900x700-appearance-dark.png
+appearance light
+screenshot settings-900x700-appearance-light.png
+click settings/Inbox
+screenshot settings-900x700-inbox-light.png
+appearance dark
+screenshot settings-900x700-inbox-dark.png
+click settings/Notifications
+screenshot settings-900x700-notifications-dark.png
+appearance light
+screenshot settings-900x700-notifications-light.png
+click settings/Compose
+screenshot settings-900x700-compose-light.png
+appearance dark
+screenshot settings-900x700-compose-dark.png
 click settings/Encryption
 screenshot settings-900x700-encryption-dark.png
 appearance light
@@ -159,6 +207,10 @@ click settings/Agents
 screenshot settings-900x700-agents-light.png
 appearance dark
 screenshot settings-900x700-agents-dark.png
+click settings/About
+screenshot settings-900x700-about-dark.png
+appearance light
+screenshot settings-900x700-about-light.png
 key escape
 resize 1280x800
 wait-idle

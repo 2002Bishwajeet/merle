@@ -7,142 +7,154 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
-use super::controls::{Field, Section, labelled};
+use super::controls::{Group, Row, labelled, rows};
 use crate::agents;
+use crate::components::muted_line;
+use crate::mail::AccountState;
 use crate::theme::{self, StyledText as _, TextRole};
 
 const AGENT_CHANGES: &str = "What agents may change in this account's mail; they never delete mail. Changes are logged, and an agent can undo most of them, but not every move.";
 
+/// The control that keeps the addresses agents may write to.
+const RECIPIENTS: &str = "agents-recipients";
+
 impl SettingsScreen {
-    pub(super) fn agents(&self, cx: &Context<Self>) -> Vec<Section> {
+    pub(super) fn agents(&self, cx: &Context<Self>) -> Vec<Group> {
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
-        let access = Section::new("Access")
-            .description("What agents connected through MCP may do.")
-            .child(
-                Field::new("Let agents use Merle")
-                    .description(
-                        "Agents connect with merle-mcp and see only what you allow here. Every call is logged.",
-                    )
-                    .control(self.toggle("agents-enabled", agents.enabled, true, |settings, on| {
-                        settings.agents.enabled = on;
-                    }, cx)),
+        let enabled = self
+            .switch_row(
+                "agents-enabled",
+                "Let agents use Merle",
+                agents.enabled,
+                true,
+                |settings, on| settings.agents.enabled = on,
+                cx,
             )
-            .child(
-                Field::new("Agents may ask to send mail")
-                    .description("You approve each message in Merle before it goes.")
-                    .control(self.toggle(
-                        "agents-send",
-                        agents.send_with_approval,
-                        agents.enabled,
-                        |settings, on| settings.agents.send_with_approval = on,
-                        cx,
-                    )),
+            .note("They connect with merle-mcp and see only what you allow here. Every call is logged.");
+        let send = self
+            .switch_row(
+                "agents-send",
+                "Agents may ask to send mail",
+                agents.send_with_approval,
+                agents.enabled,
+                |settings, on| settings.agents.send_with_approval = on,
+                cx,
             )
-            .child(
-                Field::new("Agents may attach programs and scripts")
-                    .description(
-                        "Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them.",
-                    )
-                    .control(self.toggle(
-                        "agents-executables",
-                        agents.executable_attachments,
-                        agents.enabled,
-                        |settings, on| settings.agents.executable_attachments = on,
-                        cx,
-                    )),
-            );
-        let accounts = mail.accounts().iter().map(|state| {
-            let id = state.account.id;
-            let folders: Vec<AnyElement> = mail
-                .store()
-                .mailboxes(id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, mailbox)| {
-                    let (role, purpose) = (mailbox.role, mailbox.purpose());
-                    let name = mailbox.name;
-                    Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
-                        .label(role.map_or_else(|| name.clone(), |role| crate::inbox::role_name(role).to_owned()))
-                        .checked(agents.sees_mailbox(id, &name, purpose))
-                        .disabled(!agents.sees_account(id))
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            let on = *on;
-                            this.save(|settings| settings.agents.show_mailbox(id, &name, on), cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            let tools: Vec<AnyElement> = AgentTool::ALL
-                .iter()
-                .map(|&tool| {
-                    Checkbox::new(SharedString::from(format!("agents-tool-{}-{}", id.0, tool.key())))
-                        .label(tool_label(tool))
-                        .checked(agents.allows_tool(id, tool))
-                        .disabled(!agents.sees_account(id))
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            let on = *on;
-                            this.save(|settings| settings.agents.allow_tool(id, tool, on), cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            Section::new(state.label())
-                .description("What agents see of this account.")
-                .child(
-                    Field::new("Visible to agents").control(self.toggle(
-                        SharedString::from(format!("agents-account-{}", id.0)),
-                        agents.sees_account(id),
-                        agents.enabled,
-                        move |settings, on| settings.agents.show_account(id, on),
-                        cx,
-                    )),
-                )
-                .child(
-                    Field::new("Read encrypted mail")
-                        .description("Agents see this account's encrypted mail decrypted. Off, they see that it is encrypted.")
-                        .control(self.toggle(
-                            SharedString::from(format!("agents-decrypt-{}", id.0)),
-                            agents.decrypts(id),
-                            agents.sees_account(id),
-                            move |settings, on| settings.agents.allow_decryption(id, on),
+            .note("You approve each message in Merle before it goes.");
+        let attach = self
+            .switch_row(
+                "agents-executables",
+                "Agents may attach programs and scripts",
+                agents.executable_attachments,
+                agents.enabled,
+                |settings, on| settings.agents.executable_attachments = on,
+                cx,
+            )
+            .note("Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them.");
+        let mut groups = vec![
+            Group::default().child(rows([enabled, send, attach], cx)),
+            self.allowlist(cx),
+        ];
+        groups.extend(mail.accounts().iter().map(|state| self.agents_account(state, cx)));
+        groups.push(self.activity(cx));
+        groups
+    }
+
+    /// What agents see of one account, and what they may change in it.
+    fn agents_account(&self, state: &AccountState, cx: &Context<Self>) -> Group {
+        let mail = self.mail.read(cx);
+        let agents = &mail.settings().agents;
+        let id = state.account.id;
+        let visible = self.switch_row(
+            format!("agents-account-{}", id.0),
+            "Visible to agents",
+            agents.sees_account(id),
+            agents.enabled,
+            move |settings, on| settings.agents.show_account(id, on),
+            cx,
+        );
+        let decrypt = self
+            .switch_row(
+                format!("agents-decrypt-{}", id.0),
+                "Read encrypted mail",
+                agents.decrypts(id),
+                agents.sees_account(id),
+                move |settings, on| settings.agents.allow_decryption(id, on),
+                cx,
+            )
+            .note("Agents see it decrypted. Off, they see only that it is encrypted.");
+        let folders = SharedString::from(format!("agents-folders-{}", id.0));
+        let folder_boxes = mail
+            .store()
+            .mailboxes(id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, mailbox)| {
+                let (role, purpose) = (mailbox.role, mailbox.purpose());
+                let (name, control) = (mailbox.name, folders.clone());
+                Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
+                    .label(role.map_or_else(|| name.clone(), |role| crate::inbox::role_name(role).to_owned()))
+                    .checked(agents.sees_mailbox(id, &name, purpose))
+                    .disabled(!agents.sees_account(id))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.save(
+                            control.clone(),
+                            |settings| settings.agents.show_mailbox(id, &name, on),
                             cx,
-                        )),
+                        );
+                    }))
+            })
+            .collect();
+        let changes = SharedString::from(format!("agents-tools-{}", id.0));
+        let tool_boxes = AgentTool::ALL
+            .iter()
+            .map(|&tool| {
+                let control = changes.clone();
+                Checkbox::new(SharedString::from(format!("agents-tool-{}-{}", id.0, tool.key())))
+                    .label(tool_label(tool))
+                    .checked(agents.allows_tool(id, tool))
+                    .disabled(!agents.sees_account(id))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.save(
+                            control.clone(),
+                            |settings| settings.agents.allow_tool(id, tool, on),
+                            cx,
+                        );
+                    }))
+            })
+            .collect();
+        let explained = div()
+            .id(("agents-changes", id.0))
+            .aria_label(AGENT_CHANGES)
+            .child(AGENT_CHANGES)
+            .test_support();
+        Group::new(state.label())
+            .child(rows([visible, decrypt], cx))
+            .child(
+                checkboxes(
+                    "Folders",
+                    "Junk and Trash are hidden unless you show them.",
+                    folder_boxes,
+                    cx,
                 )
-                .child(
-                    Field::new("Folders")
-                        .description("Junk and Trash are hidden unless you show them.")
-                        .control(v_flex().items_start().gap(cx.theme().spacing_tokens().xs).children(folders)),
-                )
-                .child(
-                    Field::new("Changes")
-                        .description(
-                            div()
-                                .id(("agents-changes", id.0))
-                                .aria_label(AGENT_CHANGES)
-                                .child(AGENT_CHANGES)
-                                .test_support(),
-                        )
-                        .control(v_flex().items_start().gap(cx.theme().spacing_tokens().xs).children(tools)),
-                )
-        });
-        let mut sections = vec![access, self.allowlist(cx)];
-        sections.extend(accounts);
-        sections.push(self.activity(cx));
-        sections
+                .children(self.failed(&folders, cx)),
+            )
+            .child(checkboxes("Changes", explained, tool_boxes, cx).children(self.failed(&changes, cx)))
     }
 
     /// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.
-    fn allowlist(&self, cx: &Context<Self>) -> Section {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let recipients = self.mail.read(cx).settings().agents.recipients.clone();
+    fn allowlist(&self, cx: &Context<Self>) -> Group {
+        let space = cx.theme().spacing_tokens();
+        let recipients = &self.mail.read(cx).settings().agents.recipients;
         let add = h_flex()
             .w_full()
             .gap(space.sm)
@@ -159,39 +171,32 @@ impl SettingsScreen {
                     .label("Add")
                     .on_click(cx.listener(|this, _, window, cx| this.allow_recipient(window, cx))),
             );
-        let list = v_flex()
-            .id("agents-recipients")
-            .w_full()
-            .gap(space.xs)
-            .when(recipients.is_empty(), |list| {
-                list.child(
-                    div()
-                        .text_role(TextRole::Chrome)
-                        .text_color(theme.muted_foreground)
-                        .child("No addresses yet: agents can't write to anyone."),
-                )
-            })
-            .children(recipients.into_iter().map(|email| {
-                let id = SharedString::from(format!("agents-recipient-{email}"));
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .child(div().min_w_0().truncate().child(email.clone()))
-                    .child(
-                        Button::new(id)
-                            .ghost()
-                            .small()
-                            .label("Remove")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save(|settings| settings.agents.allow_recipient(&email, false), cx);
-                            })),
-                    )
-            }));
-        Section::new("Recipient allowlist")
-            .description(
+        let listed = recipients.iter().map(|email| {
+            let email = email.clone();
+            Row::new(email.clone()).control(
+                Button::new(SharedString::from(format!("agents-recipient-{email}")))
+                    .ghost()
+                    .small()
+                    .label("Remove")
+                    .accessibility_label(format!("Remove {email}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.save(
+                            RECIPIENTS,
+                            |settings| settings.agents.allow_recipient(&email, false),
+                            cx,
+                        );
+                    })),
+            )
+        });
+        let list = match recipients.is_empty() {
+            true => muted_line("No addresses yet: agents can't write to anyone.", cx),
+            false => rows(listed, cx),
+        };
+        Group::new("Recipient allowlist")
+            .note(
                 "Agents may draft or send only to these addresses. Contacts and known senders are never added for you.",
             )
-            .child(labelled("Address", add, cx))
+            .child(labelled("Address", add, cx).children(self.failed(RECIPIENTS, cx)))
             .child(list)
     }
 
@@ -201,11 +206,17 @@ impl SettingsScreen {
         if !is_valid_email(&email) {
             return;
         }
-        self.save(|settings| settings.agents.allow_recipient(&email, true), cx);
-        self.allow.update(cx, |input, cx| input.set_value("", window, cx));
+        let added = self.save(
+            RECIPIENTS,
+            |settings| settings.agents.allow_recipient(&email, true),
+            cx,
+        );
+        if added {
+            self.allow.update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
-    fn activity(&self, cx: &Context<Self>) -> Section {
+    fn activity(&self, cx: &Context<Self>) -> Group {
         let theme = cx.theme();
         let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
         let lines = agents::activity(self.mail.read(cx).store());
@@ -234,8 +245,8 @@ impl SettingsScreen {
                         .map(|linked| div().text_role(TextRole::Chrome).child(linked)),
                 )
         });
-        Section::new("Activity")
-            .description("Every call agents made, newest first, with the draft or send each one wrote. Agents can't read or change this log.")
+        Group::new("Activity")
+            .note("Every call agents made, newest first, with the draft or send each one wrote. Agents can't read or change this log.")
             .child(
                 v_flex()
                     .id("agent-activity")
@@ -252,6 +263,32 @@ impl SettingsScreen {
                     .children(rows),
             )
     }
+}
+
+/// `boxes` in three columns under their name and a `note` on them.
+fn checkboxes(name: &'static str, note: impl IntoElement, boxes: Vec<Checkbox>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    v_flex()
+        .w_full()
+        .gap(space.sm)
+        .child(
+            v_flex()
+                .child(div().text_role(TextRole::Label).child(name))
+                .child(
+                    div()
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(note),
+                ),
+        )
+        .child(
+            h_flex().w_full().flex_wrap().gap_y(space.sm).children(
+                boxes
+                    .into_iter()
+                    .map(|checkbox| div().w_1_3().pr(space.sm).child(checkbox)),
+            ),
+        )
 }
 
 fn tool_label(tool: AgentTool) -> &'static str {

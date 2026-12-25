@@ -2810,50 +2810,108 @@ async fn settings_open_in_the_sheet_with_the_areas_in_the_sidebar(cx: &mut TestA
     );
 }
 
-#[gpui_kit::test]
-async fn settings_sections_set_a_label_column_beside_a_panel(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_inbox(cx).await;
-    press(cx, *window, "ctrl-,");
-    click_area(cx, *window, "Notifications");
-    let label = bounds_of(cx, *window, "label/Desktop");
-    let panel = bounds_of(cx, *window, "panel/Desktop");
-    let switch = bounds_of(cx, *window, "notify-new-mail");
-    click_area(cx, *window, "Appearance");
-    let (light, dark) = (
-        bounds_of(cx, *window, "appearance-light"),
-        bounds_of(cx, *window, "appearance-dark"),
-    );
-    let role = find_in(cx, *window, "appearance-dark").and_then(|choice| choice.role());
-    assert_eq!(
-        (
-            (label.size.width, label.right() < panel.left()),
-            panel.size.width,
-            (switch.size.width, switch.size.height),
-            (panel.right() - switch.right(), switch.left() > panel.left()),
-            ((dark.left() - light.right()).abs() <= px(1.), role),
-        ),
-        (
-            (px(320.), true),
-            px(640.),
-            (px(28.), px(16.)),
-            (px(16.), true),
-            (true, Some(Role::Button)),
-        )
-    );
+/// How far the settings column stands from the left and the top of its view, and how wide it is.
+fn settings_column(cx: &mut TestAppContext, window: AnyWindowHandle, area: &str) -> [f32; 3] {
+    let view = ElementId::Name(format!("settings-view/{area}").into());
+    let view = find_in(cx, window, view).expect("the area shows").bounds();
+    let column = bounds_of(cx, window, "settings-column");
+    [
+        column.left() - view.left(),
+        column.top() - view.top(),
+        column.size.width,
+    ]
+    .map(f32::from)
 }
 
 #[gpui_kit::test]
-async fn settings_sections_stack_the_label_over_the_panel_in_a_narrow_window(cx: &mut TestAppContext) {
+async fn every_area_stands_in_the_one_column(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
-    click_area(cx, *window, "Notifications");
+    let areas = app::settings::Area::ALL.map(app::settings::Area::label);
+    for (size, expected) in [
+        ((1280., 800.), [56., 36., 720.]),
+        ((900., 700.), [28., 32., 720.]),
+    ] {
+        resize(cx, *window, size.0, size.1);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx, *window);
+        for area in areas {
+            click_area(cx, *window, area);
+            assert_eq!(settings_column(cx, *window, area), expected, "{area} at {size:?}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_with(cx, |store| {
+        for _ in 0..2 {
+            app::demo::seed(store, 0).unwrap();
+        }
+        let long = format!("{}@a-long-domain-name.example.org", "correspondent".repeat(4));
+        store
+            .change_settings(|settings| {
+                settings.agents.enabled = true;
+                settings.agents.allow_recipient(&long, true);
+                settings
+                    .categories
+                    .rename(engine::Category::Forums, &"A long name ".repeat(12));
+            })
+            .unwrap();
+        let key = mail_pgp::PublicKey::from_armored(include_str!("fixtures/bob-and-boss.pub.asc")).unwrap();
+        store.import_public_key(&long, &key.to_bytes().unwrap()).unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
     resize(cx, *window, 900., 700.);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx, *window);
-    let label = bounds_of(cx, *window, "label/Desktop");
-    let panel = bounds_of(cx, *window, "panel/Desktop");
-    assert!(panel.top() >= label.bottom(), "{panel:?} under {label:?}");
-    assert_eq!((panel.left(), panel.size.width), (label.left(), px(640.)));
+    for area in app::settings::Area::ALL.map(app::settings::Area::label) {
+        click_area(cx, *window, area);
+        let sheet = bounds_of(cx, *window, "sheet");
+        let column = bounds_of(cx, *window, "settings-column");
+        assert!(sheet.right() - column.right() >= px(28.), "{area}: {column:?}");
+        let past: Vec<_> = cx
+            .update_window(*window, |_, window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .map(|element| element.bounds())
+                    .filter(|bounds| sheet.contains(&bounds.origin) && bounds.right() > sheet.right())
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(past, [], "{area}");
+    }
+}
+
+#[gpui_kit::test]
+async fn inbox_settings_have_the_categories_downloads_and_junk_and_accounts_only_accounts(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    settle(cx, *window);
+    let areas = sidebar_labels(cx, *window);
+    let parts = [
+        "account-1",
+        "category-row-updates",
+        "categories-on-server",
+        "max-body",
+        "junk-filter-1",
+        "junk-trust-1",
+    ];
+    let shown = |cx: &mut TestAppContext, area| {
+        click_area(cx, *window, area);
+        parts.map(|id| is_shown(cx, *window, id))
+    };
+    assert_eq!(areas[..3], ["Accounts", "Appearance", "Inbox"]);
+    assert_eq!(
+        [shown(cx, "Accounts"), shown(cx, "Inbox")],
+        [
+            [true, false, false, false, false, false],
+            [false, true, true, true, true, true]
+        ]
+    );
 }
 
 #[gpui_kit::test]
