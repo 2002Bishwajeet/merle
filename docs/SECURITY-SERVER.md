@@ -2,7 +2,7 @@
 
 The threat model and the requirements `merle serve` must meet before it can be reached from another machine (#378, epic #371). The decisions come from [ADR-0009](adr/0009-merle-server.md) (server, secrets, authentication) and [ADR-0008](adr/0008-agent-threat-model.md) (agents). This page turns them into numbered requirements. "Must" is a condition for exposure. Each requirement has an id, so an issue or a review can point at it.
 
-`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail, and listens on no port. It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
+`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail. It listens on one port at most, the local MCP endpoint of #379 (`crates/mcp/src/http.rs`), and only once the owner has named the port and made a token. It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
 
 | Stage | Reachable from | Starts when |
 |---|---|---|
@@ -260,21 +260,21 @@ jobs:
 
 The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so outside the gate.
 
-**Before #379 lands, check the ignored advisories in `deny.toml` again.** It is the first to let a caller cause an OpenPGP decryption. RUSTSEC-2023-0071 (timing of RSA decryption) is ignored because decryption is local. On the server that reason no longer holds: a client can time how long a decryption takes. The same goes for RUSTSEC-2026-0387.
+**The ignored advisories in `deny.toml` were checked again for #379**, the first to let a caller cause an OpenPGP decryption. RUSTSEC-2023-0071 (timing of RSA decryption) and RUSTSEC-2026-0387 were ignored because decryption is local, and a client of the server can time it. So for a caller over HTTP Merle decrypts only with keys that are Curve25519 in every part (`curve25519_only` in `crates/pgp`), and neither code path can be reached. rPGP 0.23 depends on fixed releases of both crates. Once Merle uses it, both entries and that rule can go.
 
 ## Fuzzing
 
 #377 put it in place: `scripts/fuzz.sh` runs `cargo-fuzz` targets for IMAP responses (`imap`), MIME (`mime`) and the HTML sanitiser (`sanitize`). A run of 45 seconds each for this review found no crash (40 337, 21 649 and 7 784 inputs, at most 513 MB). POP3 responses are covered by property tests (`crates/pop3/src/fuzz.rs`).
 
-- **FUZZ-1. Each parser below has a fuzz target before it is exposed**, and the target has run for 10 minutes without a crash. None has one yet. The issue that first puts a parser in reach of a caller adds its target, unless another issue has by then:
+- **FUZZ-1. Each parser below has a fuzz target before it is exposed**, and the target has run for 10 minutes without a crash. The issue that first puts a parser in reach of a caller adds its target, unless another issue has by then:
 
-| Parser | First exposed by |
-|---|---|
-| The agents' attachment readers: PDF, DOCX and ODT, and the image decoders. An agent can point them at any attachment a stranger sent | #379 |
-| OpenPGP messages, signatures and keys, which `read_message` opens | #379 |
-| Authorization requests and client metadata documents | #380 |
-| S/MIME messages and certificates. No agent tool opens them | #388 |
-| API bodies | #388, #389 |
+| Parser | First exposed by | Target |
+|---|---|---|
+| The agents' attachment readers: PDF, DOCX and ODT, and the image decoders. An agent can point them at any attachment a stranger sent | #379 | `attachments` |
+| OpenPGP messages, signatures and keys, which `read_message` opens | #379 | `pgp` |
+| Authorization requests and client metadata documents | #380 | None yet |
+| S/MIME messages and certificates. No agent tool opens them | #388 | None yet |
+| API bodies | #388, #389 | None yet |
 
 No workflow runs the fuzzer yet. [HARNESS.md](HARNESS.md#fuzzing) says how to schedule it.
 
@@ -301,7 +301,7 @@ Fixed with the server (#375), each with a test:
 
 Left for the issues that need them:
 
-- The caller's identity is still the name it gives, and the limits on calls and sends count all clients together (AUTH-9, REQ-9: #379, #380).
+- Remote grants (#380) need the identity and the limits that local tokens have since #379 (AUTH-9, REQ-9).
 - `send_email` waits for the answer (AGENT-4). The server doesn't offer it until #664 lands (AGENT-3).
 
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.

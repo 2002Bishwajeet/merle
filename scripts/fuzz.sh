@@ -8,15 +8,17 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 seconds=${1:-60}
 targets=("${@:2}")
-[ ${#targets[@]} = 0 ] && targets=(imap mime sanitize)
+[ ${#targets[@]} = 0 ] && targets=(attachments imap mime pgp sanitize)
 messages=(scripts/fixture/corpus crates/mime/tests/corpus)
 for target in "${targets[@]}"; do
   case $target in
+    attachments) max_len=8192 seeds=(fuzz/seeds/attachments) ;;
     imap) max_len=4096 seeds=(fuzz/seeds/imap) ;;
     mime) max_len=4096 seeds=("${messages[@]}") ;;
+    pgp) max_len=8192 seeds=(crates/pgp/tests/fixtures) ;;
     # Enough to nest past the sanitiser's limit; more only makes slow inputs.
     sanitize) max_len=2048 seeds=(fuzz/seeds/sanitize "${messages[@]}") ;;
-    *) echo "fuzz: no target $target (imap, mime, sanitize)" >&2; exit 2 ;;
+    *) echo "fuzz: no target $target (attachments, imap, mime, pgp, sanitize)" >&2; exit 2 ;;
   esac
   mkdir -p "fuzz/corpus/$target"
   echo "== $target: ${seconds}s"
