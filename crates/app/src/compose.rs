@@ -2641,6 +2641,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_failed_key_lookup_is_logged_without_the_address(cx: &mut TestAppContext) {
+        let profile = tempfile::tempdir().unwrap();
+        mail_service::diagnostics::start("merle", profile.path());
+        let routes = [(BOB_WKD, 500), (BOB_DIRECT_WKD, 500), (BOB_KEYSERVER, 500)];
+        bob_looked_up_twice(cx, &routes).await;
+        let log = std::fs::read_to_string(profile.path().join("logs/merle.log")).unwrap();
+        assert!(
+            log.contains("key couldn't be looked up") && !log.contains("bob"),
+            "{log}"
+        );
+    }
+
+    #[gpui_kit::test]
     async fn keys_are_not_looked_up_when_the_setting_is_off(cx: &mut TestAppContext) {
         let server = fixture::HttpServer::start(Vec::new());
         let (_directory, _mail, _window, compose) = to_bob(cx, &server, false).await;

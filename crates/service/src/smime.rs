@@ -52,7 +52,7 @@ pub fn identity_for<'a>(
 fn certificate(store: &Store, email: &str) -> Option<Certificate> {
     let der = store.smime_certificate(email).ok().flatten()?;
     Certificate::from_der(&der)
-        .inspect_err(|error| log::warn!("the certificate of {email} can't be read: {error}"))
+        .inspect_err(|error| log::warn!("a contact's certificate can't be read: {error}"))
         .ok()
 }
 

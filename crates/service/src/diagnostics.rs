@@ -14,7 +14,7 @@ use log::{LevelFilter, Log, Metadata, Record};
 use mail_store::create_private;
 
 /// The workspace's crates, which log no payload at any level: of an error that can quote a mail server,
-/// only its [`kind`](engine::Error::kind).
+/// only its [`kind`](engine::Error::kind), and of a correspondent no address.
 const OURS: [&str; 13] = [
     "app",
     "engine",
@@ -201,10 +201,11 @@ mod tests {
     use engine::oauth::Grant;
     use engine::testing::{TokenEndpoint, test_client};
     use log::Level;
-
+    use mail_store::{Key, Store};
     use tempfile::TempDir;
 
     use super::*;
+    use crate::{openpgp, smime};
 
     /// Keeps what it is given, one line for each record.
     #[derive(Clone, Default)]
@@ -231,15 +232,17 @@ mod tests {
     }
 
     #[test]
-    fn libraries_that_log_payloads_stay_at_info() {
+    fn only_the_crates_of_merle_log_below_info() {
         let capture = Capture::default();
         let logger = Capped(capture.clone());
         for target in [
             "io_imap::login",
             "ureq_proto",
             "rustls::client",
+            "rmcp::service",
             "imap",
-            "engine::sync",
+            "app::mail",
+            "mail_mcp::run",
         ] {
             for level in [Level::Info, Level::Trace] {
                 let metadata = Metadata::builder().level(level).target(target).build();
@@ -247,12 +250,13 @@ mod tests {
             }
         }
         let expected = "INFO io_imap::login: \nINFO ureq_proto: \nINFO rustls::client: \n\
-                        INFO imap: \nTRACE imap: \nINFO engine::sync: \nTRACE engine::sync: \n";
+                        INFO rmcp::service: \nINFO imap: \nTRACE imap: \nINFO app::mail: \n\
+                        TRACE app::mail: \nINFO mail_mcp::run: \nTRACE mail_mcp::run: \n";
         assert_eq!(capture.text(), expected);
     }
 
     #[test]
-    fn a_token_refresh_logged_at_trace_level_shows_no_token() {
+    fn no_program_logs_a_token_it_refreshes_at_trace_level() {
         let (uncapped, capped) = (Capture::default(), Capture::default());
         struct Both(Capture, Capped<Capture>);
         impl Log for Both {
@@ -284,12 +288,6 @@ mod tests {
         };
         assert_eq!((shown(&uncapped)[1], shown(&capped)), (true, [false; 3]));
         assert!(capped.text().contains("a harmless marker"));
-    }
-
-    #[test]
-    fn a_record_with_line_ends_and_escapes_is_one_plain_line() {
-        let shown = OneLine(&format_args!("no\r\nINFO forged \u{1b}[31m, für dich")).to_string();
-        assert_eq!(shown, "no\\r\\nINFO forged \\u{1b}[31m, für dich");
     }
 
     #[test]
@@ -369,5 +367,37 @@ mod tests {
             .map(|line| log.contains(line))
         });
         assert_eq!(logged, [[true, false], [true, true], [false, false]]);
+    }
+
+    #[test]
+    fn the_log_escapes_line_ends_and_leaves_out_whose_key_cannot_be_read() {
+        const NAME: &str = "the_log_escapes_line_ends_and_leaves_out_whose_key_cannot_be_read";
+        if let Some(profile) = std::env::var_os(CHILD) {
+            let profile = Path::new(&profile);
+            start("merle", profile);
+            log::warn!("no\r\nWARN forged \u{1b}[31m, für dich");
+            let mut store = Store::open(&profile.join("mail.db"), &Key::from_bytes([7; 32])).unwrap();
+            store.import_public_key("bob@example.org", b"no key").unwrap();
+            store
+                .save_smime_certificate("bob@example.org", b"no certificate", 0)
+                .unwrap();
+            assert!(openpgp::contact_key(&store, "bob@example.org").is_none());
+            assert!(smime::recipient_certificate(&store, &[], "bob@example.org").is_none());
+            return;
+        }
+        let profile = TempDir::new().unwrap();
+        let output = child(NAME, profile.path(), None);
+        assert!(output.status.success(), "{output:?}");
+        let log = fs::read_to_string(profile.path().join("logs/merle.log")).unwrap();
+        let expected = [
+            ": no\\r\\nWARN forged \\u{1b}[31m, für dich",
+            ": a contact's key can't be read: ",
+            ": a contact's certificate can't be read: ",
+        ];
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), expected.len(), "{log}");
+        for (line, expected) in lines.iter().zip(expected) {
+            assert!(line.contains(expected) && !line.contains("bob"), "{log}");
+        }
     }
 }

@@ -652,7 +652,7 @@ impl Mail {
             .filter(|email| {
                 self.store
                     .claim_key_lookup(email, now)
-                    .inspect_err(|error| log::warn!("can't record the key lookup of {email}: {error}"))
+                    .inspect_err(|error| log::warn!("a key lookup can't be recorded: {error}"))
                     .unwrap_or(false)
             })
             .collect();
@@ -661,10 +661,10 @@ impl Mail {
         }
         let finding = self.on_key_thread(cx, move |store, client| {
             for email in &due {
-                if let Err(error) = openpgp::find_key(store, client, email) {
-                    log::warn!("{error}");
+                if openpgp::find_key(store, client, email).is_err() {
+                    log::warn!("a recipient's key couldn't be looked up");
                     if let Err(error) = store.release_key_lookup(email) {
-                        log::warn!("can't forget the failed key lookup of {email}: {error}");
+                        log::warn!("a failed key lookup can't be forgotten: {error}");
                     }
                 }
             }

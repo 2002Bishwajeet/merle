@@ -52,7 +52,7 @@ impl Contact {
 pub fn contact_key(store: &Store, email: &str) -> Option<Contact> {
     let kept = store.public_key(email).ok().flatten()?;
     let key = PublicKey::from_bytes(&kept.key)
-        .inspect_err(|error| log::warn!("the key of {email} can't be read: {error}"))
+        .inspect_err(|error| log::warn!("a contact's key can't be read: {error}"))
         .ok()?;
     Some(Contact {
         key,
