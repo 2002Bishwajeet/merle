@@ -6277,6 +6277,7 @@ dependencies = [
  "rand 0.8.8",
  "thiserror 2.0.21",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -6320,6 +6321,7 @@ dependencies = [
  "jiff 1.1.1",
  "log",
  "mail-mcp",
+ "mail-pgp",
  "mail-server",
  "mail-service",
  "mail-smime",
@@ -6357,6 +6359,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -6385,6 +6388,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "x509-cert 0.2.5",
+ "zeroize",
 ]
 
 [[package]]
@@ -6417,6 +6421,7 @@ dependencies = [
  "keyring-core",
  "log",
  "mail-mime",
+ "mail-pgp",
  "mail-pop3",
  "miniz_oxide 0.9.1",
  "proptest",

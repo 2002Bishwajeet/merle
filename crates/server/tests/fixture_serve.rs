@@ -17,6 +17,8 @@ use common::{
 };
 use engine::{Action, Flags, Messages, Protocol, StoreMode};
 use fixture::{ALICE, BOB, Imap};
+use mail_pgp::{ReadOnlyKeys, testing::secret_parts};
+use mail_service::openpgp;
 
 fn fresh_fixture() -> bool {
     if !fixture::start() {
@@ -211,7 +213,10 @@ fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_conn
     let home = Home::new();
     let carol = account(1, "carol@rust-mail.test", Protocol::Imap, link.port);
     home.save(&carol, &password);
-    home.send(7, &carol, &body);
+    let mut store = home.store();
+    mail_pgp::generate_key(&common::person(&carol.username), &mut openpgp::Keys(&mut store)).unwrap();
+    let key = store.secret_keys().unwrap().remove(0);
+    home.send_signed(7, &carol, &body, true);
     home.save(
         &account(2, BOB.email, Protocol::Imap, fixture::IMAPS_PORT),
         &wrong,
@@ -225,6 +230,12 @@ fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_conn
     link.cut();
     running.wait_for_log("account 1 can't reach its server");
     let worked = running.stop("TERM").cleanly();
+
+    home.store().copy_secret_keys("COPIED").unwrap();
+    home.send(8, &carol, &body);
+    let running = Running::new(&mut command);
+    running.wait_for_log("the secret keys can't be read: key store: the private key COPIED doesn't open");
+    let refused = running.stop("TERM").cleanly();
 
     command.env("MERLE_TEST_CRASH", "1");
     let mut crash = allowed_core_files(&command, home.directory());
@@ -247,9 +258,13 @@ fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_conn
         ("subject or body", body.as_bytes()),
         ("root key", &home.root),
     ];
-    for log in [worked, crashed.log] {
+    let key = secret_parts(&key)
+        .into_iter()
+        .map(|part| ("OpenPGP secret key", part));
+    let secrets: Vec<_> = secrets.into_iter().chain(key).collect();
+    for log in [worked, refused, crashed.log] {
         assert!(log.contains("INFO mail_server::serve: merle-server "), "{log}");
-        for (name, secret) in secrets {
+        for &(name, secret) in &secrets {
             assert!(
                 !fixture::shows(log.as_bytes(), secret),
                 "the {name} is in the log: {log}"
