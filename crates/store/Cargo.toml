@@ -33,8 +33,11 @@ zeroize = "1"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 imap = { path = "../imap" }
+mail-pgp = { path = "../pgp", features = ["testing"] }
 mail-pop3 = { path = "../pop3" }
 proptest.workspace = true
+# Reads the database decrypted, page by page.
+rusqlite = { version = "0.43", default-features = false, features = ["serialize"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [lints]

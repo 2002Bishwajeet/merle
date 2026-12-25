@@ -27,7 +27,7 @@ mod writer;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
@@ -62,7 +62,7 @@ pub use places::AttachmentPlace;
 pub use sealed::SEAL_COMMAND;
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
-use sealed::{ROOT_KEY, SEALED_ROOT_KEY};
+use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 pub use writer::{Holder, SyncLock};
@@ -106,6 +106,12 @@ pub enum Error {
     RootKeySetOutside,
     #[error("the root key is not the one this profile was made with")]
     WrongRootKey,
+    #[error("the root key was replaced meanwhile, so try again")]
+    RootKeyReplaced,
+    #[error(
+        "the private key {0} doesn't open: its row was changed, or sealed for another key or under another root key"
+    )]
+    SealedPrivateKey(String),
     #[error("the key file is corrupt: {0}")]
     CorruptKeyFile(String),
     #[error("no passphrase was given: {0}")]
@@ -179,6 +185,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0044_credentials.sql"),
     include_str!("../migrations/0045_client_log.sql"),
     include_str!("../migrations/0046_identity_addresses.sql"),
+    include_str!("../migrations/0047_sealed_private_keys.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -195,6 +202,8 @@ static SQLCIPHER_SET_UP: Once = Once::new();
 pub struct Store {
     conn: Connection,
     next_draft: u64,
+    /// On a server, what the private keys in the database are sealed under.
+    root: Option<Arc<KeyFile>>,
 }
 
 /// Page cache per connection, in KiB. SQLite's default (about 2 MB) is smaller than the
@@ -228,7 +237,11 @@ impl Store {
         conn.execute_batch(&format!(
             "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA cache_size = -{PAGE_CACHE_KIB};"
         ))?;
-        let mut store = Store { conn, next_draft: 1 };
+        let mut store = Store {
+            conn,
+            next_draft: 1,
+            root: key.1.clone(),
+        };
         store.migrate()?;
         store.next_draft = outbox::first_free_draft_id(&store.conn)?;
         Ok(store)
