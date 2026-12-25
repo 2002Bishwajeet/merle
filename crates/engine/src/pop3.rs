@@ -583,11 +583,12 @@ mod tests {
                 size: listed.size,
                 at: SystemTime::now(),
             });
+            let uid = u32::try_from(self.inbox.len()).ok().and_then(Uid::new);
             Ok(NewMail {
                 key: MailKey {
                     account,
                     mailbox: MailboxId(1),
-                    uid: Uid::new(u32::try_from(self.inbox.len()).unwrap()).unwrap(),
+                    uid: uid.ok_or_else(|| Error::Store("out of UIDs".into()))?,
                 },
                 from: None,
                 subject: Some(listed.uidl.clone()),
