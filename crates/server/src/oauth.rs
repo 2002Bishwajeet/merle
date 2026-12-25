@@ -56,7 +56,7 @@ pub(crate) fn sign_in(provider: Provider, email: &str) -> Result<Grant, Failed> 
         provider: provider.name(),
         error,
     };
-    let grant = if client.device_url.is_some() {
+    if client.device_url.is_some() {
         let waiting = DeviceSignIn::start(client).map_err(stopped)?;
         print(&record(&[
             "device",
@@ -77,8 +77,5 @@ pub(crate) fn sign_in(provider: Provider, email: &str) -> Result<Grant, Failed> 
         crate::crash_if_asked(&address);
         waiting.finish(address.expose())
     }
-    .map_err(stopped)?;
-    #[cfg(feature = "testing")]
-    crate::crash_if_asked(&grant.refresh_token());
-    Ok(grant)
+    .map_err(stopped)
 }

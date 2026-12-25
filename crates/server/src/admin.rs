@@ -315,12 +315,12 @@ fn signed_in(account: &Account) -> Result<Secret, Failed> {
             if password.expose().is_empty() {
                 return Err(Failed::NoPassword);
             }
-            #[cfg(feature = "testing")]
-            crate::crash_if_asked(&password);
             Credential::Password(password)
         }
     };
     log::info!("signing in once to check it");
+    #[cfg(feature = "testing")]
+    crate::crash_if_asked(&credential.secret());
     sign_in(account, credential.clone()).map_err(|(server, error)| Failed::SignIn {
         server,
         why: error.kind(),
