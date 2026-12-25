@@ -1836,7 +1836,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_oauth_sign_in_opens_the_system_browser_and_waits_for_it(cx: &mut TestAppContext) {
+    async fn an_oauth_sign_in_waits_for_the_system_browser_and_ends_on_merle_email(cx: &mut TestAppContext) {
         let endpoint = TokenEndpoint::start(Vec::new());
         let (_directory, window, setup) = open_setup_with(cx, Some(test_client(&endpoint))).await;
         enter_address(cx, window, &setup, "ada@gmail.com");
@@ -1859,7 +1859,7 @@ mod tests {
                 waiting,
                 url.starts_with("https://login.invalid/authorize?"),
                 url.contains("code_challenge_method=S256") && url.contains("login_hint=ada%40gmail.com"),
-                page.contains("The sign-in was cancelled."),
+                page.contains("\r\nLocation: https://merle.email/sign-in-cancelled\r\n"),
                 error
             ),
             (

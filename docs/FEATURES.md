@@ -119,7 +119,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 - **MCP server (library)** — tools `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft` over stdio — `crates/mcp/src/server.rs` `MailServer`, `crates/mcp/src/lib.rs` `serve_stdio` — `crates/mcp/tests/server.rs`, `crates/mcp/tests/fixture_mcp.rs`
 - **Untrusted-content fence** — email content wrapped in tags with a fresh id, lookalike closing tags removed — `crates/mcp/src/fence.rs` — `fence.rs` unit tests
 - **Agent text reduction** — hidden text and invisible characters dropped from `read_message`/`read_thread` as surface reduction, never a security boundary; `parts_diverge` is informational — `crates/mime/src/agent.rs` `AgentText` — `crates/mime/src/sanitize.rs` `visible_text_*` tests
-- **Agent permissions** — agents see nothing until enabled; per-mailbox and per-account decryption access — `crates/engine/src/settings.rs` `Agents` `MailboxAccess`, `crates/app/src/settings/agents.rs` — `crates/engine/src/settings.rs` `agents_*` `decryption_*` — `settings.txt`
+- **Agent permissions** — agents see nothing until enabled; per account Nothing, Read, Draft or Send (Nothing until chosen), and per-mailbox and per-account decryption access — `crates/engine/src/settings.rs` `Agents` `AgentAccess` `MailboxAccess`, `crates/app/src/settings/agents.rs` — `crates/engine/src/settings.rs` `agents_*` `decryption_*` — `settings.txt`
 - **Agent call log** — every call stored with its outcome (no in-app view yet) — `crates/store/src/agent_log.rs` `AgentCall` `log_agent_call` — `crates/mcp/tests/server.rs` `every_call_is_logged_*`
 
 ## Dev and test tools

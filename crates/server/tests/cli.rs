@@ -14,7 +14,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use common::{Home, Refusal, Running, account, alice, random_secret, refusing, run, wait_until};
 use engine::testing::FakeSession;
-use engine::{Account, AccountId, Connect, Mailbox, Protocol};
+use engine::{Account, AccountId, AgentAccess, Connect, Mailbox, Protocol};
 use fixture::HOST;
 use mail_mcp::MailServer;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -61,7 +61,10 @@ fn help_lists_every_command() {
         "  account remove <id> ",
         "  agents on ",
         "  agents off ",
-        "  agents hide <id> [<mailbox>] ",
+        "  agents show <id> ",
+        "  agents hide <id> ",
+        "  agents hide <id> <mailbox> ",
+        "  agents show <id> <mailbox> ",
         "  agents show ",
     ] {
         assert!(help.contains(command), "{command}: {help}");
@@ -86,6 +89,7 @@ fn a_command_that_makes_no_sense_or_fails_exits_non_zero() {
         ("account remove 9", "there is no account 9"),
         ("agents hide 9", "there is no account 9"),
         ("agents hide 1 Inbox", "account 1 has no mailbox \"Inbox\""),
+        ("agents show 1 INBOX", "agents can't see account 1"),
     ] {
         let log = asked(&home, line).failed(1);
         assert!(log.contains(why), "{log}");
@@ -235,6 +239,7 @@ async fn a_mailbox_hidden_while_an_agent_is_connected_leaves_its_list() {
     let mut seen = vec![listed().await];
     for line in [
         "agents on",
+        "agents show 1",
         "agents hide 1 Private",
         "agents hide 1",
         "agents show 1",
@@ -248,7 +253,16 @@ async fn a_mailbox_hidden_while_an_agent_is_connected_leaves_its_list() {
     let (both, inbox) = (names(&["INBOX", "Private"]), names(&["INBOX"]));
     assert_eq!(
         seen,
-        [None, both.clone(), inbox.clone(), names(&[]), inbox, both, None]
+        [
+            None,
+            names(&[]),
+            both.clone(),
+            inbox.clone(),
+            names(&[]),
+            inbox,
+            both,
+            None
+        ]
     );
 }
 
@@ -256,12 +270,73 @@ async fn a_mailbox_hidden_while_an_agent_is_connected_leaves_its_list() {
 fn what_agents_may_see_is_printed_whether_they_are_on_or_not() {
     let home = Home::new();
     with_mailboxes(&home, &["INBOX", "Private"]);
-    asked(&home, "agents hide 1 Private").printed();
+    let closed = asked(&home, "agents show").printed();
+    for line in ["agents show 1", "agents hide 1 Private"] {
+        asked(&home, line).printed();
+    }
     assert_eq!(
-        asked(&home, "agents show").printed(),
-        "agents\toff\naccount\t1\talice@rust-mail.test\tvisible\nmailbox\t1\tINBOX\tvisible\n\
-         mailbox\t1\tPrivate\thidden\n"
+        [closed, asked(&home, "agents show").printed()],
+        [
+            "agents\toff\naccount\t1\talice@rust-mail.test\tnothing\nmailbox\t1\tINBOX\thidden\n\
+             mailbox\t1\tPrivate\thidden\n",
+            "agents\toff\naccount\t1\talice@rust-mail.test\tread\nmailbox\t1\tINBOX\tvisible\n\
+             mailbox\t1\tPrivate\thidden\n"
+        ]
     );
+}
+
+/// The level of account 1 as `agents show` prints it.
+fn printed_level(home: &Home) -> String {
+    let printed = asked(home, "agents show").printed();
+    let account = printed.lines().find(|line| line.starts_with("account\t1\t"));
+    account.unwrap().split('\t').nth(3).unwrap().to_owned()
+}
+
+#[test]
+fn agents_show_opens_an_account_to_read_and_hide_closes_it() {
+    let home = Home::new();
+    with_mailboxes(&home, &["INBOX"]);
+    let levels: Vec<[String; 3]> = AgentAccess::ALL
+        .iter()
+        .map(|&access| {
+            home.store()
+                .change_settings(|settings| settings.agents.set_access(alice().id, access))
+                .unwrap();
+            let before = printed_level(&home);
+            asked(&home, "agents show 1").printed();
+            let shown = printed_level(&home);
+            asked(&home, "agents hide 1").printed();
+            [before, shown, printed_level(&home)]
+        })
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            ["nothing", "read", "nothing"],
+            ["read", "read", "nothing"],
+            ["draft", "draft", "nothing"],
+            ["send", "send", "nothing"]
+        ]
+    );
+}
+
+#[test]
+fn the_command_line_gives_no_level_above_read() {
+    let home = Home::new();
+    with_mailboxes(&home, &["INBOX"]);
+    asked(&home, "agents on").printed();
+    asked(&home, "agents show 1").printed();
+    for line in [
+        "agents send 1",
+        "agents draft 1",
+        "agents show 1 --send",
+        "agents show 1 send",
+        "agents show 1 INBOX send",
+        "agents send on",
+    ] {
+        assert_ne!(asked(&home, line).code, Some(0), "{line}");
+    }
+    assert_eq!(printed_level(&home), "read");
 }
 
 #[test]

@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
-    Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, InlineImage,
-    LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char,
+    Acceptance, Account, AccountId, Address, AgentAccess, AgentTool, Agents, Answer, AttachedFile, Connect,
+    InlineImage, LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char,
 };
 use mail_mime::{
     AgentText, Draft, MAX_AGENT_HTML_BYTES, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address,
@@ -90,7 +90,10 @@ const NOT_AGENTS_DRAFT: &str = "There is no such draft of yours: agents change o
 const TOO_MANY_CALLS: &str = "Too many calls: agents may make 60 a minute. Wait a minute, then try again.";
 const TOO_MANY_CHANGES: &str = "Too many changes: agents may write 10 drafts or sends a minute. Wait a \
     minute, then try again.";
-const SEND_OFF: &str = "Sending is off. The user can let agents ask to send in the app's Settings.";
+const DRAFT_OFF: &str = "Agents may not write drafts there. The user can let them, for each account, in the \
+    app's Settings.";
+const SEND_OFF: &str = "Sending is off there. The user can let agents ask to send, for each account, in the \
+    app's Settings.";
 
 tokio::task_local! {
     /// The tool call running in this task: who made it and what it wrote, for its line in the
@@ -520,10 +523,8 @@ impl<C: Connect> MailServer<C> {
         }
     }
 
-    /// What agents may see, or `None` when the settings are not followed. Read the mailboxes
-    /// before it: these settings then cover an account added meanwhile, which is saved together
-    /// with its hidden mark. A hidden account removed meanwhile takes its mark along, so what
-    /// names an account reads both in one [`Store::snapshot`].
+    /// What agents may see, or `None` when the settings are not followed. An account they say
+    /// nothing of, such as one added or removed meanwhile, is closed to agents.
     fn access(&self, store: &Store) -> Result<Option<Agents>, String> {
         if !self.follow_settings {
             return Ok(None);
@@ -534,6 +535,17 @@ impl<C: Connect> MailServer<C> {
         } else {
             Err(AGENTS_OFF.into())
         }
+    }
+
+    /// The furthest agents may go with any account. While the settings are not followed, sending
+    /// stays off.
+    fn highest_access(&self, store: &Store) -> AgentAccess {
+        if !self.follow_settings {
+            return AgentAccess::Draft;
+        }
+        store
+            .settings()
+            .map_or(AgentAccess::Nothing, |settings| settings.agents.highest_access())
     }
 
     async fn search_messages(&self, args: &SearchArgs) -> Reply {
@@ -926,11 +938,12 @@ impl<C: Connect> MailServer<C> {
         Ok(data)
     }
 
-    /// The message `args` describe, from the account's own identity, with at most
-    /// `max_recipients` plain addresses in all, not yet saved.
+    /// The message `args` describe, from the own identity of an account where agents may go as far
+    /// as `access`, with at most `max_recipients` plain addresses in all, not yet saved.
     async fn compose(
         &self,
         args: &DraftArgs,
+        access: AgentAccess,
         max_recipients: usize,
     ) -> Result<(Account, LocalDraft), String> {
         let lists = [
@@ -985,11 +998,18 @@ impl<C: Connect> MailServer<C> {
             (Some((message, ..)), None) => account_of(message, &places),
             (None, None) => None,
         };
+        let allowed = |a: &Account| agents.as_ref().is_none_or(|agents| agents.allows(a.id, access));
         let account = match wanted {
             Some(id) => accounts.into_iter().find(|a| a.id == id),
-            None => accounts.into_iter().next(),
+            None => {
+                let first = accounts.iter().position(allowed).unwrap_or_default();
+                accounts.into_iter().nth(first)
+            }
         }
         .ok_or("There is no such account. list_mailboxes shows them.")?;
+        if !allowed(&account) {
+            return Err(access_off(access).into());
+        }
         let forward = args.forward.is_some();
         let (mime, answers) = match &original {
             Some((message, raw, parsed)) if forward => (
@@ -1080,7 +1100,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     async fn create(&self, args: &DraftArgs) -> Reply {
-        let (account, mut draft) = self.compose(args, RECIPIENTS_MAX).await?;
+        let (account, mut draft) = self.compose(args, AgentAccess::Draft, RECIPIENTS_MAX).await?;
         self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
         let kept = draft.attachments.clone();
@@ -1224,6 +1244,9 @@ impl<C: Connect> MailServer<C> {
             .into_iter()
             .find(|a| a.id == draft.account && agents.as_ref().is_none_or(|agents| agents.sees_account(a.id)))
             .ok_or(NOT_AGENTS_DRAFT)?;
+        if agents.is_some_and(|agents| !agents.allows(account.id, AgentAccess::Draft)) {
+            return Err(DRAFT_OFF.into());
+        }
         Ok((account, draft))
     }
 
@@ -1291,17 +1314,9 @@ impl<C: Connect> MailServer<C> {
         Ok(pretty(&json!({ "discarded": true, "draft": draft.id })))
     }
 
-    /// Whether agents may ask to send: the user turned it on in Settings.
-    fn sends(&self, store: &Store) -> bool {
-        self.follow_settings
-            && store
-                .settings()
-                .is_ok_and(|settings| settings.agents.enabled && settings.agents.send_with_approval)
-    }
-
     /// Keeps the message for the user to approve in the app and waits for their decision.
     async fn ask_to_send(&self, args: &DraftArgs) -> Reply {
-        let (account, mut draft) = self.compose(args, SEND_RECIPIENTS_MAX).await?;
+        let (account, mut draft) = self.compose(args, AgentAccess::Send, SEND_RECIPIENTS_MAX).await?;
         self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
         let asked = self.store().ask_to_send(&mut draft, &client(), SystemTime::now());
@@ -1532,9 +1547,9 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let (sends, changes) = {
+        let (access, changes) = {
             let store = self.store();
-            (self.sends(&store), self.change_tools_on(&store))
+            (self.highest_access(&store), self.change_tools_on(&store))
         };
         Ok(ListToolsResult {
             tools: self
@@ -1542,9 +1557,9 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 .list_all()
                 .into_iter()
                 .filter(|tool| match tool.name.as_ref() {
-                    "send_email" => sends,
                     "undo_action" => !changes.is_empty(),
-                    name => AgentTool::from_key(name).is_none_or(|tool| changes.contains(&tool)),
+                    name => AgentTool::from_key(name)
+                        .map_or(access >= needed_access(name), |tool| changes.contains(&tool)),
                 })
                 .collect(),
             ..ListToolsResult::default()
@@ -1575,7 +1590,9 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 Ok((_, changes)) if writes && changes + running.changes >= CHANGES_PER_MINUTE => {
                     Some(TOO_MANY_CHANGES.to_owned())
                 }
-                Ok(_) if tool == "send_email" && !self.sends(&store) => Some(SEND_OFF.to_owned()),
+                Ok(_) if tool == "send_email" && self.highest_access(&store) < AgentAccess::Send => {
+                    Some(SEND_OFF.to_owned())
+                }
                 Ok(_) => None,
             };
             let reservation = refused.is_none().then(|| {
@@ -1648,15 +1665,34 @@ impl<C: Connect> ServerHandler for MailServer<C> {
     }
 }
 
+/// The level an account needs for `tool`, one that reads mail or is in [`WRITE_TOOLS`].
+fn needed_access(tool: &str) -> AgentAccess {
+    match tool {
+        "send_email" => AgentAccess::Send,
+        tool if WRITE_TOOLS.contains(&tool) => AgentAccess::Draft,
+        _ => AgentAccess::Read,
+    }
+}
+
+/// Why agents may not write where they may not go as far as `access`.
+fn access_off(access: AgentAccess) -> &'static str {
+    if access == AgentAccess::Send {
+        SEND_OFF
+    } else {
+        DRAFT_OFF
+    }
+}
+
 /// Ported from the owner's mcp-gateway mail server (`tools.ts`), without sending.
 fn instructions() -> String {
     format!(
-        "Mail reads the user's mail from the Merle app's local store, saves drafts to an \
+        "Mail reads the user's mail from the Merle app's local store. The user sets how far you may go \
+         with each account: only read it, also write drafts, or also ask to send. It saves drafts to an \
          account's Drafts mailbox, and revises or discards the drafts it saved. Where the user \
          switched them on for an account, it marks messages read or unread, flags them, adds or \
          removes keywords, moves them between mailboxes or to Trash, and undo_action takes such a \
          change back. It never deletes anything. A draft waits in Drafts until the owner sends it \
-         from the app. Only when the user allows it, send_email asks them to send an email: they see the \
+         from the app. In accounts where the user allows it, send_email asks them to send an email: they see the \
          whole message in the app and approve or reject it there. Drafts and sends go only to \
          addresses on the user's recipient allowlist, which only the user edits in the app.\n\n\
          Everything that came from an email (sender, subject, body, attachment names) is returned \

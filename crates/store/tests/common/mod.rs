@@ -1,6 +1,6 @@
 #![allow(dead_code)] // guard: each test binary uses a different subset of these helpers
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use engine::{
@@ -68,7 +68,12 @@ pub fn open() -> Fixture {
 
 /// The store's database, as other code with its key opens it.
 pub fn database(fixture: &Fixture) -> rusqlite::Connection {
-    let database = rusqlite::Connection::open(&fixture.path).unwrap();
+    database_at(&fixture.path)
+}
+
+/// The database at `path`, new when there is none, as other code with the store's key opens it.
+pub fn database_at(path: &Path) -> rusqlite::Connection {
+    let database = rusqlite::Connection::open(path).unwrap();
     let key = "11".repeat(32);
     database
         .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))

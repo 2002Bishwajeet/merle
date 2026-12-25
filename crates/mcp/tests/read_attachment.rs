@@ -169,6 +169,9 @@ impl Setup {
         let mut store = self.store();
         let mut settings = store.settings().unwrap();
         settings.agents.enabled = true;
+        settings
+            .agents
+            .set_access(AccountId(1), engine::AgentAccess::Read);
         change(&mut settings.agents);
         store.save_settings(&settings).unwrap();
         MailServer::new(self.store(), Fake(self.imap.clone()))

@@ -1,7 +1,7 @@
 //! Settings › Agents: what agents connected through MCP may see and do, whom they may write to,
 //! and every call they made (ADR-0008).
 
-use engine::{AgentTool, is_valid_email};
+use engine::{AgentAccess, AgentTool, is_valid_email};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
@@ -38,16 +38,6 @@ impl SettingsScreen {
                 cx,
             )
             .note("They connect with merle-mcp and see only what you allow here. Every call is logged.");
-        let send = self
-            .switch_row(
-                "agents-send",
-                "Agents may ask to send mail",
-                agents.send_with_approval,
-                agents.enabled,
-                |settings, on| settings.agents.send_with_approval = on,
-                cx,
-            )
-            .note("You approve each message in Merle before it goes.");
         let attach = self
             .switch_row(
                 "agents-executables",
@@ -59,7 +49,7 @@ impl SettingsScreen {
             )
             .note("Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them.");
         let mut groups = vec![
-            Group::default().child(rows([enabled, send, attach], cx)),
+            Group::default().child(rows([enabled, attach], cx)),
             self.allowlist(cx),
         ];
         groups.extend(mail.accounts().iter().map(|state| self.agents_account(state, cx)));
@@ -67,19 +57,26 @@ impl SettingsScreen {
         groups
     }
 
-    /// What agents see of one account, and what they may change in it.
+    /// How far agents may go with one account, what they see of it, and what they may change in it.
     fn agents_account(&self, state: &AccountState, cx: &Context<Self>) -> Group {
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
         let id = state.account.id;
-        let visible = self.switch_row(
-            format!("agents-account-{}", id.0),
-            "Visible to agents",
-            agents.sees_account(id),
-            agents.enabled,
-            move |settings, on| settings.agents.show_account(id, on),
-            cx,
-        );
+        let levels: Vec<_> = AgentAccess::ALL
+            .iter()
+            .map(|&level| (level, level.key().to_owned(), access_words(level).0.into()))
+            .collect();
+        let level = agents.access(id);
+        let (level_name, allowed) = access_words(level);
+        let access = self
+            .menu_setting(
+                (format!("agents-access-{}", id.0), "What agents may do"),
+                (level, level_name.into()),
+                &levels,
+                move |settings, level| settings.agents.set_access(id, level),
+                cx,
+            )
+            .note(allowed);
         let decrypt = self
             .switch_row(
                 format!("agents-decrypt-{}", id.0),
@@ -138,7 +135,7 @@ impl SettingsScreen {
             .child(AGENT_CHANGES)
             .test_support();
         Group::new(state.label())
-            .child(rows([visible, decrypt], cx))
+            .child(rows([access, decrypt], cx))
             .child(
                 checkboxes(
                     "Folders",
@@ -289,6 +286,22 @@ fn checkboxes(name: &'static str, note: impl IntoElement, boxes: Vec<Checkbox>, 
                     .map(|checkbox| div().w_1_3().pr(space.sm).child(checkbox)),
             ),
         )
+}
+
+/// A level's name, and what agents may do at it.
+fn access_words(access: AgentAccess) -> (&'static str, &'static str) {
+    match access {
+        AgentAccess::Nothing => ("Nothing", "Agents don't know this account is here."),
+        AgentAccess::Read => ("Read only", "Search and read, without Junk and Trash."),
+        AgentAccess::Draft => (
+            "Read and draft",
+            "Also write drafts, only to the addresses on the allowlist.",
+        ),
+        AgentAccess::Send => (
+            "Ask before sending",
+            "Also ask to send. You read and approve each message first.",
+        ),
+    }
 }
 
 fn tool_label(tool: AgentTool) -> &'static str {
