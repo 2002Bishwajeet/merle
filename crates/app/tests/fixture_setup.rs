@@ -2,7 +2,7 @@
 //! on the server, and only a login it accepts is saved, synced and kept in the keyring.
 
 use app::Profile;
-use app::mail::{AccountError, AccountField, Mail, NewAccount, Status};
+use app::mail::{AccountError, AccountField, Mail, MailEvent, NewAccount, Status};
 use gpui_kit::{Entity, TestAppContext};
 use tempfile::TempDir;
 
@@ -56,8 +56,10 @@ async fn fixture_an_account_the_server_accepts_is_saved_kept_in_the_keyring_and_
     let (_directory, mail, passwords) = open(cx);
     let (statuses, changes) = async_channel::unbounded();
     cx.update(|cx| {
-        cx.observe(&mail, move |mail, cx| {
-            if let Some(state) = mail.read(cx).accounts().first() {
+        cx.subscribe(&mail, move |mail, event: &MailEvent, cx| {
+            if *event == MailEvent::Changed
+                && let Some(state) = mail.read(cx).accounts().first()
+            {
                 statuses.try_send(state.status.clone()).ok();
             }
         })
@@ -99,8 +101,10 @@ async fn fixture_an_added_pop3_account_downloads_its_mail_into_its_inbox(cx: &mu
     let (_directory, mail, _passwords) = open(cx);
     let (statuses, changes) = async_channel::unbounded();
     cx.update(|cx| {
-        cx.observe(&mail, move |mail, cx| {
-            if let Some(state) = mail.read(cx).accounts().first() {
+        cx.subscribe(&mail, move |mail, event: &MailEvent, cx| {
+            if *event == MailEvent::Changed
+                && let Some(state) = mail.read(cx).accounts().first()
+            {
                 statuses.try_send(state.status.clone()).ok();
             }
         })
