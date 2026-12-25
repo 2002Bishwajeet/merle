@@ -1258,6 +1258,8 @@ mod tests {
             r#"<table background="a.jpg"><tr><td style="color:white">kept</td></tr></table>"#,
             r#"<body background="a.jpg"><p style="color:white">kept</p></body>"#,
             r#"<body style="background:#000"><p style="color:white">kept</p></body>"#,
+            r#"<body><body bgcolor="black"><p style="color:white">kept</p>"#,
+            r#"<html><html bgcolor="black"><p style="color:white">kept</p>"#,
             r#"<body text="x" bgcolor=000000><p style="color:white">kept</p></body>"#,
             r#"<!-- <body bgcolor="black"> --><body bgcolor="black"><p style="color:white">kept</p></body>"#,
             r#"<div style="background:var(--dark)"><p style="color:white">kept</p></div>"#,

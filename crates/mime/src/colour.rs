@@ -1,9 +1,10 @@
 //! Text a sender set in the colour of its own background, which an agent would read and a person
 //! can't. Only inline colours count. A signal (ADR-0008), never a boundary.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use html5ever::Attribute;
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
@@ -281,27 +282,28 @@ pub(crate) fn read_source(source: &str) -> Source {
     input.push_back(StrTendril::from_slice(source));
     while let html5ever::TokenizerResult::Script(_) = tokenizer.feed(&input) {}
     tokenizer.end();
+    let page = ["html", "body"].into_iter().zip(tokenizer.sink.root.take()).fold(
+        Paint::PAGE,
+        |paint, (name, attrs)| {
+            paint.within(name, |wanted| {
+                attrs
+                    .iter()
+                    .find(|attribute| &*attribute.name.local == wanted)
+                    .map(|attribute| attribute.value.to_string())
+            })
+        },
+    );
     Source {
-        page: tokenizer.sink.paint.get(),
+        page,
         painted: tokenizer.sink.painted.take(),
     }
 }
 
+#[derive(Default)]
 struct Page {
-    paint: Cell<Paint>,
-    /// Whether `<html>` and `<body>` were read: a later one changes nothing.
-    read: [Cell<bool>; 2],
+    /// The attributes of `<html>` and `<body>`: a later tag adds only those not yet there.
+    root: RefCell<[Vec<Attribute>; 2]>,
     painted: RefCell<BTreeSet<String>>,
-}
-
-impl Default for Page {
-    fn default() -> Self {
-        Self {
-            paint: Cell::new(Paint::PAGE),
-            read: Default::default(),
-            painted: RefCell::default(),
-        }
-    }
 }
 
 impl TokenSink for Page {
@@ -324,9 +326,9 @@ impl TokenSink for Page {
             self.painted.borrow_mut().insert(name.to_string());
         }
         // Without a tree builder the tokenizer has to be told what holds no tags.
-        let read = match &*name {
-            "html" => &self.read[0],
-            "body" => &self.read[1],
+        let root = match &*name {
+            "html" => 0,
+            "body" => 1,
             "style" | "xmp" | "iframe" | "noembed" | "noframes" => {
                 return TokenSinkResult::RawData(RawKind::Rawtext);
             }
@@ -334,14 +336,11 @@ impl TokenSink for Page {
             "title" | "textarea" => return TokenSinkResult::RawData(RawKind::Rcdata),
             _ => return TokenSinkResult::Continue,
         };
-        if !read.replace(true) {
-            let value = |wanted: &str| {
-                attrs
-                    .iter()
-                    .find(|attribute| &*attribute.name.local == wanted)
-                    .map(|attribute| attribute.value.to_string())
-            };
-            self.paint.set(self.paint.get().within(&name, value));
+        let seen = &mut self.root.borrow_mut()[root];
+        for attribute in attrs {
+            if seen.iter().all(|earlier| earlier.name != attribute.name) {
+                seen.push(attribute);
+            }
         }
         TokenSinkResult::Continue
     }
