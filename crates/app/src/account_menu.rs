@@ -85,7 +85,7 @@ impl Card {
                                 .text_role(TextRole::Chrome)
                                 .text_color(theme.muted_foreground),
                         ),
-                        None => words.child(address_lines(&self.email).text_role(TextRole::PaneTitle)),
+                        None => words.child(address_line(&self.email).text_role(TextRole::Label)),
                     })
                     .children(self.trouble.as_ref().map(|trouble| trouble.brief_line(cx))),
             )
