@@ -120,7 +120,7 @@ impl RenderOnce for FetchLine {
             .flex_shrink_0()
             .pl(theme::list_text_inset())
             .pr(space.md)
-            .pb(space.sm)
+            .py(space.sm)
             .gap(space.sm)
             .child(
                 div()
