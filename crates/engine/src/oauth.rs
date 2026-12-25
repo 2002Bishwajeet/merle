@@ -32,8 +32,9 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: u64 = 64 * 1024;
 /// What `slow_down` adds to the pause between two polls (RFC 8628 §3.5).
 const SLOWER: Duration = Duration::from_secs(5);
-/// The errors of RFC 6749 §5.2 and RFC 8628 §3.5, and Microsoft's own two for the device flow.
-const KNOWN_ERRORS: [&str; 12] = [
+/// The errors of RFC 6749 §5.2 and RFC 8628 §3.5, and Microsoft's own: two for the device flow, and
+/// `interaction_required` when a refresh needs the owner to sign in again.
+const KNOWN_ERRORS: [&str; 13] = [
     "invalid_request",
     "invalid_client",
     "invalid_grant",
@@ -46,6 +47,7 @@ const KNOWN_ERRORS: [&str; 12] = [
     "expired_token",
     "authorization_declined",
     "bad_verification_code",
+    "interaction_required",
 ];
 
 /// A mail provider whose servers take OAuth 2.0 access tokens instead of passwords.
@@ -656,9 +658,16 @@ fn error_code(json: &serde_json::Value) -> &'static str {
 /// What an endpoint's refusal means (RFC 6749 §5.2).
 fn refusal(status: u16, code: &'static str) -> Error {
     match (status, code) {
-        (_, "invalid_grant" | "invalid_client" | "unauthorized_client" | "access_denied") => Error::Auth(
-            format!("the provider refused the sign-in ({code}); sign in again"),
-        ),
+        (
+            _,
+            "invalid_grant"
+            | "invalid_client"
+            | "unauthorized_client"
+            | "access_denied"
+            | "interaction_required",
+        ) => Error::Auth(format!(
+            "the provider refused the sign-in ({code}); sign in again"
+        )),
         (500.., _) => Error::Network(format!("token endpoint answered {status}")),
         _ => Error::Protocol(format!("token endpoint answered {status} ({code})")),
     }
@@ -1429,12 +1438,16 @@ mod tests {
                 r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#
                     .into(),
             ),
+            (400, r#"{"error":"interaction_required"}"#.into()),
             (503, String::new()),
         ]);
         let grant = Grant::new(test_client(&endpoint), "revoked-refresh".into());
         let revoked = grant.access_token().unwrap_err();
+        let interaction = grant.access_token().unwrap_err();
         let unavailable = grant.access_token().unwrap_err();
         assert!(matches!(revoked, Error::Auth(_)), "{revoked:?}");
+        assert!(matches!(interaction, Error::Auth(_)), "{interaction:?}");
+        assert!(interaction.to_string().contains("interaction_required"));
         assert!(matches!(unavailable, Error::Network(_)), "{unavailable:?}");
         assert!(!revoked.to_string().contains("revoked-refresh"));
     }
