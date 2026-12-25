@@ -7557,6 +7557,139 @@ mod tests {
         assert_eq!(demo.held(cx, INBOX_AND_JUNK), [inbox + 1, junk - 1]);
     }
 
+    /// Stores a new message about `subject` in the Inbox, as sync does.
+    fn store_new(demo: &Demo, cx: &mut TestAppContext, subject: &str) {
+        let raw = format!(
+            "From: Grace <grace@example.org>\r\nMessage-ID: <{subject}@example.org>\r\n\
+             Subject: {subject}\r\n\r\nNoon?\r\n"
+        );
+        let delivered = demo.mail.update(cx, |mail, _| {
+            crate::demo::deliver(mail.store_mut(), raw.as_bytes())
+        });
+        assert!(delivered.unwrap().is_some());
+    }
+
+    /// Reports that a sync stored messages, as its worker does after each batch.
+    fn report_batch(demo: &Demo, cx: &mut TestAppContext) {
+        let progress = SyncEvent::Progress {
+            mailbox: "INBOX".into(),
+            done: 1,
+            total: 40,
+        };
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.report_sync(account, progress, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn listed(demo: &Demo, cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| demo.inbox.read(cx).row_count(cx))
+    }
+
+    #[gpui_kit::test]
+    async fn what_sync_and_filing_report_lists_mail_at_most_four_times_a_second_and_all_of_it_in_the_end(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 1).await;
+        let before = listed(&demo, cx);
+        let reloads = Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            let reloads = reloads.clone();
+            cx.subscribe(&demo.mail, move |_, event: &MailEvent, _| {
+                reloads.update(|reloads| reloads + usize::from(*event == MailEvent::Changed));
+            })
+            .detach();
+        });
+        for second in 0..3 {
+            for batch in 0..10 {
+                store_new(&demo, cx, &format!("letter-{second}-{batch}"));
+                report_batch(&demo, cx);
+                demo.mail.update(cx, |mail, cx| {
+                    mail.receive(vec![mail_service::Report::Filtered], cx);
+                });
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+            let reloads = reloads.take();
+            assert!((1..=4).contains(&reloads), "{reloads} reloads in second {second}");
+        }
+        cx.executor().advance_clock(crate::mail::REPORTS_APART);
+        cx.run_until_parked();
+        assert_eq!(listed(&demo, cx), before + 30);
+        reloads.take();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(reloads.take(), 0, "nothing more was reported");
+    }
+
+    #[gpui_kit::test]
+    async fn new_mail_is_listed_within_half_a_second_of_being_stored_while_a_sync_goes_on(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 1).await;
+        let before = listed(&demo, cx);
+        report_batch(&demo, cx);
+        store_new(&demo, cx, "lunch");
+        report_batch(&demo, cx);
+        let waits = listed(&demo, cx);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!((waits, listed(&demo, cx)), (before, before + 1));
+    }
+
+    #[gpui_kit::test]
+    async fn what_the_user_does_shows_in_the_next_frame_while_a_sync_goes_on(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let archive = demo.mailbox(cx, MailboxRole::Archive);
+        let trash = demo.mailbox(cx, MailboxRole::Trash);
+        report_batch(&demo, cx);
+        store_new(&demo, cx, "zebra");
+        report_batch(&demo, cx);
+        let unread = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let mailboxes = &demo.inbox.read(cx).mailboxes;
+                let inbox = mailboxes
+                    .iter()
+                    .find(|mailbox| mailbox.role == Some(MailboxRole::Inbox));
+                inbox.unwrap().unread
+            })
+        };
+        let waiting = listed(&demo, cx);
+        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.toggle_read(&ToggleRead, window, cx);
+        });
+        let all = listed(&demo, cx);
+        assert_eq!(
+            all,
+            waiting + 1,
+            "a reload for the user lists what sync stored too"
+        );
+        let before = unread(cx);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.toggle_read(&ToggleRead, window, cx);
+        });
+        assert_eq!(unread(cx).abs_diff(before), 1);
+        let archived = demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        let undone = demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        let moved = demo.run(cx, &|inbox, window, cx| {
+            inbox.move_selection_to(trash, window, cx);
+        });
+        assert_eq!([archived, undone, moved], [all - 1, all, all - 1]);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.search.update(cx, |search, cx| search.focus(window, cx));
+        });
+        cx.update_window(demo.window, |_, window, cx| window.input("zebra", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let found = listed(&demo, cx);
+        let switched = demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(archive), window, cx);
+        });
+        assert_eq!((found, switched), (1, 0));
+    }
+
     #[gpui_kit::test]
     async fn a_syncing_account_shows_its_progress_over_its_folders_and_a_glyph_only_in_trouble(
         cx: &mut TestAppContext,
@@ -7838,6 +7971,7 @@ mod tests {
         let shown = |cx: &mut TestAppContext, event| {
             demo.mail
                 .update(cx, |mail, cx| mail.report_sync(account, event, cx));
+            cx.executor().advance_clock(crate::mail::REPORTS_APART);
             cx.run_until_parked();
             cx.update_window(demo.window, |_, window, cx| {
                 window.render_frame(cx);
@@ -7918,6 +8052,7 @@ mod tests {
         let loading = |cx: &mut TestAppContext, event| {
             demo.mail
                 .update(cx, |mail, cx| mail.report_sync(account, event, cx));
+            cx.executor().advance_clock(crate::mail::REPORTS_APART);
             cx.run_until_parked();
             cx.update_window(demo.window, |_, window, cx| {
                 window.render_frame(cx);

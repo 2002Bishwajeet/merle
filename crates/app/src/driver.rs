@@ -1036,7 +1036,7 @@ impl Driver {
         })
     }
 
-    /// Reports `event` for the newest account, as its sync does.
+    /// Reports `event` for the newest account, as its sync does, and lets the list take it in.
     fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
         let mail = self.mail.clone();
         self.cx.update(|cx| {
@@ -1050,6 +1050,7 @@ impl Driver {
                 Ok::<_, String>(())
             })
         })?;
+        self.cx.advance_clock(crate::mail::REPORTS_APART);
         self.cx.run_until_parked();
         Ok(())
     }
