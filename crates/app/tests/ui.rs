@@ -1078,7 +1078,11 @@ async fn open_two_accounts(cx: &mut TestAppContext) -> Opened {
 /// The tree item of `account`'s `mailbox` in the sidebar, and the id of its row, which the sidebar
 /// names after the row's own id and its menu.
 fn sidebar_item(window: &Window, account: &str, mailbox: &str) -> (ElementId, ElementSnapshot) {
-    let own = ElementId::Name(format!("{account}/{mailbox}").into());
+    sidebar_item_named(window, format!("{account}/{mailbox}"))
+}
+
+fn sidebar_item_named(window: &Window, own: String) -> (ElementId, ElementSnapshot) {
+    let own = ElementId::Name(own.into());
     window
         .find_all("sidebar-item")
         .into_iter()
@@ -1353,7 +1357,12 @@ async fn settings_opens_while_a_toast_offers_undo(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     let offered = is_shown(cx, *window, "undo");
-    click(cx, *window, "open-settings");
+    cx.update_window(*window, |_, window, cx| {
+        let (row, _) = sidebar_item_named(window, "open-settings".into());
+        window.click(row, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
     let opened = cx.update(|cx| inbox.read(cx).settings().is_some());
     assert_eq!((offered, opened), (true, true));
 }
