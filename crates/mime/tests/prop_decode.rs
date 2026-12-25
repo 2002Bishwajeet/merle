@@ -24,6 +24,7 @@ fn decode(encoding: TransferEncoding, chunks: &[&[u8]]) -> Vec<u8> {
     for chunk in chunks {
         decoder.decode(chunk, &mut out);
     }
+    decoder.finish(&mut out);
     out
 }
 

@@ -228,6 +228,9 @@ async fn streamed(server: &FakeServer, store: &mut Store, message: MessageId, pa
     )
     .await
     .unwrap();
+    if let Some(mut decoder) = decoder {
+        decoder.finish(&mut out);
+    }
     out
 }
 
