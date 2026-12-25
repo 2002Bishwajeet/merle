@@ -1,8 +1,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    AccountId, Download, Flags, Listed, MailboxId, MailboxRole, MessageSummary, Pop3Store, SavedDraft, Uid,
-    UidValidity,
+    AccountId, Download, Envelope, Flags, Listed, MailKey, MailboxId, MailboxRole, MessageSummary, NewMail,
+    Pop3Store, SavedDraft, Uid, UidValidity,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -42,28 +42,37 @@ impl Store {
     /// Stores a message downloaded from the POP3 server of `account` in its local Inbox, and
     /// records it as downloaded, in one transaction that is on disk, not only in the OS cache,
     /// when this returns: the server may delete its copy next.
-    pub fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<()> {
+    pub fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<NewMail> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         let saved = self.save_download_now(account, listed, raw);
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
         saved
     }
 
-    fn save_download_now(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<()> {
+    fn save_download_now(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<NewMail> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let tx = self.write()?;
-        let inbox = mailbox_with_role(&tx, account, MailboxRole::Inbox)?;
-        append(&tx, inbox, raw, Flags::default())?;
+        let mailbox = mailbox_with_role(&tx, account, MailboxRole::Inbox)?;
+        let (uid, envelope) = append(&tx, mailbox, raw, Flags::default())?;
         tx.execute(
             "INSERT OR REPLACE INTO pop3_downloads (account_id, uidl, size, downloaded_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![account.0, listed.uidl, listed.size, now],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(NewMail {
+            key: MailKey {
+                account,
+                mailbox,
+                uid,
+            },
+            from: envelope.from.into_iter().next(),
+            subject: envelope.subject,
+            seen: false,
+        })
     }
 
     /// Files `raw` in the local mailbox with `role` of `account` under its next UID. Only a POP3
@@ -81,7 +90,7 @@ impl Store {
             return Err(Error::NoSuchMailbox(format!("local {role:?}")));
         }
         let mailbox = mailbox_with_role(&tx, account, role)?;
-        let uid = append(&tx, mailbox, raw, flags)?;
+        let (uid, _) = append(&tx, mailbox, raw, flags)?;
         tx.commit()?;
         Ok(uid)
     }
@@ -104,7 +113,7 @@ impl Pop3Store for Store {
         Ok(Store::downloads(self, account)?)
     }
 
-    fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> engine::Result<()> {
+    fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> engine::Result<NewMail> {
         Ok(Store::save_download(self, account, listed, raw)?)
     }
 
@@ -191,7 +200,7 @@ pub(crate) fn save_draft_local(
         draft: true,
         ..Flags::default()
     };
-    let uid = append(tx, drafts, message, flags)?;
+    let (uid, _) = append(tx, drafts, message, flags)?;
     let saved = SavedDraft {
         uid_validity: LOCAL_UID_VALIDITY,
         uid,
@@ -199,7 +208,7 @@ pub(crate) fn save_draft_local(
     add_draft_versions(tx, account, draft, &[saved])
 }
 
-fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Result<Uid> {
+fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Result<(Uid, Envelope)> {
     let uid = next_uid(tx, mailbox)?;
     let parsed = mail_mime::parse(raw);
     let text = parsed.agent_text().text;
@@ -212,7 +221,7 @@ fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Res
     };
     let id = add_own_message(tx, mailbox, &summary)?;
     write_body(tx, id, raw, &text, &parsed.attachments, sealed, true)?;
-    Ok(uid)
+    Ok((uid, summary.envelope))
 }
 
 fn next_uid(tx: &Transaction, mailbox: MailboxId) -> Result<Uid> {

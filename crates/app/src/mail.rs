@@ -2218,7 +2218,17 @@ impl Mail {
                             }
                             continue;
                         }
-                        SyncEvent::TooLarge { .. } => continue,
+                        SyncEvent::TooLarge { uidl, size } => {
+                            if self.announced_failures.insert((account, uidl)) {
+                                let email = self.email(account).unwrap_or_default();
+                                let size = crate::compose::format_size(size);
+                                cx.emit(MailEvent::Problem(format!(
+                                    "A message of {size} for {email} is too large to download, so it stays \
+                                     on the server."
+                                )));
+                            }
+                            continue;
+                        }
                     };
                     let caught_up = status == Status::UpToDate;
                     if caught_up {
@@ -4186,7 +4196,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_refused_change_and_each_mailbox_that_does_not_sync_are_announced_once(
+    async fn a_refused_change_each_mailbox_that_does_not_sync_and_each_too_large_message_are_announced_once(
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
@@ -4214,9 +4224,14 @@ pub(crate) mod tests {
             mailbox: "Archive".into(),
             error: Error::Protocol("NO no such mailbox".into()),
         };
+        let too_large = || SyncEvent::TooLarge {
+            uidl: "big".into(),
+            size: 70_000_000,
+        };
         mail.update(cx, |mail, cx| {
             let account = online_account(mail);
-            let reports = [refused, failed(), failed()].map(|event| Report::Sync(account, event));
+            let events = [refused, failed(), failed(), too_large(), too_large()];
+            let reports = events.map(|event| Report::Sync(account, event));
             mail.receive(reports.into(), cx);
         });
         assert_eq!(
@@ -4224,6 +4239,7 @@ pub(crate) mod tests {
             [
                 "The server refused to move 1 message to Trash: protocol error: NO [OVERQUOTA] mailbox is full",
                 "Couldn't sync Archive for demo1@example.org: protocol error: NO no such mailbox",
+                "A message of 70.0 MB for demo1@example.org is too large to download, so it stays on the server.",
             ]
         );
     }

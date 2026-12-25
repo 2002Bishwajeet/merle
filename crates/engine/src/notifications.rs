@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
 use crate::{
-    AccountId, Address, Error, FlagUpdate, Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary,
-    Result, SavedDraft, Uid, UidValidity, WantedBody, sync::LocalStore,
+    AccountId, Address, Download, Error, FlagUpdate, Listed, Mailbox, MailboxId, MailboxRole, MessageId,
+    MessageSummary, Pop3Store, Result, SavedDraft, Uid, UidValidity, WantedBody, sync::LocalStore,
 };
 
 /// More new messages than this for one account raise one summary instead of one each.
@@ -310,7 +310,8 @@ fn parse_queued(line: &str) -> Option<Queued> {
 /// Mail is new when its UID is at or past the UIDNEXT of the Inbox's last complete sync. The
 /// first sync and a sync after a UIDVALIDITY change report none, and each sync of an Inbox
 /// reports its new mail once, when the sync completes. So the history of an Inbox, the mail it
-/// held when sync first saw it, never notifies, however long after sync stores it.
+/// held when sync first saw it, never notifies, however long after sync stores it. For a POP3
+/// account, it is a [`Pop3Store`] that tells what each poll says [arrived](Pop3Store::arrived).
 pub struct InboxChanges<S, F> {
     store: S,
     on_change: F,
@@ -387,6 +388,28 @@ impl<S: LocalStore, F: FnMut(InboxChange)> InboxChanges<S, F> {
         if !gone.is_empty() {
             (self.on_change)(InboxChange::Gone(gone));
         }
+    }
+}
+
+impl<S: Pop3Store, F: FnMut(InboxChange)> Pop3Store for InboxChanges<S, F> {
+    fn downloads(&self, account: AccountId) -> Result<Vec<Download>> {
+        self.store.downloads(account)
+    }
+
+    fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> Result<NewMail> {
+        self.store.save_download(account, listed, raw)
+    }
+
+    fn arrived(&mut self, mail: Vec<NewMail>) {
+        (self.on_change)(InboxChange::Arrived(mail));
+    }
+
+    fn forget_downloads(&mut self, account: AccountId, uidls: &[String]) -> Result<()> {
+        self.store.forget_downloads(account, uidls)
+    }
+
+    fn file_sent(&mut self, account: AccountId, message: &[u8]) -> Result<()> {
+        self.store.file_sent(account, message)
     }
 }
 

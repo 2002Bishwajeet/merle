@@ -379,13 +379,13 @@ async fn run(
                 .await
             }
             Protocol::Pop3 { delete_after_days } => {
-                let mut store = store;
+                let arrived = |change| drop(reports.send(Report::Inbox(change)));
                 watch_pop3(
                     || login.connect_pop3(),
                     tokio::time::sleep,
                     || next_check(&wake, account, &reports),
                     &mut pacing,
-                    &mut store,
+                    &mut InboxChanges::new(store, arrived),
                     account,
                     delete_after_days,
                     on_event,

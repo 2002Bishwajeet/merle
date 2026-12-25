@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use engine::{
     Account, AccountId, Address, Credential, Error, Flags, Identities, Identity, ImapSession as _,
-    LocalDraft, MailboxRole, Protocol, SyncEvent, TlsMode, Wake,
+    InboxChange, LocalDraft, MailboxRole, Protocol, SyncEvent, TlsMode, Wake,
 };
 use fixture::ALICE;
 use mail_service::{Login, Report, Sending, Worker, runtime};
@@ -113,8 +113,12 @@ impl Running {
         answered.expect("the report came in time")
     }
 
+    /// Waits for the end of a poll that brings no news.
     fn wait_until_up_to_date(&mut self) {
-        self.wait_for(|report| matches!(report, Report::Sync(_, SyncEvent::Watching)).then_some(()));
+        self.wait_for(|report| {
+            assert!(!matches!(report, Report::Inbox(_)), "{report:?}");
+            matches!(report, Report::Sync(_, SyncEvent::Watching)).then_some(())
+        });
     }
 
     fn subjects(&self, role: MailboxRole) -> Vec<Option<String>> {
@@ -157,11 +161,21 @@ fn the_worker_downloads_the_maildrop_and_polls_again_when_asked() {
     running.runtime.block_on(deliver("Asked for"));
     running.worker.ask(Wake::Everything);
     running.wait_for(|report| matches!(report, Report::Checking(ACCOUNT)).then_some(()));
+    let arrived: Vec<_> = running.wait_for(|report| match report {
+        Report::Inbox(InboxChange::Arrived(mail)) => {
+            Some(mail.into_iter().map(|mail| mail.subject).collect())
+        }
+        _ => None,
+    });
     running.wait_until_up_to_date();
     let newest = running.subjects(MailboxRole::Inbox).pop().flatten();
     assert_eq!(
-        (first, newest.as_deref()),
-        (fixture::seeded("INBOX"), Some("Asked for"))
+        (first, newest.as_deref(), arrived),
+        (
+            fixture::seeded("INBOX"),
+            Some("Asked for"),
+            vec![Some("Asked for".to_owned())]
+        )
     );
 }
 
