@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fuzzes the parsers that read what a server, a sender or a web page wrote (fuzz/), each target for a while. A crash fails the run
-# and leaves its input in fuzz/artifacts/<target>/.
+# Fuzzes the parsers that read what a server, a sender or a web page wrote (fuzz/), each target for a
+# while. A crash fails the run and leaves its input in fuzz/artifacts/<target>/.
 #   scripts/fuzz.sh [seconds] [target…]    60 seconds of every target by default
 # Needs `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. What a run learns
 # stays in fuzz/corpus/<target>/ (ignored by git), and the next run starts from it.

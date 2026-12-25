@@ -368,8 +368,8 @@ impl Keys {
 
 const UNLOCKED: &str = "the passphrase unlocked the profile";
 
-/// Puts `message`, which names no secret or address, in the journal when stderr doesn't go there, as with a command
-/// typed at a terminal (docs/SECURITY-SERVER.md, LOG-5).
+/// Puts `message`, which names no secret or address, in the journal when stderr doesn't go there, as
+/// with a command typed at a terminal (docs/SECURITY-SERVER.md, LOG-5).
 #[cfg(target_os = "linux")]
 pub fn to_journal(priority: u8, message: &str) {
     use std::os::fd::AsFd as _;
