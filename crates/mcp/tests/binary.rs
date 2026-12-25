@@ -27,16 +27,10 @@ fn spawn(data_home: &Path) -> Child {
         .unwrap()
 }
 
-fn store_in(data_home: &Path) {
-    let dir = data_home.to_path_buf();
-    std::fs::create_dir_all(&dir).unwrap();
-    Store::open(&dir.join("mail.db"), &TestKey.key().unwrap()).unwrap();
-}
-
 #[tokio::test]
 async fn answers_tools_list_and_exits_cleanly_when_stdin_closes() {
     let data_home = TempDir::new().unwrap();
-    store_in(data_home.path());
+    store_with_encrypted_message(data_home.path(), false);
     let mut child = spawn(data_home.path());
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = ().serve(io).await.unwrap();
@@ -205,6 +199,9 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
     }
     let mut settings = store.settings().unwrap();
     settings.agents.enabled = true;
+    settings
+        .agents
+        .set_access(AccountId(1), engine::AgentAccess::Draft);
     settings.agents.allow_decryption(AccountId(1), allowed);
     store.save_settings(&settings).unwrap();
 }
@@ -351,7 +348,9 @@ async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
     let database = data_home.path().join("mail.db");
     let mut store = Store::open(&database, &TestKey.key().unwrap()).unwrap();
     let mut settings = store.settings().unwrap();
-    settings.agents.send_with_approval = true;
+    settings
+        .agents
+        .set_access(AccountId(1), engine::AgentAccess::Send);
     settings.agents.allow_recipient("bob@example.com", true);
     store.save_settings(&settings).unwrap();
     let mut child = spawn(data_home.path());

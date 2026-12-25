@@ -124,11 +124,12 @@ async fn fixture_an_agent_send_approved_in_the_app_reaches_the_fixture(cx: &mut 
     let added = mail.update(cx, |mail, cx| mail.add_account(alice(), cx)).await;
     assert_eq!(added, Ok(()));
     mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.id;
         mail.set_undo_send(mail_store::UNDO_SEND_MIN).unwrap();
         mail.change_settings(
             |settings| {
                 settings.agents.enabled = true;
-                settings.agents.send_with_approval = true;
+                settings.agents.set_access(account, engine::AgentAccess::Send);
                 settings.agents.allow_recipient(fixture::BOB.email, true);
             },
             cx,

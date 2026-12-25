@@ -10,8 +10,8 @@ use std::time::Duration;
 use common::{call, connect, connect_as, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
-    Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
+    Account, AccountId, Address, AgentAccess, Connect, Envelope, Flags, Identities, Identity, ImapSession,
+    LocalDraft, Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
 };
 use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
@@ -250,8 +250,9 @@ fn keep_key(setup: &Setup, email: &str, key: &mail_pgp::PublicKey) {
 
 /// A server that lets agents draft and send to bob, with decryption allowed.
 fn encrypting(setup: &Setup) -> MailServer<Fake> {
+    let server = sending(setup);
     allow_decryption(setup, true);
-    sending(setup)
+    server
 }
 
 /// Runs `step` with 0, 1, 2 and so on over a connection of its own, until `stop` is set.
@@ -278,7 +279,6 @@ async fn a_hidden_account_added_or_removed_while_a_tool_runs_never_shows() {
     let setup = setup();
     let client = connect(follow_settings(&setup, |agents| {
         agents.enabled = true;
-        agents.show_account(AccountId(1), false);
         agents.recipients = (0..50_000).map(|n| format!("{n}@example.com")).collect();
     }))
     .await;
@@ -595,7 +595,7 @@ fn with_second_message(raw: &[u8]) -> Setup {
 async fn an_smime_enveloped_message_is_encrypted_whatever_the_decryption_setting() {
     let setup = with_second_message(&smime_encrypted());
     save_keys(&setup);
-    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let client = connect(follow_settings(&setup, reading)).await;
     for (raw, allowed) in [
         smime_encrypted(),
         smime_encrypted_then_signed(),
@@ -1216,6 +1216,12 @@ async fn read_message_skips_the_download_when_the_mailbox_was_rebuilt() {
     );
 }
 
+/// Lets agents read account 1.
+fn reading(agents: &mut engine::Agents) {
+    agents.enabled = true;
+    agents.set_access(AccountId(1), AgentAccess::Read);
+}
+
 fn follow_settings(setup: &Setup, change: impl FnOnce(&mut engine::Agents)) -> MailServer<Fake> {
     let mut store = setup.store();
     let mut settings = store.settings().unwrap();
@@ -1253,7 +1259,6 @@ async fn hidden_accounts_are_not_listed_found_read_or_drafted_into() {
     let setup = setup();
     let client = connect(follow_settings(&setup, |agents| {
         agents.enabled = true;
-        agents.show_account(AccountId(1), false);
     }))
     .await;
     let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
@@ -1292,7 +1297,7 @@ async fn junk_and_trash_stay_hidden_until_the_user_shows_them() {
         .add_messages(junk, &[message(1, "Cheap pills", "j1@example.com", None)])
         .unwrap()[0];
     drop(store);
-    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let client = connect(follow_settings(&setup, reading)).await;
     let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
     let lists_junk = listed["accounts"][0]["mailboxes"]
         .as_array()
@@ -1322,7 +1327,7 @@ fn allow_decryption(setup: &Setup, allowed: bool) {
 async fn decryption_follows_the_settings_while_the_server_runs() {
     let setup = setup();
     save_keys(&setup);
-    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let client = connect(follow_settings(&setup, reading)).await;
     let read = || async { text(&call(&client, "read_message", json!({"id": 3})).await).to_owned() };
     let before = read().await;
     allow_decryption(&setup, true);
@@ -1480,7 +1485,7 @@ fn sending(setup: &Setup) -> MailServer<Fake> {
 fn allowing(setup: &Setup, allowed: &[&str]) -> MailServer<Fake> {
     follow_settings(setup, |agents| {
         agents.enabled = true;
-        agents.send_with_approval = true;
+        agents.set_access(AccountId(1), AgentAccess::Send);
         for email in allowed {
             agents.allow_recipient(email, true);
         }
@@ -1513,9 +1518,9 @@ async fn tools(server: MailServer<Fake>) -> Vec<String> {
 #[tokio::test]
 async fn send_email_is_offered_only_when_the_user_lets_agents_ask() {
     let setup = setup();
-    let reading = follow_settings(&setup, |agents| agents.enabled = true);
-    let off = tools(reading.clone()).await;
-    let refused = call(&connect(reading).await, "send_email", lunch()).await;
+    let reader = follow_settings(&setup, reading);
+    let off = tools(reader.clone()).await;
+    let refused = call(&connect(reader).await, "send_email", lunch()).await;
     let on = tools(sending(&setup)).await;
     assert_eq!(
         (
@@ -1543,6 +1548,43 @@ async fn send_email_waits_for_approval_and_says_it_was_approved() {
         ),
         (Some(true), Some(pending.id), AgentSendState::Approved, true)
     );
+}
+
+#[tokio::test]
+async fn a_send_that_waits_stays_with_the_user_when_the_level_is_lowered() {
+    for (lowered, approve) in [
+        (AgentAccess::Draft, true),
+        (AgentAccess::Read, false),
+        (AgentAccess::Nothing, true),
+    ] {
+        let setup = setup();
+        let client = connect(sending(&setup)).await;
+        let deciding = async {
+            while setup.store().pending_agent_send().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            follow_settings(&setup, |agents| agents.set_access(AccountId(1), lowered));
+            let another = call(&client, "send_email", lunch()).await;
+            let (pending, _) = decide(&setup, approve).await;
+            let after = call(&client, "send_email", lunch()).await;
+            (pending.id, another, after)
+        };
+        let (sent, (id, another, after)) = tokio::join!(call(&client, "send_email", lunch()), deciding);
+        let decided = match approve {
+            true => AgentSendState::Approved,
+            false => AgentSendState::Rejected,
+        };
+        assert_eq!(
+            (
+                setup.store().agent_send(id).unwrap().map(|send| send.state),
+                failed(&sent),
+                [another, after].map(|call| failed(&call) && text(&call).contains("Settings")),
+                setup.store().pending_agent_send().unwrap()
+            ),
+            (Some(decided), !approve, [true; 2], None),
+            "{lowered:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1670,7 +1712,7 @@ async fn a_message_also_in_a_hidden_folder_is_hidden() {
         .add_messages(junk, &[message(9, "Quarterly report", "q1@example.com", None)])
         .unwrap();
     drop(store);
-    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let client = connect(follow_settings(&setup, reading)).await;
     let found = found_ids(&call(&client, "search", json!({"query": "quarterly"})).await);
     let read = call(&client, "read_message", json!({"id": 1})).await;
     assert_eq!((found.contains(&1), failed(&read)), (false, true));
@@ -1690,7 +1732,7 @@ fn hide_junk_messages(setup: &Setup, messages: &[MessageSummary]) {
 }
 
 async fn agent_search(setup: &Setup, query: serde_json::Value) -> serde_json::Value {
-    let client = connect(follow_settings(setup, |agents| agents.enabled = true)).await;
+    let client = connect(follow_settings(setup, reading)).await;
     unfenced(&call(&client, "search", query).await)
 }
 
