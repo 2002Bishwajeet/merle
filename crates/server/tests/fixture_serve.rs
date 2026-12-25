@@ -249,7 +249,7 @@ fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_conn
     let secrets: [(&str, &[u8]); 4] = [
         ("password", password.as_bytes()),
         ("refused password", wrong.as_bytes()),
-        ("body", body.as_bytes()),
+        ("subject or body", body.as_bytes()),
         ("root key", &home.root),
     ];
     for log in [worked, crashed.log] {

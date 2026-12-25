@@ -119,11 +119,11 @@ impl Home {
         passwords.set(&account.host, &account.username, password).unwrap();
     }
 
-    /// Hands a draft from `account` to bob, which says `text`, over to be sent now.
+    /// Hands a draft from `account` to bob, with `text` as its subject and body, over to be sent now.
     pub fn send(&self, id: u64, account: &Account, text: &str) {
         let draft = LocalDraft {
             to: vec![person(fixture::BOB.email)],
-            subject: "From the server".into(),
+            subject: text.into(),
             text: text.into(),
             plain: true,
             ..LocalDraft::new(id, account.id, person(&account.username))
