@@ -33,6 +33,7 @@ It writes its result to `.harness/gate.json`.
 `scripts/fuzz.sh [seconds] [target…]` fuzzes the parsers that read what a server or a sender wrote, 60 seconds each by default:
 - `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
 - `mime`: a raw message through `crates/mime`'s parser and decoders;
+- `oauth`: the address pasted to end a sign-in on a server;
 - `sanitize`: HTML through the sanitiser. Its output, parsed again, must hold no script, event handler or fetchable URL.
 
 It starts from the fixture corpus, the MIME test corpus and `fuzz/seeds/`. A crash fails the run and leaves its input in `fuzz/artifacts/<target>/`; replay it with `cargo +nightly fuzz run <target> <file>`, fix it, and add the input to a regression test.

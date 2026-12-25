@@ -266,7 +266,7 @@ The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so ou
 
 #377 put it in place: `scripts/fuzz.sh` runs `cargo-fuzz` targets for IMAP responses (`imap`), MIME (`mime`) and the HTML sanitiser (`sanitize`). A run of 45 seconds each for this review found no crash (40 337, 21 649 and 7 784 inputs, at most 513 MB). POP3 responses are covered by property tests (`crates/pop3/src/fuzz.rs`).
 
-- **FUZZ-1. Each parser below has a fuzz target before it is exposed**, and the target has run for 10 minutes without a crash. None has one yet. The issue that first puts a parser in reach of a caller adds its target, unless another issue has by then:
+- **FUZZ-1. Each parser below has a fuzz target before it is exposed**, and the target has run for 10 minutes without a crash. Only the last has one yet, `oauth`. The issue that first puts a parser in reach of a caller adds its target, unless another issue has by then:
 
 | Parser | First exposed by |
 |---|---|
@@ -275,6 +275,7 @@ The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so ou
 | Authorization requests and client metadata documents | #380 |
 | S/MIME messages and certificates. No agent tool opens them | #388 |
 | API bodies | #388, #389 |
+| The address the owner pastes to end a sign-in with Google | #381 |
 
 No workflow runs the fuzzer yet. [HARNESS.md](HARNESS.md#fuzzing) says how to schedule it.
 
@@ -387,7 +388,7 @@ An issue isn't done until its tests cover its row. Each of these issues links he
 | #376 | AUTH-13 (from the CLI: root or the server's own user), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
 | #379 | AUTH-1, AUTH-2, AUTH-8 and AUTH-9 for local tokens, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, REQ-16 for local tokens, from the CLI, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-3, AGENT-6, AGENT-7, LOG-1 to LOG-6, FUZZ-1, and the ignored advisories checked again |
 | #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-16 for grants, REQ-18 for its own pages, REQ-14, REQ-15 and REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-1, SEC-2, SEC-7, AGENT-2, AGENT-3, AGENT-4 if a grant can carry `send` by then, LOG-1, LOG-2, LOG-4, LOG-5, FUZZ-1 |
-| #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-7, LOG-2, LOG-5. The sign-in opens no port |
+| #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-5, SEC-7, LOG-2, LOG-5, FUZZ-1. The sign-in opens no port |
 | #382 | NET-2 to NET-6, BOX-3 on the installed unit, and the whole checklist above |
 | #384 | AUTH-9, AUTH-12, AUTH-13, REQ-9, AGENT-3 to AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
 | #388 | AUTH-1, AUTH-10 to AUTH-13, REQ-1 to REQ-8, REQ-10, REQ-11, REQ-13 to REQ-18, NET-1, NET-4, NET-5, SEC-2, SEC-7, LOG-2 to LOG-6, FUZZ-1 |

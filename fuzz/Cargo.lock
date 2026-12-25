@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.4"
 dependencies = [
  "base64 0.22.1",
  "fastrand",
@@ -295,6 +295,7 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -352,6 +353,7 @@ dependencies = [
 name = "fuzz"
 version = "0.0.0"
 dependencies = [
+ "engine",
  "html5ever",
  "imap",
  "libfuzzer-sys",
@@ -548,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "imap"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.4"
 dependencies = [
  "chrono",
  "engine",
@@ -727,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "mail-mime"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.4"
 dependencies = [
  "ammonia",
  "engine",
