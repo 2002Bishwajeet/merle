@@ -28,8 +28,6 @@ engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
 # Default features: GPUI (gpui-pre), components, icons, X11; Wayland is always on for Linux.
 gpui-kit = "=0.13.0"
-# Mail exchanger lookups for account autoconfig.
-hickory-resolver = "0.26"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
 # these formats.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

@@ -15,7 +15,7 @@ use mail_store::{
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, interval, sleep_until, timeout};
 
 /// How long mail that is on its way when the server is told to stop has to get out. What doesn't stays
 /// queued for the next start.
@@ -25,7 +25,9 @@ const STOP: Duration = Duration::from_secs(2);
 /// How long between two looks for snoozed mail that is due, when none is known to be.
 const LOOK: Duration = Duration::from_secs(60);
 const SHORTEST_LOOK: Duration = Duration::from_secs(1);
-/// How often the agents' log lets go of what it need not keep.
+/// How often the server looks for accounts added or removed on the command line (`admin.rs`).
+const LOOK_FOR_ACCOUNTS: Duration = Duration::from_secs(10);
+/// How often the logs let go of what they need not keep.
 const CLEAN_UP: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
@@ -50,12 +52,30 @@ pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
         stop_signal()?
     };
     let (reporter, reports) = unbounded_channel();
+    let (tls, smtp) = trusted();
     let mut server = Server {
+        runtime: &runtime,
         store,
+        passwords: passwords?,
+        opened_from: (database, key),
+        tls,
+        smtp,
+        reporter,
         accounts: HashMap::new(),
     };
-    server.start_accounts(&runtime, &passwords?, &(database, key), &reporter)?;
-    runtime.block_on(server.run(reports, stop));
+    server.store.forget_trashed_drafts()?;
+    runtime.block_on(async {
+        server.look_for_accounts().await?;
+        server.save_owed_drafts();
+        let running = server
+            .accounts
+            .values()
+            .filter(|syncing| syncing.worker.is_some());
+        let (version, count) = (env!("CARGO_PKG_VERSION"), running.count());
+        log::info!("merle-server {version} runs, accounts: {count}");
+        server.run(reports, stop).await;
+        Ok::<_, Failed>(())
+    })?;
     runtime.shutdown_timeout(STOP);
     log::info!("stopped");
     Ok(())
@@ -86,74 +106,101 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 
 /// The certificates the mail servers are checked against, and how their mail is submitted.
 #[cfg(not(feature = "testing"))]
-fn trusted() -> (Arc<ClientConfig>, SmtpLogin) {
+pub(crate) fn trusted() -> (Arc<ClientConfig>, SmtpLogin) {
     (imap::web_tls(), Smtp::new)
 }
 
 /// As without the feature, or any certificate when `MERLE_TEST_ANY_CERTIFICATE` is set.
 #[cfg(feature = "testing")]
-fn trusted() -> (Arc<ClientConfig>, SmtpLogin) {
+pub(crate) fn trusted() -> (Arc<ClientConfig>, SmtpLogin) {
     match std::env::var_os("MERLE_TEST_ANY_CERTIFICATE") {
         Some(_) => (fixture::tls_config(), Smtp::accepting_any_certificate),
         None => (imap::web_tls(), Smtp::new),
     }
 }
 
-struct Server {
+struct Server<'a> {
+    runtime: &'a Runtime,
     store: Store,
+    passwords: Passwords,
+    opened_from: (PathBuf, Key),
+    tls: Arc<ClientConfig>,
+    smtp: SmtpLogin,
+    reporter: UnboundedSender<Report>,
     accounts: HashMap<AccountId, Syncing>,
 }
 
 struct Syncing {
-    /// `None` once the server stops.
+    /// `None` when its password can't be read, and once the server stops.
     worker: Option<Worker>,
     account: Account,
     status: Status,
     failing_since: Option<SystemTime>,
 }
 
-impl Server {
-    fn start_accounts(
-        &mut self,
-        runtime: &Runtime,
-        passwords: &Passwords,
-        opened_from: &(PathBuf, Key),
-        reports: &UnboundedSender<Report>,
-    ) -> Result<(), Failed> {
-        self.store.forget_trashed_drafts()?;
-        let (tls, smtp) = trusted();
-        for account in self.store.accounts()? {
-            let id = account.id;
-            let credential = match account_credential(passwords.clone(), &account) {
-                Ok(credential) => credential,
-                Err(error) => {
-                    log::error!("account {} doesn't sync: {error}", id.0);
-                    continue;
-                }
-            };
-            let login = Login::new(&account, credential, tls.clone());
-            let worker = Worker::start(runtime, login, smtp, opened_from.clone(), reports.clone());
-            let syncing = Syncing {
-                worker: Some(worker),
-                account,
-                status: Status::Syncing,
-                failing_since: self.store.failing_since(id)?,
-            };
-            self.accounts.insert(id, syncing);
+impl Server<'_> {
+    /// Stops the accounts that were removed, or saved differently, and starts those that are new.
+    async fn look_for_accounts(&mut self) -> Result<(), mail_store::Error> {
+        let saved = self.store.accounts()?;
+        let gone: Vec<Syncing> = self
+            .accounts
+            .extract_if(|_, syncing| !saved.contains(&syncing.account))
+            .map(|(_, syncing)| syncing)
+            .collect();
+        for syncing in gone {
+            if let Some(worker) = syncing.worker
+                && timeout(STOP, worker.stop()).await.is_err()
+            {
+                log::warn!("an account didn't stop in time and is cut off");
+            }
+            log::info!("account {} was removed or changed", syncing.account.id.0);
         }
-        self.save_owed_drafts();
-        let (version, count) = (env!("CARGO_PKG_VERSION"), self.accounts.len());
-        log::info!("merle-server {version} runs, accounts: {count}");
+        for account in saved {
+            if !self.accounts.contains_key(&account.id) {
+                self.start(account)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, account: Account) -> Result<(), mail_store::Error> {
+        let id = account.id;
+        let failing_since = self.store.failing_since(id)?;
+        let (worker, status) = match account_credential(self.passwords.clone(), &account) {
+            Ok(credential) => {
+                let login = Login::new(&account, credential, self.tls.clone());
+                let (opened_from, reporter) = (self.opened_from.clone(), self.reporter.clone());
+                let worker = Worker::start(self.runtime, login, self.smtp, opened_from, reporter);
+                (Some(worker), Status::Syncing)
+            }
+            Err(error) => {
+                log::error!("account {} doesn't sync: {error}", id.0);
+                (None, Status::NoPassword)
+            }
+        };
+        let syncing = Syncing {
+            worker,
+            account,
+            status,
+            failing_since,
+        };
+        self.accounts.insert(id, syncing);
         Ok(())
     }
 
     async fn run(mut self, mut reports: UnboundedReceiver<Report>, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         let (mut look_at, mut clean_up_at) = (Instant::now(), Instant::now());
+        let mut look_for_accounts = interval(LOOK_FOR_ACCOUNTS);
         loop {
             tokio::select! {
                 () = &mut stop => break,
                 Some(report) = reports.recv() => self.receive(report),
+                _ = look_for_accounts.tick() => {
+                    if let Err(error) = self.look_for_accounts().await {
+                        log::warn!("the accounts weren't read: {error}");
+                    }
+                }
                 () = sleep_until(look_at) => {
                     look_at = Instant::now() + self.wake_snoozed();
                     if clean_up_at <= Instant::now() {
@@ -206,23 +253,19 @@ impl Server {
         }
     }
 
-    /// Panics as a bug would, with a password in the message, once an account is in step.
-    #[cfg(feature = "testing")]
-    fn crash_if_asked(&self, account: AccountId) {
-        if std::env::var_os("MERLE_TEST_CRASH").is_some() {
-            let worker = self.accounts[&account].worker.as_ref();
-            let secret = worker.map(|worker| worker.login().credential.secret());
-            panic!("crashed with {}", secret.unwrap().expose());
-        }
-    }
-
     fn synced(&mut self, account: AccountId, event: &SyncEvent) {
         let id = account.0;
         match event {
             SyncEvent::Progress { .. } => self.set_failing_since(account, None),
             SyncEvent::Watching => {
                 #[cfg(feature = "testing")]
-                self.crash_if_asked(account);
+                if let Some(worker) = self
+                    .accounts
+                    .get(&account)
+                    .and_then(|syncing| syncing.worker.as_ref())
+                {
+                    crate::crash_if_asked(&worker.login().credential.secret());
+                }
                 self.save_owed_drafts();
             }
             SyncEvent::Retrying { after, error } => {
@@ -355,6 +398,11 @@ impl Server {
             Ok(0) => {}
             Ok(calls) => log::info!("{calls} agents' calls of over a year ago left the log"),
             Err(error) => log::warn!("the agents' log wasn't cleaned up: {error}"),
+        }
+        match self.store.forget_old_client_actions() {
+            Ok(0) => {}
+            Ok(actions) => log::info!("{actions} actions of over a year ago left the client log"),
+            Err(error) => log::warn!("the client log wasn't cleaned up: {error}"),
         }
     }
 }

@@ -4,6 +4,7 @@ mod accounts;
 mod agent_changes;
 mod agent_log;
 mod categories;
+mod client_log;
 mod contacts;
 mod drafts;
 mod files;
@@ -40,6 +41,7 @@ pub use agent_log::{
     AgentSendState, SendRefused,
 };
 pub use categories::FormerCategory;
+pub use client_log::ClientAction;
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 pub use key::{
@@ -173,6 +175,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_agent_log_append_only.sql"),
     include_str!("../migrations/0043_draft_copies.sql"),
     include_str!("../migrations/0044_credentials.sql"),
+    include_str!("../migrations/0045_client_log.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

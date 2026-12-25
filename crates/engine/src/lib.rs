@@ -14,6 +14,7 @@ mod notifications;
 pub mod oauth;
 mod pacing;
 mod pop3;
+pub mod public;
 mod search;
 mod secret;
 mod send;
