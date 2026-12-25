@@ -280,6 +280,10 @@ never replaces them: a tool that changes mail also has to be switched on for the
 `send_email` is not offered on a server until it has an approval page of its own
 ([#664](https://github.com/2002Bishwajeet/merle/issues/664)).
 
+**For now only `read` is of use on a server.** `merle-ctl` has no command yet to switch on a tool that changes
+mail, or to add an address to the recipient allowlist. Until it has, a token's agent is not offered the
+tools that change mail, whatever its scopes, and `create_draft` refuses every recipient.
+
 **Which agent is which.** Over HTTP the token says who an agent is, not the name the agent gives. Its drafts,
 the changes it can undo and the limits above go by the token, and the log names both. A new token
 inherits nothing from an old one, even with the same label. All tokens together may do twice what one may.
