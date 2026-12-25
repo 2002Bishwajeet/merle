@@ -3126,7 +3126,7 @@ impl Inbox {
     }
 
     /// Opens a new message in the place of what is shown, Settings and the account page included,
-    /// but not over the first launch. A new message nobody has written in yet stays.
+    /// but not over the first launch. That account's new message nobody has written in yet stays.
     pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
             return;
@@ -3136,7 +3136,7 @@ impl Inbox {
         };
         self.leave_settings(cx);
         if let Some(open) = &self.compose
-            && open.read(cx).is_untouched_new(cx)
+            && open.read(cx).is_untouched_new(account, cx)
         {
             open.update(cx, |open, cx| open.edit_recipients(window, cx));
             cx.notify();
@@ -6492,6 +6492,27 @@ mod tests {
         demo.press(cx, "enter");
         let blank = compose_new(&demo, cx);
         assert_eq!((blank.id != kept.id, blank.subject.as_str()), (true, ""));
+    }
+
+    #[gpui_kit::test]
+    async fn compose_in_another_accounts_inbox_replaces_the_blank_message(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let compose_in = |cx: &mut TestAppContext, account| {
+            demo.run(cx, &|inbox, window, cx| {
+                let shown = inbox
+                    .mailboxes
+                    .iter()
+                    .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox));
+                let shown = shown.expect("each account has an Inbox").id;
+                inbox.select(Place::Mailbox(shown), window, cx);
+            });
+            compose_new(&demo, cx)
+        };
+        let written = compose_in(cx, AccountId(2));
+        type_in(&demo, cx, "ada@example.org");
+        compose_in(cx, AccountId(1));
+        let blank = compose_in(cx, AccountId(2));
+        assert_eq!((blank.account, blank.id != written.id), (AccountId(2), true));
     }
 
     #[gpui_kit::test]

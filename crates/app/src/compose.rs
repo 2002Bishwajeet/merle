@@ -749,9 +749,12 @@ impl Compose {
     }
 
     /// A new message nobody has written in: nothing of it is kept.
-    pub fn is_untouched_new(&self, cx: &App) -> bool {
+    pub fn is_untouched_new(&self, account: AccountId, cx: &App) -> bool {
         let store = self.mail.read(cx).store();
-        self.draft.answers.is_none() && !self.unkept && matches!(store.draft_state(self.draft.id), Ok(None))
+        self.draft.account == account
+            && self.draft.answers.is_none()
+            && !self.unkept
+            && matches!(store.draft_state(self.draft.id), Ok(None))
     }
 
     /// Shows the quoted message under the text, or leaves it to the original in view above.
