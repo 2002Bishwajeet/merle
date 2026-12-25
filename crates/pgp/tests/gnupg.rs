@@ -533,6 +533,25 @@ fn gpg_keeps_the_photo_after_we_publish_without_it() {
 }
 
 #[test]
+fn gpg_export_dane_keeps_the_photo() {
+    let Some(gpg) = GnuPg::with_alice("dane-photo") else {
+        return;
+    };
+    gpg.add_alice_photo(JPEG_96);
+
+    let export = |options: &str| {
+        let export = gpg.run(&["--export-options", options, "--export", "alice@example.org"]);
+        assert!(export.status.success(), "{export:?}");
+        export.stdout
+    };
+    // The record is zone text holding the key's bytes; its length says they are all there.
+    let record = String::from_utf8(export("export-dane")).unwrap();
+    let whole = format!("TYPE61 \\# {} (", export("export-local-sigs").len());
+
+    assert!(record.contains(&whole), "{record}");
+}
+
+#[test]
 fn we_read_the_photo_gpg_added() {
     let Some(gpg) = GnuPg::with_alice("gpg-photo") else {
         return;

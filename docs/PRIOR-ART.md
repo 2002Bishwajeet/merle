@@ -82,7 +82,7 @@ The bad signature row has a wider cause that predates photos: rPGP's `verify_bin
 
 **Other programs.**
 
-- **gpg** keeps it (also with `export-clean` and `export-minimal`; `export-dane` drops it) and shows it only with [`show-photos`](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html).
+- **gpg** keeps it (also with `export-clean`, `export-minimal` and `export-dane`) and shows it only with [`show-photos`](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html).
 - **Thunderbird** does not show it: [its key reader](https://github.com/thunderbird/thunderbird-desktop/blob/main/mail/extensions/openpgp/content/modules/RNP.sys.mjs) skips the `(photo)` entry. Its library, RNP, only [recently gained a call to read one](https://github.com/rnpgp/rnp/pull/2430). Read, not installed.
 - **Sequoia** [parses JPEG attributes](https://gitlab.com/sequoia-pgp/sequoia/-/blob/main/openpgp/src/packet/user_attribute.rs), but the source of its command line, [`sq` 1.5.1](https://crates.io/crates/sequoia-sq), has no command that shows or adds one. Read, not installed.
 
