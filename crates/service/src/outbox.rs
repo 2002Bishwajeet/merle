@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, oneshot};
 
 use crate::openpgp;
-use crate::worker::{Login, Report, wait_for};
+use crate::worker::{IDLE_STORE, Login, Report, next_or_let_go, wait_for};
 
 /// How long mail that couldn't be sent waits before the next try, unless sync wakes it sooner.
 const SEND_RETRY: Duration = Duration::from_secs(60);
@@ -88,9 +88,10 @@ pub(crate) async fn send_drafts(
             .and_then(|store| store.next_send_at(account).ok().flatten())
             .map(wait_for);
         let retry = waiting.then_some(SEND_RETRY);
+        let woken = next_or_let_go(&mut store, IDLE_STORE, wake.notified());
         match held.into_iter().chain(retry).min() {
-            Some(wait) => drop(tokio::time::timeout(wait, wake.notified()).await),
-            None => wake.notified().await,
+            Some(wait) => drop(tokio::time::timeout(wait, woken).await),
+            None => woken.await,
         }
     }
 }

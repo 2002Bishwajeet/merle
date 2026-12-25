@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, oneshot};
 
 use crate::fetch::{answer_while_answering, stream_part};
-use crate::worker::{Login, opened};
+use crate::worker::{IDLE_STORE, Login, next_or_let_go, opened};
 
 /// Long enough for a 1 MiB chunk of an attachment at 150 kbit/s.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -103,7 +103,7 @@ pub(crate) async fn download_files(
     mut files: UnboundedReceiver<FileWanted>,
 ) {
     let mut store = None;
-    while let Some((download, done)) = files.recv().await {
+    while let Some((download, done)) = next_or_let_go(&mut store, IDLE_STORE, files.recv()).await {
         let result = if download.transfer.cancelled() {
             Err(cancelled())
         } else {
@@ -126,7 +126,7 @@ pub(crate) async fn download_inline_images(
     mut wanted: UnboundedReceiver<InlineWanted>,
 ) {
     let mut store = None;
-    while let Some((message, images, done)) = wanted.recv().await {
+    while let Some((message, images, done)) = next_or_let_go(&mut store, IDLE_STORE, wanted.recv()).await {
         if done.is_closed() {
             continue;
         }

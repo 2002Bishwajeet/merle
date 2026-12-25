@@ -37,6 +37,8 @@ fixture = { path = "../fixture" }
 mail-pgp = { path = "../pgp", features = ["testing"] }
 # `Smtp::accepting_any_certificate`, for the fixture's self-signed certificate.
 mail-smtp = { path = "../smtp", features = ["testing"] }
+# A paused clock, for what happens after a while.
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

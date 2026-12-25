@@ -931,7 +931,8 @@ mod tests {
     #[test]
     fn perf_suggests_among_20000_contacts() {
         let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
+        let mut store =
+            Store::open_with_large_cache(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let people: Vec<Address> = (0..20_000)
             .map(|i| person(&format!("Person Number{i}"), &format!("user{i}@example.com")))
             .collect();
