@@ -808,7 +808,8 @@ impl Reader {
     /// Fetches the page's remote content again, after some of it failed to load.
     pub fn retry_remote_content(&mut self, cx: &mut Context<Self>) {
         if self.remote_bar_shown() && self.can_retry() {
-            self.restart_session();
+            self.session.cancel();
+            self.session = self.session.retrying();
             self.update_body_with(true, cx);
         }
     }

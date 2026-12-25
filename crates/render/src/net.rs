@@ -64,6 +64,11 @@ enum Failure {
 }
 
 impl Failure {
+    /// Matches what [`FailedRemote::retryable`] counts.
+    fn retryable(self) -> bool {
+        matches!(self, Self::Unreachable | Self::TimedOut | Self::Unavailable)
+    }
+
     fn message(self) -> String {
         match self {
             Self::Unreachable => "the image host could not be reached",
@@ -135,6 +140,20 @@ impl Fetched {
             requested: Mutex::default(),
             max_requests,
             bytes_left: AtomicU64::new(max_bytes),
+        }
+    }
+
+    /// What a retry starts from: everything fetched, and what was spent on it, less the
+    /// failures that fetching again may mend.
+    pub(crate) fn retrying(&self) -> Self {
+        let mut responses = self.responses().clone();
+        responses.retain(|_, response| !matches!(response, Err(failure) if failure.retryable()));
+        let requested = self.requested.lock().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            responses: Mutex::new(responses),
+            requested: Mutex::new(requested.clone()),
+            max_requests: self.max_requests,
+            bytes_left: AtomicU64::new(self.bytes_left.load(Ordering::SeqCst)),
         }
     }
 
@@ -950,6 +969,30 @@ mod tests {
         assert_eq!(
             failed,
             [(1, 0, 0), (1, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, 1), (0, 1, 1)]
+        );
+    }
+
+    #[test]
+    fn a_retried_session_fetches_again_only_what_may_now_load() {
+        let (loads, requests) = image_server(&GREEN_PNG, Duration::ZERO);
+        let (gone, _asked_gone) = one_request_server("404 Not Found");
+        let (busy, _asked_busy) = one_request_server("503 Service Unavailable");
+        let html = SanitizedHtml {
+            remote_resources: vec![loads, gone, busy],
+            ..remote_images(3, "")
+        };
+        let session = Session::default();
+        let first = paint(&html, 100., Remote::Allowed, &session).failed_remote;
+        let second = paint(&html, 100., Remote::Allowed, &session.retrying()).failed_remote;
+        let failed = |unreachable, unavailable| FailedRemote {
+            unreachable,
+            unavailable,
+            refused: 1,
+            ..FailedRemote::default()
+        };
+        assert_eq!(
+            (first, second, requests.served.load(Ordering::SeqCst)),
+            (failed(0, 1), failed(1, 0), 1)
         );
     }
 

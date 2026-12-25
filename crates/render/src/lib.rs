@@ -215,6 +215,15 @@ impl Session {
         }
     }
 
+    /// A session for fetching again what failed in this one and may now load. It keeps what
+    /// this one fetched, so each retry gets further, and its caps.
+    pub fn retrying(&self) -> Self {
+        Self {
+            fetched: Arc::new(self.fetched.retrying()),
+            ..Self::default()
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
     }
