@@ -748,6 +748,12 @@ impl Compose {
         self.draft.answers.map(|(message, _)| message)
     }
 
+    /// A new message nobody has written in: nothing of it is kept.
+    pub fn is_untouched_new(&self, cx: &App) -> bool {
+        let store = self.mail.read(cx).store();
+        self.draft.answers.is_none() && !self.unkept && matches!(store.draft_state(self.draft.id), Ok(None))
+    }
+
     /// Shows the quoted message under the text, or leaves it to the original in view above.
     pub fn show_quote(&mut self, shown: bool) {
         self.quote_shown = shown;
@@ -767,7 +773,7 @@ impl Compose {
         cx.notify();
     }
 
-    fn edit_recipients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn edit_recipients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.expand(cx);
         self.to.update(cx, |to, cx| to.focus(window, cx));
     }
