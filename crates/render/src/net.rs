@@ -157,7 +157,10 @@ impl Fetched {
     /// with the raised caps less the bytes already spent.
     pub(crate) fn raising(&self) -> Self {
         let mut raising = self.retrying();
-        let responses = raising.responses.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let responses = raising
+            .responses
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         responses.retain(|_, response| !matches!(response, Err(Failure::OverLimit)));
         let spent: u64 = responses.values().flatten().map(|bytes| bytes.len() as u64).sum();
         raising.max_requests = RAISED_REQUESTS;
