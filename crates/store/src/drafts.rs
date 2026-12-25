@@ -24,13 +24,13 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, re
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
 /// The drafts of account `?1` whose latest version has no copy in the server's Drafts, unless a
-/// copy of an older one is listed there. Those to be encrypted are never saved there by the user,
-/// so they are all here; an agent's can be, so it counts as a plain one does.
+/// copy of an older one is listed there. Those to be encrypted are never saved there, so they are
+/// all here unless a save from before is still queued or listed.
 ///
-/// A plain draft, or an agent's, is here while a save of it is queued or was refused, or one is
-/// still to be queued, or its saved copy was deleted since; one this computer moved out of Drafts
-/// isn't deleted. With none of those, the server saved it without saying its UID, or renumbered
-/// Drafts since, so it is there, and a plain draft stays out while a newer version waits.
+/// A plain draft is here while a save of it is queued or was refused, or one is still to be queued,
+/// or its saved copy was deleted since; one this computer moved out of Drafts isn't deleted. With
+/// none of those, the server saved it without saying its UID, or renumbered Drafts since, so it is
+/// there, and a plain draft stays out while a newer version waits.
 const KEPT_HERE: &str = "account_id = ?1 AND sending = 0
     AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
     AND id NOT IN (SELECT draft FROM trashed_drafts)
@@ -48,7 +48,7 @@ const KEPT_HERE: &str = "account_id = ?1 AND sending = 0
             JOIN mailboxes b ON b.account_id = v.account_id AND b.role = 'drafts'
             WHERE v.account_id = drafts.account_id AND v.draft = drafts.id
             AND v.uid_validity != b.uid_validity)))
-    AND ((encrypt = 1 AND id NOT IN (SELECT draft FROM agent_drafts))
+    AND (encrypt = 1
         OR owed > 0
         OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
             AND o.action = 'draft' AND o.draft = drafts.id)
@@ -1000,35 +1000,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_agents_draft_the_server_saved_without_saying_its_uid_is_not_kept_here() {
+    fn an_agents_encrypted_draft_with_no_save_is_kept_here() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let mut written = draft(0, None);
         store
             .put_agent_draft(&mut written, "claude-code", "a@example.org")
             .unwrap();
-        let save = |store: &mut Store| {
-            let message = b"Subject: x\r\n\r\nx".to_vec();
-            let save = engine::Action::AppendDraft {
-                draft: written.id,
-                message,
-                replaces: Vec::new(),
-            };
-            store.queue(AccountId(1), &save).unwrap();
-            store.next_action(AccountId(1)).unwrap().unwrap().id
-        };
-        let id = save(&mut store);
-        store.draft_saved(AccountId(1), id, written.id, &[]).unwrap();
-        let saved = kept_here(&store);
-        let id = save(&mut store);
-        store.give_up(id, "refused").unwrap();
-        let refused = kept_here(&store);
-        store.cancel_draft(AccountId(1), written.id).unwrap();
-        store.put_draft(&written).unwrap();
-        assert_eq!(
-            (saved, refused, kept_here(&store)),
-            (vec![], vec![written.id], vec![written.id])
-        );
+        assert_eq!(kept_here(&store), vec![written.id]);
     }
 
     #[test]

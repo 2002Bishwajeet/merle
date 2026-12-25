@@ -282,15 +282,17 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
         });
     }
     let draft = call.draft?;
+    let kept = store.draft(draft).ok().flatten();
     let place = match call.uid {
         Some(uid) => format!("in Drafts, UID {}", uid.get()),
+        None if kept.as_ref().is_some_and(|kept| kept.encrypt) => "kept on this computer".to_owned(),
         None => "waiting to be saved in Drafts".to_owned(),
     };
     let message_id = call
         .message_id
         .as_deref()
         .map_or_default(|id| format!(" \u{b7} <{id}>"));
-    Some(match store.draft(draft).ok().flatten() {
+    Some(match kept {
         Some(kept) => format!(
             "Draft \u{201c}{}\u{201d} {place}{message_id}",
             crate::labels::subject(Some(&kept.subject))
@@ -716,6 +718,40 @@ mod tests {
                 u64::try_from(png.len()).unwrap(),
                 true
             ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_is_logged_as_kept_on_this_computer() {
+        let (_directory, mut store, account) = store();
+        let mut draft = LocalDraft {
+            subject: "Lunch?".into(),
+            encrypt: true,
+            ..LocalDraft::new(0, account, address("demo1@example.org"))
+        };
+        store
+            .put_agent_draft(&mut draft, "claude-code", "m1@example.org")
+            .unwrap();
+        store
+            .log_agent_call(&AgentCall {
+                at: SystemTime::now(),
+                client: Some("claude-code".into()),
+                tool: "create_draft".into(),
+                arguments: "{}".into(),
+                outcome: "ok".into(),
+                account: Some(account),
+                draft: Some(draft.id),
+                message_id: None,
+                send: None,
+                uid: None,
+            })
+            .unwrap();
+        let linked: Vec<_> = activity(&store).into_iter().map(|line| line.linked).collect();
+        assert_eq!(
+            linked,
+            [Some(
+                "Draft \u{201c}Lunch?\u{201d} kept on this computer".to_owned()
+            )]
         );
     }
 
