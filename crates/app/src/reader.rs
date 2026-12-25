@@ -3399,11 +3399,11 @@ mod tests {
     async fn junk_and_encrypted_mail_load_nothing_with_pictures_always_loaded(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
         let (url, requests) = missing_image_server();
-        let junk = |junk| OpenMessage {
+        let marked = |junk| OpenMessage {
             junk,
-            ..always_loaded(1, url.clone())
+            ..always_loaded(2, url.clone())
         };
-        let (_window, reader) = open_reader(cx, junk(true)).await;
+        let (_window, reader) = open_reader(cx, marked(true)).await;
         let remote = |cx: &mut TestAppContext| {
             cx.run_until_parked();
             cx.update(|cx| reader.read(cx).remote())
@@ -3429,25 +3429,9 @@ mod tests {
             (in_junk, decrypted, turned_on, asked),
             (Remote::Blocked, Remote::Blocked, Remote::Blocked, 0)
         );
-        reader.update(cx, |reader, cx| {
-            reader.show(
-                OpenMessage {
-                    junk: false,
-                    ..always_loaded(2, url.clone())
-                },
-                cx,
-            );
-        });
+        reader.update(cx, |reader, cx| reader.show(marked(false), cx));
         let before = remote(cx);
-        reader.update(cx, |reader, cx| {
-            reader.show(
-                OpenMessage {
-                    junk: true,
-                    ..always_loaded(2, url.clone())
-                },
-                cx,
-            );
-        });
+        reader.update(cx, |reader, cx| reader.show(marked(true), cx));
         assert_eq!((before, remote(cx)), (Remote::Allowed, Remote::Blocked));
     }
 
