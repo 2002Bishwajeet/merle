@@ -235,6 +235,9 @@ async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &
         click(cx, *window, "account-menu-1");
         click(cx, *window, "photo-account-1");
         step(cx);
+        // A dialog that is closing keeps its buttons until its transition ends.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx, *window);
         photos(cx)
     };
     let chosen = in_dialog(cx, &|cx| {

@@ -599,13 +599,17 @@ mod tests {
                     step(window, cx)
                 })
                 .unwrap();
+            self.settle(cx);
+            result
+        }
+
+        fn settle(&self, cx: &mut TestAppContext) {
             for _ in 0..2 {
                 cx.run_until_parked();
                 cx.executor().advance_clock(Duration::from_millis(500));
                 cx.update_window(self.window, |_, window, cx| window.render_frame(cx))
                     .unwrap();
             }
-            result
         }
 
         fn click(&self, cx: &mut TestAppContext, id: &'static str) {
@@ -658,7 +662,7 @@ mod tests {
                 let circle = window.find("photo-circle").bounds().origin;
                 let picture = window.find("photo-placed").bounds();
                 let from = picture.origin - circle;
-                [from.x, from.y, picture.size.width].map(|length| length.round())
+                [from.x, from.y, picture.size.width]
             })
         }
 
@@ -708,6 +712,7 @@ mod tests {
             assert!(options.files && !options.directories && !options.multiple);
             Some(vec![picture])
         });
+        demo.settle(cx);
         assert!(demo.shows(cx, "photo-placed"));
         demo.click(cx, "photo-save");
         assert!(demo.photos(cx)[0].1 && !demo.shows(cx, "photo-circle"));
@@ -779,19 +784,22 @@ mod tests {
         let smallest = demo.placed(cx);
         demo.press(cx, &["tab", "end"]);
         let largest = demo.placed(cx);
-        assert_eq!(
-            [dropped, nudged, dragged, to_its_edge, zoomed, smallest, largest],
-            [
-                [-84., 0., 336.],
-                [-76., 0., 336.],
-                [-64., 0., 336.],
-                [0., 0., 336.],
-                [-8., -8., 370.],
-                [0., 0., 336.],
-                [-252., -252., 1344.],
-            ]
-            .map(|expected| expected.map(px))
-        );
+        for (step, placed, expected) in [
+            ("dropped", dropped, [-84., 0., 336.]),
+            ("nudged", nudged, [-75.6, 0., 336.]),
+            ("dragged", dragged, [-64., 0., 336.]),
+            ("to its edge", to_its_edge, [0., 0., 336.]),
+            ("zoomed", zoomed, [-8.4, -8.4, 369.6]),
+            ("smallest", smallest, [0., 0., 336.]),
+            ("largest", largest, [-252., -252., 1344.]),
+        ] {
+            // Layout snaps each edge to a device pixel.
+            let near = |(at, expected): (Pixels, f32)| (at - px(expected)).abs() < px(1.);
+            assert!(
+                placed.into_iter().zip(expected).all(near),
+                "{step}: {placed:?}, not {expected:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]
@@ -892,7 +900,7 @@ mod tests {
     #[gpui_kit::test]
     async fn closed_the_focus_returns_to_the_accounts_menu_in_settings(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 404, Vec::new()).await;
-        demo.click(cx, "open-settings");
+        demo.press(cx, &["ctrl-,"]);
         demo.click(cx, "account-menu-2");
         demo.click(cx, "photo-account-2");
         assert!(demo.shows(cx, "photo-circle"));
