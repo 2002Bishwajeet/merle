@@ -3128,7 +3128,7 @@ impl Inbox {
     }
 
     /// Opens a new message in the place of what is shown, Settings and the account page included,
-    /// but not over the first launch.
+    /// but not over the first launch. That account's new message nobody has written in yet stays.
     pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
             return;
@@ -3137,11 +3137,15 @@ impl Inbox {
             return;
         };
         self.leave_settings(cx);
+        if let Some(open) = &self.compose
+            && open.read(cx).is_untouched_new(account, cx)
+        {
+            open.update(cx, |open, cx| open.edit_recipients(window, cx));
+            cx.notify();
+            return;
+        }
         self.close_compose(cx);
         let draft = self.mail.update(cx, |mail, _| {
-            if let Some(draft) = mail.draft_for(account, None) {
-                return Some(draft);
-            }
             let state = mail.accounts().iter().find(|state| state.account.id == account)?;
             let draft = mail_mime::Draft {
                 rich: !mail.settings().compose_plain,
@@ -6449,46 +6453,84 @@ mod tests {
         assert!(cx.update(|cx| view.read(cx).agent_preview.is_none()));
     }
 
-    #[gpui_kit::test]
-    async fn a_new_message_asked_for_again_reopens_with_what_was_just_typed(cx: &mut TestAppContext) {
+    /// Presses Compose: the draft then in the pane.
+    fn compose_new(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.new_message(&NewMessage, window, cx);
+        });
+        composed(demo, cx)
+    }
+
+    /// The draft in the compose pane, typing included.
+    fn composed(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
         cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::init(cx);
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let profile = crate::Profile::scratch(directory.path());
-        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, 0).unwrap();
-        drop(store);
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Inbox::new(mail, window, cx))
-            })
-        });
-        let (window, view) = opening.await.expect("open the inbox window");
-        let new_message = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| {
-                view.update(cx, |inbox, cx| inbox.new_message(&NewMessage, window, cx));
-                window.render_frame(cx);
-            })
+            let compose = demo.inbox.read(cx).compose().expect("the compose pane is open");
+            compose.read(cx).draft(cx)
+        })
+    }
+
+    fn type_in(demo: &Demo, cx: &mut TestAppContext, text: &str) {
+        cx.update_window(demo.window, |_, window, cx| window.input(text, cx))
             .unwrap();
-            cx.run_until_parked();
-        };
-        new_message(cx);
-        cx.update_window(window, |_, window, cx| window.input("grace@example.org", cx))
-            .unwrap();
-        new_message(cx);
-        let to = cx.update(|cx| {
-            let compose = view.read(cx).compose().expect("the compose pane is open");
-            compose.read(cx).draft(cx).to
-        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn compose_opens_a_blank_message_and_leaves_the_unfinished_one_in_drafts(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let unfinished = compose_new(&demo, cx);
+        type_in(&demo, cx, "grace@example.org");
+        let blank = compose_new(&demo, cx);
+        open_drafts(&demo, cx);
         assert_eq!(
-            to,
-            [engine::Address {
-                name: None,
-                email: "grace@example.org".into()
-            }]
+            (blank.id != unfinished.id, blank.to, listed_kept_here(&demo, cx).0),
+            (true, vec![], vec![Some(unfinished.id)])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn compose_leaves_a_draft_reopened_from_drafts_and_opens_a_blank_one(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let kept = plain_draft(&demo, cx, 41, "Lunch on Friday");
+        open_drafts(&demo, cx);
+        demo.press(cx, "enter");
+        let blank = compose_new(&demo, cx);
+        assert_eq!((blank.id != kept.id, blank.subject.as_str()), (true, ""));
+    }
+
+    #[gpui_kit::test]
+    async fn compose_in_another_accounts_inbox_replaces_the_blank_message(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let compose_in = |cx: &mut TestAppContext, account| {
+            demo.run(cx, &|inbox, window, cx| {
+                let shown = inbox
+                    .mailboxes
+                    .iter()
+                    .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox));
+                let shown = shown.expect("each account has an Inbox").id;
+                inbox.select(Place::Mailbox(shown), window, cx);
+            });
+            compose_new(&demo, cx)
+        };
+        let written = compose_in(cx, AccountId(2));
+        type_in(&demo, cx, "ada@example.org");
+        compose_in(cx, AccountId(1));
+        let blank = compose_in(cx, AccountId(2));
+        assert_eq!((blank.account, blank.id != written.id), (AccountId(2), true));
+    }
+
+    #[gpui_kit::test]
+    async fn compose_pressed_again_keeps_the_untouched_new_message(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let first = compose_new(&demo, cx);
+        click(&demo, cx, "compose-body");
+        let again = compose_new(&demo, cx);
+        type_in(&demo, cx, "ada@example.org");
+        let typed = composed(&demo, cx);
+        let to: Vec<_> = typed.to.into_iter().map(|address| address.email).collect();
+        assert_eq!(
+            (again.id, typed.text.as_str(), to),
+            (first.id, "", vec!["ada@example.org".to_owned()])
         );
     }
 

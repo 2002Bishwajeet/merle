@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use common::{Home, Link, Running, account, alice, due, holds, random_secret, stored, wait_until};
+use common::{
+    Home, Link, Running, account, alice, allowed_core_files, due, has_systemd_and_sudo, holds, id,
+    random_secret, stored, sudo, wait_until,
+};
 use engine::{Action, Flags, Messages, Protocol, StoreMode};
 use fixture::{ALICE, BOB, Imap};
 
@@ -223,16 +226,8 @@ fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_conn
     running.wait_for_log("account 1 can't reach its server");
     let worked = running.stop("TERM").cleanly();
 
-    // The shell lets the crash write a core file, which only the server itself then prevents.
-    let mut crash = Command::new("sh");
-    crash.args(["-c", "ulimit -c unlimited; exec \"$@\"", "sh"]);
-    crash.arg(command.get_program()).args(command.get_args());
-    for (name, value) in command.get_envs() {
-        if let Some(value) = value {
-            crash.env(name, value);
-        }
-    }
-    crash.env("MERLE_TEST_CRASH", "1").current_dir(home.directory());
+    command.env("MERLE_TEST_CRASH", "1");
+    let mut crash = allowed_core_files(&command, home.directory());
     let crashed = Running::new(&mut crash).wait();
     assert_eq!(
         (crashed.status.signal().is_some(), crashed.status.core_dumped()),
@@ -292,13 +287,6 @@ fn idle_memory_with_one_account_is_measured() {
 
 const TEST_UNIT: &str = "merle-server-test";
 
-fn sudo(arguments: &[&str]) -> String {
-    let output = Command::new("sudo").arg("-n").args(arguments).output().unwrap();
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{arguments:?}: {said}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
 /// The shipped unit, installed under another name and run as the user of the tests, so that the machine
 /// needs no `merle` user and keeps a server it may have. Nothing of the sandbox is changed.
 struct Installed {
@@ -316,10 +304,6 @@ impl Installed {
             unit: format!("/run/systemd/system/{TEST_UNIT}.service"),
             state: Path::new("/var/lib").join(TEST_UNIT),
             since: SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs(),
-        };
-        let id = |what| {
-            let output = Command::new("id").arg(what).output().unwrap();
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
         let changes = format!(
             "[Service]\nUser={user}\nStateDirectory=\nStateDirectory={TEST_UNIT}\n\
@@ -391,8 +375,7 @@ impl Drop for Installed {
 #[test]
 #[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
 fn the_server_syncs_and_sends_inside_its_systemd_sandbox() {
-    let sudo_works = Command::new("sudo").args(["-n", "true"]).output();
-    if !Path::new("/run/systemd/system").is_dir() || !sudo_works.is_ok_and(|output| output.status.success()) {
+    if !has_systemd_and_sudo() {
         eprintln!("SKIP: installing a system unit needs systemd and sudo without a password, as in CI");
         return;
     }

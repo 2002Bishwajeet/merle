@@ -2,7 +2,7 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, address, open};
+use common::{address, database, open};
 use engine::{AccountId, Action, LocalDraft, MailboxRole, Messages, SavedDraft, SyncState, Uid, UidValidity};
 use mail_store::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR,
@@ -56,16 +56,6 @@ fn agent_log_shows_the_newest_calls_first() {
         .map(|call| call.tool)
         .collect();
     assert_eq!(log, ["read_message", "search"]);
-}
-
-/// The store's database, as other code with its key opens it.
-fn database(fixture: &Fixture) -> rusqlite::Connection {
-    let database = rusqlite::Connection::open(&fixture.path).unwrap();
-    let key = "11".repeat(32);
-    database
-        .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
-        .unwrap();
-    database
 }
 
 #[test]
