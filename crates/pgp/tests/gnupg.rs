@@ -74,8 +74,16 @@ impl GnuPg {
             eprintln!("gpg not installed; skipping");
             return None;
         }
-        let home = std::env::temp_dir().join(format!("rm-pgp-{}-{name}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("g{}-{name}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
+        // gpg-agent refuses a socket path that doesn't fit macOS's 104-byte `sun_path`, and gpg
+        // then only says that it can't connect.
+        let socket = home.canonicalize().unwrap().join("S.gpg-agent.browser");
+        assert!(
+            !cfg!(target_os = "macos") || socket.as_os_str().len() < 103,
+            "too long for a socket: {}",
+            socket.display()
+        );
         let gpg = GnuPg(home);
         let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
         let import = gpg.run(&["--import", &key]);
