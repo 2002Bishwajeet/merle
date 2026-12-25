@@ -56,7 +56,7 @@ fn changed() -> Settings {
                 account: AccountId(1),
                 access: AgentAccess::Send,
             }],
-            agreed_accounts: vec![AccountId(1)],
+            agreed_accounts: vec![AccountId(1), AccountId(2)],
             decrypt_accounts: vec![AccountId(1)],
             mailboxes: vec![MailboxAccess {
                 account: AccountId(1),
