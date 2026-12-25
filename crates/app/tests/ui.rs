@@ -3510,6 +3510,36 @@ async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_setting
 }
 
 #[gpui_kit::test]
+async fn settings_does_not_promise_that_every_agent_change_can_be_undone(cx: &mut TestAppContext) {
+    let mut accounts = Vec::new();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        store
+            .change_settings(|settings| settings.agents.enabled = true)
+            .unwrap();
+        accounts.push(app::demo::seed(store, 0).unwrap());
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    let settings = cx.update(|cx| inbox.read(cx).settings().cloned()).unwrap();
+    cx.update_window(*window, |_, window, cx| {
+        settings.update(cx, |settings, cx| {
+            settings.show(app::settings::Area::Agents, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, *window);
+    let changes = find_in(cx, *window, ("agents-changes", accounts[0].0))
+        .and_then(|description| description.label().map(str::to_owned));
+    assert_eq!(
+        changes.as_deref(),
+        Some(
+            "What agents may change in this account's mail; they never delete mail. \
+             Changes are logged, and an agent can undo most of them, but not every move."
+        )
+    );
+}
+
+#[gpui_kit::test]
 async fn sent_lists_who_each_message_went_to(cx: &mut TestAppContext) {
     let opened = &open_two_accounts(cx).await;
     let Opened { window, inbox, .. } = opened;
