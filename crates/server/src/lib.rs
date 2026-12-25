@@ -43,8 +43,9 @@ Usage: merle-server <command> [--profile <dir>]
 
 `account add` asks for the password, or reads it from standard input when that is no terminal. With
 --oauth it prints the page to open on any device: for Microsoft with a code to type there, and for Google
-it then asks for the address of the page the browser ends on. What a command prints is one record on each line, its fields separated by tabs. A command that fails says why
-on standard error and exits with 1, or with 2 when it was misspelt.
+it then asks for the address of the page the browser ends on. What a command prints is one record on each
+line, its fields separated by tabs. A command that fails says why on standard error and exits with 1, or
+with 2 when it was misspelt.
 
 Only the unit merle-server.service gets the key that opens the mail, so run every command but serve
 with merle-ctl, as root: `merle-ctl account list`. On a server that a passphrase unlocks, run them as its
