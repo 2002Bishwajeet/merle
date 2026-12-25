@@ -108,17 +108,16 @@ mod tests {
     #[gpui_kit::test]
     fn an_account_in_step_gives_memory_back_once_it_is_quiet(cx: &mut TestAppContext) {
         let (_directory, mail, account) = open(cx);
-        let cached = |cx: &mut TestAppContext| mail.update(cx, |mail, _| mail.store().page_cache_bytes());
         mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
-        let before = (given_back_after(cx, QUIET / 2), cached(cx));
-        let after = (given_back_after(cx, QUIET / 2), cached(cx));
-        assert_eq!((before.0, after.0), (0, 1));
-        assert!(
-            after.1 < before.1 / 2,
-            "{} bytes of pages, then {}",
-            before.1,
-            after.1
-        );
+        let halfway = given_back_after(cx, QUIET / 2);
+        let read = mail.update(cx, |mail, _| {
+            assert_eq!(mail.store().damage().unwrap(), [""; 0], "reads every page");
+            mail.store().page_cache_bytes()
+        });
+        let quiet = given_back_after(cx, QUIET / 2);
+        let kept = mail.update(cx, |mail, _| mail.store().page_cache_bytes());
+        assert_eq!([halfway, quiet], [0, 1]);
+        assert!(kept < read / 2, "{read} bytes of pages, then {kept}");
     }
 
     #[gpui_kit::test]
