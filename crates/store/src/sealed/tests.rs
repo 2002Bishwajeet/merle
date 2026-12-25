@@ -529,14 +529,22 @@ fn shown(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(out), String::from_utf8_lossy(err))
 }
 
+/// The libraries that log payloads below `info`, which SEC-3 makes the server's logger cap.
+const LOG_PAYLOADS: [&str; 7] = ["ureq", "ureq_proto", "io_imap", "rmcp", "rustls", "hyper", "h2"];
+
+/// Logs everything a server may: all levels, but `LOG_PAYLOADS` from `info` up.
 struct StderrLog;
 
 impl log::Log for StderrLog {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        let library = metadata.target().split("::").next().unwrap();
+        metadata.level() <= log::Level::Info || !LOG_PAYLOADS.contains(&library)
     }
 
     fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         let line = format!("{} {}: {}\n", record.level(), record.target(), record.args());
         std::io::stderr().write_all(line.as_bytes()).unwrap();
     }
@@ -621,12 +629,50 @@ fn spellings(secret: &[u8]) -> Vec<Vec<u8>> {
     ]
 }
 
+const DUMP_ROW: usize = 16;
+
+/// The bytes of a hex dump's row in `line`, in groups of one or two bytes, without the row's text
+/// column. `--` stands for each byte a short row lacks.
+fn hex_row(line: &str) -> Vec<u8> {
+    let (mut longest, mut run) = (Vec::new(), Vec::new());
+    for word in line.split_whitespace() {
+        let digits = word.trim_end_matches('-');
+        let is_group = matches!(digits.len(), 2 | 4) && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !is_group {
+            run.clear();
+            continue;
+        }
+        let bytes = (0..digits.len()).step_by(2);
+        run.extend(bytes.map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap()));
+        if run.len() > longest.len() {
+            longest.clone_from(&run);
+        }
+    }
+    longest.truncate(DUMP_ROW);
+    longest
+}
+
 /// The bytes of every hex dump in `text`, whose rows would split a secret.
 fn hex_dumps(text: &str) -> Vec<u8> {
-    text.split_whitespace()
-        .filter(|word| word.len() == 2)
-        .filter_map(|word| u8::from_str_radix(word, 16).ok())
-        .collect()
+    text.lines().flat_map(hex_row).collect()
+}
+
+#[test]
+fn a_secret_split_across_the_rows_of_a_hex_dump_is_found() {
+    let ureq_proto = "\
+TRACE ureq_proto::util: 7b22 7265 6672 6573 685f 746f 6b65 6e22  {\"refresh_token\"
+TRACE ureq_proto::util: 3a22 6875 6e74 6572 3268 756e 7465 7232  :\"hunter2hunter2
+TRACE ureq_proto::util: 6875 6e74 6572 3222 7d-- ---- ---- ----  hunter2\"}.......
+";
+    let hexdump = "\
+00000000  7b 22 72 65 66 72 65 73  68 5f 74 6f 6b 65 6e 22  |{\"refresh_token\"|
+00000010  3a 22 68 75 6e 74 65 72  32 68 75 6e 74 65 72 32  |:\"hunter2hunter2|
+00000020  68 75 6e 74 65 72 32 22  7d                       |hunter2\"}|
+";
+    for dump in [ureq_proto, hexdump] {
+        let bytes = hex_dumps(dump);
+        assert_eq!(bytes, br#"{"refresh_token":"hunter2hunter2hunter2"}"#, "{dump}");
+    }
 }
 
 #[test]
@@ -674,8 +720,13 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
         ("root key", &root.0),
     ];
     for (name, secret) in secrets {
-        let leaked = spellings(secret).iter().any(|spelling| holds(&capture, spelling));
-        assert!(!leaked && !holds(&dumped, secret), "the {name} is in the output");
+        for spelling in spellings(secret) {
+            assert!(!holds(&capture, &spelling), "the {name} is in the output");
+            assert!(
+                !holds(&dumped, &spelling),
+                "the {name} is in a hex dump in the output"
+            );
+        }
     }
     let left: Vec<_> = files_named(server.directory.path(), "core");
     assert!(!output.status.success() && left.is_empty(), "{left:?}");
