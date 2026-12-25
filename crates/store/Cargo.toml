@@ -9,17 +9,23 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+base64 = "0.22"
+# Seals the store key and the account secrets under a server's root key (ADR-0009).
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 dirs = "6"
 engine = { path = "../engine" }
 getrandom = "0.4"
 keyring = "4"
 # Account passwords in a store of our choosing: the OS keyring, or memory for tests and scripted runs.
 keyring-core = "1"
+log = "0.4"
 mail-mime = { path = "../mime" }
 miniz_oxide = "0.9"
 rusqlite = { version = "0.43", default-features = false, features = ["blob", "bundled-sqlcipher-vendored-openssl", "cache", "fallible_uint"] }
 sha2 = "0.10"
+tempfile = "3"
 thiserror = "2"
+zeroize = "1"
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
@@ -27,7 +33,6 @@ fixture = { path = "../fixture" }
 imap = { path = "../imap" }
 mail-pop3 = { path = "../pop3" }
 proptest.workspace = true
-tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [lints]
