@@ -46,8 +46,8 @@ pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
-    PasswordError, Passwords, WithPasswords, account_credential, export_root_key, import_root_key,
-    open_profile, open_profile_asking, password_login, profile_directory, rotate_root_key,
+    PasswordError, Passwords, WithPasswords, account_credential, create_private, export_root_key,
+    import_root_key, open_profile, open_profile_asking, password_login, profile_directory, rotate_root_key,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use key::{TestKey, open_server_profile};

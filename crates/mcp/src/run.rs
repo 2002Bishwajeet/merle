@@ -9,10 +9,22 @@ use rustls::ClientConfig;
 use crate::{MailServer, serve_stdio};
 
 /// `merle-mcp`: serves MCP over stdio against the app's store, with its key from the OS
-/// keyring, until stdin closes. It takes no arguments: agents run it, and one with a shell must
-/// not switch on what the user left off in the app's Settings (ADR-0008).
+/// keyring, until stdin closes. It takes no arguments but `--version`: agents run it, and one with a
+/// shell must not switch on what the user left off in the app's Settings (ADR-0008).
 pub fn run_default() -> i32 {
+    #[allow(clippy::print_stdout)] // guard: `--version` answers on stdout, and no MCP follows
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!("merle-mcp {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    if let Some(profile) = profile_directory() {
+        mail_service::diagnostics::start("merle-mcp", &profile);
+    }
     let arguments = std::env::args_os().len() > 1;
+    #[cfg(feature = "testing")]
+    if let Ok(mail) = std::env::var("RUST_MAIL_TEST_CRASH") {
+        panic!("can't read {mail}");
+    }
     #[cfg(feature = "testing")]
     if std::env::var_os("RUST_MAIL_TEST_KEY").is_some() {
         return run(Backend::Test, arguments);

@@ -14,13 +14,13 @@ use engine::{
 };
 use jiff::Timestamp;
 use mail_service::autoconfig::HttpNet;
+use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
 use mail_store::{ClientAction, OpenedProfile, PasswordError, Passwords, Store, profile_directory};
 use zeroize::Zeroizing;
 
 use crate::keys;
-use crate::logger::OneLine;
 use crate::serve::trusted;
 use crate::usual_tls;
 

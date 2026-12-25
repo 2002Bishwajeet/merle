@@ -103,7 +103,7 @@ fn collect_autocrypt(
                 .map_err(|error| error.to_string())
         });
     if let Err(error) = kept {
-        log::warn!("the Autocrypt key of {} wasn't kept: {error}", from.email);
+        log::warn!("a sender's Autocrypt key wasn't kept: {error}");
     }
 }
 

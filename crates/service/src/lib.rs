@@ -4,6 +4,7 @@
 //! work comes back as [`Report`]s.
 
 pub mod autoconfig;
+pub mod diagnostics;
 mod download;
 mod fetch;
 mod inbox;

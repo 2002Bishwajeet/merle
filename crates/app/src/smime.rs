@@ -70,7 +70,7 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
         return;
     };
     if let Err(error) = keep(store, &from.email, cert) {
-        log::warn!("the certificate of {} wasn't kept: {error}", from.email);
+        log::warn!("a sender's certificate wasn't kept: {error}");
     }
 }
 

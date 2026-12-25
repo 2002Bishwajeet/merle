@@ -13,6 +13,7 @@ mod compose;
 mod dates;
 pub mod demo;
 pub mod desktop;
+pub mod diagnostics;
 #[cfg(any(test, feature = "driver"))]
 pub mod driver;
 #[cfg(test)]

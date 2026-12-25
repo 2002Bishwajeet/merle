@@ -222,7 +222,7 @@ impl RecipientInput {
             .mail
             .update(cx, |mail, _| mail.forget_contact(&address.email))
         {
-            log::warn!("{} is still suggested: {error}", address.email);
+            log::warn!("a forgotten contact is still suggested: {error}");
         }
         self.refresh_suggestions(cx);
     }

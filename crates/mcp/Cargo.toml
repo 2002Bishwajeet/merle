@@ -6,7 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# `RUST_MAIL_TEST_KEY` opens the store with the fixed test key, so tests need no OS keyring.
+# `RUST_MAIL_TEST_KEY` opens the store with the fixed test key, so tests need no OS keyring, and
+# `RUST_MAIL_TEST_CRASH` panics with the mail it holds.
 testing = ["mail-store/testing"]
 
 [[bin]]

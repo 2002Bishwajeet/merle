@@ -6315,7 +6315,6 @@ name = "mail-server"
 version = "0.2.0-alpha.4"
 dependencies = [
  "engine",
- "env_logger",
  "fixture",
  "imap",
  "jiff 1.1.1",
@@ -6341,9 +6340,11 @@ name = "mail-service"
 version = "0.2.0-alpha.4"
 dependencies = [
  "engine",
+ "env_logger",
  "fixture",
  "hickory-resolver",
  "imap",
+ "jiff 1.1.1",
  "log",
  "mail-mime",
  "mail-pgp",

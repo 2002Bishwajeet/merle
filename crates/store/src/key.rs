@@ -388,7 +388,7 @@ fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: boo
 }
 
 /// Creates `directory` and those above it that don't exist yet, for their owner only where file modes say so.
-fn create_private(directory: &Path) -> std::io::Result<()> {
+pub fn create_private(directory: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

@@ -20,6 +20,12 @@ fn main() {
     unsafe {
         app::update::set_certificate_paths();
     }
+    #[allow(clippy::print_stdout)] // guard: `--version` answers on stdout
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!("merle {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    app::diagnostics::start();
     #[cfg(feature = "driver")]
     if std::env::var_os(app::driver::MODE_VARIABLE).is_some() {
         std::process::exit(app::driver::run());
