@@ -51,6 +51,8 @@ actions!(
     [
         ToggleRemoteContent,
         RetryRemoteContent,
+        /// Loads what this message's limits on remote content stopped, under higher ones.
+        LoadAllRemoteContent,
         ToggleSimplified,
         /// Shows or folds away the quoted history at the end of the message.
         ToggleQuoted,
@@ -445,6 +447,8 @@ pub struct Reader {
     /// The find bar's input, kept to notice it was dropped while focused.
     find_focus: Option<FocusHandle>,
     session: Session,
+    /// Whether the user asked for all of the shown message's remote content.
+    load_all: bool,
     /// What the page is painted on, from the theme.
     paper: Paper,
     focus_handle: FocusHandle,
@@ -495,6 +499,7 @@ impl Reader {
             find: None,
             find_focus: None,
             session: Session::default(),
+            load_all: false,
             paper: paper(cx),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -590,6 +595,7 @@ impl Reader {
         self.downloading.clear();
         self.message = Some(message);
         self.quoted = false;
+        self.load_all = false;
         self.restart_session();
         self._render = None;
         self.render_in_flight = None;
@@ -792,20 +798,40 @@ impl Reader {
 
     fn restart_session(&mut self) {
         self.session.cancel();
-        self.session = Session::default();
+        self.session = if self.load_all {
+            Session::raised()
+        } else {
+            Session::default()
+        };
     }
 
     /// Fetches the page's remote content again, after some of it failed to load.
     pub fn retry_remote_content(&mut self, cx: &mut Context<Self>) {
         if self.remote_bar_shown() && self.can_retry() {
+            self.session.cancel();
+            self.session = self.session.retrying();
+            self.update_body_with(true, cx);
+        }
+    }
+
+    /// Loads what the message's limits on remote content stopped, for this message only.
+    pub fn load_all_remote_content(&mut self, cx: &mut Context<Self>) {
+        if self.remote_bar_shown() && self.can_load_all() {
+            self.load_all = true;
             self.restart_session();
             self.update_body_with(true, cx);
         }
     }
 
-    /// Some remote content failed for a reason other than the message's limits.
+    /// Some remote content failed in a way that fetching again may mend.
     fn can_retry(&self) -> bool {
-        matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.over_limit < failed.total())
+        matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.retryable() > 0)
+    }
+
+    /// The message's limits stopped some remote content, and they aren't raised yet.
+    fn can_load_all(&self) -> bool {
+        !self.load_all
+            && matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.over_limit > 0)
     }
 
     /// The shown message was encrypted. Decrypting gives no integrity check, so remote content
@@ -2178,6 +2204,17 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
+                .when(self.can_load_all(), |bar| {
+                    bar.child(dot()).child(
+                        button("load-all-remote-content", "Load all")
+                            .tooltip_with_action(
+                                "Load all remote content in this message",
+                                &LoadAllRemoteContent,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.load_all_remote_content(cx))),
+                    )
+                })
                 .when(!always && !never, |bar| {
                     let (label, tooltip) = if blocked {
                         ("Load", "Load remote content")
@@ -2745,34 +2782,48 @@ fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
 
 fn failed_text(failed: FailedRemote) -> String {
     let total = failed.total();
-    let items = match total {
-        1 => "1 remote item".to_owned(),
-        _ => format!("{total} remote items"),
+    let (images, werent, theyre) = match total {
+        1 => ("1 image".to_owned(), "wasn't", "it's"),
+        _ => (format!("{total} images"), "weren't", "they're"),
     };
-    let were = if total == 1 { "was" } else { "were" };
     match failed {
         FailedRemote { unreachable, .. } if unreachable == total => {
-            format!("{items} could not be reached. Check your connection, then retry.")
+            format!("{images} could not be reached. Check your connection, then retry.")
         }
-        FailedRemote { refused, .. } if refused == total => format!("The server refused {items}."),
+        FailedRemote { timed_out, .. } if timed_out == total => {
+            format!("{images} took too long to load. Retry in a moment.")
+        }
+        FailedRemote { refused, .. } if refused == total => format!("The image host refused {images}."),
+        FailedRemote { unavailable, .. } if unavailable == total => {
+            format!("The image host couldn't send {images}. Retry in a moment.")
+        }
         FailedRemote { over_limit, .. } if over_limit == total => {
-            format!("{items} {were} over this message's limits and {were} not loaded.")
+            format!("{images} {werent} loaded because this message has too many.")
+        }
+        FailedRemote { too_large, .. } if too_large == total => {
+            format!("{images} {werent} loaded because {theyre} too large.")
         }
         FailedRemote {
             unreachable,
+            timed_out,
             refused,
+            unavailable,
             over_limit,
+            too_large,
         } => {
             let reasons: Vec<String> = [
                 (unreachable, "unreachable"),
-                (refused, "refused"),
-                (over_limit, "over the limits"),
+                (timed_out, "took too long"),
+                (refused, "refused by the image host"),
+                (unavailable, "failed at the image host"),
+                (over_limit, "over the message's limit"),
+                (too_large, "too large"),
             ]
             .into_iter()
             .filter(|&(count, _)| count > 0)
             .map(|(count, why)| format!("{count} {why}"))
             .collect();
-            format!("{items} did not load: {}.", reasons.join(", "))
+            format!("{images} did not load: {}.", reasons.join(", "))
         }
     }
 }
@@ -3011,7 +3062,20 @@ mod tests {
         )
     }
 
+    /// A message with `count` remote images, each its own URL under `url`.
+    fn many_images(uid: u32, url: &str, count: usize) -> OpenMessage {
+        let images: String = (0..count)
+            .map(|n| format!(r#"<img src="remote:{n}" width="4" height="4">"#))
+            .collect();
+        html(uid, &images, (0..count).map(|n| format!("{url}?{n}")).collect())
+    }
+
     fn missing_image_server() -> (String, Arc<AtomicUsize>) {
+        answering_image_server("404 Not Found", &[])
+    }
+
+    /// Answers every request with `status` and `body`.
+    fn answering_image_server(status: &'static str, body: &'static [u8]) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/pixel.png", listener.local_addr().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));
@@ -3020,8 +3084,12 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 count.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.read(&mut [0; 4096]);
-                let _ = stream
-                    .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
             }
         });
         (url, requests)
@@ -3082,17 +3150,16 @@ mod tests {
     impl InboxWindow {
         /// The demo Inbox, its reader showing a message whose one remote image fails to load.
         async fn open(cx: &mut TestAppContext) -> InboxWindow {
+            Self::showing(cx, "503 Service Unavailable", 1).await
+        }
+
+        /// The demo Inbox, its reader showing a message with `images` remote images, each
+        /// answered with `status`.
+        async fn showing(cx: &mut TestAppContext, status: &'static str, images: usize) -> InboxWindow {
             let (directory, window, reader) = open_inbox(cx, WindowOptions::default()).await;
-            let (url, requests) = missing_image_server();
+            let (url, requests) = answering_image_server(status, b"not an image");
             reader.update(cx, |reader, cx| {
-                reader.show(
-                    html(
-                        999_999,
-                        r#"<img src="remote:0" width="40" height="40">"#,
-                        vec![url],
-                    ),
-                    cx,
-                );
+                reader.show(many_images(999_999, &url, images), cx);
             });
             InboxWindow {
                 _directory: directory,
@@ -3100,6 +3167,21 @@ mod tests {
                 reader,
                 requests,
             }
+        }
+
+        fn failed(&self, cx: &mut TestAppContext) -> Option<FailedRemote> {
+            cx.update(|cx| match self.reader.read(cx).remote_content_state() {
+                RemoteState::Failed(failed) => Some(failed),
+                _ => None,
+            })
+        }
+
+        fn offers(&self, id: &'static str, cx: &mut TestAppContext) -> bool {
+            cx.update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).is_some()
+            })
+            .unwrap()
         }
 
         fn press(&self, key: &str, cx: &mut TestAppContext) -> Remote {
@@ -3277,6 +3359,55 @@ mod tests {
             (failed, inbox.requests.load(Ordering::SeqCst), remote),
             (1, 2, Remote::Allowed)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn retry_is_offered_only_for_failures_worth_retrying(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "410 Gone", 1).await;
+        inbox.press("i", cx);
+        let gone = inbox.offers("retry-remote-content", cx);
+        inbox.press("shift-i", cx);
+        let asked = inbox.requests.load(Ordering::SeqCst);
+        let (url, _) = answering_image_server("429 Too Many Requests", &[]);
+        inbox.reader.update(cx, |reader, cx| {
+            reader.show(many_images(999_998, &url, 1), cx);
+        });
+        cx.run_until_parked();
+        inbox.press("i", cx);
+        let busy = inbox.offers("retry-remote-content", cx);
+        assert_eq!((gone, asked, busy), (false, 1, true));
+    }
+
+    #[gpui_kit::test]
+    async fn load_all_loads_what_the_message_caps_stopped_for_this_message_only(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
+        inbox.press("i", cx);
+        let capped = (
+            inbox.failed(cx).map(|failed| failed.over_limit),
+            inbox.offers("load-all-remote-content", cx),
+        );
+        inbox.press("shift-l", cx);
+        let raised = (inbox.failed(cx), inbox.offers("load-all-remote-content", cx));
+        let (url, _) = answering_image_server("200 OK", b"not an image");
+        inbox.reader.update(cx, |reader, cx| {
+            reader.show(many_images(999_998, &url, 70), cx);
+        });
+        cx.run_until_parked();
+        inbox.press("i", cx);
+        let next = inbox.failed(cx).map(|failed| failed.over_limit);
+        assert_eq!((capped, raised, next), ((Some(6), true), (None, false), Some(6)));
+    }
+
+    #[gpui_kit::test]
+    async fn load_all_is_in_the_command_palette(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
+        inbox.press("i", cx);
+        inbox.press(crate::keys::PALETTE, cx);
+        cx.update_window(inbox.window, |_, window, cx| window.input("Load all remote", cx))
+            .unwrap();
+        cx.run_until_parked();
+        inbox.press("enter", cx);
+        assert_eq!(inbox.failed(cx), None);
     }
 
     async fn click_simplified_link(cx: &mut TestAppContext, href: &str) -> Option<String> {
@@ -4395,7 +4526,7 @@ mod tests {
     }
 
     fn reader_with_remote_image(cx: &mut TestAppContext) -> (Entity<Reader>, Arc<AtomicUsize>) {
-        let (url, requests) = missing_image_server();
+        let (url, requests) = answering_image_server("503 Service Unavailable", &[]);
         let message = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
@@ -4462,11 +4593,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_bar_counts_remote_items_that_failed_and_retry_fetches_them_again(cx: &mut TestAppContext) {
+    async fn retry_fetches_again_what_the_image_host_could_not_send(cx: &mut TestAppContext) {
         let (reader, requests) = reader_with_remote_image(cx);
         reader.update(cx, super::Reader::toggle_remote_content);
         cx.run_until_parked();
-        let failed = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Failed(failed) if failed.refused == 1));
+        let failed = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Failed(failed) if failed.unavailable == 1));
         let first = requests.load(Ordering::SeqCst);
         reader.update(cx, super::Reader::retry_remote_content);
         let page_kept = cx.update(|cx| reader.read(cx).page.is_some());
@@ -4868,21 +4999,47 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_says_why_remote_content_did_not_load() {
-        let failed = |unreachable, refused, over_limit| {
-            failed_text(FailedRemote {
-                unreachable,
-                refused,
-                over_limit,
-            })
-        };
+    fn the_bar_says_what_happened_to_images_in_plain_words() {
+        let none = FailedRemote::default;
+        let texts = [
+            FailedRemote {
+                unreachable: 1,
+                ..none()
+            },
+            FailedRemote {
+                timed_out: 2,
+                ..none()
+            },
+            FailedRemote { refused: 2, ..none() },
+            FailedRemote {
+                unavailable: 1,
+                ..none()
+            },
+            FailedRemote {
+                over_limit: 16,
+                ..none()
+            },
+            FailedRemote {
+                too_large: 1,
+                ..none()
+            },
+            FailedRemote {
+                timed_out: 1,
+                refused: 2,
+                ..none()
+            },
+        ]
+        .map(failed_text);
         assert_eq!(
-            [failed(1, 0, 0), failed(0, 2, 0), failed(0, 0, 3), failed(1, 2, 0)],
+            texts,
             [
-                "1 remote item could not be reached. Check your connection, then retry.",
-                "The server refused 2 remote items.",
-                "3 remote items were over this message's limits and were not loaded.",
-                "3 remote items did not load: 1 unreachable, 2 refused."
+                "1 image could not be reached. Check your connection, then retry.",
+                "2 images took too long to load. Retry in a moment.",
+                "The image host refused 2 images.",
+                "The image host couldn't send 1 image. Retry in a moment.",
+                "16 images weren't loaded because this message has too many.",
+                "1 image wasn't loaded because it's too large.",
+                "3 images did not load: 1 took too long, 2 refused by the image host."
             ]
         );
     }
