@@ -1,0 +1,31 @@
+# A plain draft the server doesn't have yet (#646), on a demo account, which never syncs: its save
+# stays queued. Drafts lists it, marked, and beside the list says why it is only here. Light and
+# dark, then deleted.
+seed 5
+resize 1280x800
+wait-idle
+appearance light
+key c
+wait-idle
+type demo1@example.org,
+click compose-subject
+type Lunch on Friday
+click compose-body
+type Shall we try the new place by the station at noon?
+wait-idle
+key escape
+wait-idle
+expect-gone compose
+click demo1@example.org/Drafts
+wait-idle
+expect kept-here-draft
+expect label-chip
+screenshot plain-draft-01-light.png
+appearance dark
+screenshot plain-draft-01-dark.png
+click delete-kept-here
+wait 500
+key enter
+wait-idle
+wait 500
+expect-label quiet Nothing half-written.

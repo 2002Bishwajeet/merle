@@ -91,7 +91,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 ## Offline & outbox
 
 - **Queued actions** — flag/move/delete taken offline are queued and replayed — `crates/engine/src/actions.rs` `replay` `Queued`, `crates/store/src/outbox.rs` — `crates/store/tests/sync.rs`, `actions.rs` tests
-- **Offline send queue** — mail sent offline waits and goes out on reconnect — `crates/engine/src/send.rs` `Outbox` — `send.rs` `sending_offline_*` `flush_*`, `crates/smtp/tests/fixture_send.rs` `fixture_mail_queued_offline_*`
+- **Offline send queue** — mail sent offline waits and goes out on reconnect; until then it is listed in Scheduled, to edit or delete — `crates/engine/src/send.rs` `Outbox`, `crates/service/src/outbox.rs` `Sender`, `crates/store/src/drafts.rs` `scheduled_drafts` `leave_waiting` — `send.rs` `sending_offline_*` `flush_*`, `crates/smtp/tests/fixture_send.rs` `fixture_mail_queued_offline_*`, `crates/service/src/tests/outbox.rs` `waiting_mail_*`, `crates/app/src/inbox.rs` `waiting_mail_*`
 
 ## Undo
 

@@ -38,7 +38,7 @@ pub use agent_log::{
     AgentSendState, SendRefused,
 };
 pub use categories::FormerCategory;
-pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
+pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
@@ -60,7 +60,7 @@ pub use writer::{Holder, SyncLock};
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("wrong database key, or not a rust-mail database")]
+    #[error("wrong database key, or not a Merle database")]
     WrongKey,
     #[error("database key: {0}")]
     Key(String),
@@ -137,6 +137,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0040_spare_roles.sql"),
     include_str!("../migrations/0041_trashed_drafts.sql"),
     include_str!("../migrations/0042_agent_log_append_only.sql"),
+    include_str!("../migrations/0043_draft_copies.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

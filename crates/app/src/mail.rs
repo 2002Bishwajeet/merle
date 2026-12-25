@@ -1465,20 +1465,21 @@ impl Mail {
             .map_err(|error| error.to_string())
     }
 
-    /// Takes `draft` back from being sent, while its undo-send window lasts: the draft to write
-    /// on, or `None` once it is on its way.
+    /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or
+    /// `None` once it is on its way.
     pub fn unsend(&mut self, draft: u64, cx: &mut Context<Self>) -> Result<Option<LocalDraft>, String> {
         if !self.store.unsend(draft).map_err(|error| error.to_string())? {
             return Ok(None);
         }
         self.sending.remove(&draft);
+        self.announced_waiting.remove(&draft);
         cx.emit(MailEvent::Changed);
         cx.notify();
         self.store.draft(draft).map_err(|error| error.to_string())
     }
 
-    /// Cancels the scheduled `draft` of `account` and discards it, unless it is on its way:
-    /// whether it was.
+    /// Cancels the scheduled or waiting `draft` of `account` and discards it, unless it is on its
+    /// way: whether it did.
     pub fn delete_scheduled(
         &mut self,
         account: AccountId,
@@ -2204,7 +2205,7 @@ impl Mail {
         Ok(())
     }
 
-    fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
+    pub(crate) fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut changed = false;
         for report in reports {
             match report {
@@ -2279,7 +2280,7 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
-                Report::Filtered => changed = true,
+                Report::Filtered | Report::Delivering => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;
                     for (draft, outcome) in outcomes {
