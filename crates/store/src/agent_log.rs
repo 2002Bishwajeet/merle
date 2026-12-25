@@ -118,6 +118,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Deletes the calls logged over 365 days ago, the ones the log lets go of (docs/SECURITY-SERVER.md,
+    /// LOG-4), and returns how many there were.
+    pub fn forget_old_agent_calls(&mut self) -> Result<usize> {
+        let sql = "DELETE FROM agent_log WHERE at <= unixepoch() - 365 * 86400";
+        Ok(self.conn.execute(sql, [])?)
+    }
+
     /// The id of the newest logged call, to tell whether agents did anything since.
     pub fn agent_log_end(&self) -> Result<u64> {
         Ok(self

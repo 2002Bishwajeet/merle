@@ -15,6 +15,7 @@ pub mod oauth;
 mod pacing;
 mod pop3;
 mod search;
+mod secret;
 mod send;
 mod server_search;
 mod settings;
@@ -52,6 +53,7 @@ pub use oauth::{Credential, Provider};
 pub use pacing::{Check, Pacing, server_busy};
 pub use pop3::{Download, Listed, Pop3Session, Pop3Store, poll_pop3, watch_pop3};
 pub use search::{Day, Query, Searchable, Term};
+pub use secret::Secret;
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
 pub use settings::{

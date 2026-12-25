@@ -2,7 +2,7 @@
 
 The threat model and the requirements `merle serve` must meet before it can be reached from the internet (#378, epic #371). The decisions come from [ADR-0009](adr/0009-merle-server.md) (server, secrets, authentication) and [ADR-0008](adr/0008-agent-threat-model.md) (agents). This page turns them into numbered requirements. "Must" is a condition for exposure. Each requirement has an id, so an issue or a review can point at it.
 
-`merle serve` does not exist yet: #375 builds it. Until the owner closes #378, no part of it may be reachable from outside the machine.
+`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail, and listens on no port. Until the owner closes #378, no part of it may be reachable from outside the machine.
 
 ## What we protect, and from whom
 
@@ -113,7 +113,7 @@ The [MCP authorization specification](https://modelcontextprotocol.io/specificat
 - **OUT-1. IMAP, SMTP and POP3 use TLS** with certificate and name checks. `Plain` and "accept invalid certificates" are for tests: the server's CLI refuses to save an account that would send a password in clear text to anything but loopback.
 - **OUT-2. No agent causes a connection to an address it chose.** A tool reaches only the account's own server (ADR-0008, no network egress).
 - **OUT-3. Lookups by address** (autoconfig, WKD, client metadata) go to public addresses only.
-- **OUT-4. A mail server can't hang or exhaust Merle:** a read timeout on every command, and a cap on every response, literal and list. #403 lists the ones missing today.
+- **OUT-4. A mail server can't hang or exhaust Merle:** a read timeout on every command, and a cap on every response, literal and list.
 
 ## Sandbox
 
@@ -155,15 +155,15 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 ```
 
-- **BOX-3. Target score: `systemd-analyze security` reports 1.5 or lower.** These settings score 1.2 with systemd 262 (`systemd-analyze security --offline=true` on a unit holding them). The settings #378 named score 4.0 on their own, which is why the list is longer. What is left is what a mail server needs: internet sockets and the machine's network. #375 runs the fixture end-to-end test under the unit, since a denied system call shows only when it is made.
+- **BOX-3. Target score: `systemd-analyze security` reports 1.5 or lower.** These settings score 1.2 with systemd 262 (`systemd-analyze security --offline=true` on a unit holding them). The settings #378 named score 4.0 on their own, which is why the list is longer. What is left is what a mail server needs: internet sockets and the machine's network. CI runs the fixture end-to-end test under the unit, `packaging/linux/merle-server.service`, since a denied system call shows only when it is made.
 
 ## Secrets
 
 - **SEC-1. ADR-0009 section 2 holds**: one root key from one configured mode, everything else sealed under it, no plaintext fallback, and an error when the key is missing. A store whose key is gone is refused, and no new key is made over it. The desktop did make one until this review (see below).
-- **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work.
-- **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. The app installs no logger, so nothing leaks today.
-- **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. A panic message never formats a secret or mail.
-- **SEC-5. Secrets are zeroised on drop**, in the types that hold them. The store's `Key`, `RootKey` and `Secret` do (#374). The engine's `Credential` and `Grant`, and the `String` that `Passwords::get` returns, don't yet (#375).
+- **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work. What a mail server says when it refuses can repeat the password, so a log line names the kind of failure (`engine::Error::kind`) and never quotes the server.
+- **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. So the server's logger (`crates/server/src/logger.rs`) hears every library but Merle's own crates from `info` up only. The app installs no logger.
+- **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. The server logs where it panicked and never the message, which could show a secret or mail.
+- **SEC-5. Secrets are zeroised on drop**, in the types that hold them: the store's `Key` and `RootKey`, and the engine's `Secret`, which `Credential`, `Grant` and `Passwords::get` hold passwords and tokens in.
 - **SEC-6. A backup of the profile holds only ciphertext** and public metadata (the key file's, and the counts of REQ-4), and the export that moves a store to new hardware asks for a passphrase.
 - **SEC-7. Every issue that exposes something has the test below.**
 
@@ -215,7 +215,7 @@ The boundary that protects each tool. A test fails when the server offers a tool
 - **LOG-1. Every agent call is recorded** in `agent_log`, in the encrypted store: time, client, tool, arguments, outcome, and the account, draft, message and send it touched. On the server it also names the grant. Message bodies and attachments are recorded as their lengths.
 - **LOG-2. Every client action is recorded** in `client_log`, a table beside it: sign-in and failed sign-in, unlock, sign-out, read, change, send, approval and rejection, and each change to a grant, local token, session, passkey, account or setting. Each row has the time, the session's internal number (never the cookie) or that it came from the CLI, the action, the ids it touched, the outcome and the source. The first issue that records a client action adds the table, with the triggers of LOG-3 and the clean-up of LOG-4: #376, or #379 if it lands before it.
 - **LOG-3. Nobody edits it.** No tool and no endpoint changes or deletes a row, and the CLI only reads. `agent_log` has triggers that refuse every update, and every delete of a row younger than 365 days. `client_log` gets the same triggers. They stop Merle's own code. A process that holds the store key could drop them, which is what LOG-5 is for.
-- **LOG-4. It is kept 365 days.** The server deletes older rows once a day; until it exists, nothing does, and the desktop's log only grows. Failed requests without a credential are counted in one row per source per minute. At most 20 such rows are written a minute, and one more counts the rest, so strangers can't fill the disk.
+- **LOG-4. It is kept 365 days.** The server deletes older rows once a day. The desktop doesn't, so its log only grows. Failed requests without a credential are counted in one row per source per minute. At most 20 such rows are written a minute, and one more counts the rest, so strangers can't fill the disk.
 - **LOG-5. A copy outside the process.** Sign-ins, unlocks, lockouts, grants, revocations, approvals and sends also go to the journal as one line each, with ids and no mail content, address or secret. The journal belongs to another user, so a taken-over Merle can't rewrite it. While the server is locked it is the only log, so failed unlocks go there too.
 - **LOG-6. What can't be logged doesn't happen quietly.** A read whose log entry fails returns no mail. A write has already happened by then, so it says that the entry is missing.
 
@@ -282,12 +282,19 @@ Fixed with this document, each with a test:
 - Nothing stopped code from changing or deleting rows of the agents' log. Triggers do now.
 - A keyring that had lost the key of an existing store got a new one, which could not open that store and hid the loss. It is an error now (#403).
 
+Fixed with the server (#375), each with a test:
+
+- Libraries that log payloads would have written tokens and mail to the server's log at `trace` (SEC-3).
+- The junk filter, the categories and the sync would have logged a mail server's refusal word for word, with any password or mail in it (SEC-2).
+- Passwords and tokens stayed in memory after use, outside the store's key types (SEC-5).
+- A new profile's directory was open to whatever the umask allowed. It is its owner's only now (BOX-1).
+- IMAP commands and every SMTP step after the connection waited for an answer without end, and an IMAP server that skipped to a high UID made Merle ask for millions of ranges (OUT-4).
+- An account whose SMTP server was set to no TLS would have sent its password in clear text to any host. Only this machine is allowed now (OUT-1).
+
 Left for the issues that need them:
 
 - The caller's identity is still the name it gives, and the limits on calls and sends count all clients together (AUTH-9, REQ-9: #379, #380).
 - `send_email` waits for the answer (AGENT-4: #384). The server doesn't offer it until #384 lands (AGENT-3).
-- The payload logging of SEC-3 (#375), no zeroisation outside the store's key types (SEC-5: #375), and default file modes on the profile (BOX-1: #375).
-- Missing timeouts and caps against a hostile mail server (OUT-4: #403).
 
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.
 

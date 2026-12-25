@@ -353,6 +353,23 @@ async fn incremental_sync_with_qresync_needs_no_uid_list() {
 }
 
 #[tokio::test]
+async fn a_uidnext_that_jumps_past_the_messages_asks_for_no_range_without_any() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=2);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    server.skip_to_uid("INBOX", uid(4_000_000_000)).unwrap();
+    deliver(&server, "INBOX", [3]);
+    server.take_fetched();
+    sync(&server, &mut store).await;
+    let new = UidRange::new(uid(4_000_000_000), uid(4_000_000_000)).unwrap();
+    assert_eq!(
+        (server.take_fetched(), uids(&store, "INBOX")),
+        (vec![new], vec![1, 2, 4_000_000_000])
+    );
+}
+
+#[tokio::test]
 async fn incremental_sync_with_condstore_fetches_only_changed_flags() {
     let server = server();
     server.without_qresync();

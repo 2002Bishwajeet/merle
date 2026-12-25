@@ -539,9 +539,9 @@ impl<'a> Isolating<'a> {
     /// are tried next. Any other error, a refused FETCH included, stops.
     pub(crate) fn found<T>(&mut self, batch: &'a [Uid], fetched: Result<Vec<T>>) -> Result<Vec<T>> {
         match fetched {
-            Err(Error::Protocol(error)) => {
+            Err(error @ Error::Protocol(_)) => {
                 if let [uid] = batch {
-                    log::warn!("UID {} is left out: its FETCH can't be read: {error}", uid.get());
+                    log::warn!("UID {} is left out of a FETCH: {}", uid.get(), error.kind());
                 }
                 if batch.len() > 1 {
                     let (first, second) = batch.split_at(batch.len() / 2);

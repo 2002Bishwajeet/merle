@@ -1,6 +1,6 @@
 use std::time::SystemTime;
 
-use engine::{Error, Pacing, Query, ServerSearch, Wake};
+use engine::{Error, Pacing, Query, ServerSearch, SyncEvent, Wake};
 
 use super::*;
 use crate::worker::{WAKE_CHECK, Wakes, next_check, next_wake, stopped};
@@ -26,6 +26,50 @@ fn sync_stopped_by_a_refused_password_asks_for_the_password_again() {
         [stopped(&refused, &pacing), stopped(&other, &Pacing::default())],
         [Status::LoginRefused, Status::Stopped("store: disk full".into())]
     );
+}
+
+#[test]
+fn a_mailbox_another_app_reads_is_in_use_over_pop3_and_offline_over_imap() {
+    let after = |error, pop3| {
+        let after = Duration::from_secs(1);
+        Status::after(&SyncEvent::Retrying { after, error }, pop3)
+    };
+    let busy = || Error::Busy {
+        reason: "IN-USE".into(),
+        wait: None,
+    };
+    assert_eq!(
+        [
+            after(busy(), true),
+            after(busy(), false),
+            after(Error::Certificate("expired".into()), true),
+            Status::after(&SyncEvent::Watching, false),
+            Status::after(
+                &SyncEvent::TooLarge {
+                    uidl: "1".into(),
+                    size: 9
+                },
+                true
+            ),
+        ],
+        [
+            Some(Status::InUse),
+            Some(Status::Offline),
+            Some(Status::Untrusted),
+            Some(Status::UpToDate),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn an_account_fails_since_its_first_failure_until_it_is_up_to_date() {
+    let first = Some(SystemTime::now() - Duration::from_secs(60));
+    assert_eq!(
+        [Status::Offline, Status::Syncing, Status::UpToDate].map(|status| status.failing_since(first)),
+        [first, first, None]
+    );
+    assert!(Status::Offline.failing_since(None).is_some());
 }
 
 #[test]

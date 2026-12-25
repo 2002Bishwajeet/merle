@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
-use engine::{Account, AccountId, Connect, Credential};
-use mail_store::{Backend, OpenedProfile, open_profile};
+use engine::{Account, AccountId, Connect, Credential, Secret};
+use mail_store::{Backend, OpenedProfile, open_profile, profile_directory};
 use rustls::ClientConfig;
 
 use crate::{MailServer, serve_stdio};
@@ -37,7 +37,8 @@ fn run(backend: Backend, arguments: bool) -> i32 {
 }
 
 fn serve(backend: Backend) -> Result<(), String> {
-    let (OpenedProfile { store, .. }, passwords) = open_profile(backend, false).map_err(|e| e.to_string())?;
+    let (OpenedProfile { store, .. }, passwords) =
+        open_profile(profile_directory(), backend, false).map_err(|e| e.to_string())?;
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), move |account| {
@@ -64,7 +65,7 @@ struct KeyringConnect {
     tls: Arc<ClientConfig>,
     credential: Arc<ReadCredential>,
     grants: Arc<Mutex<HashMap<(String, String), Grant>>>,
-    refused: Arc<Mutex<HashMap<AccountId, String>>>,
+    refused: Arc<Mutex<HashMap<AccountId, Secret>>>,
 }
 
 impl KeyringConnect {
@@ -99,7 +100,7 @@ impl KeyringConnect {
         }
     }
 
-    fn refused(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, String>> {
+    fn refused(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, Secret>> {
         self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -228,7 +229,7 @@ mod tests {
         let mut sent = Vec::new();
         for saved in ["old", "new"] {
             *SAVED.lock().unwrap() = saved.into();
-            sent.push(connect.credential(&alice()).unwrap().secret());
+            sent.push(connect.credential(&alice()).unwrap().secret().expose().to_owned());
         }
         assert_eq!(sent, ["old", "new"]);
         assert!(connect.grants.lock().unwrap().is_empty());
@@ -244,7 +245,10 @@ mod tests {
         for saved in [oauth("r1"), password("p"), oauth("r1"), oauth("r2")] {
             *SAVED.lock().unwrap() = Some(saved);
             let credential = connect.credential(&alice()).unwrap();
-            sent.push((matches!(credential, Credential::OAuth(_)), credential.secret()));
+            sent.push((
+                matches!(credential, Credential::OAuth(_)),
+                credential.secret().expose().to_owned(),
+            ));
         }
         let key = (alice().host, alice().username);
         let kept: Vec<_> = connect.grants.lock().unwrap().keys().cloned().collect();
@@ -274,7 +278,7 @@ mod tests {
         let held = connect.grants.lock().unwrap().len();
         assert_eq!(held, 1);
         first.refused();
-        assert_eq!(second.refresh_token(), "r1");
+        assert_eq!(second.refresh_token().expose(), "r1");
     }
 
     #[tokio::test]

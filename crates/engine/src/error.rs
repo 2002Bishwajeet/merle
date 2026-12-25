@@ -46,6 +46,25 @@ pub enum Error {
 }
 
 impl Error {
+    /// What went wrong, for a log: without the text, which can be the server's own and hold a password
+    /// it repeats, or mail.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Network(_) => "the server can't be reached",
+            Self::Certificate(_) => "the server's certificate is refused",
+            Self::Auth(_) => "the server refused the sign-in",
+            Self::Busy { .. } | Self::TooManyConnections(_) | Self::Deferred(_) => "the server is busy",
+            Self::Protocol(_) => "the server's answer makes no sense",
+            Self::Rejected(_) => "the server refused it",
+            Self::NotFound(_) | Self::Gone | Self::UidValidityChanged { .. } => {
+                "it is no longer on the server"
+            }
+            Self::Uncertain(_) => "the server's answer was lost",
+            Self::TooLarge => "it is too large",
+            Self::Store(_) => "the database failed",
+        }
+    }
+
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self, Self::Busy { .. } | Self::TooManyConnections(_))
     }

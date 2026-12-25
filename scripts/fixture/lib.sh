@@ -26,3 +26,13 @@ jmap() {
 
 # Ids of the objects in a JMAP get response on stdin; none is not an error.
 object_ids() { { grep -o '"id":"[a-z0-9]*"' || true; } | cut -d'"' -f4; }
+
+domain_id() {
+  local id
+  id=$(jmap '[["x:Domain/query",{},"q"]]' | grep -oE '"ids":\["[^"]+"' | cut -d'"' -f4)
+  [ -n "$id" ] || { echo "fixture: no domain, run scripts/fixture/up.sh first" >&2; return 1; }
+  echo "$id"
+}
+
+# The JSON that creates the user <name> with <password> in $domain.
+user() { echo '"'"$1"'":{"@type":"User","name":"'"$1"'","domainId":"'"$domain"'","credentials":{"0":{"@type":"Password","secret":"'"$2"'"}}}'; }

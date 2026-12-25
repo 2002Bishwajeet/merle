@@ -7,6 +7,7 @@ Needs `podman` and `curl`. `python3` is only needed to regenerate the corpus.
 ```sh
 scripts/fixture/up.sh     # start (pulls the image the first time; ~40 s cold, instant when running)
 scripts/fixture/seed.sh   # reset accounts and load the corpus (~1 s)
+scripts/fixture/account.sh carol <password>   # add an account until the next reset
 scripts/fixture/stop.sh   # stop but keep the data, as an outage would (up.sh resumes, ~2 s)
 scripts/fixture/down.sh   # stop and delete all data
 ```
@@ -36,7 +37,7 @@ python3 scripts/fixture/gen-corpus.py
 
 ## Tests
 
-Use the `fixture` crate (`crates/fixture`): `fixture::start()` runs `up.sh` and returns `false` with a `SKIP` message when podman isn't installed; `fixture::reset()` runs `seed.sh`; `fixture::stop()` runs `stop.sh`; `fixture::seeded("INBOX")` is the expected count; `HOST`, `IMAPS_PORT`, `SMTPS_PORT`, `POP3S_PORT`, `POP3_PORT`, `ALICE` and `BOB` are the connection settings; `fixture::Imap` is a blocking IMAP client for checking what a mailbox holds.
+Use the `fixture` crate (`crates/fixture`): `fixture::start()` runs `up.sh` and returns `false` with a `SKIP` message when podman isn't installed; `fixture::reset()` runs `seed.sh`; `fixture::add_account` runs `account.sh`; `fixture::stop()` runs `stop.sh`; `fixture::seeded("INBOX")` is the expected count; `HOST`, `IMAPS_PORT`, `SMTPS_PORT`, `POP3S_PORT`, `POP3_PORT`, `ALICE` and `BOB` are the connection settings; `fixture::Imap` is a blocking IMAP client for checking what a mailbox holds.
 
 ```rust
 #[test]

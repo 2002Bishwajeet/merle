@@ -41,7 +41,8 @@ fn open(cx: &mut TestAppContext) -> (TempDir, Entity<Mail>, app::profile::Passwo
 }
 
 fn alice_password(passwords: &app::profile::Passwords) -> Option<String> {
-    passwords.get(fixture::HOST, fixture::ALICE.email).unwrap()
+    let password = passwords.get(fixture::HOST, fixture::ALICE.email).unwrap();
+    password.map(|password| password.expose().to_owned())
 }
 
 #[gpui_kit::test]

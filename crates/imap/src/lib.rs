@@ -22,8 +22,8 @@ use std::time::Duration;
 use engine::oauth::Grant;
 use engine::{
     Account, Credential, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure,
-    MessageSummary, ModSeq, PartBytes, Query, Result, Section, StoreMode, SyncState, TlsMode, Uid, UidRange,
-    UidValidity,
+    MessageSummary, ModSeq, PartBytes, Query, Result, Secret, Section, StoreMode, SyncState, TlsMode, Uid,
+    UidRange, UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
@@ -67,6 +67,9 @@ use crate::updates::Updates;
 const READ_BUFFER: usize = 16 * 1024;
 /// Largest single response line plus literal; bounds what a body chunk may ask for.
 const MAX_RESPONSE: u32 = 100 * 1024 * 1024;
+/// How long the server may stay silent in the middle of a command, or not take what is sent, before
+/// the connection counts as dead: long enough to search a large mailbox.
+const ANSWER: Duration = Duration::from_secs(120);
 /// How long the server has to complete IDLE after DONE before the connection counts as dead.
 const DONE_ANSWER: Duration = Duration::from_secs(10);
 
@@ -139,7 +142,7 @@ pub async fn sign_in(
 }
 
 /// `grant`'s access token, from a thread that may block while it is refreshed.
-async fn access_token(grant: &Grant) -> Result<String> {
+async fn access_token(grant: &Grant) -> Result<Secret> {
     let grant = grant.clone();
     tokio::task::spawn_blocking(move || grant.access_token())
         .await
@@ -152,18 +155,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
     /// refuses is refreshed and tried once more.
     pub async fn sign_in_with(&mut self, account: &Account, credential: &Credential) -> Result<()> {
         let grant = match credential {
-            Credential::Password(password) => return self.login(&account.username, password).await,
+            Credential::Password(password) => {
+                return self.login(&account.username, password.expose()).await;
+            }
             Credential::OAuth(grant) => grant,
         };
         if self.capabilities.is_empty() {
             self.capabilities = self.conn.capability().await.map_err(error)?;
         }
         let token = access_token(grant).await?;
-        match self.authenticate(account, &token).await {
+        match self.authenticate(account, token.expose()).await {
             Err(Error::Auth(_)) => {
                 grant.refused();
                 let token = access_token(grant).await?;
-                self.authenticate(account, &token).await
+                self.authenticate(account, token.expose()).await
             }
             signed_in => signed_in,
         }
@@ -793,14 +798,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
                     arg = Some(tag.as_ref().as_bytes());
                 }
                 ImapIdleYield::WantsWrite(bytes) => {
-                    self.stream.write_all(&bytes).await?;
-                    self.stream.flush().await?;
+                    for piece in bytes.chunks(READ_BUFFER) {
+                        in_time(self.stream.write_all(piece)).await?;
+                    }
+                    in_time(self.stream.flush()).await?;
                     arg = None;
                 }
                 ImapIdleYield::WantsRead => {
                     let read = self.stream.read(&mut buf);
                     let n = match &mut idle {
-                        None => read.await?,
+                        None => in_time(read).await?,
                         Some(Idling { done, deadline, wake }) => {
                             let done_sent = done.load(Ordering::Relaxed);
                             let until = match done_sent {
@@ -883,6 +890,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapClientAsync for Connection<S>
         let (output, _) = self.drive(coroutine, None).await?;
         Ok(output?)
     }
+}
+
+/// `io`, or a `TimedOut` error once [`ANSWER`] has passed without it finishing.
+async fn in_time<T>(io: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(ANSWER, io)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 fn invalid(err: impl Display) -> Error {
@@ -1379,6 +1393,15 @@ mod tests {
             let result = session.fetch_sections(&[uid(1)], &[Section::Full]).await;
             assert!(matches!(result, Err(Error::Protocol(_))), "{reply}: {result:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_the_server_never_answers_times_out() {
+        let mut session = scripted(&[]).await;
+        let started = Instant::now();
+        let error = session.select("INBOX").await.unwrap_err();
+        assert!(matches!(error, Error::Network(_)), "{error:?}");
+        assert_eq!(started.elapsed(), ANSWER);
     }
 
     #[tokio::test(start_paused = true)]

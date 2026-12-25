@@ -14,14 +14,14 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, Identities, Identity,
-    InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider, ServerHit,
-    ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
+    InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider, Secret,
+    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
-use mail_mime::{Attachment, build_message};
+use mail_mime::Attachment;
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Worker, answer_within, build_draft, kept, put_in_place, runtime,
+    BATCH_PAUSE, Login, Report, Sending, Worker, answer_within, draft_save, kept, put_in_place, runtime,
     staged, wait_for, wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
@@ -586,7 +586,7 @@ impl Mail {
     }
 
     /// How `account` signs in with `secret`: as its password, or as its OAuth refresh token.
-    fn credential(&self, account: &Account, secret: String) -> Result<Credential, String> {
+    fn credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
         let Some(provider) = account.oauth else {
             return Ok(Credential::Password(secret));
         };
@@ -597,7 +597,7 @@ impl Mail {
 
     /// [`Mail::credential`] for the `secret` the keyring keeps for `account`, where a refresh
     /// token the provider rotates replaces it.
-    fn saved_credential(&self, account: &Account, secret: String) -> Result<Credential, String> {
+    fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
         let (passwords, host, username) = (
             self.profile.passwords.clone(),
             account.host.clone(),
@@ -879,7 +879,7 @@ impl Mail {
     }
 
     /// Starts syncing the account at `index`, which signs in with `secret`.
-    fn start(&mut self, index: usize, secret: String) {
+    fn start(&mut self, index: usize, secret: Secret) {
         let credential = self.saved_credential(&self.accounts[index].account, secret);
         let state = &mut self.accounts[index];
         state.restarting = false;
@@ -1068,24 +1068,16 @@ impl Mail {
                 .any(|file| file.kept.is_some())
                 .then(|| Store::open(&database, &key))
                 .transpose();
-            let message = store
-                .map_err(|error| error.to_string())
-                .and_then(|store| {
-                    build_draft(&account.identities, &draft, store.as_ref())
-                        .map_err(|error| error.to_string())
-                })
-                .map(|built| build_message(&built));
-            (draft, message)
+            let save = store.map_err(|error| error.to_string()).and_then(|store| {
+                draft_save(&account.identities, &draft, store.as_ref()).map_err(|error| error.to_string())
+            });
+            (draft, save)
         });
         cx.spawn(async move |this, cx| {
-            let (draft, message) = building.await;
+            let (draft, save) = building.await;
             this.update(cx, |mail, cx| {
                 let still_written = mail.store.draft_state(draft.id).ok().flatten() == Some((false, false));
-                let save = Action::AppendDraft {
-                    draft: draft.id,
-                    message: message?,
-                    replaces: Vec::new(),
-                };
+                let save = save?;
                 if still_written {
                     mail.queue(draft.account, &save, cx)?;
                     mail.store
@@ -1847,7 +1839,7 @@ impl Mail {
             let message = format!("This account is already here over {there}. Remove it first to use {new}.");
             return Task::ready(Err(message.into()));
         }
-        self.check_and_save(account, new.password, smtp_anyway, None, cx)
+        self.check_and_save(account, new.password.into(), smtp_anyway, None, cx)
     }
 
     /// Checks and saves `account` with what the user changed. An empty password keeps the saved
@@ -1876,7 +1868,7 @@ impl Mail {
         let password = match edited.password.is_empty() {
             true if previous.oauth != edited.oauth => Ok(None),
             true => self.profile.passwords.get(&previous.host, &previous.username),
-            false => Ok(Some(edited.password)),
+            false => Ok(Some(edited.password.into())),
         };
         let password = match password {
             Ok(Some(password)) => password,
@@ -1916,7 +1908,7 @@ impl Mail {
     fn check_and_save(
         &mut self,
         account: Account,
-        password: String,
+        password: Secret,
         smtp_anyway: bool,
         previous: Option<Account>,
         cx: &mut Context<Self>,
@@ -1935,8 +1927,8 @@ impl Mail {
         let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
             logging_in.await?;
             let secret = login.credential.secret();
-            let keep = move || -> Result<String, PasswordError> {
-                passwords.set(&login.account.host, &login.account.username, &secret)?;
+            let keep = move || -> Result<Secret, PasswordError> {
+                passwords.set(&login.account.host, &login.account.username, secret.expose())?;
                 match previous {
                     Some(previous) if !same_login(&previous, &checked) => {
                         passwords.delete(&previous.host, &previous.username)?;
@@ -2135,7 +2127,7 @@ impl Mail {
                         Credential::Password(password) => password.clone(),
                         Credential::OAuth(grant) => grant.access_token()?,
                     };
-                    return imap.login(&account.username, &secret).await;
+                    return imap.login(&account.username, secret.expose()).await;
                 }
                 login.check().await
             };
@@ -2163,7 +2155,7 @@ impl Mail {
     fn save_account(
         &mut self,
         mut account: Account,
-        password: String,
+        password: Secret,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let existing = self
@@ -2243,21 +2235,12 @@ impl Mail {
                 Report::Sync(account, event) => {
                     changed = true;
                     let mut progress = None;
-                    let status = match event {
+                    let status = Status::after(&event, self.is_pop3(account));
+                    match event {
                         SyncEvent::Progress { mailbox, done, total } => {
                             progress = Some(SyncProgress { mailbox, done, total });
-                            Status::Syncing
                         }
-                        SyncEvent::Watching => Status::UpToDate,
-                        SyncEvent::Retrying {
-                            error: Error::Certificate(_),
-                            ..
-                        } => Status::Untrusted,
-                        SyncEvent::Retrying {
-                            error: Error::Busy { .. } | Error::TooManyConnections(_),
-                            ..
-                        } if self.is_pop3(account) => Status::InUse,
-                        SyncEvent::Retrying { .. } => Status::Offline,
+                        SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
                         SyncEvent::Refused { action, error, .. } => {
                             cx.emit(MailEvent::Problem(refusal(&action, &error)));
                             continue;
@@ -2281,7 +2264,8 @@ impl Mail {
                             }
                             continue;
                         }
-                    };
+                    }
+                    let Some(status) = status else { continue };
                     let caught_up = status == Status::UpToDate;
                     if caught_up {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
@@ -2385,15 +2369,7 @@ impl Mail {
                 state.progress = None;
                 state.checking = false;
             }
-            let since = match status {
-                Status::UpToDate => None,
-                Status::Syncing | Status::NoPassword => state.failing_since,
-                Status::Offline
-                | Status::InUse
-                | Status::Untrusted
-                | Status::LoginRefused
-                | Status::Stopped(_) => state.failing_since.or_else(|| Some(SystemTime::now())),
-            };
+            let since = status.failing_since(state.failing_since);
             state.status = status;
             self.set_failing_since(account, since);
         }
@@ -2614,8 +2590,11 @@ struct RotatedToken {
 }
 
 impl oauth::RefreshKeeper for RotatedToken {
-    fn keep(&self, refresh_token: String) {
-        if let Err(error) = self.passwords.set(&self.host, &self.username, &refresh_token) {
+    fn keep(&self, refresh_token: &Secret) {
+        if let Err(error) = self
+            .passwords
+            .set(&self.host, &self.username, refresh_token.expose())
+        {
             log::warn!("{error}");
         }
     }
@@ -3522,6 +3501,10 @@ pub(crate) mod tests {
         drop(server);
     }
 
+    fn exposed(secret: Option<Secret>) -> Option<String> {
+        secret.map(|secret| secret.expose().to_owned())
+    }
+
     /// Edits the [`silent_account`] saved with the password `secret`, with an INBOX and a
     /// delete queued for it, the login checked against a server that takes only `accepts`; what
     /// the edit answered, the keyring's passwords for `ada` and `grace` afterwards, and whether
@@ -3572,8 +3555,8 @@ pub(crate) mod tests {
             let synced = !mail.store.mailboxes(account.id).unwrap().is_empty()
                 && mail.store.next_action(account.id).unwrap().is_some();
             (
-                passwords.get(&account.host, "ada").unwrap(),
-                passwords.get(&account.host, "grace").unwrap(),
+                exposed(passwords.get(&account.host, "ada").unwrap()),
+                exposed(passwords.get(&account.host, "grace").unwrap()),
                 synced,
             )
         });
@@ -3746,7 +3729,7 @@ pub(crate) mod tests {
             (added, kept, first),
             (
                 Ok(()),
-                (Ok(Some("refresh-2".to_owned())), vec![Some(Provider::Google)]),
+                (Ok(Some("refresh-2".into())), vec![Some(Provider::Google)]),
                 Some("refresh-1".to_owned())
             )
         );
@@ -3851,7 +3834,7 @@ pub(crate) mod tests {
                     AccountField::Password,
                     "Enter the app password."
                 )),
-                (Ok(Some("refresh-1".to_owned())), Some(Provider::Google))
+                (Ok(Some("refresh-1".into())), Some(Provider::Google))
             )
         );
     }
@@ -3999,7 +3982,7 @@ pub(crate) mod tests {
         let (saved, password) = mail.update(cx, |mail, _| {
             mail.runtime = None;
             let saved = mail.store.accounts().unwrap();
-            let password = mail.profile.passwords.get(&account.host, "ada").unwrap();
+            let password = exposed(mail.profile.passwords.get(&account.host, "ada").unwrap());
             (saved, password)
         });
         drop(server);

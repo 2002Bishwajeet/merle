@@ -41,13 +41,13 @@ pub use agent_log::{
 pub use categories::FormerCategory;
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
-#[cfg(any(test, feature = "testing"))]
-pub use key::TestKey;
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, WithPasswords, account_credential, open_profile, password_login,
     profile_directory,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use key::{TestKey, open_server_profile};
 pub use listing::{DatedThread, ThreadRow};
 #[cfg(any(test, feature = "testing"))]
 pub use messages::bodies_loaded;
@@ -55,6 +55,8 @@ pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use places::AttachmentPlace;
+#[cfg(any(test, feature = "testing"))]
+pub use sealed::give_root_key;
 use sealed::{ROOT_KEY, SEAL_COMMAND, SEALED_ROOT_KEY};
 pub use search::{Found, Order};
 pub use settings::KeptKey;
@@ -233,6 +235,17 @@ impl Store {
             keys.new_key()
         }?;
         Ok((Store::open(path, &key)?, key))
+    }
+
+    /// What SQLite finds wrong with the database file and with its rows' references, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn damage(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM pragma_integrity_check WHERE integrity_check <> 'ok'
+             UNION ALL SELECT \"table\" || ' refers to a row that is not in ' || parent FROM pragma_foreign_key_check",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn migrate(&mut self) -> Result<()> {

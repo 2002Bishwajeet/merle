@@ -15,7 +15,7 @@ mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
 pub use fetch::{NotFetched, answer_within, fetch_missing, stream_part};
-pub use outbox::{Sending, SmtpLogin, build_draft, wait_for_rounds};
+pub use outbox::{Sending, SmtpLogin, draft_save, wait_for_rounds};
 #[cfg(feature = "testing")]
 pub use worker::next_page;
 pub use worker::{BATCH_PAUSE, Login, Report, Status, Worker, runtime, wait_for};

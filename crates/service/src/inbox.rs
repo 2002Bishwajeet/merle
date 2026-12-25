@@ -44,7 +44,7 @@ pub(crate) async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Resu
                 filter_junk(&mut connect().await?, store, account, &mut moved).await
             };
             if let Err(error) = answer_within(FILTER_TIMEOUT, judging).await {
-                log::warn!("new mail wasn't checked for junk: {error}");
+                log::warn!("new mail wasn't checked for junk: {}", error.kind());
             }
         }
         if !moved.is_empty() {
@@ -92,7 +92,7 @@ pub(crate) async fn file_inbox(
         let filing =
             async { file_due(account, login, opened(&mut store, database, key)?, wake, reports).await };
         if let Err(error) = filing.await {
-            log::warn!("mail wasn't filed under a category yet: {error}");
+            log::warn!("mail wasn't filed under a category yet: {}", error.kind());
         }
         due.notified().await;
     }

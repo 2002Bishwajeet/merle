@@ -21,6 +21,8 @@ sha2 = "0.10"
 thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+# Passwords and tokens are wiped from memory when dropped (src/secret.rs).
+zeroize = "1"
 
 [dev-dependencies]
 mail-parser = "1"

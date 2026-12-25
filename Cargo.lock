@@ -2887,6 +2887,7 @@ dependencies = [
  "tokio",
  "unicode-properties",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -2939,6 +2940,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "env_filter"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "288efae2d67fb0418d01f837feb55c7a9cdc4c5db38d3dee91324a1c7ec6fd31"
+dependencies = [
+ "log",
+ "regex",
+]
+
+[[package]]
+name = "env_logger"
+version = "0.11.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75847ee931171ade8f5ed56a733d210d192a925283b9f32a7cff9d50cd82fe47"
+dependencies = [
+ "env_filter",
+ "log",
 ]
 
 [[package]]
@@ -3146,6 +3167,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 name = "fixture"
 version = "0.2.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "rustls",
 ]
 
@@ -6286,6 +6308,27 @@ dependencies = [
  "parley",
  "peniko",
  "ureq",
+]
+
+[[package]]
+name = "mail-server"
+version = "0.2.0-alpha.4"
+dependencies = [
+ "engine",
+ "env_logger",
+ "fixture",
+ "imap",
+ "log",
+ "mail-server",
+ "mail-service",
+ "mail-smime",
+ "mail-smtp",
+ "mail-store",
+ "rustix",
+ "rustls",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

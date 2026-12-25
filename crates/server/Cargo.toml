@@ -1,0 +1,44 @@
+[package]
+name = "mail-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# `MERLE_TEST_ANY_CERTIFICATE` signs in to the fixture, whose certificate is self-signed, and
+# `MERLE_TEST_CRASH` panics while the server holds a password (docs/SECURITY-SERVER.md).
+testing = ["dep:fixture", "mail-smtp/testing"]
+
+[[bin]]
+name = "merle-server"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+env_logger = { version = "0.11", default-features = false }
+fixture = { path = "../fixture", optional = true }
+imap = { path = "../imap" }
+log = "0.4"
+mail-service = { path = "../service" }
+mail-smtp = { path = "../smtp" }
+mail-store = { path = "../store" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Marks the process non-dumpable without unsafe code of our own.
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+engine = { path = "../engine", features = ["testing"] }
+fixture = { path = "../fixture" }
+mail-server = { path = ".", features = ["testing"] }
+# The certificate of a mail server a test scripts.
+mail-smime = { path = "../smime", features = ["testing"] }
+mail-store = { path = "../store", features = ["testing"] }
+tempfile = "3"
+
+[lints]
+workspace = true

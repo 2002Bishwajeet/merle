@@ -101,6 +101,24 @@ fn only_calls_logged_over_a_year_ago_can_be_deleted() {
 }
 
 #[test]
+fn calls_older_than_a_year_are_forgotten_and_newer_ones_kept() {
+    let mut store = open().store;
+    let days_ago = |days: u64| SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+    for (tool, days) in [("read_message", 366), ("search", 364)] {
+        let at = days_ago(days);
+        store.log_agent_call(&AgentCall { at, ..call(tool) }).unwrap();
+    }
+    let forgotten = store.forget_old_agent_calls().unwrap();
+    let kept: Vec<_> = store
+        .agent_log(9)
+        .unwrap()
+        .into_iter()
+        .map(|call| call.tool)
+        .collect();
+    assert_eq!((forgotten, kept), (1, vec!["search".to_owned()]));
+}
+
+#[test]
 fn agent_log_returns_at_most_the_limit() {
     let mut fixture = open();
     for _ in 0..3 {
