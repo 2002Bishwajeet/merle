@@ -9,8 +9,12 @@ use zeroize::ZeroizeOnDrop;
 
 use super::*;
 use crate::key::tests::account as mail_account;
-use crate::key::{credential_in, open_backend_in};
-use crate::{Backend, DATABASE, HOME_VARIABLE, Passwords, WithPasswords, open_profile, profile_directory};
+use crate::key::{credential_in, open_backend_in, rotate_in};
+use crate::passphrase::derive;
+use crate::{
+    Backend, DATABASE, HOME_VARIABLE, Holder, Passwords, RootKeyExport, SyncLock, WithPasswords,
+    export_root_key, import_root_key, open_profile, open_profile_asking, profile_directory, rotate_root_key,
+};
 
 const HOST: &str = "imap.example.com";
 
@@ -48,8 +52,33 @@ impl Server {
             Some(self.profile()),
             Backend::Tpm2,
             Some(&self.credentials()),
+            &nobody,
             create,
         )
+    }
+
+    /// Opens the profile with a passphrase, which `typed` is asked for.
+    fn unlock(&self, typed: AskPassphrase, create: bool) -> Result<WithPasswords> {
+        open_backend_in(Some(self.profile()), Backend::DeviceUnlock, None, typed, create)
+    }
+
+    /// The new root key.
+    fn rotate(&self) -> Result<Key> {
+        let credentials = self.credentials();
+        let new = rotate_in(Some(self.profile()), Backend::Tpm2, Some(&credentials), &nobody)?;
+        Ok(new.expect("only root can seal it"))
+    }
+
+    fn give(&self, root: &Key) {
+        give_root_key(&self.credentials(), root.0);
+    }
+
+    fn password_of_ada(&self) -> Result<Option<Secret>> {
+        Ok(self.open(false)?.1?.get(HOST, "ada")?)
+    }
+
+    fn keys(&self) -> Keys {
+        Keys::read(&self.key_file()).unwrap()
     }
 
     fn root_key(&self) -> RootKey {
@@ -59,6 +88,10 @@ impl Server {
     fn passwords(&self) -> Passwords {
         self.open(true).unwrap().1.unwrap()
     }
+}
+
+fn nobody(asked: Passphrase) -> Result<Secret> {
+    panic!("nobody is there to be asked for {asked:?}");
 }
 
 fn random() -> [u8; KEY_LEN] {
@@ -119,12 +152,13 @@ fn refresh(passwords: &Passwords, token: &str) -> Option<String> {
 }
 
 #[test]
-fn only_keyring_and_tpm2_are_backends() {
+fn only_keyring_tpm2_and_device_unlock_are_backends() {
     assert_eq!(
-        ["keyring", "tpm2", "TPM2", "", "passphrase"].map(str::parse::<Backend>),
+        ["keyring", "tpm2", "device-unlock", "TPM2", "", "passphrase"].map(str::parse::<Backend>),
         [
             Ok(Backend::Keyring),
             Ok(Backend::Tpm2),
+            Ok(Backend::DeviceUnlock),
             Err(Error::UnknownBackend("TPM2".into())),
             Err(Error::UnknownBackend(String::new())),
             Err(Error::UnknownBackend("passphrase".into())),
@@ -133,11 +167,43 @@ fn only_keyring_and_tpm2_are_backends() {
 }
 
 #[test]
+fn a_server_uses_the_tpm2_unless_its_configuration_names_device_unlock_alone() {
+    let server = Server::new();
+    fs::create_dir(server.profile()).unwrap();
+    let configured = |text: &str| {
+        fs::write(server.profile().join("merle.conf"), text).unwrap();
+        Backend::of_server(&server.profile()).ok()
+    };
+    assert_eq!(Backend::of_server(&server.profile()), Ok(Backend::Tpm2));
+    assert_eq!(
+        [
+            "",
+            "# unlock = keyring\n",
+            "unlock=tpm2",
+            "\n# locked\n  unlock = device-unlock\n"
+        ]
+        .map(configured),
+        [Backend::Tpm2, Backend::Tpm2, Backend::Tpm2, Backend::DeviceUnlock].map(Some)
+    );
+    for text in [
+        "unlock = keyring",
+        "unlock = passphrase",
+        "unlock =",
+        "unlock",
+        "lock = tpm2",
+        "unlock = device-unlock\nunlock = tpm2",
+        "unlock = device-unlock\npassphrase = correct horse",
+    ] {
+        assert_eq!(configured(text), None, "{text}");
+    }
+}
+
+#[test]
 fn tpm2_without_a_credentials_directory_fails_and_never_touches_the_keyring() {
     let keyring = keyring_core::mock::Store::new().unwrap();
     keyring_core::set_default_store(keyring.clone());
     let server = Server::new();
-    let refused = open_backend_in(Some(server.profile()), Backend::Tpm2, None, true).err();
+    let refused = open_backend_in(Some(server.profile()), Backend::Tpm2, None, &nobody, true).err();
     assert_eq!(
         (
             refused,
@@ -251,8 +317,8 @@ fn the_key_file_is_versioned_whole_and_wraps_the_store_key_as_store_key() {
     let root = server.root_key();
     assert_eq!(others, [KEY_FILE]);
     assert!(file.starts_with(b"merle-keys\x01"));
-    assert_eq!(root.unseal("store-key", sealed).unwrap().as_slice(), key.0);
-    assert!(root.unseal("account:store-key", sealed).is_none());
+    assert_eq!(root.0.unseal("store-key", sealed).unwrap().as_slice(), key.0);
+    assert!(root.0.unseal("account:store-key", sealed).is_none());
 }
 
 #[cfg(unix)]
@@ -302,9 +368,22 @@ fn a_key_file_that_is_cut_changed_or_newer_is_corrupt() {
         file
     });
     let mut newer = whole[..body].to_vec();
-    newer[KEY_FILE_MAGIC.len()] = KEY_FILE_VERSION + 1;
+    newer[KEY_FILE_MAGIC.len()] = KEY_FILE_VERSION_WITH_MORE + 1;
     newer.extend(Sha256::digest(&newer));
-    for file in cut.into_iter().chain(changed).chain([newer]) {
+    let more = [
+        b"x".as_slice(),
+        b"s",
+        &[SUCCESSOR_FOLLOWS; 70],
+        &[WRAPPED_FOLLOWS; WRAPPED_LEN],
+    ]
+    .map(|more| {
+        framed(
+            KEY_FILE_MAGIC,
+            KEY_FILE_VERSION_WITH_MORE,
+            &[&whole[KEY_FILE_MAGIC.len() + 1..body], more].concat(),
+        )
+    });
+    for file in cut.into_iter().chain(changed).chain([newer]).chain(more) {
         fs::write(server.key_file(), &file).unwrap();
         let refused = server.open(true).err();
         assert!(matches!(refused, Some(Error::CorruptKeyFile(_))), "{refused:?}");
@@ -325,12 +404,13 @@ fn each_save_seals_the_password_under_a_fresh_nonce_for_its_account() {
     assert_ne!(rows[0][..NONCE_LEN], rows[1][..NONCE_LEN]);
     for row in &rows {
         assert_eq!(
-            root.unseal("account:ada@imap.example.com", row)
+            root.0
+                .unseal("account:ada@imap.example.com", row)
                 .unwrap()
                 .as_slice(),
             b"hunter2"
         );
-        assert!(root.unseal("ada@imap.example.com", row).is_none());
+        assert!(root.0.unseal("ada@imap.example.com", row).is_none());
     }
 }
 
@@ -348,7 +428,8 @@ fn two_sealed_rows_swapped_in_the_table_do_not_open() {
 
 #[test]
 fn sealed_passwords_are_kept_per_login_and_there_is_none_for_another() {
-    let passwords = Server::new().passwords();
+    let server = Server::new();
+    let passwords = server.passwords();
     passwords.set("imap.example.org", "ada", "one").unwrap();
     passwords.set("imap.example.org", "grace", "two").unwrap();
     assert_eq!(
@@ -363,7 +444,8 @@ fn sealed_passwords_are_kept_per_login_and_there_is_none_for_another() {
 
 #[test]
 fn a_sealed_password_that_was_removed_reads_as_none_and_removing_it_again_is_fine() {
-    let passwords = Server::new().passwords();
+    let server = Server::new();
+    let passwords = server.passwords();
     passwords.set(HOST, "ada", "one").unwrap();
     passwords.delete(HOST, "ada").unwrap();
     assert_eq!(
@@ -374,7 +456,8 @@ fn a_sealed_password_that_was_removed_reads_as_none_and_removing_it_again_is_fin
 
 #[test]
 fn a_sealed_password_signs_its_account_in() {
-    let passwords = Server::new().passwords();
+    let server = Server::new();
+    let passwords = server.passwords();
     let account = mail_account(7);
     let refused = credential_in(passwords.clone(), &account, None).unwrap_err();
     passwords.set(HOST, "ada", "hunter2").unwrap();
@@ -387,7 +470,8 @@ fn a_sealed_password_signs_its_account_in() {
 
 #[test]
 fn a_sealed_refresh_token_cannot_sign_in_without_this_builds_client() {
-    let passwords = Server::new().passwords();
+    let server = Server::new();
+    let passwords = server.passwords();
     passwords.set(HOST, "ada", "refresh").unwrap();
     let mut account = mail_account(1);
     account.oauth = Some(Provider::Microsoft);
@@ -467,9 +551,13 @@ fn secrets_redact_debug_and_are_wiped_on_drop() {
     let secret = Secret::from("hunter2");
     wiped_on_drop(&key);
     wiped_on_drop(&root.0);
+    let derived: Key = derive(&secret, &[7; 16], [8, 1, 1]).unwrap();
+    wiped_on_drop(&derived);
+    let typed: AskPassphrase = &|_| Ok("hunter2".into());
+    let passphrase: Secret = typed(Passphrase::Unlock).unwrap();
     assert_eq!(
-        format!("{key:?} {root:?} {secret:?}"),
-        "Key(redacted) RootKey(Key(redacted)) Secret(redacted)"
+        format!("{key:?} {root:?} {secret:?} {derived:?} {passphrase:?}"),
+        "Key(redacted) RootKey(Key(redacted)) Secret(redacted) Key(redacted) Secret(redacted)"
     );
 }
 
@@ -583,6 +671,8 @@ fn log_everything_fail_and_crash() {
     fail();
     fs::write(profile.join(KEY_FILE), &key_file).unwrap();
 
+    unlock_export_import_and_rotate(&PathBuf::from("locked"));
+
     swap_two_rows(&opened.store, &passwords, &password, &token);
     let error = passwords.get(HOST, "ada").unwrap_err();
     log::error!("{error} {error:?}");
@@ -594,14 +684,37 @@ fn log_everything_fail_and_crash() {
     panic!("crashed while it held {held:?}");
 }
 
+/// Does all that takes the passphrase in the file `passphrase`, in a profile of its own, and what refuses it.
+fn unlock_export_import_and_rotate(profile: &Path) {
+    let passphrase = fs::read_to_string("passphrase").unwrap();
+    let directory = || Some(profile.to_owned());
+    let right = |_| Ok(passphrase.as_str().into());
+    let wrong = |_| Ok(passphrase[1..].into());
+    let fail = |error: Error| log::error!("{error} {error:?}");
+    drop(open_profile_asking(directory(), Backend::DeviceUnlock, &right, true).unwrap());
+    let export = export_root_key(directory(), Backend::DeviceUnlock, &right).unwrap();
+    log::trace!("{export:?}");
+    fail(
+        open_profile_asking(directory(), Backend::DeviceUnlock, &wrong, false)
+            .err()
+            .unwrap(),
+    );
+    fail(import_root_key(directory(), Backend::Tpm2, export.clone(), &wrong).unwrap_err());
+    let key = import_root_key(directory(), Backend::Tpm2, export, &right).unwrap();
+    log::trace!("{key:?}");
+    rotate_root_key(directory(), Backend::DeviceUnlock, &right).unwrap();
+    fail("hunter2".parse::<RootKeyExport>().unwrap_err());
+}
+
 #[test]
 fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_crashes() {
     if std::env::var_os(CHILD).is_some() {
         log_everything_fail_and_crash();
     }
     let server = Server::new();
-    let [password, token] = [random_password(), random_password()];
+    let [password, token, passphrase] = [random_password(), random_password(), random_password()];
     fs::write(server.directory.path().join("password"), &password).unwrap();
+    fs::write(server.directory.path().join("passphrase"), &passphrase).unwrap();
     fs::write(server.directory.path().join("token"), &token).unwrap();
     let output = child(
         "no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_crashes",
@@ -622,6 +735,10 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
         "WrongRootKey",
         "CorruptKeyFile(",
         "NoKeyFile(",
+        "the passphrase unlocked the profile",
+        "WrongPassphrase",
+        "CorruptExport(",
+        "Some(Key(redacted))",
         "Sealed",
         "a new refresh token wasn't saved: The keyring didn't save the password: no room",
         "crashed while it held Secret(redacted)",
@@ -631,7 +748,12 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
     }
     let key = server.open(false).unwrap().0.key;
     let root = server.root_key().0;
-    let secrets: [(&str, &[u8]); 4] = [
+    let locked = Keys::read(&server.directory.path().join("locked").join(KEY_FILE)).unwrap();
+    let (derived, unlocked) = opened_by(&locked, &passphrase);
+    let secrets: [(&str, &[u8]); 7] = [
+        ("passphrase", passphrase.as_bytes()),
+        ("key derived from it", &derived.0),
+        ("root key it unlocks", &unlocked.0),
         ("password", password.as_bytes()),
         ("refresh token", token.as_bytes()),
         ("store key", &key.0),
@@ -650,4 +772,317 @@ fn files_named(directory: &Path, start: &str) -> Vec<String> {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with(start))
         .collect()
+}
+
+/// The key derived from `passphrase` and the root key it unwraps, both worked out apart from [`Wrapped`].
+fn opened_by(keys: &Keys, passphrase: &str) -> (Key, Key) {
+    let wrapped = keys.wrapped.as_ref().unwrap().to_bytes();
+    let (cost, rest) = wrapped.split_at(12);
+    let (salt, sealed) = rest.split_at(16);
+    // RFC 9106's second recommended parameters, as big-endian numbers: 65536 KiB, 3 passes, 4 lanes.
+    assert_eq!(cost, [0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4]);
+    let params = argon2::Params::new(65536, 3, 4, Some(32)).unwrap();
+    let argon2 = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        params.clone(),
+    );
+    let mut derived = Key::from_bytes([0; KEY_LEN]);
+    let mut blocks = vec![argon2::Block::new(); params.block_count()];
+    argon2
+        .hash_password_into_with_memory(passphrase.as_bytes(), salt, &mut derived.0, &mut blocks)
+        .unwrap();
+    let root = derived
+        .unseal_key("root-key", sealed.try_into().unwrap())
+        .unwrap();
+    (derived, root)
+}
+
+#[test]
+fn the_root_key_is_wrapped_with_argon2id_beside_its_salt_and_parameters() {
+    let salts = [(); 2].map(|()| {
+        let server = Server::new();
+        let (opened, _) = server.unlock(&|_| Ok("correct horse".into()), true).unwrap();
+        let (_, root) = opened_by(&server.keys(), "correct horse");
+        let store_key = root.unseal_key("store-key", &server.keys().store_key);
+        assert_eq!(store_key, Some(opened.key));
+        server.keys().wrapped.unwrap().to_bytes()[12..28].to_vec()
+    });
+    assert_ne!(salts[0], salts[1]);
+}
+
+#[test]
+fn a_passphrase_opens_a_new_device_unlock_profile_again() {
+    let server = Server::new();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let typed = |what| {
+        asked.borrow_mut().push(what);
+        Ok("correct horse".into())
+    };
+    let passwords = server.unlock(&typed, true).unwrap().1.unwrap();
+    passwords.set(HOST, "ada", "hunter2").unwrap();
+    drop(passwords);
+    let passwords = server.unlock(&typed, true).unwrap().1.unwrap();
+    assert_eq!(passwords.get(HOST, "ada"), Ok(Some("hunter2".into())));
+    assert_eq!(*asked.borrow(), [Passphrase::New, Passphrase::Unlock]);
+}
+
+#[test]
+fn a_wrong_passphrase_and_a_corrupt_key_file_are_different_errors() {
+    let server = Server::new();
+    drop(server.unlock(&|_| Ok("correct horse".into()), true).unwrap());
+    let wrong = server.unlock(&|_| Ok("correct horse ".into()), true).err();
+    let whole = fs::read(server.key_file()).unwrap();
+    let mut refused = Vec::new();
+    for at in [
+        whole.len() - 1,
+        whole.len() - CHECKSUM_LEN - 1,
+        whole.len() - CHECKSUM_LEN - WRAPPED_LEN,
+    ] {
+        let mut changed = whole.clone();
+        changed[at] ^= 1;
+        fs::write(server.key_file(), changed).unwrap();
+        refused.push(server.unlock(&nobody, true).err());
+    }
+    assert_eq!(wrong, Some(Error::WrongPassphrase));
+    let corrupt = Some(Error::CorruptKeyFile("its checksum is wrong".into()));
+    assert_eq!(refused, vec![corrupt; 3]);
+}
+
+#[test]
+fn device_unlock_never_falls_back_to_another_way_to_the_root_key() {
+    let server = Server::new();
+    let missing = server.unlock(&nobody, false).err();
+    server.passwords();
+    let sealed_by_the_tpm = server.unlock(&nobody, true).err();
+    fs::remove_file(server.key_file()).unwrap();
+    let no_key_file = server.unlock(&nobody, true).err();
+    assert!(matches!(missing, Some(Error::NoProfile(_))), "{missing:?}");
+    assert_eq!(sealed_by_the_tpm, Some(Error::NoPassphrase));
+    assert_eq!(
+        no_key_file,
+        Some(Error::NoKeyFile(server.key_file().display().to_string()))
+    );
+
+    let locked = Server::new();
+    drop(locked.unlock(&|_| Ok("correct horse".into()), true).unwrap());
+    let with_the_tpm = locked.open(true).err();
+    let unasked = open_profile(Some(locked.profile()), Backend::DeviceUnlock, true).err();
+    assert_eq!(with_the_tpm, Some(Error::WrongRootKey));
+    assert!(matches!(unasked, Some(Error::Untyped(_))), "{unasked:?}");
+}
+
+#[test]
+fn an_import_gives_a_profile_the_passphrase_of_its_export_and_refuses_another_profiles() {
+    let (server, stranger) = (Server::new(), Server::new());
+    server.passwords().set(HOST, "ada", "hunter2").unwrap();
+    stranger.passwords();
+    let typed = |_| Ok("correct horse".into());
+    let export = RootKeyExport(Wrapped::wrap(&server.root_key(), &"correct horse".into()).unwrap());
+    let import = |server: &Server| {
+        import_root_key(
+            Some(server.profile()),
+            Backend::DeviceUnlock,
+            export.clone(),
+            &typed,
+        )
+    };
+    assert_eq!(
+        (import(&stranger), import(&server)),
+        (Err(Error::WrongRootKey), Ok(None))
+    );
+    let passwords = server.unlock(&typed, false).unwrap().1.unwrap();
+    assert_eq!(passwords.get(HOST, "ada"), Ok(Some("hunter2".into())));
+}
+
+#[test]
+fn an_export_that_was_cut_changed_or_asks_for_too_much_memory_is_corrupt() {
+    let wrapped = Wrapped::wrap(&Server::new().root_key(), &"correct horse".into()).unwrap();
+    let text = RootKeyExport(wrapped.clone()).to_string();
+    let (first, second) = text.split_at(80);
+    let broken_into_lines = format!("{first}\r\n  {second}\n").parse::<RootKeyExport>();
+    assert_eq!(broken_into_lines, Ok(RootKeyExport(wrapped.clone())));
+    let mut greedy = wrapped.to_bytes();
+    greedy[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+    let export = |magic: &[u8], version, body: &[u8]| BASE64_STANDARD.encode(framed(magic, version, body));
+    for text in [
+        "",
+        "*",
+        first,
+        &text.replacen('b', "c", 1),
+        &export(KEY_FILE_MAGIC, 1, &wrapped.to_bytes()),
+        &export(b"merle-root-key", 2, &wrapped.to_bytes()),
+        &export(b"merle-root-key", 1, &wrapped.to_bytes()[1..]),
+        &export(b"merle-root-key", 1, &greedy),
+    ] {
+        let refused = text.parse::<RootKeyExport>();
+        assert!(
+            matches!(refused, Err(Error::CorruptExport(_))),
+            "{text}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rotation_reseals_the_store_key_and_every_row_under_a_new_root_key() {
+    let server = Server::new();
+    let (opened, passwords) = server.open(true).unwrap();
+    let passwords = passwords.unwrap();
+    swap_two_rows(&opened.store, &passwords, "one", "two");
+    let damaged = sealed_row(&opened.store, "grace@imap.example.com");
+    passwords.set(HOST, "ada", "hunter2").unwrap();
+    let new = server.rotate().unwrap();
+    let old = server.root_key().0;
+
+    let keys = server.keys();
+    let row = sealed_row(&opened.store, "ada@imap.example.com");
+    assert_ne!(new, old);
+    assert_eq!(new.unseal_key(STORE_KEY, &keys.store_key), Some(opened.key));
+    assert!(old.unseal_key(STORE_KEY, &keys.store_key).is_none());
+    let purpose = "account:ada@imap.example.com";
+    assert_eq!(new.unseal(purpose, &row).unwrap().as_slice(), b"hunter2");
+    assert!(old.unseal(purpose, &row).is_none());
+    assert_eq!(sealed_row(&opened.store, "grace@imap.example.com"), damaged);
+
+    assert_eq!(
+        server.password_of_ada(),
+        Ok(Some("hunter2".into())),
+        "with the old key"
+    );
+    server.give(&new);
+    assert_eq!(
+        server.password_of_ada(),
+        Ok(Some("hunter2".into())),
+        "with the new key"
+    );
+    server.give(&old);
+    assert_eq!(
+        server.password_of_ada(),
+        Err(Error::WrongRootKey),
+        "once the new one was used"
+    );
+}
+
+#[test]
+fn a_rotation_whose_new_key_was_never_sealed_gives_the_same_key_again() {
+    let server = Server::new();
+    server.passwords();
+    let new = server.rotate().unwrap();
+    assert_eq!(server.rotate(), Ok(new.clone()));
+    server.give(&new);
+    assert_ne!(server.rotate(), Ok(new));
+}
+
+#[test]
+fn a_rotation_is_refused_while_a_server_runs_and_without_a_profile() {
+    let server = Server::new();
+    let missing = server.rotate();
+    server.passwords();
+    let _syncing = SyncLock::take(&server.profile().join(DATABASE), Holder::Server).unwrap();
+    let running = server.rotate();
+    assert!(matches!(missing, Err(Error::NoProfile(_))), "{missing:?}");
+    assert!(matches!(running, Err(Error::InUse { .. })), "{running:?}");
+}
+
+/// It would be under the old root key alone, which no longer opens anything.
+#[test]
+fn a_password_saved_by_a_process_that_missed_a_rotation_is_refused() {
+    let server = Server::new();
+    let passwords = server.passwords();
+    passwords.set(HOST, "ada", "one").unwrap();
+    server.rotate().unwrap();
+    let refused = passwords.set(HOST, "ada", "two");
+    assert!(matches!(refused, Err(PasswordError::Save(_))), "{refused:?}");
+    assert_eq!(server.password_of_ada(), Ok(Some("one".into())));
+}
+
+/// Runs a rotation in the child process `name`, which is killed one step later each time until it gets to the
+/// end, on a fresh server from `new` each. Returns how often it was killed, and calls `check` after each.
+#[cfg(unix)]
+fn killed_at_every_step(name: &str, new: impl Fn() -> Server, check: impl Fn(&Server, usize)) -> usize {
+    for step in 1.. {
+        let server = new();
+        let mut child = child(name, &server);
+        let output = child
+            .env("MERLE_TEST_CRASH_AT", step.to_string())
+            .output()
+            .unwrap();
+        check(&server, step);
+        if output.status.success() {
+            return step - 1;
+        }
+        assert_eq!(output.status.code(), None, "{}", shown(&output));
+    }
+    unreachable!("a rotation has an end");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tpm2_rotation_killed_at_any_step_opens_with_the_old_key_or_the_new() {
+    if std::env::var_os(CHILD).is_some() {
+        rotate_root_key(profile_directory(), Backend::Tpm2, &nobody).unwrap();
+        return;
+    }
+    let new = || {
+        let server = Server::new();
+        let passwords = server.passwords();
+        passwords.set(HOST, "ada", "hunter2").unwrap();
+        passwords.set(HOST, "grace", "secret").unwrap();
+        server
+    };
+    let check = |server: &Server, step| {
+        let passwords = server.passwords();
+        let kept = ["ada", "grace"].map(|name| passwords.get(HOST, name).unwrap());
+        assert_eq!(
+            kept,
+            [Some("hunter2".into()), Some("secret".into())],
+            "step {step}"
+        );
+        drop(passwords);
+        server.give(&server.rotate().unwrap());
+        assert_eq!(
+            server.password_of_ada(),
+            Ok(Some("hunter2".into())),
+            "step {step}, rotated"
+        );
+    };
+    let name = "a_tpm2_rotation_killed_at_any_step_opens_with_the_old_key_or_the_new";
+    // Around putting the new key file in place, and around the commit of the rows.
+    assert_eq!(killed_at_every_step(name, new, check), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_device_unlock_rotation_killed_at_any_step_opens_with_the_passphrase() {
+    let typed = |_| Ok("correct horse".into());
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(
+            rotate_root_key(profile_directory(), Backend::DeviceUnlock, &typed),
+            Ok(None)
+        );
+        return;
+    }
+    let new = || {
+        let server = Server::new();
+        let passwords = server.unlock(&typed, true).unwrap().1.unwrap();
+        passwords.set(HOST, "ada", "hunter2").unwrap();
+        server
+    };
+    let check = |server: &Server, step| {
+        let (opened, passwords) = server.unlock(&typed, false).unwrap();
+        assert_eq!(
+            passwords.unwrap().get(HOST, "ada"),
+            Ok(Some("hunter2".into())),
+            "step {step}"
+        );
+        let (_, root) = opened_by(&server.keys(), "correct horse");
+        assert_eq!(
+            root.unseal_key(STORE_KEY, &server.keys().store_key),
+            Some(opened.key)
+        );
+        assert!(server.keys().successor.is_none(), "step {step}");
+    };
+    let name = "a_device_unlock_rotation_killed_at_any_step_opens_with_the_passphrase";
+    // As with the TPM2, and around the key file that wraps the new root key under the passphrase.
+    assert_eq!(killed_at_every_step(name, new, check), 6);
 }

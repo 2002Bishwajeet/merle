@@ -17,16 +17,15 @@ use mail_service::autoconfig::HttpNet;
 use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
-use mail_store::{
-    Backend, ClientAction, OpenedProfile, PasswordError, Passwords, Store, open_profile, profile_directory,
-};
+use mail_store::{ClientAction, OpenedProfile, PasswordError, Passwords, Store, profile_directory};
 use zeroize::Zeroizing;
 
+use crate::keys;
 use crate::serve::trusted;
 use crate::usual_tls;
 
 /// The wrapper in packaging/linux/ that gives a command the server's root key.
-const WRAPPER: &str = "merle-ctl";
+pub(crate) const WRAPPER: &str = "merle-ctl";
 const SOURCE: &str = "cli";
 /// Far beyond any password, and small enough to refuse a file piped in by mistake.
 const LONGEST_PASSWORD: u64 = 4096;
@@ -87,6 +86,12 @@ pub(crate) enum Failed {
     NoMailbox { account: AccountId, name: String },
     #[error("it is done, but isn't in the client log: {0}")]
     Unlogged(mail_store::Error),
+    #[error("the export can't be read: {0}")]
+    Export(io::Error),
+    #[error("nothing was changed. Only root can seal a new root key: run the command above in bash, as root")]
+    NotSealed,
+    #[error("the root key can't be handed over: {0}. Running this again gives the same key")]
+    NotHandedOver(io::Error),
     #[error("what it says can't be printed: {0}")]
     Output(#[from] io::Error),
 }
@@ -103,7 +108,7 @@ impl From<mail_store::Error> for Failed {
 pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Failed> {
     let create = matches!(command, Command::Add(..));
     let directory = profile.or_else(profile_directory);
-    let (OpenedProfile { mut store, .. }, passwords) = open_profile(directory, Backend::Tpm2, create)?;
+    let (OpenedProfile { mut store, .. }, passwords) = keys::open(directory, create)?;
     match command {
         Command::Add(email, servers) => add(&mut store, &passwords?, &email, servers),
         Command::List => list(&store),
@@ -347,11 +352,11 @@ fn read_password(email: &str) -> Result<Secret, Failed> {
 
 /// Keeps the terminal at standard input from showing what is typed, until dropped.
 #[cfg(unix)]
-struct HiddenTyping(rustix::termios::Termios);
+pub(crate) struct HiddenTyping(rustix::termios::Termios);
 
 #[cfg(unix)]
 impl HiddenTyping {
-    fn start() -> io::Result<HiddenTyping> {
+    pub(crate) fn start() -> io::Result<HiddenTyping> {
         use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
         let before = tcgetattr(io::stdin())?;
@@ -375,11 +380,11 @@ impl Drop for HiddenTyping {
 }
 
 #[cfg(not(unix))]
-struct HiddenTyping;
+pub(crate) struct HiddenTyping;
 
 #[cfg(not(unix))]
 impl HiddenTyping {
-    fn start() -> io::Result<HiddenTyping> {
+    pub(crate) fn start() -> io::Result<HiddenTyping> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this terminal would show it, so pipe it in",
