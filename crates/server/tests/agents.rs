@@ -75,6 +75,7 @@ fn with_mail(home: &Home, line: &str) {
     let raw = format!("From: bob@example.com\r\nSubject: {line}\r\n\r\n{line}\r\n");
     store.save_body(ids[0], raw.as_bytes()).unwrap();
     asked(home, "agents on").printed();
+    asked(home, &format!("agents show {}", alice().id.0)).printed();
 }
 
 fn reading(id: u64) -> CallToolRequestParams {
