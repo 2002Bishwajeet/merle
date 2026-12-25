@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::SettingsScreen;
-use crate::components::{error_line, small_button};
+use crate::components::{error_line, muted_line, small_button};
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// What picking the choice at an index does.
@@ -222,13 +222,11 @@ impl RenderOnce for Group {
                             self.title
                                 .map(|title| div().text_role(TextRole::SectionTitle).child(title)),
                         )
-                        .children(self.note.map(|note| {
-                            div()
-                                .max_w(theme::accounts::settings_note_width())
-                                .text_role(TextRole::Chrome)
-                                .text_color(theme.muted_foreground)
-                                .child(note)
-                        })),
+                        .children(
+                            self.note.map(|note| {
+                                muted_line(note, cx).max_w(theme::accounts::settings_note_width())
+                            }),
+                        ),
                 )
             })
             .child(v_flex().w_full().gap(space.lg).children(self.children))
@@ -457,12 +455,7 @@ impl Choice {
                     .when(self.disabled, |name| name.text_color(theme.muted_foreground))
                     .child(self.name.clone()),
             )
-            .child(
-                div()
-                    .text_role(TextRole::Chrome)
-                    .text_color(theme.muted_foreground)
-                    .child(self.line.clone()),
-            )
+            .child(muted_line(self.line.clone(), cx))
     }
 }
 

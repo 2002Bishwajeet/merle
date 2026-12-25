@@ -1,7 +1,7 @@
 //! Settings (#26, #263): one view per area, shown in the sheet while the sidebar lists the
 //! areas. Each is one column of plain rows (docs/DESIGN.md, "Settings"). Every control saves itself
-//! and says so. This file has the screen, the areas and saving; each
-//! area has a file of its own, and `controls` what they share.
+//! and says so. This file has the screen, the areas and saving; each area has a file of its own, and
+//! `controls` what they share.
 
 mod about;
 mod accounts;

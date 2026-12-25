@@ -132,7 +132,7 @@ pub fn progress_height() -> Pixels {
 }
 
 /// The height of an account's row in Settings › Accounts.
-pub fn settings_row_height() -> Rems {
+pub fn account_row_height() -> Rems {
     rems(72. / REM_SIZE)
 }
 

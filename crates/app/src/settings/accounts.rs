@@ -129,7 +129,7 @@ impl SettingsScreen {
             .id(account_id(id))
             .test_support()
             .w_full()
-            .min_h(theme::accounts::settings_row_height())
+            .min_h(theme::accounts::account_row_height())
             .py(space.sm)
             .gap(space.lg)
             .child(
