@@ -31,6 +31,11 @@ const OURS: [&str; 13] = [
     "mail_store",
 ];
 
+/// Where other libraries quote what they read, even in a warning, so no record of theirs is logged: rPGP a
+/// key's user IDs and packets, `lopdf` the objects of an attached PDF, and GPUI's text view, in a debug
+/// build, the mail it shows.
+const QUOTE_MAIL: [&str; 3] = ["pgp", "lopdf", "gpui_base::text"];
+
 /// The log and those before it, newest first. Every program that has the profile open writes to them.
 const LOGS: [&str; 3] = ["merle.log", "merle.1.log", "merle.2.log"];
 /// The size from which a log is put aside for a new one.
@@ -154,7 +159,7 @@ fn drop_old_reports(directory: &Path) -> io::Result<()> {
 }
 
 /// A logger that hears other libraries from `info` up only, whatever its filter says: below that, some log
-/// the bytes they send and receive, which hold passwords, tokens and mail.
+/// the bytes they send and receive, which hold passwords, tokens and mail. It never hears [`QUOTE_MAIL`].
 struct Capped<L>(L);
 
 impl<L: Log> Log for Capped<L> {
@@ -174,8 +179,13 @@ impl<L: Log> Log for Capped<L> {
 }
 
 fn may_log(metadata: &Metadata) -> bool {
-    let library = metadata.target().split("::").next().unwrap_or_default();
-    metadata.level() <= LevelFilter::Info || OURS.contains(&library)
+    let target = metadata.target();
+    let is_in = |module: &&str| {
+        let rest = target.strip_prefix(module);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    };
+    let library = target.split("::").next().unwrap_or_default();
+    !QUOTE_MAIL.iter().any(is_in) && (metadata.level() <= LevelFilter::Info || OURS.contains(&library))
 }
 
 /// Escapes control characters, so text from elsewhere can't start a line of its own or steer a terminal.
@@ -201,6 +211,8 @@ mod tests {
     use engine::oauth::Grant;
     use engine::testing::{TokenEndpoint, test_client};
     use log::Level;
+    use mail_pgp::PublicKey;
+    use mail_pgp::testing::TestKey;
     use mail_store::{Key, Store};
     use tempfile::TempDir;
 
@@ -253,6 +265,64 @@ mod tests {
                         INFO rmcp::service: \nINFO imap: \nTRACE imap: \nINFO app::mail: \n\
                         TRACE app::mail: \nINFO mail_mcp::run: \nTRACE mail_mcp::run: \n";
         assert_eq!(capture.text(), expected);
+    }
+
+    #[test]
+    fn libraries_that_quote_mail_are_never_logged() {
+        let capture = Capture::default();
+        let logger = Capped(capture.clone());
+        for target in [
+            "pgp",
+            "pgp::composed::signed_key::shared",
+            "lopdf::object",
+            "gpui_base::text::format::markdown",
+            "gpui_base::dock",
+            "mail_pgp::keys",
+        ] {
+            for level in [Level::Error, Level::Info, Level::Trace] {
+                let metadata = Metadata::builder().level(level).target(target).build();
+                logger.log(&Record::builder().metadata(metadata).build());
+            }
+        }
+        let expected = "ERROR gpui_base::dock: \nINFO gpui_base::dock: \nERROR mail_pgp::keys: \n\
+                        INFO mail_pgp::keys: \nTRACE mail_pgp::keys: \n";
+        assert_eq!(capture.text(), expected);
+    }
+
+    #[test]
+    fn no_log_or_stderr_names_the_owner_of_an_unsigned_user_id() {
+        const NAME: &str = "no_log_or_stderr_names_the_owner_of_an_unsigned_user_id";
+        if let Some(profile) = std::env::var_os(CHILD) {
+            let profile = Path::new(&profile);
+            if profile.join("stderr").exists() {
+                log_to_stderr();
+            } else {
+                start("merle", profile);
+            }
+            let key = TestKey::new(&["alice@example.org"])
+                .add_unsigned_user("Carol Contact <carol@example.org>")
+                .public_key()
+                .to_armored()
+                .unwrap();
+            let parsed = PublicKey::from_armored(&key).unwrap();
+            assert_eq!(parsed.emails(), ["alice@example.org"]);
+            log::warn!("a harmless marker");
+            return;
+        }
+        for stderr in [false, true] {
+            let profile = TempDir::new().unwrap();
+            if stderr {
+                File::create(profile.path().join("stderr")).unwrap();
+            }
+            let output = child(NAME, profile.path(), Some("trace"));
+            assert!(output.status.success(), "{output:?}");
+            let log = match stderr {
+                true => String::from_utf8(output.stderr).unwrap(),
+                false => fs::read_to_string(profile.path().join("logs/merle.log")).unwrap(),
+            };
+            assert!(log.contains("a harmless marker"), "{log}");
+            assert!(!log.contains("Carol") && !log.contains("carol@"), "{log}");
+        }
     }
 
     #[test]
