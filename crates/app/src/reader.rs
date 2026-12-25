@@ -3425,14 +3425,17 @@ mod tests {
         let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
         inbox.press("i", cx);
         inbox.press("shift-l", cx);
-        let (before, load_all) = inbox.reader.update(cx, |reader, cx| {
+        let (before, after, load_all) = inbox.reader.update(cx, |reader, cx| {
             let before = reader.session.clone();
             reader.clear(Placeholder::Blank, cx);
-            (before, reader.load_all)
+            (before, reader.session.clone(), reader.load_all)
         });
         let html = SanitizedHtml::default();
-        let renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &before);
-        assert_eq!((matches!(renders, Ok(None)), load_all), (true, false));
+        let cancelled = [before, after].map(|session| {
+            let renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &session);
+            matches!(renders, Ok(None))
+        });
+        assert_eq!((cancelled, load_all), ([true, false], false));
     }
 
     #[gpui_kit::test]
