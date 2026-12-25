@@ -7,7 +7,7 @@ use engine::oauth::Grant;
 use engine::{AccountId, Credential, Error, Provider};
 use gpui_kit::{AppContext as _, Context, Task};
 
-use super::{Bodies, Mail};
+use super::{Bodies, Mail, login_hint};
 use crate::google::{Google, Missing, PERSONAL_INFO, Person};
 use crate::photo::{Photo, Picture, encode};
 
@@ -91,10 +91,8 @@ impl Mail {
         let Some(saved) = self.account(account) else {
             return Task::ready(Err(REMOVED.into()));
         };
-        let login = match saved.username.contains('@') {
-            true => saved.username.clone(),
-            false => saved.identities.default_identity().email,
-        };
+        let email = saved.identities.default_identity().email;
+        let login = login_hint(&saved.username, &email).to_owned();
         let signing_in = self.sign_in_with_browser(Provider::Google, &login, cx);
         cx.spawn(async move |this, cx| {
             let token = signing_in.await?;
@@ -198,8 +196,7 @@ impl Mail {
             cx,
         )?;
         if let Some(picture) = picture {
-            let picture = Picture::decode(Cursor::new(picture))?;
-            let png = encode(&picture.square(picture.centred()))?;
+            let png = middle_png(picture)?;
             self.store
                 .set_google_photo(account, &png, true)
                 .map_err(|error| error.to_string())?;
@@ -223,6 +220,12 @@ fn person(google: &Google, grant: &Grant) -> Result<Person, Missing> {
     google.person(&token)
 }
 
+/// The middle of the `encoded` picture, as the PNG to keep.
+fn middle_png(encoded: &[u8]) -> Result<Vec<u8>, String> {
+    let picture = Picture::decode(Cursor::new(encoded))?;
+    encode(&picture.square(picture.centred()))
+}
+
 /// Keeps the middle of the picture at `address` as `account`'s photo, as a chosen one is kept.
 fn keep_photo(
     google: &Google,
@@ -231,8 +234,7 @@ fn keep_photo(
     account: AccountId,
     instead: bool,
 ) -> Option<Photo> {
-    let picture = Picture::decode(Cursor::new(google.picture(address).ok()?)).ok()?;
-    let png = encode(&picture.square(picture.centred())).ok()?;
+    let png = middle_png(&google.picture(address).ok()?).ok()?;
     let kept = store.with_store(|store| {
         store
             .set_google_photo(account, &png, instead)

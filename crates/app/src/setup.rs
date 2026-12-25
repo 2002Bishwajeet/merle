@@ -26,7 +26,7 @@ use gpui_kit::{
 use crate::components::{
     BrowserSignIn, muted_line, provider_button, small_button, step_button, step_heading,
 };
-use crate::mail::{AccountError, AccountField, Mail, NewAccount};
+use crate::mail::{AccountError, AccountField, Mail, NewAccount, login_hint};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const IMAPS_PORT: &str = "993";
@@ -853,9 +853,7 @@ impl AccountSetup {
         self.out_of_reach = None;
         self.signing_in = account.oauth.filter(|_| !smtp_anyway);
         let signing_in = self.signing_in.map(|provider| {
-            let login = Some(&account.username)
-                .filter(|username| username.contains('@'))
-                .unwrap_or(&account.email);
+            let login = login_hint(&account.username, &account.email);
             self.mail.read(cx).sign_in_with_browser(provider, login, cx)
         });
         self.checking = Some(cx.spawn_in(window, async move |this, cx| {

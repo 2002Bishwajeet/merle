@@ -2653,6 +2653,11 @@ fn protocol_name(account: &Account) -> &'static str {
 }
 
 /// Where `new` submits mail: the server in the form, else one named like the incoming server.
+/// The address the browser sign-in is asked for: `username` when it is one, else `email`.
+pub(crate) fn login_hint<'a>(username: &'a str, email: &'a str) -> &'a str {
+    if username.contains('@') { username } else { email }
+}
+
 fn smtp_server(new: &NewAccount) -> SmtpServer {
     new.smtp
         .clone()

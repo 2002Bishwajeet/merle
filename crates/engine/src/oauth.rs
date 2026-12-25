@@ -295,10 +295,8 @@ fn authorization_url(
     challenge: &str,
     email: &str,
 ) -> String {
-    let scopes: Vec<&str> = std::iter::once(client.scope.as_str())
-        .chain(client.profile_scope.as_deref())
-        .collect();
-    let scopes = scopes.join(" ");
+    let scopes = [Some(client.scope.as_str()), client.profile_scope.as_deref()];
+    let scopes = scopes.into_iter().flatten().collect::<Vec<_>>().join(" ");
     let params = [
         ("response_type", "code"),
         ("client_id", client.client_id.as_str()),
@@ -411,8 +409,8 @@ impl Grant {
             ("refresh_token", refresh_token.expose()),
             ("scope", scope),
         ];
-        let tokens = request_tokens(&self.client, &mut form)?;
-        let rotated = tokens.refresh_token.clone().map(Secret::from);
+        let mut tokens = request_tokens(&self.client, &mut form)?;
+        let rotated = tokens.refresh_token.take().map(Secret::from);
         if let Some(rotated) = rotated.filter(|new| *new != held.refresh_token) {
             if let Some(keep) = &self.keep {
                 keep.keep(&rotated);

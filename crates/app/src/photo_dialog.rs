@@ -217,12 +217,12 @@ impl PhotoDialog {
         if state.account.oauth != Some(google) || !self.mail.read(cx).signs_in_with(google) {
             return None;
         }
-        let label = match (&self.google, state.photo_from_google) {
+        let from_google = state.photo_from_google;
+        let label = match (&self.google, from_google) {
             (Some(_), _) => "Waiting for Google\u{2026}",
             (None, true) => "Change it on Google",
             (None, false) => "Use my Google photo",
         };
-        let from_google = state.photo_from_google;
         let button = small_button("photo-google", label, cx)
             .disabled(self.google.is_some())
             .on_click(cx.listener(move |this, _, _, cx| {
