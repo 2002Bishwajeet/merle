@@ -15,19 +15,16 @@ use cargo_packager_updater::url::Url;
 use cargo_packager_updater::{
     Config, Error, RemoteRelease, RemoteReleaseData, Update, UpdaterBuilder, target,
 };
-use engine::{Settings, UpdateChannel};
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use engine::UpdateChannel;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    Anchor, AnyWindowHandle, App, AsyncApp, Context, Entity, Global, PromptButton, PromptLevel, WeakEntity,
-    Window,
+    Anchor, AnyWindowHandle, App, AsyncApp, Entity, Global, PromptButton, PromptLevel, WeakEntity, Window,
 };
 use tempfile::NamedTempFile;
 
 use crate::mail::Mail;
-use crate::settings::{self, Field, Section, SettingsScreen};
+use crate::settings;
 
 /// The manifest the release workflow attaches to every stable release. GitHub redirects this to
 /// the newest release that isn't a pre-release.
@@ -46,8 +43,8 @@ const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// More than a manifest or its signature ever holds; a longer answer isn't one.
 const MAX_MANIFEST: u64 = 64 * 1024;
-const RESTART: &str = "Restart to update";
-const PACKAGE_MANAGER: &str = "Update with your package manager";
+pub(crate) const RESTART: &str = "Restart to update";
+pub(crate) const PACKAGE_MANAGER: &str = "Update with your package manager";
 
 /// How this copy of Merle was installed, which decides whether it can replace itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +122,7 @@ fn followed(chosen: Option<UpdateChannel>, version: &Version) -> UpdateChannel {
     chosen.unwrap_or_else(|| released_on(version))
 }
 
-fn channel(cx: &App) -> UpdateChannel {
+pub(crate) fn channel(cx: &App) -> UpdateChannel {
     followed(settings::chosen_update_channel(cx), &current_version())
 }
 
@@ -349,7 +346,7 @@ pub(crate) enum State {
 }
 
 impl State {
-    fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         matches!(
             self,
             Self::Checking | Self::Downloading(_) | Self::Ready(_) | Self::Installing(_)
@@ -366,7 +363,7 @@ impl State {
 }
 
 /// What the About page says about updates.
-fn headline(state: Option<&State>) -> String {
+pub(crate) fn headline(state: Option<&State>) -> String {
     match state {
         None => "This build doesn't update itself".to_owned(),
         Some(State::Idle) => "Merle hasn't checked for updates yet".to_owned(),
@@ -402,7 +399,7 @@ pub(crate) enum Request {
 }
 
 pub(crate) struct Updates {
-    state: State,
+    pub(crate) state: State,
     requests: async_channel::Sender<Request>,
     toasted: bool,
     /// The user asked from the menu, so the next answer is told in a dialog.
@@ -652,7 +649,7 @@ pub(crate) fn pretend_ready(version: &str, cx: &mut App) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_now(cx: &mut App) {
+pub(crate) fn check_now(cx: &mut App) {
     if let Some(updates) = cx.try_global::<Updates>() {
         let _ = updates.requests.try_send(Request::Now);
     }
@@ -660,7 +657,7 @@ fn check_now(cx: &mut App) {
 
 /// Drops what the last check found on the channel just left, a downloaded package included, and
 /// asks for a check of the new one. A check under way drops its own result.
-fn channel_switched(cx: &mut App) {
+pub(crate) fn channel_switched(cx: &mut App) {
     if !cx.has_global::<Updates>() {
         return;
     }
@@ -675,7 +672,7 @@ fn channel_switched(cx: &mut App) {
 }
 
 /// Installs the update that is ready and starts Merle again. Only the user asks for this.
-fn restart(cx: &mut App) {
+pub(crate) fn restart(cx: &mut App) {
     if !cx.has_global::<Updates>() {
         return;
     }
@@ -711,74 +708,6 @@ fn restart(cx: &mut App) {
     .detach();
 }
 
-/// The About view's updates: the daily check's switch, the channel, where the updater is, and
-/// Check now, or Restart to update once an update is ready.
-pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
-    let state = cx.try_global::<Updates>().map(|updates| &updates.state);
-    let action = if matches!(state, Some(State::Ready(_))) {
-        Button::new("restart-to-update")
-            .primary()
-            .label(RESTART)
-            .on_click(|_, _, cx| restart(cx))
-    } else {
-        Button::new("check-now")
-            .outline()
-            .label("Check now")
-            .disabled(state.is_none_or(State::busy))
-            .on_click(|_, _, cx| check_now(cx))
-    };
-    let mut status = Field::new(headline(state)).control(action);
-    if matches!(state, Some(State::Available(_))) {
-        status = status.description(format!("{PACKAGE_MANAGER}."));
-    }
-    let automatic = Switch::new("check-updates")
-        .small()
-        .checked(settings::checks_updates(cx))
-        .on_click(cx.listener(|screen, on: &bool, _, cx| {
-            let on = *on;
-            screen.save(|settings: &mut Settings| settings.check_updates = on, cx);
-        }));
-    let followed = channel(cx);
-    let channels = [
-        (UpdateChannel::Stable, "Stable"),
-        (UpdateChannel::Beta, "Beta"),
-        (UpdateChannel::Alpha, "Alpha"),
-    ]
-    .map(|(value, label)| {
-        settings::segment(
-            format!("update-channel-{}", value.key()),
-            label,
-            value == followed,
-            cx,
-        )
-        .on_click(cx.listener(move |screen, _, _, cx| {
-            screen.save(|settings| settings.update_channel = Some(value), cx);
-            if value != followed {
-                channel_switched(cx);
-            }
-        }))
-    });
-    Section::new("Updates")
-        .description("Merle checks GitHub for a newer version.")
-        .child(
-            Field::new("Check for updates automatically")
-                .description(
-                    "Once a day, from GitHub. Updates download in the background and install when you restart.",
-                )
-                .control(automatic),
-        )
-        .child(
-            Field::new("Channel")
-                .description(
-                    "Stable gets finished versions. Beta gets them early, to test. Alpha gets every change \
-                     within hours, with the least testing. After a switch, Merle waits for a version \
-                     newer than this one.",
-                )
-                .control(ButtonGroup::new("update-channel").outline().children(channels)),
-        )
-        .child(status)
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
@@ -790,7 +719,7 @@ mod tests {
 
     use super::*;
     use crate::Profile;
-    use crate::settings::Area;
+    use crate::settings::{Area, SettingsScreen};
 
     /// The key of this platform in the manifest's `platforms`.
     fn platform_key() -> String {
