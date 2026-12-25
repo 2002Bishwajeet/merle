@@ -407,7 +407,7 @@ fn protected_part(part: MessagePart<'_>) -> Option<ProtectedPart> {
 }
 
 /// Whether a message is S/MIME encrypted as a whole: its top part is the encrypted object, or
-/// that object is what an S/MIME `multipart/signed` top part signs (RFC 8551 §3.7).
+/// that object is what an S/MIME signed top part signs, detached or opaque (RFC 8551 §3.7).
 fn smime_message_encrypted(root: &MessagePart<'_>) -> bool {
     smime_object_encrypted(root)
         || smime_signed(root)
@@ -415,12 +415,15 @@ fn smime_message_encrypted(root: &MessagePart<'_>) -> bool {
                 .children()
                 .next()
                 .is_some_and(|signed| smime_object_encrypted(&signed))
+        || smime_opaque(root)
+            && signed_content(&root.decoded())
+                .and_then(|entity| MessageParser::new().parse(entity))
+                .is_some_and(|entity| smime_object_encrypted(&entity.root_part()))
 }
 
 /// Without the optional `smime-type` (RFC 8551 §3.2.2) the CMS content tells, and it is taken as
 /// encrypted unless that says signed: a large message is stored without it.
 fn smime_object_encrypted(part: &MessagePart<'_>) -> bool {
-    const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
     let declared = part.content_type().and_then(|ct| ct.attribute("smime-type"));
     smime_enveloped(part)
         || smime_opaque(part) && declared.is_none() && cms_content_type(&part.decoded()) != Some(SIGNED_DATA)
@@ -429,20 +432,49 @@ fn smime_object_encrypted(part: &MessagePart<'_>) -> bool {
 /// The value of the content type OID a CMS `ContentInfo` starts with (RFC 5652 §3), read from
 /// its first bytes, so even from what is left of a truncated object.
 pub fn cms_content_type(cms: &[u8]) -> Option<&[u8]> {
-    let (&0x30, rest) = cms.split_first()? else {
+    let (0x30, _, rest) = tlv(cms)? else {
         return None;
     };
-    let (&length, rest) = rest.split_first()?;
-    let skipped = if length > 0x80 {
-        usize::from(length & 0x7f)
-    } else {
-        0
-    };
-    let (&0x06, rest) = rest.get(skipped..)?.split_first()? else {
+    let (0x06, length, rest) = tlv(rest)? else {
         return None;
     };
-    let (&length, rest) = rest.split_first()?;
-    rest.get(..usize::from(length))
+    rest.get(..length)
+}
+
+const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+
+/// The start of what a CMS signed-data object carries (RFC 5652 §5.2): the first chunk of its
+/// octet string, which holds the signed entity's headers.
+fn signed_content(cms: &[u8]) -> Option<&[u8]> {
+    const DATA: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
+    if cms_content_type(cms) != Some(SIGNED_DATA) {
+        return None;
+    }
+    let at = cms.windows(DATA.len()).position(|window| window == DATA)?;
+    let mut rest = cms.get(at + DATA.len()..)?;
+    loop {
+        let (tag, length, value) = tlv(rest)?;
+        match tag {
+            0x04 => return Some(value.get(..length).unwrap_or(value)),
+            // The explicit [0] and a constructed octet string only wrap it.
+            0xa0 | 0x24 => rest = value,
+            _ => return None,
+        }
+    }
+}
+
+/// A BER value's tag, its length (0 when indefinite), and all that follows the length.
+fn tlv(bytes: &[u8]) -> Option<(u8, usize, &[u8])> {
+    let (&tag, rest) = bytes.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    if first <= 0x80 {
+        return Some((tag, usize::from(first & 0x7f), rest));
+    }
+    let (octets, rest) = rest.split_at_checked(usize::from(first & 0x7f))?;
+    let length = octets.iter().fold(0_usize, |length, &octet| {
+        length.saturating_mul(256).saturating_add(usize::from(octet))
+    });
+    Some((tag, length, rest))
 }
 
 /// An opaque S/MIME part whose `smime-type` says it is encrypted. A signed `.p7m` attachment,
@@ -1067,6 +1099,35 @@ mod tests {
                 signed("Content-Type: application/pkcs7-mime; smime-type=enveloped-data"),
                 signed("Content-Type: application/pkcs7-mime"),
                 signed("Content-Type: text/plain"),
+            ],
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn smime_encrypted_then_signed_opaquely_is_encrypted() {
+        // Signed data as a streaming signer writes it, around `entity` in one octet string, or
+        // in a constructed one.
+        let signed = |entity: &str, constructed: bool| {
+            let mut raw = b"Content-Type: application/pkcs7-mime; smime-type=signed-data\r\n\
+                Content-Transfer-Encoding: binary\r\n\r\n"
+                .to_vec();
+            raw.extend(b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02\xa0\x80\x30\x80");
+            raw.extend(b"\x02\x01\x01\x31\x00\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01\xa0\x80");
+            if constructed {
+                raw.extend(b"\x24\x80");
+            }
+            raw.extend([0x04, 0x81, u8::try_from(entity.len()).unwrap()]);
+            raw.extend(entity.as_bytes());
+            raw.extend([0; 12]);
+            parse(&raw).smime_encrypted
+        };
+        let enveloped = "Content-Type: application/pkcs7-mime; smime-type=enveloped-data\r\n\r\n";
+        assert_eq!(
+            [
+                signed(enveloped, false),
+                signed(enveloped, true),
+                signed("Content-Type: text/plain\r\n\r\nHi", false),
             ],
             [true, true, false]
         );

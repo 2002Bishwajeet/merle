@@ -565,6 +565,25 @@ fn smime_encrypted_then_signed() -> Vec<u8> {
     .into_bytes()
 }
 
+/// The same, then signed opaquely: the enveloped entity sits inside the signed data.
+fn smime_encrypted_then_signed_opaquely() -> Vec<u8> {
+    let entity = format!(
+        "Content-Type: application/pkcs7-mime; smime-type=enveloped-data\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{CIPHERTEXT}\r\n"
+    );
+    let mut raw = b"From: bob@example.com\r\nTo: ada@example.com\r\nSubject: Sealed\r\n\
+        Content-Type: application/pkcs7-mime; smime-type=signed-data; name=smime.p7m\r\n\
+        Content-Disposition: attachment; filename=smime.p7m\r\n\
+        Content-Transfer-Encoding: binary\r\n\r\n"
+        .to_vec();
+    raw.extend(b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02\xa0\x80\x30\x80");
+    raw.extend(b"\x02\x01\x01\x31\x00\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01\xa0\x80");
+    raw.extend([0x04, 0x81, u8::try_from(entity.len()).unwrap()]);
+    raw.extend(entity.bytes());
+    raw.extend([0; 12]);
+    raw
+}
+
 /// A setup whose message 2 is `raw`.
 fn with_second_message(raw: &[u8]) -> Setup {
     let setup = setup();
@@ -577,9 +596,13 @@ async fn an_smime_enveloped_message_is_encrypted_whatever_the_decryption_setting
     let setup = with_second_message(&smime_encrypted());
     save_keys(&setup);
     let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
-    for (raw, allowed) in [smime_encrypted(), smime_encrypted_then_signed()]
-        .iter()
-        .flat_map(|raw| [(raw, false), (raw, true)])
+    for (raw, allowed) in [
+        smime_encrypted(),
+        smime_encrypted_then_signed(),
+        smime_encrypted_then_signed_opaquely(),
+    ]
+    .iter()
+    .flat_map(|raw| [(raw, false), (raw, true)])
     {
         setup.store().save_body(MessageId(2), raw).unwrap();
         allow_decryption(&setup, allowed);
@@ -629,6 +652,7 @@ async fn a_message_only_signed_with_smime_is_not_encrypted() {
 async fn replying_to_or_forwarding_an_smime_encrypted_message_takes_nothing_from_it() {
     takes_nothing_from(&smime_encrypted(), &[0]).await;
     takes_nothing_from(&smime_encrypted_then_signed(), &[0, 1]).await;
+    takes_nothing_from(&smime_encrypted_then_signed_opaquely(), &[0]).await;
 }
 
 async fn takes_nothing_from(raw: &[u8], parts: &[u32]) {
