@@ -663,3 +663,21 @@ async fn an_added_account_looks_for_its_folders_until_the_first_count(cx: &mut T
         ]
     );
 }
+
+#[gpui_kit::test]
+async fn a_check_for_mail_says_so_on_the_page_of_an_added_account(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.answer(cx, "secret");
+    let account = cx.update(|cx| opened.mail.read(cx).accounts().last().unwrap().account.id);
+    let lines = [Status::UpToDate, Status::Offline].map(|status| {
+        opened.mail.update(cx, |mail, cx| {
+            mail.set_status(account, status);
+            mail.check_mail(cx);
+        });
+        (opened.label(cx, "added-line"), opened.shows(cx, "added-progress"))
+    });
+    let checking = (Some("Checking for new mail…".to_owned()), true);
+    assert_eq!(lines, [checking.clone(), checking]);
+}

@@ -1963,11 +1963,16 @@ mod tests {
     }
 
     impl Syncing {
-        /// Reports `event` for the account and answers with the bar and the shown line.
-        fn report(&self, cx: &mut TestAppContext, event: SyncEvent) -> (Option<FetchBar>, Option<String>) {
+        /// Reports `event` for the account and answers with the bar's percent and the shown line.
+        fn report(&self, cx: &mut TestAppContext, event: SyncEvent) -> (f32, Option<String>) {
             self.mail
                 .update(cx, |mail, cx| mail.report_sync(self.account, event, cx));
-            self.shown(cx)
+            let (bar, line) = self.shown(cx);
+            let percent = match bar {
+                Some(FetchBar::At(percent)) => percent,
+                _ => f32::NAN,
+            };
+            (percent, line)
         }
 
         fn shown(&self, cx: &mut TestAppContext) -> (Option<FetchBar>, Option<String>) {
@@ -2009,14 +2014,14 @@ mod tests {
             [first, next, done],
             [
                 (
-                    Some(FetchBar::At(61.9)),
+                    61.9,
                     Some("Inbox · 3,120 of 5,040 · you can start reading now".to_owned())
                 ),
                 (
-                    Some(FetchBar::At(79.3)),
+                    79.3,
                     Some("Inbox · 4,000 of 5,040 · you can start reading now".to_owned())
                 ),
-                (Some(FetchBar::At(100.)), Some("Up to date".to_owned())),
+                (100., Some("Up to date".to_owned())),
             ]
         );
     }
@@ -2040,7 +2045,8 @@ mod tests {
             error: engine::Error::Network("down".into()),
         };
         let offline = "Can't reach imap.example.org. Working offline; changes will sync when it's back.";
-        assert_eq!(opened.report(cx, lost), (None, Some(offline.to_owned())));
+        opened.report(cx, lost);
+        assert_eq!(opened.shown(cx), (None, Some(offline.to_owned())));
     }
 
     #[gpui_kit::test]

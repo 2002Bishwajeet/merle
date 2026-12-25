@@ -132,8 +132,8 @@ pub struct AccountState {
     pub status: Status,
     /// Kept while the account syncs, from its last progress report.
     pub progress: Option<SyncProgress>,
-    /// The furthest [`Mail::history`] of each mailbox that has some left to fetch, and the UIDs it
-    /// counts.
+    /// The furthest [`Mail::history`] of each mailbox that had some left to fetch since the sync last
+    /// caught up, and the UIDs it counts.
     furthest: HashMap<MailboxId, (UidValidity, SyncProgress)>,
     /// Looking for new mail because the user asked, until the sync catches up or fails.
     checking: bool,
@@ -2430,6 +2430,8 @@ impl Mail {
                             state.progress = Some(progress);
                         }
                         if caught_up {
+                            let left = |id| matches!(self.store.history_below(id), Ok(Some(_)));
+                            state.furthest.retain(|id, _| left(*id));
                             state.synced_at = Some(SystemTime::now());
                         }
                     }
@@ -2477,14 +2479,26 @@ impl Mail {
         cx.notify();
     }
 
-    /// `reported` as part of its mailbox's [`Mail::history`], while some of that is left.
+    /// `reported` as part of its mailbox's [`Mail::history`]: all of it once none is left, until the
+    /// sync has caught up.
     fn counted(&mut self, account: AccountId, reported: SyncProgress) -> SyncProgress {
         let mailboxes = self.store.mailboxes(account).unwrap_or_default();
-        mailboxes
-            .iter()
-            .find(|(_, mailbox)| mailbox.name == reported.mailbox)
-            .and_then(|(id, mailbox)| self.history(account, *id, mailbox, Some(&reported)))
-            .unwrap_or(reported)
+        let mut mailboxes = mailboxes.iter();
+        let Some((id, mailbox)) = mailboxes.find(|(_, mailbox)| mailbox.name == reported.mailbox) else {
+            return reported;
+        };
+        if let Some(count) = self.history(account, *id, mailbox, Some(&reported)) {
+            return count;
+        }
+        let uids = mailbox.sync.map(|sync| sync.uid_validity);
+        let state = self.accounts.iter().find(|state| state.account.id == account);
+        match state.and_then(|state| state.furthest.get(id)) {
+            Some((counts, kept)) if Some(*counts) == uids => SyncProgress {
+                done: kept.total,
+                ..kept.clone()
+            },
+            _ => reported,
+        }
     }
 
     /// How much of `mailbox` is here while sync has older mail of it left to fetch. A total of 0
@@ -2505,9 +2519,9 @@ impl Mail {
             .accounts
             .iter_mut()
             .find(|state| state.account.id == account)?;
-        let kept = state.furthest.remove(&id);
         let left = matches!(self.store.history_below(id), Ok(Some(_)));
         let sync = mailbox.sync.filter(|_| left)?;
+        let kept = state.furthest.remove(&id);
         let stored = self.store.message_count(id).unwrap_or_default();
         let on_server = usize::try_from(sync.message_count).unwrap_or(usize::MAX);
         let (done, total) = reported.map_or((0, 0), |reported| (reported.done, reported.total));
@@ -2980,32 +2994,36 @@ pub(crate) mod tests {
                 sync.message_count = 40;
             }
             mail.store.save_mailbox(account, &inbox).unwrap();
-            let mut reported = |mail: &mut Mail, done, total| {
+            let reported = |mail: &mut Mail, cx: &mut Context<Mail>, done, total| {
                 let mailbox = "INBOX".to_owned();
                 mail.report_sync(account, SyncEvent::Progress { mailbox, done, total }, cx);
                 let progress = mail.accounts[0].progress.clone().unwrap();
                 (progress.done, progress.total)
             };
-            let taken_up_again = reported(mail, 1, 21);
-            let further = reported(mail, 30, 40);
-            let new_mail = reported(mail, 1, 1);
+            let taken_up_again = reported(mail, cx, 1, 21);
+            let further = reported(mail, cx, 30, 40);
+            let new_mail = reported(mail, cx, 1, 1);
             mail.accounts[0].progress = None;
-            let restarted = reported(mail, 2, 10);
+            let restarted = reported(mail, cx, 2, 10);
             let shown = mail.history(account, id, &inbox, None).unwrap();
             left(mail, None);
             let gone = mail.history(account, id, &inbox, None).is_none();
-            let later_mail = reported(mail, 1, 2);
             assert!(gone, "no history is left");
+            let last_of_what_was_missing = reported(mail, cx, 9, 10);
+            mail.report_sync(account, SyncEvent::Watching, cx);
+            let later_mail = reported(mail, cx, 1, 2);
             [
                 taken_up_again,
                 further,
                 new_mail,
                 restarted,
                 (shown.done, shown.total),
+                last_of_what_was_missing,
                 later_mail,
             ]
         });
-        assert_eq!(counts, [(20, 40), (30, 40), (30, 40), (30, 40), (30, 40), (1, 2)]);
+        let part = (30, 40);
+        assert_eq!(counts, [(20, 40), part, part, part, part, (40, 40), (1, 2)]);
     }
 
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>) {

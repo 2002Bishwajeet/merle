@@ -128,8 +128,11 @@ pub(crate) fn first_sync(
                 Protocol::Imap => "folders",
                 _ => "mail",
             };
-            let line = format!("Signed in. Looking for your {sought}…");
-            (Some(FetchBar::Waiting), line)
+            let signed_in = || format!("Signed in. Looking for your {sought}…");
+            (
+                Some(FetchBar::Waiting),
+                state.sync_line().unwrap_or_else(signed_in),
+            )
         }
         (Status::UpToDate, _) => (Some(FetchBar::At(100.)), done.to_owned()),
         _ => (None, state.status_line().unwrap_or_default()),
