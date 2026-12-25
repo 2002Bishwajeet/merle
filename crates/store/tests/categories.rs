@@ -173,8 +173,8 @@ async fn a_message_is_filed_under_no_category_until_it_is_filed() {
 #[tokio::test]
 async fn the_store_keeps_that_a_message_is_encrypted() {
     let (server, mut fixture) = synced().await;
-    for kind in ["multipart/encrypted; boundary=b", "text/plain"] {
-        let mail = raw("a", "ann@example.org", &format!("Content-Type: {kind}\r\n"), "Hi");
+    for (id, kind) in [("a", "multipart/encrypted; boundary=b"), ("b", "text/plain")] {
+        let mail = raw(id, "ann@example.org", &format!("Content-Type: {kind}\r\n"), "Hi");
         server.deliver("INBOX", &mail).unwrap();
     }
     sync(&server, &mut fixture.store).await;

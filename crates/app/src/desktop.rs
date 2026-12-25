@@ -1157,7 +1157,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let inbox = keep_demo_mail(crate::Profile::scratch(directory.path()), 0, cx)[0].mailbox;
         choose(cx, |settings| {
-            settings.notify_shows = NotifyShows::OnlyThatMailCame
+            settings.notify_shows = NotifyShows::OnlyThatMailCame;
         });
         let mut mail: Vec<NewMail> = (0..6)
             .map(|_| store_mail(cx, crate::demo::UNDOWNLOADED, inbox))
@@ -1183,7 +1183,7 @@ mod tests {
             account
         });
         choose(cx, |settings| {
-            settings.notify_shows = NotifyShows::OnlyThatMailCame
+            settings.notify_shows = NotifyShows::OnlyThatMailCame;
         });
         let mut mail = new_mail(1);
         mail.key.account = account;
