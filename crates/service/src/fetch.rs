@@ -15,9 +15,8 @@ use mail_mime::{TransferDecoder, TransferEncoding};
 use mail_store::{Key, Store};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::time::Instant;
 
-use crate::worker::{Login, Report, opened};
+use crate::worker::{IDLE_STORE, Login, Report, next_or_let_go, opened};
 
 /// Long enough for a 25 MB message at 1 Mbit/s.
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -153,7 +152,11 @@ pub(crate) async fn fetch_bodies(
 ) {
     let mut store = None;
     let mut session = None;
-    while let Some(first) = requests.recv().await {
+    loop {
+        let request = next_or_let_go(&mut store, IDLE_STORE, requests.recv());
+        let Some(first) = next_or_let_go(&mut session, IDLE_CONNECTION, request).await else {
+            return;
+        };
         let (BodyRequest { message, up_to }, skipped) = newest(first, &mut requests);
         for message in skipped {
             drop(reports.send(Report::Skipped(message)));
@@ -180,15 +183,12 @@ async fn fetch(
     database: &Path,
     key: &Key,
     store: &mut Option<Store>,
-    session: &mut Option<(Session, Instant)>,
+    session: &mut Option<Session>,
     message: MessageId,
     up_to: u64,
 ) -> engine::Result<()> {
     let store = opened(store, database, key)?;
-    let kept = session
-        .take()
-        .filter(|(_, used)| used.elapsed() < IDLE_CONNECTION);
-    if let Some((imap, _)) = kept {
+    if let Some(imap) = session.take() {
         let result = fetch_on(imap, store, session, message, up_to).await;
         // A server may drop a connection that sat idle between downloads.
         if !matches!(result, Err(Error::Network(_))) {
@@ -201,7 +201,7 @@ async fn fetch(
 async fn fetch_on(
     mut imap: Session,
     store: &mut Store,
-    session: &mut Option<(Session, Instant)>,
+    session: &mut Option<Session>,
     message: MessageId,
     up_to: u64,
 ) -> engine::Result<()> {
@@ -209,7 +209,7 @@ async fn fetch_on(
         .await
         .map(drop);
     if !matches!(result, Err(Error::Network(_))) {
-        *session = Some((imap, Instant::now()));
+        *session = Some(imap);
     }
     result
 }

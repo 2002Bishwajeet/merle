@@ -26,6 +26,7 @@ mod labels;
 mod later;
 pub mod mail;
 mod markup;
+pub mod memory;
 mod menu;
 pub mod onboarding;
 pub mod openpgp;

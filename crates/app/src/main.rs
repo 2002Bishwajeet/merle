@@ -20,6 +20,7 @@ fn main() {
     unsafe {
         app::update::set_certificate_paths();
     }
+    app::memory::limit_kept_memory();
     #[allow(clippy::print_stdout)] // guard: `--version` answers on stdout
     if std::env::args_os().skip(1).eq(["--version"]) {
         println!("merle {}", env!("CARGO_PKG_VERSION"));
@@ -63,7 +64,9 @@ fn main() {
         gpui_kit::init(cx);
         app::init(cx);
         cx.on_window_closed(|cx, _| {
-            if !app::desktop::keeps_running(cx) {
+            if app::desktop::keeps_running(cx) {
+                app::memory::give_back_soon(cx);
+            } else {
                 cx.quit();
             }
         })
