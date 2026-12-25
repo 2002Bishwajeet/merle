@@ -590,8 +590,7 @@ impl Reader {
             }
             if drops_remote || loads_by_itself != loaded_by_itself {
                 self.start_remote(loads_by_itself);
-                self.session.cancel();
-                self.session = Session::default();
+                self.restart_session();
                 self.update_body(cx);
             }
             return;
@@ -3384,8 +3383,10 @@ mod tests {
                    <blockquote>Hi</blockquote></div>\r\n";
         let reply = message(1, Body::parse(raw.as_bytes()).body);
         let (window, _reader) = open_reader(cx, reply).await;
-        let words = |cx: &mut TestAppContext, width| {
-            cx.simulate_window_resize(window, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(800.)));
+        let words = |cx: &mut TestAppContext, share: f32| {
+            let mut size = theme::window_size();
+            size.width *= share;
+            cx.simulate_window_resize(window, size);
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
@@ -3394,9 +3395,9 @@ mod tests {
             })
             .unwrap()
         };
-        let uncut = words(cx, 1000.);
-        // The reader's width beside the list in a 1280 px window.
-        assert_eq!(words(cx, 638.), uncut);
+        let uncut = words(cx, 0.8);
+        // What the sidebar and the list leave the reader of a new window.
+        assert_eq!(words(cx, 0.498), uncut);
     }
 
     #[gpui_kit::test]
@@ -3606,6 +3607,39 @@ mod tests {
         inbox.press("i", cx);
         let next = inbox.failed(cx).map(|failed| failed.over_limit);
         assert_eq!((capped, raised, next), ((Some(6), true), (None, false), Some(6)));
+    }
+
+    #[gpui_kit::test]
+    async fn load_all_lasts_when_the_user_goes_back_to_asking_and_to_always_again(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 0).await;
+        let (url, _) = answering_image_server("200 OK", b"not an image");
+        let show = |load_pictures, cx: &mut TestAppContext| {
+            inbox.reader.update(cx, |reader, cx| {
+                let shown = OpenMessage {
+                    load_pictures,
+                    ..many_images(999_998, &url, 70)
+                };
+                reader.show(shown, cx);
+            });
+            inbox.offers("remote-bar", cx);
+            cx.run_until_parked();
+            let failed = inbox.failed(cx).map(|failed| failed.over_limit);
+            (cx.update(|cx| inbox.reader.read(cx).remote()), failed)
+        };
+        let capped = show(true, cx);
+        inbox.press("shift-l", cx);
+        let raised = inbox.failed(cx);
+        let asking = show(false, cx);
+        let always = show(true, cx);
+        let loaded = cx.update(|cx| {
+            let state = inbox.reader.read(cx).remote_content_state();
+            matches!(state, RemoteState::Loaded)
+        });
+        assert_eq!((capped, raised), ((Remote::Allowed, Some(6)), None));
+        assert_eq!(
+            (asking.0, always.0, loaded),
+            (Remote::Blocked, Remote::Allowed, true)
+        );
     }
 
     #[gpui_kit::test]
