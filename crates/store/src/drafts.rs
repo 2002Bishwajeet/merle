@@ -873,22 +873,7 @@ pub(crate) mod tests {
     fn a_draft_whose_save_is_on_its_way_to_the_server_is_not_kept_here() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
-        let synced = |store: &mut Store, uid_next| {
-            let mailbox = engine::Mailbox {
-                name: "Drafts".into(),
-                delimiter: None,
-                role: Some(engine::MailboxRole::Drafts),
-                spare_role: None,
-                sync: Some(engine::SyncState {
-                    uid_validity: UidValidity::new(1).unwrap(),
-                    uid_next: Uid::new(uid_next).unwrap(),
-                    message_count: 0,
-                    highest_modseq: None,
-                }),
-            };
-            store.save_mailbox(AccountId(1), &mailbox).unwrap();
-        };
-        synced(&mut store, 7);
+        drafts_synced(&mut store, 7);
         store.put_draft(&draft(1, None)).unwrap();
         let save = engine::Action::AppendDraft {
             draft: 1,
@@ -900,13 +885,9 @@ pub(crate) mod tests {
         let id = store.next_action(AccountId(1)).unwrap().unwrap().id;
         store.give_up(id, "refused").unwrap();
         let refused = kept_here(&store);
-        let copy = SavedDraft {
-            uid_validity: UidValidity::new(1).unwrap(),
-            uid: Uid::new(7).unwrap(),
-        };
-        store.draft_saved(AccountId(1), id, 1, &[copy]).unwrap();
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(7)]).unwrap();
         let saved = kept_here(&store);
-        synced(&mut store, 8);
+        drafts_synced(&mut store, 8);
         let deleted_elsewhere = kept_here(&store);
         assert_eq!(
             (queued, refused, saved, deleted_elsewhere),

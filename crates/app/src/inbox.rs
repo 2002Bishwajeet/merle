@@ -367,7 +367,6 @@ struct FiledUnder {
 pub struct Inbox {
     mail: Entity<Mail>,
     mailboxes: Vec<MailboxEntry>,
-    /// How many drafts [`LocalView::Drafts`] lists.
     local_drafts: usize,
     current: Option<Place>,
     /// The tab chosen over an Inbox's list.
@@ -710,7 +709,7 @@ impl Inbox {
         self.mailboxes = mailboxes(self.mail.read(cx));
         let mail = self.mail.read(cx);
         self.local_drafts = self
-            .without_drafts(mail)
+            .accounts_without_drafts_mailbox(mail)
             .map(|account| mail.store().count_drafts_kept_here(account).unwrap_or_default())
             .sum();
         self.retrying = self.retrying.take().filter(|(account, _)| {
@@ -804,7 +803,7 @@ impl Inbox {
             }
             Listing::LocalDrafts => {
                 let kept = self
-                    .without_drafts(self.mail.read(cx))
+                    .accounts_without_drafts_mailbox(self.mail.read(cx))
                     .flat_map(|account| store.drafts_kept_here(account).unwrap_or_default())
                     .collect();
                 let rows = thread_list::draft_rows(Vec::new(), kept);
@@ -926,8 +925,7 @@ impl Inbox {
             .collect()
     }
 
-    /// The accounts with no Drafts mailbox.
-    fn without_drafts<'a>(&'a self, mail: &'a Mail) -> impl Iterator<Item = AccountId> + 'a {
+    fn accounts_without_drafts_mailbox<'a>(&'a self, mail: &'a Mail) -> impl Iterator<Item = AccountId> + 'a {
         let accounts = mail.accounts().iter().map(|state| state.account.id);
         accounts.filter(|&account| {
             !self
