@@ -202,6 +202,7 @@ key escape
 key escape
 key escape
 resize 1280x800
+appearance dark
 seed 0
 status in-use
 wait-idle

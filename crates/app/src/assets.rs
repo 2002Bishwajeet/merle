@@ -176,6 +176,7 @@ icon_assets!(
         KeyRound,
         Image,
         WifiOff,
+        Clock,
         Plug,
         Server,
         Pencil
