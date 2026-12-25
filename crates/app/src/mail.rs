@@ -1641,7 +1641,6 @@ impl Mail {
     /// connecting. After a network failure the worker skips the rest of the pause. A sync that
     /// stopped starts afresh with the saved password.
     pub fn retry_sync(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        // Only a check for new mail wakes the sync of a POP3 account.
         let wake = match self.is_pop3(account) {
             true => Wake::Everything,
             false => Wake::Replay,
@@ -2139,8 +2138,8 @@ impl Mail {
             account.id = self.accounts[index].account.id;
             account.name = self.accounts[index].account.name.clone();
             account.protocol = self.accounts[index].account.protocol;
-            // The mail of a POP3 account is only here, wherever it logs in.
-            if account.protocol == Protocol::Imap && !same_login(&self.accounts[index].account, &account) {
+            let store_mirrors_server = account.protocol == Protocol::Imap;
+            if store_mirrors_server && !same_login(&self.accounts[index].account, &account) {
                 self.store
                     .forget_server(account.id)
                     .map_err(|error| error.to_string())?;
