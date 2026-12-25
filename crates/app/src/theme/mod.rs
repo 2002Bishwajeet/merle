@@ -1474,6 +1474,14 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_column_has_the_sizes_in_design_md() {
+        assert_eq!(
+            (settings_width(), settings_inset(false), settings_inset(true)),
+            (rems(45.), (rems(3.5), rems(2.25)), (rems(1.75), rems(2.)))
+        );
+    }
+
+    #[test]
     fn the_pixel_sizes_in_design_md_hold_at_the_rem_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
         assert_eq!(pixels(reader_text_width()).round(), 640.);
@@ -1496,14 +1504,6 @@ mod tests {
         .map(|length| pixels(length).round());
         assert_eq!(shell, [48., 32., 40., 560., 24., 32.]);
         assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
-    }
-
-    #[test]
-    fn the_settings_column_has_the_sizes_in_design_md() {
-        assert_eq!(
-            (settings_width(), settings_inset(false), settings_inset(true)),
-            (rems(45.), (rems(3.5), rems(2.25)), (rems(1.75), rems(2.)))
-        );
     }
 
     #[test]
