@@ -121,7 +121,9 @@ fn unchanged_code(smaps: &str, ours: usize) -> Vec<std::ops::Range<usize>> {
         });
         let permissions = fields.next();
         let (device, inode) = (fields.nth(1), fields.next());
-        if let (Some(range), Some(permissions), Some(device), Some(inode)) = (range, permissions, device, inode) {
+        if let (Some(range), Some(permissions), Some(device), Some(inode)) =
+            (range, permissions, device, inode)
+        {
             mappings.push(Mapping {
                 range,
                 permissions,
@@ -142,9 +144,7 @@ fn unchanged_code(smaps: &str, ours: usize) -> Vec<std::ops::Range<usize>> {
         .into_iter()
         .filter(|mapping| {
             let permissions = mapping.permissions.as_bytes();
-            mapping.file == file
-                && !mapping.written
-                && matches!(permissions, [b'r', b'-', _, b'p'])
+            mapping.file == file && !mapping.written && matches!(permissions, [b'r', b'-', _, b'p'])
         })
         .map(|mapping| mapping.range)
         .collect()
@@ -324,7 +324,10 @@ mod tests {
             mapping("b000-c000", "r--p", 0, 0, 0),
         ]
         .concat();
-        assert_eq!(unchanged_code(&smaps, 0x2004), vec![0x1000..0x2000, 0x2000..0x5000]);
+        assert_eq!(
+            unchanged_code(&smaps, 0x2004),
+            vec![0x1000..0x2000, 0x2000..0x5000]
+        );
         assert!(unchanged_code(&smaps, 0xb004).is_empty(), "no file");
         assert!(unchanged_code(&smaps, 0xf000).is_empty(), "no mapping");
     }
