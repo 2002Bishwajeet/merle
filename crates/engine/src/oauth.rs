@@ -821,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn the_loopback_takes_only_the_redirect_that_carries_the_state() {
+    fn only_the_redirect_that_carries_the_state_sends_the_browser_on_to_merle_email() {
         let endpoint = TokenEndpoint::start(vec![(200, TokenEndpoint::tokens("at", Some("rt"), 3600))]);
         let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
         let (port, state) = redirect_parts(sign_in.url());
