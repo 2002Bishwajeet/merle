@@ -51,8 +51,14 @@ impl Render for RemSize {
 }
 
 impl RootPlugin for RemSize {
-    fn prepare(&mut self, window: &mut Window, _: &mut Context<Self>) {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.set_rem_size(px(REM_SIZE));
+        // Changing reduced motion only redraws the windows, so a draw is where to see it.
+        let blink = caret_blink(cx.reduce_motion());
+        if Theme::global(cx).cursor_blink != blink {
+            Theme::global_mut(cx).cursor_blink = blink;
+            Theme::sync_base(cx);
+        }
     }
 
     fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
@@ -92,9 +98,17 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
         dark
     };
     theme.list.active_highlight = false;
-    theme.cursor_blink =
-        CursorBlink::blinking(Duration::from_millis(500)).with_idle_timeout(Duration::from_secs(10));
+    theme.cursor_blink = caret_blink(false);
     theme.notification.width = toast_width();
+}
+
+/// The caret blinks until 10 s without a key or click, and not at all with reduced motion.
+fn caret_blink(reduce_motion: bool) -> CursorBlink {
+    if reduce_motion {
+        CursorBlink::steady()
+    } else {
+        CursorBlink::blinking(Duration::from_millis(500)).with_idle_timeout(Duration::from_secs(10))
+    }
 }
 
 /// The opaque fill of a checked row or a chosen option: the `selected` role.
@@ -967,7 +981,7 @@ mod tests {
     use gpui_kit::component::input::{Input, InputState};
     use gpui_kit::component::{Size, StyleSized as _};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Background, Entity, Hsla, Rgba, TestAppContext, div};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Background, Entity, Hsla, Rgba, TestAppContext, div};
 
     use super::*;
 
@@ -1467,8 +1481,8 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    async fn an_idle_caret_stays_visible_without_redraws_until_a_key(cx: &mut TestAppContext) {
+    /// A window whose only text field has the focus.
+    async fn focused_field(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<InputState>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
@@ -1488,38 +1502,61 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        let caret_shown = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                let caret = Background::from(Theme::global(cx).caret);
-                let widest = 2. * window.scale_factor();
-                window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.background == caret && quad.bounds.size.width.as_f32() <= widest)
-            })
-            .unwrap()
-        };
+        (window, state)
+    }
+
+    fn caret_shown(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let caret = Background::from(Theme::global(cx).caret);
+            let widest = 2. * window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == caret && quad.bounds.size.width.as_f32() <= widest)
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn an_idle_caret_stays_visible_without_redraws_until_a_key(cx: &mut TestAppContext) {
+        let (window, state) = focused_field(cx).await;
         let redraws = Rc::new(Cell::new(0));
         let _watch = cx.update(|cx| {
             let redraws = redraws.clone();
             cx.observe(&state, move |_, _| redraws.set(redraws.get() + 1))
         });
 
-        assert!(caret_shown(cx));
+        assert!(caret_shown(window, cx));
         pass(500, cx);
-        assert!(!caret_shown(cx), "a focused field blinks");
+        assert!(!caret_shown(window, cx), "a focused field blinks");
 
         pass(10_000, cx);
         redraws.set(0);
         pass(3_000, cx);
         assert_eq!(redraws.get(), 0, "an idle field still asks for frames");
-        assert!(caret_shown(cx), "an idle caret is visible");
+        assert!(caret_shown(window, cx), "an idle caret is visible");
 
         cx.simulate_keystrokes(window, "a");
-        assert!(caret_shown(cx));
+        assert!(caret_shown(window, cx));
         pass(300, cx);
-        assert!(!caret_shown(cx), "a key starts the blinking again");
+        assert!(!caret_shown(window, cx), "a key starts the blinking again");
+    }
+
+    #[gpui_kit::test]
+    async fn a_caret_does_not_blink_with_reduced_motion(cx: &mut TestAppContext) {
+        let (window, _) = focused_field(cx).await;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            pass(500, cx);
+            assert!(caret_shown(window, cx));
+        }
+
+        cx.update(|cx| cx.set_reduce_motion(false));
+        cx.run_until_parked();
+        pass(500, cx);
+        assert!(!caret_shown(window, cx), "motion allowed again, the caret blinks");
     }
 
     #[gpui_kit::test]
