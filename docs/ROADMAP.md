@@ -48,7 +48,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Localisation | all | ✓ |
 
 ## M3 — Mobile and web
-- Mobile: native shells (SwiftUI/Compose) over the engine via UniFFI, or GPUI mobile if it matures (ADR-0005).
+- Mobile: a Flutter app over the engine through `flutter_rust_bridge` (#393, ADR-0005).
 - Web: GPUI's WASM target plus a small self-hostable relay that speaks IMAP/SMTP for the browser. Encryption stays client-side.
 
 ## Deliberately not doing

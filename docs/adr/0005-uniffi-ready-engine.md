@@ -6,3 +6,6 @@ Mobile is wanted later; how is undecided. GPUI mobile (`gpui-mobile`, used by GP
 
 ## Decision
 Desktop only for now. The engine crates never depend on GPUI and expose a plain API (owned types, async functions, no lifetimes or generics across the public boundary, errors as enums) so UniFFI bindings can be added without reshaping it.
+
+## Update, 24 December 2026
+The owner chose Flutter for the phone app (#393). It calls the engine through `flutter_rust_bridge`, not UniFFI. The rule above stays as it is: a plain API of owned types suits both.
