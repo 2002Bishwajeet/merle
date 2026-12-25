@@ -440,6 +440,8 @@ pub struct Mail {
     waking: Option<Task<()>>,
     /// Gives memory back once the mail is quiet.
     giving_back: Option<Task<()>>,
+    /// A window closed to the tray and the program's code wasn't handed back for it yet.
+    pub(crate) code_unused: bool,
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
@@ -503,6 +505,7 @@ impl Mail {
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
                 waking: None,
                 giving_back: None,
+                code_unused: false,
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: None,
@@ -1368,9 +1371,16 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 release_page_cache(&mail.store);
                 let bodies = mail.bodies();
+                // Only for a window closed since the last time, and none open or on its way.
+                let code_unused = std::mem::take(&mut mail.code_unused)
+                    && cx.windows().is_empty()
+                    && !matches!(cx.try_global(), Some(crate::MainWindow::Opening(_)));
                 cx.background_spawn(async move {
                     bodies.release_page_cache();
                     memory::give_back();
+                    if code_unused {
+                        memory::give_code_back();
+                    }
                 })
                 .detach();
                 mail.giving_back = None;
