@@ -121,7 +121,6 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
     }
 }
 
-/// Writes `text` to standard output.
 pub(crate) fn print(text: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())?;
@@ -244,9 +243,12 @@ fn new_account(email: &str, named: NewServers, net: Arc<dyn Net>) -> Result<(Acc
             } else {
                 TlsMode::Implicit
             };
-            let host = found.host.clone();
-            let port = found.port;
-            (Protocol::Imap, Server { host, port, tls })
+            let server = Server {
+                host: found.host.clone(),
+                port: found.port,
+                tls,
+            };
+            (Protocol::Imap, server)
         }
         (None, None) => return Err(Failed::NoServers(email.to_owned())),
     };

@@ -96,7 +96,7 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
         ["--help" | "-h" | "help", ..] | [_, "--help" | "-h"] | [_, _, "--help" | "-h"] => Asked::Help,
         ["serve"] => Asked::Serve,
         ["account", "add", ref rest @ ..] => {
-            let (email, servers) = new_account(rest)?;
+            let (email, servers) = added(rest)?;
             Asked::Admin(Command::Add(email, servers))
         }
         ["account", "list"] => Asked::Admin(Command::List),
@@ -121,7 +121,7 @@ fn account(id: &str) -> Option<AccountId> {
 }
 
 /// The address and the servers `account add` was given.
-fn new_account(words: &[&str]) -> Option<(String, NewServers)> {
+fn added(words: &[&str]) -> Option<(String, NewServers)> {
     let (mut email, mut tls, mut servers) = (None, None, NewServers::default());
     let mut words = words.iter();
     while let Some(&word) = words.next() {
