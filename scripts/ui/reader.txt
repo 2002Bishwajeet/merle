@@ -2,7 +2,8 @@
 # A demo account holds the newsletters and one plain-text message under them (#13). Remote
 # content stays blocked behind the one-line bar: nothing here touches the network. The simplified
 # text is converted off the UI thread (#88), so each one waits for it. The reader's toolbar,
-# header, centred body and reply buttons (#253) show in light and dark, at 1280x800 and 900x700.
+# header, centred body and reply buttons (#253) show in light and dark, at 1280x800 and 900x700. The
+# remote-content bar leads to `Pictures in mail` in Settings, which stays at asking (#763).
 seed 1
 wait-idle
 expect-label message-body Weekly Digest #42
@@ -11,7 +12,16 @@ appearance light
 screenshot reader-01-original.png
 appearance dark
 screenshot reader-01-original-dark.png
+click pictures-setting
+expect-label settings-title Inbox
+expect pictures-ask
+expect pictures-always
+screenshot reader-01-pictures-setting-dark.png
 appearance light
+screenshot reader-01-pictures-setting-light.png
+key escape
+wait-idle
+expect remote-bar
 key shift-v
 wait-idle
 expect simplified-text

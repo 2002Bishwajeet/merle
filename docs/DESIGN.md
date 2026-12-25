@@ -98,7 +98,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Thread.** The other messages of a thread fold to 56 px lines, split by 1 px `line` rules: avatar, sender at 500 (600 unread), how it starts, and when. Earlier ones come between the subject and the sender, later ones under the body. Over four messages, only the first and the last two are listed, around "3 more messages".
 - **Several checked.** Beside the list, the checked rows take the reader's place: "3 messages selected" in the subject's style over one 52 px line each, with an ✕ that unchecks it. The toolbar stays and acts on all of them.
 - **Note bar.** One 28 px line over the body, without a fill. On the right, for HTML mail, Original / Simplified as a two-option segmented control, and before it the toggle for quoted text.
-- **Remote-content bar.** At the left of the note bar: "Images blocked · Load · Always for this sender", in `mute`. It shows only when there is something to see: tracking pixels are dropped, never offered.
+- **Remote-content bar.** At the left of the note bar: "Images blocked · Load · Always for this sender", in `mute`. It shows only when there is something to see: tracking pixels are dropped, never offered. A settings glyph at its end, "Choose for all mail in Settings", opens Settings › Inbox. With `Always load` there, remote content loads without the bar, which comes back for a message whose images were blocked with `i` or failed. Junk and encrypted mail load nothing with either choice.
 - **Junk banner.** One line above the attachments of mail in Junk or marked junk, 28 px on `field` in `ink`: "This looks like junk · Not junk". Its images never load.
 - **Reply.** A fixed 60 px bar at the foot of the reader, with a 1 px `line` over it only while more of the message is beneath: `Reply` (outline), `Reply all` and `Forward`. Mail in Drafts has `Edit draft` (outline) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
@@ -196,6 +196,9 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
   - `Also ask Gravatar about people you've written to`: "Gravatar can tell that you know them."
   - `Also ask Gravatar about everyone`: "Gravatar can tell who writes to you, and when."
   - Under them: "Merle sends a code made from each address, once a month. Gravatar can match it to addresses it already knows. Junk is never looked up."
+- `Pictures in mail`, two radios, for the reader only; agents and `merle serve` never load anything:
+  - `Ask for each message`: "Senders can't see that you opened their mail. This is how Merle comes."
+  - `Always load`: "Senders can see when you open their mail, and your IP address." It applies at once, to the open message too. Senders allowed before are kept for when the user goes back to asking.
 - `Logos of companies`: "Asks the company's own domain, only when its mail proves it came from there." Off by default.
 - Junk mail: the filter on this computer, and trusting the server's; per account once there are several.
 - `Wait before downloading`, with its size.

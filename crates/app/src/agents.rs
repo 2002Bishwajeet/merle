@@ -112,6 +112,7 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         body: parsed.body,
         sender_email: None,
         loads_remote_content: false,
+        load_pictures: false,
         junk: false,
         draft: false,
         unsubscribe: None,

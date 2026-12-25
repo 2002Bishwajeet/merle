@@ -296,6 +296,9 @@ pub struct Settings {
     pub quiet_to: u16,
     /// Quiet all day on Saturday and Sunday.
     pub quiet_weekends: bool,
+    /// Load remote content in every message by itself, instead of asking for each. Only the app's reader
+    /// follows it.
+    pub load_pictures: bool,
     pub sender_photos: SenderPhotos,
     /// Ask a company's own domain for its logo.
     pub company_logos: bool,
@@ -349,6 +352,7 @@ impl Default for Settings {
             quiet_from: 22 * 60,
             quiet_to: 8 * 60,
             quiet_weekends: false,
+            load_pictures: false,
             sender_photos: SenderPhotos::default(),
             company_logos: false,
             junk: Junk::default(),
