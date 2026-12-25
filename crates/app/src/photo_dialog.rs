@@ -562,11 +562,11 @@ impl Render for PhotoDialog {
                     .items_center()
                     .gap(space.md)
                     .child(
-                        h_flex()
+                        v_flex()
+                            .items_center()
                             .gap(space.sm)
                             .children(self.google_button(state, cx))
-                            .child(gravatar)
-                            .child(file),
+                            .child(h_flex().gap(space.sm).child(gravatar).child(file)),
                     )
                     .child(muted_line(note, cx).w_full().text_center()),
             )

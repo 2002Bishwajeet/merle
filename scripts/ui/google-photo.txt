@@ -42,6 +42,7 @@ click account
 wait 300
 click account-photo
 wait 500
+appearance dark
 screenshot google-photo-04-narrow-dark.png
 appearance light
 screenshot google-photo-04-narrow-light.png
