@@ -9,6 +9,12 @@ shared=$HOME/.cache/rust-mail-target
 heavy=~/.claude/bin/heavy
 top=$(git rev-parse --show-toplevel 2>/dev/null)
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")
+# A harness lane builds in its slot, with the dependencies other lanes have compiled: the Ergane that its lane file names
+# runs this script again for the command.
+ergane=$(sed -n 's/^ergane=//p' "$top/.harness/lane" 2>/dev/null)
+if [ -z "${ERGANE_THROTTLED:-}" ] && [ -x "$ergane" ]; then
+  ERGANE_THROTTLED=1 exec "$ergane" throttle "$@"
+fi
 if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -n "$top" ] && [ "$top" != "$main" ]; then
   own=$HOME/.cache/rust-mail-target-wt/$(basename "$top")
   if [ ! -d "$own" ]; then
