@@ -9,6 +9,8 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+# Derives the key that wraps a server's root key from its owner's passphrase (ADR-0009).
+argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
 base64 = "0.22"
 # Seals the store key and the account secrets under a server's root key (ADR-0009).
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }

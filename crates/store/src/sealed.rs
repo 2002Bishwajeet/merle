@@ -1,5 +1,5 @@
-//! A server's secrets: the root key that systemd decrypts with the TPM2, and the store key and account
-//! secrets sealed under it (ADR-0009, section 2).
+//! A server's secrets: the root key that systemd decrypts with the TPM2 or the owner's passphrase unwraps, and
+//! the store key and account secrets sealed under it (ADR-0009, section 2).
 
 use std::fmt;
 use std::fs::File;
@@ -14,15 +14,20 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use engine::Secret;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
+use tempfile::{NamedTempFile, PersistError};
 use zeroize::Zeroizing;
 
 use crate::key::KEY_LEN;
-use crate::{Error, Key, KeySource, PasswordError, Result, Store};
+use crate::passphrase::{WRAPPED_LEN, Wrapped};
+use crate::{
+    AskPassphrase, Error, Key, KeySource, Passphrase, PasswordError, Result, Store, holds_mail, opening,
+};
 
 pub(crate) const ROOT_KEY: &str = "merle-root-key";
 /// The same credential as systemd was given it, still encrypted.
 pub(crate) const SEALED_ROOT_KEY: &str = "merle-root-key-sealed";
-pub(crate) const SEAL_COMMAND: &str = "systemd-creds encrypt --with-key=host+tpm2 --name=merle-root-key";
+/// What seals a root key, read from the file named next, into the one named after it. Only root can.
+pub const SEAL_COMMAND: &str = "systemd-creds encrypt --with-key=host+tpm2 --name=merle-root-key";
 
 /// What a credential sealed to the host key and the TPM2 for the whole system starts with
 /// (`src/shared/creds-util.h` in systemd 262): `CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC`, `_WITH_PK`,
@@ -57,14 +62,23 @@ fn write_credentials(credentials: &Path, root: &[u8], header: u128) {
 }
 
 const KEY_FILE: &str = "mail.keys";
-/// The key file is this, its version, the sealed store key, and the SHA-256 of all before it, which
-/// tells a damaged file from a wrong root key.
 const KEY_FILE_MAGIC: &[u8] = b"merle-keys";
+/// A key file with the store key alone.
 const KEY_FILE_VERSION: u8 = 1;
+/// A key file with more after the store key: each a letter that names it and then the thing itself.
+const KEY_FILE_VERSION_WITH_MORE: u8 = 2;
+const SUCCESSOR_FOLLOWS: u8 = b's';
+const WRAPPED_FOLLOWS: u8 = b'p';
 const CHECKSUM_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
+const TAG_LEN: usize = 16;
+pub(crate) const SEALED_KEY_LEN: usize = NONCE_LEN + KEY_LEN + TAG_LEN;
+/// A key under another key.
+pub(crate) type SealedKey = [u8; SEALED_KEY_LEN];
 /// The associated data of the store key.
 const STORE_KEY: &str = "store-key";
+/// The associated data of a root key sealed under the one it replaced.
+const SUCCESSOR: &str = "root-key-successor";
 
 /// The associated data of an account's password or refresh token.
 fn account(login: &str) -> String {
@@ -73,7 +87,7 @@ fn account(login: &str) -> String {
 
 /// The key that seals every other secret of a server.
 #[derive(Debug)]
-pub(crate) struct RootKey(Key);
+pub(crate) struct RootKey(pub(crate) Key);
 
 impl RootKey {
     /// The root key in `credentials`, the directory systemd decrypts a unit's credentials into. It is
@@ -98,9 +112,11 @@ impl RootKey {
             Err(Error::Unavailable(format!("{ROOT_KEY} is not {KEY_LEN} bytes")))
         }
     }
+}
 
+impl Key {
     fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new((&self.0.0).into())
+        XChaCha20Poly1305::new((&self.0).into())
     }
 
     /// `secret` encrypted for `purpose` under a fresh nonce, which comes first.
@@ -118,7 +134,7 @@ impl RootKey {
         Ok([nonce.as_slice(), &encrypted].concat())
     }
 
-    /// What [`seal`](RootKey::seal) was given, or `None` if this isn't its key and `purpose`.
+    /// What [`seal`](Key::seal) was given, or `None` if this isn't its key and `purpose`.
     fn unseal(&self, purpose: &str, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         let (nonce, encrypted) = sealed.split_first_chunk::<NONCE_LEN>()?;
         let payload = Payload {
@@ -129,6 +145,18 @@ impl RootKey {
             .decrypt(&XNonce::from(*nonce), payload)
             .ok()
             .map(Zeroizing::new)
+    }
+
+    pub(crate) fn seal_key(&self, purpose: &str, key: &Key) -> Result<SealedKey> {
+        let sealed = self.seal(purpose, &key.0).map_err(Error::Key)?;
+        sealed
+            .try_into()
+            .map_err(|_| Error::Key("a sealed key has another length".into()))
+    }
+
+    pub(crate) fn unseal_key(&self, purpose: &str, sealed: &SealedKey) -> Option<Key> {
+        let key = self.unseal(purpose, sealed)?;
+        key.as_slice().try_into().ok().map(Key::from_bytes)
     }
 }
 
@@ -146,55 +174,219 @@ fn sealed_to_host_and_tpm2(path: &Path) -> bool {
     })
 }
 
-/// The store key in `mail.keys`, sealed under the root key.
-pub(crate) struct KeyFile {
-    path: PathBuf,
-    root: RootKey,
+/// `body` after `magic` and `version`, and then the SHA-256 of it all, which tells a damaged file from a
+/// wrong key.
+pub(crate) fn framed(magic: &[u8], version: u8, body: &[u8]) -> Vec<u8> {
+    let mut file = [magic, &[version], body].concat();
+    file.extend(Sha256::digest(&file));
+    file
 }
 
-impl KeyFile {
-    pub(crate) fn beside(database: &Path, root: RootKey) -> KeyFile {
-        KeyFile {
-            path: database.with_file_name(KEY_FILE),
-            root,
+/// The version and the body of what [`framed`] made, or why it isn't that.
+pub(crate) fn unframed<'a>(
+    magic: &[u8],
+    file: &'a [u8],
+) -> std::result::Result<(u8, &'a [u8]), &'static str> {
+    let (body, checksum) = file.split_last_chunk::<CHECKSUM_LEN>().ok_or("it is cut short")?;
+    if Sha256::digest(body).as_slice() != checksum {
+        return Err("its checksum is wrong");
+    }
+    match body.strip_prefix(magic) {
+        Some([version, body @ ..]) => Ok((*version, body)),
+        _ => Err("it is another kind of file"),
+    }
+}
+
+/// What `mail.keys` holds: ciphertext, and what it takes to try a passphrase on it.
+struct Keys {
+    /// Under the root key.
+    store_key: SealedKey,
+    /// The root key under the one it replaced, which may be all the server has after a rotation: until systemd
+    /// passes the new one, or while the rotation isn't finished.
+    successor: Option<SealedKey>,
+    /// The root key under the owner's passphrase.
+    wrapped: Option<Wrapped>,
+}
+
+impl Keys {
+    fn read(path: &Path) -> Result<Keys> {
+        let file = std::fs::read(path).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => Error::NoKeyFile(path.display().to_string()),
+            _ => Error::Key(format!("{}: {error}", path.display())),
+        })?;
+        let corrupt = |why: &str| Error::CorruptKeyFile(why.to_owned());
+        let (version, body) = unframed(KEY_FILE_MAGIC, &file).map_err(corrupt)?;
+        if !matches!(version, KEY_FILE_VERSION | KEY_FILE_VERSION_WITH_MORE) {
+            return Err(corrupt(&format!("this version can't read version {version}")));
         }
+        Keys::parse(body).ok_or_else(|| corrupt("a key in it has another length"))
     }
 
-    pub(crate) fn into_root(self) -> RootKey {
-        self.root
+    fn parse(body: &[u8]) -> Option<Keys> {
+        let (store_key, mut rest) = body.split_first_chunk()?;
+        let mut keys = Keys {
+            store_key: *store_key,
+            successor: None,
+            wrapped: None,
+        };
+        while let Some((what, more)) = rest.split_first() {
+            rest = match *what {
+                SUCCESSOR_FOLLOWS => {
+                    let (successor, rest) = more.split_first_chunk()?;
+                    keys.successor = Some(*successor);
+                    rest
+                }
+                WRAPPED_FOLLOWS => {
+                    let (wrapped, rest) = more.split_first_chunk::<WRAPPED_LEN>()?;
+                    keys.wrapped = Some(Wrapped::from_bytes(wrapped)?);
+                    rest
+                }
+                _ => return None,
+            };
+        }
+        Some(keys)
     }
 
-    fn unwritten(&self, error: impl fmt::Display) -> Error {
-        Error::Key(format!("{}: {error}", self.path.display()))
+    fn to_file(&self) -> Vec<u8> {
+        let mut body = self.store_key.to_vec();
+        if let Some(successor) = &self.successor {
+            body.push(SUCCESSOR_FOLLOWS);
+            body.extend(successor);
+        }
+        if let Some(wrapped) = &self.wrapped {
+            body.push(WRAPPED_FOLLOWS);
+            body.extend(wrapped.to_bytes());
+        }
+        let version = match body.len() {
+            SEALED_KEY_LEN => KEY_FILE_VERSION,
+            _ => KEY_FILE_VERSION_WITH_MORE,
+        };
+        framed(KEY_FILE_MAGIC, version, &body)
     }
 
     /// Writes the whole file or none of it, readable by its owner only, and never over another.
-    fn write(&self, file: &[u8]) -> std::io::Result<()> {
-        let directory = self.path.parent().unwrap_or(Path::new("."));
-        let mut unfinished = tempfile::NamedTempFile::new_in(directory)?;
-        unfinished.write_all(file)?;
-        unfinished.as_file().sync_all()?;
-        unfinished.persist_noclobber(&self.path)?;
-        #[cfg(unix)]
-        File::open(directory)?.sync_all()?;
-        Ok(())
+    fn create(&self, path: &Path) -> Result<()> {
+        self.write(path, |unfinished| unfinished.persist_noclobber(path))
+    }
+
+    /// Writes these in place of the file at `path`, which stays whole until they are safe on the disk.
+    fn replace(&self, path: &Path) -> Result<()> {
+        self.write(path, |unfinished| unfinished.persist(path))
+    }
+
+    fn write(
+        &self,
+        path: &Path,
+        persist: impl FnOnce(NamedTempFile) -> std::result::Result<File, PersistError>,
+    ) -> Result<()> {
+        let directory = path.parent().unwrap_or(Path::new("."));
+        let written = || {
+            let mut unfinished = NamedTempFile::new_in(directory)?;
+            unfinished.write_all(&self.to_file())?;
+            unfinished.as_file().sync_all()?;
+            may_crash();
+            persist(unfinished)?;
+            #[cfg(unix)]
+            File::open(directory)?.sync_all()?;
+            may_crash();
+            Ok(())
+        };
+        written().map_err(|error: std::io::Error| Error::Key(format!("{}: {error}", path.display())))
+    }
+}
+
+/// The key file beside a store, and the root key a server was started with.
+pub(crate) struct KeyFile {
+    pub(crate) database: PathBuf,
+    root: RootKey,
+    /// What the owner typed for `root`, where a passphrase unlocks the profile.
+    passphrase: Option<Secret>,
+}
+
+impl KeyFile {
+    pub(crate) fn beside(database: PathBuf, root: RootKey) -> KeyFile {
+        KeyFile {
+            database,
+            root,
+            passphrase: None,
+        }
+    }
+
+    /// The key file that the owner's passphrase opens, or with `create` the one of a profile that doesn't
+    /// exist yet, whose root key and passphrase are made now.
+    pub(crate) fn unlock(database: PathBuf, ask: AskPassphrase, create: bool) -> Result<KeyFile> {
+        let path = database.with_file_name(KEY_FILE);
+        let (root, passphrase) = match Keys::read(&path) {
+            Ok(keys) => {
+                let wrapped = keys.wrapped.ok_or(Error::NoPassphrase)?;
+                let passphrase = ask(Passphrase::Unlock)?;
+                let root = wrapped.open(&passphrase)?;
+                log::info!("the passphrase unlocked the profile");
+                (root, passphrase)
+            }
+            Err(Error::NoKeyFile(_)) if !create && !database.exists() => {
+                return Err(Error::NoProfile(database.display().to_string()));
+            }
+            Err(Error::NoKeyFile(_)) if create && !holds_mail(&database) => {
+                (RootKey(Key::generate()?), ask(Passphrase::New)?)
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(KeyFile {
+            database,
+            root,
+            passphrase: Some(passphrase),
+        })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.database.with_file_name(KEY_FILE)
+    }
+
+    /// The store key in `keys`, and the root key it is under when that has replaced ours.
+    fn open(&self, keys: &Keys) -> Result<(Key, Option<RootKey>)> {
+        if let Some(store_key) = self.root.0.unseal_key(STORE_KEY, &keys.store_key) {
+            return Ok((store_key, None));
+        }
+        let successor = keys
+            .successor
+            .as_ref()
+            .and_then(|successor| self.root.0.unseal_key(SUCCESSOR, successor))
+            .ok_or(Error::WrongRootKey)?;
+        let store_key = successor
+            .unseal_key(STORE_KEY, &keys.store_key)
+            .ok_or_else(|| Error::CorruptKeyFile("its two keys don't belong together".into()))?;
+        Ok((store_key, Some(RootKey(successor))))
+    }
+
+    /// Whether a rotation replaced the root key the server was started with.
+    pub(crate) fn was_replaced(&self) -> Result<bool> {
+        Ok(self.open(&Keys::read(&self.path())?)?.1.is_some())
+    }
+
+    /// Fails unless the root key is one that opens the profile, or there is no profile yet.
+    pub(crate) fn check(&self) -> Result<()> {
+        match self.key() {
+            Err(Error::NoKeyFile(_)) if !holds_mail(&self.database) => Ok(()),
+            checked => checked.map(drop),
+        }
+    }
+
+    /// Has the passphrase of `wrapped`, which holds our root key, unlock the profile from now on.
+    pub(crate) fn unlock_with(&self, wrapped: Wrapped) -> Result<()> {
+        let _opening = opening(&self.database)?;
+        let keys = Keys::read(&self.path())?;
+        if self.open(&keys)?.1.is_some() {
+            return Err(Error::WrongRootKey);
+        }
+        let wrapped = Some(wrapped);
+        Keys { wrapped, ..keys }.replace(&self.path())
     }
 }
 
 impl KeySource for KeyFile {
     fn key(&self) -> Result<Key> {
-        let file = std::fs::read(&self.path).map_err(|error| match error.kind() {
-            ErrorKind::NotFound => Error::NoKeyFile(self.path.display().to_string()),
-            _ => self.unwritten(error),
-        })?;
-        let key = self
-            .root
-            .unseal(STORE_KEY, sealed_store_key(&file)?)
-            .ok_or(Error::WrongRootKey)?;
-        key.as_slice()
-            .try_into()
-            .map(Key::from_bytes)
-            .map_err(|_| Error::CorruptKeyFile("the store key in it has another length".into()))
+        Ok(self.open(&Keys::read(&self.path())?)?.0)
     }
 
     fn new_key(&self) -> Result<Key> {
@@ -203,48 +395,132 @@ impl KeySource for KeyFile {
             kept => return kept,
         }
         let key = Key::generate()?;
-        let sealed = self
-            .root
-            .seal(STORE_KEY, &key.0)
-            .map_err(|error| self.unwritten(error))?;
-        let mut file = [KEY_FILE_MAGIC, &[KEY_FILE_VERSION], &sealed].concat();
-        file.extend(Sha256::digest(&file));
-        self.write(&file).map_err(|error| self.unwritten(error))?;
+        let wrap = |passphrase| Wrapped::wrap(&self.root, passphrase);
+        let keys = Keys {
+            store_key: self.root.0.seal_key(STORE_KEY, &key)?,
+            successor: None,
+            wrapped: self.passphrase.as_ref().map(wrap).transpose()?,
+        };
+        keys.create(&self.path())?;
         Ok(key)
     }
 }
 
-fn sealed_store_key(file: &[u8]) -> Result<&[u8]> {
-    let corrupt = |why: &str| Error::CorruptKeyFile(why.to_owned());
-    let (body, checksum) = file
-        .split_last_chunk::<CHECKSUM_LEN>()
-        .ok_or_else(|| corrupt("it is cut short"))?;
-    if Sha256::digest(body).as_slice() != checksum {
-        return Err(corrupt("its checksum is wrong"));
-    }
-    match body.strip_prefix(KEY_FILE_MAGIC) {
-        Some([KEY_FILE_VERSION, sealed @ ..]) => Ok(sealed),
-        Some([version, ..]) => Err(corrupt(&format!("this version can't read version {version}"))),
-        _ => Err(corrupt("it is not a key file")),
+/// Ends the process where a test asks for it, as a crash or a power cut would: at the point of this many that
+/// `MERLE_TEST_CRASH_AT` says.
+#[cfg(any(test, feature = "testing"))]
+fn may_crash() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static PASSED: AtomicUsize = AtomicUsize::new(0);
+    let Some(at) = std::env::var_os("MERLE_TEST_CRASH_AT") else {
+        return;
+    };
+    let passed = PASSED.fetch_add(1, Ordering::SeqCst) + 1;
+    if at.to_str() == Some(&passed.to_string()) {
+        std::process::abort();
     }
 }
+
+#[cfg(not(any(test, feature = "testing")))]
+fn may_crash() {}
 
 /// Account passwords and refresh tokens in the store's `credentials` table, each sealed again under
 /// the root key.
 pub(crate) struct Sealed {
-    root: RootKey,
+    keys: KeyFile,
     store: Mutex<Store>,
 }
 
 impl Sealed {
     /// `store` is a connection of its own. Its writes reach the disk before they return, because the
     /// provider may refuse the refresh token that a lost one replaced.
-    pub(crate) fn new(root: RootKey, store: Store) -> Result<Sealed> {
+    pub(crate) fn new(keys: KeyFile, store: Store) -> Result<Sealed> {
         store.conn.execute_batch("PRAGMA synchronous = FULL")?;
-        Ok(Sealed {
-            root,
+        let mut sealed = Sealed {
+            keys,
             store: Mutex::new(store),
-        })
+        };
+        sealed.settle()?;
+        Ok(sealed)
+    }
+
+    pub(crate) fn root(&self) -> &RootKey {
+        &self.keys.root
+    }
+
+    /// Puts the store key and every secret under a new root key. The key file changes first, and holds the new
+    /// key under the old one, so the old one opens everything until the new one is used.
+    pub(crate) fn rotate(&mut self) -> Result<()> {
+        let (path, root) = (self.keys.path(), RootKey(Key::generate()?));
+        {
+            let _opening = opening(&self.keys.database)?;
+            let keys = Keys::read(&path)?;
+            let (store_key, None) = self.keys.open(&keys)? else {
+                return Err(Error::WrongRootKey);
+            };
+            let rotated = Keys {
+                store_key: root.0.seal_key(STORE_KEY, &store_key)?,
+                successor: Some(self.keys.root.0.seal_key(SUCCESSOR, &root.0)?),
+                wrapped: keys.wrapped.filter(|_| self.keys.passphrase.is_some()),
+            };
+            rotated.replace(&path)?;
+        }
+        self.settle()
+    }
+
+    /// Finishes a rotation: one that has only changed the key file, or one whose new root key is now in use,
+    /// so that the old one opens nothing any more.
+    fn settle(&mut self) -> Result<()> {
+        let path = self.keys.path();
+        let _opening = opening(&self.keys.database)?;
+        let keys = Keys::read(&path)?;
+        match (self.keys.open(&keys)?.1, &keys.successor) {
+            (Some(root), _) => {
+                self.reseal(&root)?;
+                self.keys.root = root;
+                if let Some(passphrase) = &self.keys.passphrase {
+                    let wrapped = Some(Wrapped::wrap(&self.keys.root, passphrase)?);
+                    let successor = None;
+                    let settled = Keys {
+                        successor,
+                        wrapped,
+                        ..keys
+                    };
+                    settled.replace(&path)?;
+                }
+            }
+            (None, Some(_)) => {
+                let successor = None;
+                Keys { successor, ..keys }.replace(&path)?;
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    /// Seals every row that is under our root key under `root` instead, or none of them.
+    fn reseal(&self, root: &RootKey) -> Result<()> {
+        let mut store = self.store();
+        let changes = store.write()?;
+        let rows: Vec<(String, Vec<u8>)> = changes
+            .prepare("SELECT login, sealed FROM credentials")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (login, sealed) in rows {
+            let purpose = account(&login);
+            if let Some(secret) = self.keys.root.0.unseal(&purpose, &sealed) {
+                let sealed = root.0.seal(&purpose, &secret).map_err(Error::Key)?;
+                changes.execute(
+                    "UPDATE credentials SET sealed = ?2 WHERE login = ?1",
+                    rusqlite::params![login, sealed],
+                )?;
+            }
+        }
+        may_crash();
+        changes.commit()?;
+        may_crash();
+        Ok(())
     }
 
     pub(crate) fn get(&self, login: &str) -> std::result::Result<Option<Secret>, PasswordError> {
@@ -258,7 +534,8 @@ impl Sealed {
             return Ok(None);
         };
         let secret = self
-            .root
+            .root()
+            .0
             .unseal(&account(login), &sealed)
             .ok_or(PasswordError::Sealed)?;
         let secret = std::str::from_utf8(&secret).map_err(|_| PasswordError::Sealed)?;
@@ -267,18 +544,29 @@ impl Sealed {
 
     pub(crate) fn set(&self, login: &str, secret: &str) -> std::result::Result<(), PasswordError> {
         let sealed = self
-            .root
+            .root()
+            .0
             .seal(&account(login), secret.as_bytes())
             .map_err(PasswordError::Save)?;
-        self.store()
-            .conn
+        let unsaved = |error: &dyn fmt::Display| PasswordError::Save(error.to_string());
+        let mut store = self.store();
+        let change = store.write().map_err(|error| unsaved(&error))?;
+        // A rotation changes the key file before the rows, so a row written here is still resealed by it.
+        match self.keys.was_replaced() {
+            Ok(false) => {}
+            Ok(true) | Err(Error::WrongRootKey) => {
+                return Err(unsaved(&"the root key was replaced meanwhile, so try again"));
+            }
+            Err(error) => return Err(unsaved(&error)),
+        }
+        change
             .execute(
                 "INSERT INTO credentials (login, sealed) VALUES (?1, ?2)
                  ON CONFLICT (login) DO UPDATE SET sealed = excluded.sealed",
                 rusqlite::params![login, sealed],
             )
-            .map(drop)
-            .map_err(|error| PasswordError::Save(error.to_string()))
+            .and_then(|_| change.commit())
+            .map_err(|error| unsaved(&error))
     }
 
     pub(crate) fn delete(&self, login: &str) -> std::result::Result<(), PasswordError> {

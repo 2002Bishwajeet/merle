@@ -8,8 +8,9 @@ use engine::{Credential, Provider, Secret};
 use keyring_core::CredentialStore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::passphrase::{AskPassphrase, Passphrase, RootKeyExport, Wrapped};
 use crate::sealed::{KeyFile, RootKey, Sealed};
-use crate::{Error, Result, Store, holds_mail};
+use crate::{Error, Holder, Result, Store, SyncLock};
 
 pub(crate) const KEY_LEN: usize = 32;
 /// The keyring service of the database key and the account passwords.
@@ -59,6 +60,11 @@ impl Key {
         Key(bytes)
     }
 
+    /// The bytes themselves, for handing a new root key to what seals it.
+    pub fn expose(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+
     /// The statement that opens a SQLCipher database with this key, built without a copy left behind.
     pub(crate) fn pragma(&self) -> Zeroizing<String> {
         let mut sql = Zeroizing::new(String::with_capacity(2 * KEY_LEN + 32));
@@ -99,6 +105,9 @@ pub enum Backend {
     /// A root key that systemd decrypts with the machine's TPM2, for a server. The store key and the
     /// account secrets are sealed under it.
     Tpm2,
+    /// As [`Backend::Tpm2`], but the root key is in the key file, wrapped under a passphrase the owner types
+    /// at each start. No key is on the disk.
+    DeviceUnlock,
     /// [`TestKey`] and a keyring in memory.
     #[cfg(any(test, feature = "testing"))]
     Test,
@@ -111,6 +120,7 @@ impl FromStr for Backend {
         match name {
             "keyring" => Ok(Backend::Keyring),
             "tpm2" => Ok(Backend::Tpm2),
+            "device-unlock" => Ok(Backend::DeviceUnlock),
             _ => Err(Error::UnknownBackend(name.to_owned())),
         }
     }
@@ -179,23 +189,43 @@ pub type WithPasswords = (OpenedProfile, std::result::Result<Passwords, Password
 /// the account passwords kept there. With `create`, a profile that doesn't exist yet is created; without,
 /// that is [`Error::NoProfile`].
 pub fn open_profile(directory: Option<PathBuf>, backend: Backend, create: bool) -> Result<WithPasswords> {
-    let credentials = std::env::var_os(CREDENTIALS_VARIABLE)
+    open_profile_asking(directory, backend, &nobody_to_ask, create)
+}
+
+/// As [`open_profile`], where `ask` gets the passphrase that [`Backend::DeviceUnlock`] needs. It isn't called
+/// for another backend.
+pub fn open_profile_asking(
+    directory: Option<PathBuf>,
+    backend: Backend,
+    ask: AskPassphrase,
+    create: bool,
+) -> Result<WithPasswords> {
+    open_backend_in(directory, backend, credentials().as_deref(), ask, create)
+}
+
+fn nobody_to_ask(_: Passphrase) -> Result<Secret> {
+    Err(Error::Untyped("nobody can be asked for it".into()))
+}
+
+fn credentials() -> Option<PathBuf> {
+    std::env::var_os(CREDENTIALS_VARIABLE)
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    open_backend_in(directory, backend, credentials.as_deref(), create)
+        .filter(|path| path.is_absolute())
 }
 
 /// Opens the profile of a server in `directory`, created if it doesn't exist yet, as the server does when
 /// systemd hands it `credentials`.
 #[cfg(any(test, feature = "testing"))]
 pub fn open_server_profile(directory: &Path, credentials: &Path) -> Result<WithPasswords> {
-    open_backend_in(Some(directory.to_owned()), Backend::Tpm2, Some(credentials), true)
+    let directory = Some(directory.to_owned());
+    open_backend_in(directory, Backend::Tpm2, Some(credentials), &nobody_to_ask, true)
 }
 
 pub(crate) fn open_backend_in(
     directory: Option<PathBuf>,
     backend: Backend,
     credentials: Option<&Path>,
+    ask: AskPassphrase,
     create: bool,
 ) -> Result<WithPasswords> {
     match backend {
@@ -203,17 +233,10 @@ pub(crate) fn open_backend_in(
             let profile = open_profile_in(directory, &KeyringKey::new(PROFILE), create)?;
             Ok((profile, Passwords::system()))
         }
-        Backend::Tpm2 => {
-            let database = directory
-                .as_ref()
-                .ok_or(Error::NoProfileDirectory)?
-                .join(DATABASE);
-            let keys = KeyFile::beside(&database, RootKey::from_credentials(credentials)?);
-            if holds_mail(&database) {
-                keys.key()?;
-            }
-            let profile = open_profile_in(directory, &keys, create)?;
-            let sealed = Sealed::new(keys.into_root(), Store::open(&database, &profile.key)?)?;
+        Backend::Tpm2 | Backend::DeviceUnlock => {
+            let database = database_in(directory)?;
+            let keys = key_file(database, backend, credentials, ask, create)?;
+            let (profile, sealed) = open_sealed(keys, create)?;
             Ok((profile, Ok(Passwords::sealed(sealed))))
         }
         #[cfg(any(test, feature = "testing"))]
@@ -222,6 +245,102 @@ pub(crate) fn open_backend_in(
             Ok((profile, Ok(Passwords::in_memory())))
         }
     }
+}
+
+fn database_in(directory: Option<PathBuf>) -> Result<PathBuf> {
+    Ok(directory.ok_or(Error::NoProfileDirectory)?.join(DATABASE))
+}
+
+/// The key file beside `database`, with the root key from a server's `backend`.
+fn key_file(
+    database: PathBuf,
+    backend: Backend,
+    credentials: Option<&Path>,
+    ask: AskPassphrase,
+    create: bool,
+) -> Result<KeyFile> {
+    match backend {
+        Backend::Tpm2 => Ok(KeyFile::beside(database, RootKey::from_credentials(credentials)?)),
+        Backend::DeviceUnlock => KeyFile::unlock(database, ask, create),
+        _ => Err(Error::Unavailable("only a server has one".into())),
+    }
+}
+
+fn open_sealed(keys: KeyFile, create: bool) -> Result<(OpenedProfile, Sealed)> {
+    keys.check()?;
+    let directory = keys.database.parent().map(Path::to_owned);
+    let profile = open_profile_in(directory, &keys, create)?;
+    let sealed = Sealed::new(keys, Store::open(&profile.database, &profile.key)?)?;
+    Ok((profile, sealed))
+}
+
+/// The root key of the server profile in `directory`, wrapped under a passphrase its owner chooses now. It
+/// opens this profile, or a copy of it, wherever [`import_root_key`] brings it.
+pub fn export_root_key(
+    directory: Option<PathBuf>,
+    backend: Backend,
+    ask: AskPassphrase,
+) -> Result<RootKeyExport> {
+    let keys = key_file(
+        database_in(directory)?,
+        backend,
+        credentials().as_deref(),
+        ask,
+        false,
+    )?;
+    let (_, sealed) = open_sealed(keys, false)?;
+    let wrapped = Wrapped::wrap(sealed.root(), &ask(Passphrase::ForExport)?)?;
+    Ok(RootKeyExport(wrapped))
+}
+
+/// Makes `export` the way into the server profile in `directory`, if there is one, and fails if it is of
+/// another profile. For [`Backend::DeviceUnlock`] its passphrase unlocks the profile from now on. For
+/// [`Backend::Tpm2`] this returns the root key, which only root can seal.
+pub fn import_root_key(
+    directory: Option<PathBuf>,
+    backend: Backend,
+    export: RootKeyExport,
+    ask: AskPassphrase,
+) -> Result<Option<Key>> {
+    let root = export.0.open(&ask(Passphrase::OfExport)?)?;
+    let key = root.0.clone();
+    let keys = KeyFile::beside(database_in(directory)?, root);
+    match backend {
+        Backend::DeviceUnlock => keys.unlock_with(export.0).map(|()| None),
+        Backend::Tpm2 => keys.check().map(|()| Some(key)),
+        _ => Err(Error::Unavailable("only a server has one".into())),
+    }
+}
+
+/// Puts the server profile in `directory` under a new root key, while no server runs on it. For
+/// [`Backend::Tpm2`] this returns the new key, which only root can seal. Until systemd passes that one, the old
+/// one opens the profile, and another call returns the same key again.
+pub fn rotate_root_key(
+    directory: Option<PathBuf>,
+    backend: Backend,
+    ask: AskPassphrase,
+) -> Result<Option<Key>> {
+    rotate_in(directory, backend, credentials().as_deref(), ask)
+}
+
+pub(crate) fn rotate_in(
+    directory: Option<PathBuf>,
+    backend: Backend,
+    credentials: Option<&Path>,
+    ask: AskPassphrase,
+) -> Result<Option<Key>> {
+    let database = database_in(directory)?;
+    if !database.exists() {
+        return Err(Error::NoProfile(database.display().to_string()));
+    }
+    let _syncing = SyncLock::take(&database, Holder::Server)?;
+    let keys = key_file(database, backend, credentials, ask, false)?;
+    let already_replaced = keys.was_replaced()?;
+    let (_, mut sealed) = open_sealed(keys, false)?;
+    if !already_replaced {
+        sealed.rotate()?;
+    }
+    Ok((backend == Backend::Tpm2).then(|| sealed.root().0.clone()))
 }
 
 fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: bool) -> Result<OpenedProfile> {
