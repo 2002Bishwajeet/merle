@@ -160,7 +160,7 @@ RestrictSUIDSGID=yes
 ## Secrets
 
 - **SEC-1. ADR-0009 section 2 holds**: one root key from one configured mode, everything else sealed under it, no plaintext fallback, and an error when the key is missing. A store whose key is gone is refused, and no new key is made over it. The desktop did make one until this review (see below).
-- **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work.
+- **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work. What a mail server says when it refuses can repeat the password, so a log line names the kind of failure (`engine::Error::kind`) and never quotes the server.
 - **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. So the server's logger (`crates/server/src/logger.rs`) hears every library but Merle's own crates from `info` up only. The app installs no logger.
 - **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. The server logs where it panicked and never the message, which could show a secret or mail.
 - **SEC-5. Secrets are zeroised on drop**, in the types that hold them: the store's `Key` and `RootKey`, and the engine's `Secret`, which `Credential`, `Grant` and `Passwords::get` hold passwords and tokens in.
@@ -285,6 +285,7 @@ Fixed with this document, each with a test:
 Fixed with the server (#375), each with a test:
 
 - Libraries that log payloads would have written tokens and mail to the server's log at `trace` (SEC-3).
+- The junk filter, the categories and the sync would have logged a mail server's refusal word for word, with any password or mail in it (SEC-2).
 - Passwords and tokens stayed in memory after use, outside the store's key types (SEC-5).
 - A new profile's directory was open to whatever the umask allowed. It is its owner's only now (BOX-1).
 - IMAP commands and every SMTP step after the connection waited for an answer without end, and an IMAP server that skipped to a high UID made Merle ask for millions of ranges (OUT-4).

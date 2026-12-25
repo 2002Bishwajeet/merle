@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use engine::{Account, AccountId, Error, LocalDraft, Protocol, SyncEvent};
+use engine::{Account, AccountId, LocalDraft, Protocol, SyncEvent};
 use mail_service::{
     Login, Report, Sending, SmtpLogin, Status, Worker, draft_save, runtime, wait_for, wait_for_rounds,
 };
@@ -227,13 +227,13 @@ impl Server {
             }
             SyncEvent::Retrying { after, error } => {
                 let seconds = after.as_secs();
-                log::debug!("account {id}: {}, next try in {seconds} s", kind(error));
+                log::debug!("account {id}: {}, next try in {seconds} s", error.kind());
             }
             SyncEvent::Failed { error, .. } => {
-                log::warn!("account {id}: a mailbox didn't sync: {}", kind(error));
+                log::warn!("account {id}: a mailbox didn't sync: {}", error.kind());
             }
             SyncEvent::Refused { error, .. } => {
-                log::warn!("account {id}: a change was given up: {}", kind(error));
+                log::warn!("account {id}: a change was given up: {}", error.kind());
             }
             SyncEvent::TooLarge { size, .. } => {
                 log::debug!("account {id}: a message of {size} bytes is too large and stays on the server");
@@ -366,20 +366,4 @@ enum Unsaved {
     Attachment,
     #[error(transparent)]
     Store(#[from] mail_store::Error),
-}
-
-/// `error` without its text, which can hold what the server said: a password it repeats, or mail.
-fn kind(error: &Error) -> &'static str {
-    match error {
-        Error::Network(_) => "the server can't be reached",
-        Error::Certificate(_) => "its certificate is refused",
-        Error::Auth(_) => "it refused the sign-in",
-        Error::Busy { .. } | Error::TooManyConnections(_) | Error::Deferred(_) => "it is busy",
-        Error::Protocol(_) => "it gave an answer that makes no sense",
-        Error::Rejected(_) => "it refused",
-        Error::NotFound(_) | Error::Gone | Error::UidValidityChanged { .. } => "it is no longer there",
-        Error::Uncertain(_) => "the answer was lost",
-        Error::TooLarge => "it is too large",
-        Error::Store(_) => "the database failed",
-    }
 }

@@ -305,6 +305,8 @@ struct Installed {
     binary: String,
     unit: String,
     state: PathBuf,
+    /// Seconds since 1970. What an earlier run logged isn't this one's.
+    since: u64,
 }
 
 impl Installed {
@@ -313,19 +315,21 @@ impl Installed {
             binary: format!("/usr/local/bin/{TEST_UNIT}"),
             unit: format!("/run/systemd/system/{TEST_UNIT}.service"),
             state: Path::new("/var/lib").join(TEST_UNIT),
+            since: SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs(),
         };
         let id = |what| {
             let output = Command::new("id").arg(what).output().unwrap();
             String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
         let changes = format!(
-            "[Service]\nUser={}\nStateDirectory=\nStateDirectory={TEST_UNIT}\n\
-             LoadCredentialEncrypted=\nLoadCredential=\nLoadCredential=merle-root-key:{0}/merle-root-key\n\
-             LoadCredential=merle-root-key-sealed:{0}/merle-root-key-sealed\n\
+            "[Service]\nUser={user}\nStateDirectory=\nStateDirectory={TEST_UNIT}\n\
+             LoadCredentialEncrypted=\nLoadCredential=\nLoadCredential=merle-root-key:{key}/merle-root-key\n\
+             LoadCredential=merle-root-key-sealed:{key}/merle-root-key-sealed\n\
              Environment=MERLE_TEST_ANY_CERTIFICATE=1\n\
-             ExecStart=\nExecStart={} serve --profile ${{STATE_DIRECTORY}}\n",
-            credentials.display(),
-            installed.binary,
+             ExecStart=\nExecStart={binary} serve --profile ${{STATE_DIRECTORY}}\n",
+            user = id("-un"),
+            key = credentials.display(),
+            binary = installed.binary,
         );
         let change = credentials.join("test.conf");
         fs::write(&change, changes).unwrap();
@@ -356,8 +360,16 @@ impl Installed {
         installed
     }
 
-    fn log() -> String {
-        sudo(&["journalctl", "--unit", TEST_UNIT, "--output=cat", "--no-pager"])
+    fn log(&self) -> String {
+        let since = format!("--since=@{}", self.since);
+        sudo(&[
+            "journalctl",
+            "--unit",
+            TEST_UNIT,
+            &since,
+            "--output=cat",
+            "--no-pager",
+        ])
     }
 }
 
@@ -389,24 +401,24 @@ fn the_server_syncs_and_sends_inside_its_systemd_sandbox() {
     }
     let directory = tempfile::tempdir().unwrap();
     let home = Home::at(directory, Path::new("/var/lib").join(TEST_UNIT));
-    let _installed = Installed::new(&home.credentials());
+    let installed = Installed::new(&home.credentials());
     home.save(&alice(), ALICE.password);
     home.send(7, &alice(), "Hello");
     sudo(&["systemctl", "start", TEST_UNIT]);
-    let logged = |text: &str| wait_until(text, || Installed::log().contains(text), Installed::log);
+    let logged = |text: &str| wait_until(text, || installed.log().contains(text), || installed.log());
     logged(UP_TO_DATE);
     logged("account 1 sent draft 7");
     deliver(&ALICE, "Into the sandbox");
     let store = home.store();
     let arrived = || holds(&store, alice().id, "Into the sandbox");
-    wait_until("new mail", arrived, Installed::log);
-    wait_until("sent mail", || received() == 1, Installed::log);
+    wait_until("new mail", arrived, || installed.log());
+    wait_until("sent mail", || received() == 1, || installed.log());
     sudo(&["systemctl", "stop", TEST_UNIT]);
     let ended = sudo(&["systemctl", "show", "--property=Result,ExecMainStatus", TEST_UNIT]);
     assert_eq!(
         ended.trim(),
         "Result=success\nExecMainStatus=0",
         "{}",
-        Installed::log()
+        installed.log()
     );
 }

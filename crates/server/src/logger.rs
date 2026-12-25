@@ -6,7 +6,8 @@ use std::io::Write as _;
 use env_logger::Env;
 use log::{LevelFilter, Log, Metadata, Record};
 
-/// The workspace's crates, which log no payload at any level.
+/// The workspace's crates, which log no payload at any level: of an error that can quote a mail server,
+/// only its [`kind`](engine::Error::kind).
 const OURS: [&str; 10] = [
     "engine",
     "imap",

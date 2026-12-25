@@ -8,7 +8,9 @@ use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
-use common::{Home, Running, due, wait_until};
+use common::{Home, Refusal, Running, account, due, random_secret, refusing, wait_until};
+use engine::testing::FakeServer;
+use engine::{Account, ImapSession as _, MailboxRole, Protocol};
 use mail_store::{AgentCall, DATABASE, Holder, SyncLock};
 
 #[test]
@@ -101,6 +103,79 @@ fn logs_go_to_stderr_at_the_level_rust_log_sets_and_without_colour() {
         ],
         [[true, true, false], [false, true, false], [true, true, true]]
     );
+}
+
+/// Syncs `account` with a server that is gone afterwards, which leaves mail to check for junk and to file
+/// under a category once more of it is read.
+fn sync_mail_to_file(home: &Home, account: &Account) {
+    let mut store = home.store();
+    let mut settings = store.settings().unwrap();
+    settings.junk.trust_server(account.id, true);
+    store.save_settings(&settings).unwrap();
+    let server = FakeServer::new(&account.username, "secret");
+    server.add_mailbox("Junk", Some(MailboxRole::Junk));
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let mut imap = server.session();
+        imap.login(&account.username, "secret").await.unwrap();
+        for subject in ["First", "Second"] {
+            let mail = format!("From: <erin@example.net>\r\nSubject: {subject}\r\n\r\nHello\r\n");
+            server.deliver("INBOX", mail.as_bytes()).unwrap();
+            engine::sync_account(&mut imap, &mut store, account.id, |_| {})
+                .await
+                .unwrap();
+        }
+    });
+}
+
+/// Runs a server at trace level whose mail server answers as `refusal` says, until it has logged each of
+/// `expected`, and fails if its log shows the password or the text of that answer.
+fn keeps_to_itself(command: &'static str, with: &'static str, mail_to_file: bool, expected: &[&str]) {
+    let (password, text) = (random_secret(), random_secret());
+    let refusal = Refusal {
+        command,
+        with,
+        text: text.clone(),
+    };
+    let home = Home::new();
+    let account = account(1, fixture::ALICE.email, Protocol::Imap, refusing(refusal));
+    home.save(&account, &password);
+    if mail_to_file {
+        sync_mail_to_file(&home, &account);
+    }
+    let running = Running::new(home.command().env("RUST_LOG", "trace"));
+    for line in expected {
+        running.wait_for_log(line);
+    }
+    let log = running.stop("TERM").cleanly();
+    for (name, secret) in [("password", password), ("server's text", text)] {
+        assert!(
+            !fixture::shows(log.as_bytes(), secret.as_bytes()),
+            "the {name} is in the log: {log}"
+        );
+    }
+}
+
+#[test]
+fn a_mail_server_that_repeats_the_password_it_refuses_does_not_get_it_into_the_log() {
+    let workers = [
+        "new mail wasn't checked for junk: ",
+        "mail wasn't filed under a category yet: ",
+    ];
+    for (with, sync) in [
+        ("NO", "account 1: its server refused the sign-in"),
+        (
+            "BAD",
+            "account 1: the server's answer makes no sense, next try in",
+        ),
+    ] {
+        keeps_to_itself("LOGIN", with, true, &[workers[0], workers[1], sync]);
+    }
+}
+
+#[test]
+fn what_a_mail_server_says_of_a_message_it_cannot_send_is_not_logged() {
+    keeps_to_itself("UID FETCH", "BAD", false, &["UID 1 is left out of a FETCH: "]);
 }
 
 #[test]

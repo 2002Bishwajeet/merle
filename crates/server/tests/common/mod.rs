@@ -14,6 +14,7 @@ use engine::{
     Account, AccountId, Address, Identities, Identity, LocalDraft, MailboxId, Protocol, SmtpServer, TlsMode,
 };
 use mail_store::{DATABASE, Passwords, Store, StoredMessage, give_root_key, open_server_profile};
+use rustls::{ServerConnection, StreamOwned};
 use tempfile::TempDir;
 
 pub const PATIENCE: Duration = Duration::from_secs(60);
@@ -318,6 +319,68 @@ impl Link {
             end.shutdown(Shutdown::Both).ok();
         }
     }
+}
+
+/// How a mail server answers a command it refuses: with `with`, the command's line and then `text`.
+pub struct Refusal {
+    pub command: &'static str,
+    pub with: &'static str,
+    pub text: String,
+}
+
+/// Starts an IMAP server that refuses what `refusal` says, and has one message in its Inbox. Returns its
+/// port.
+pub fn refusing(refusal: Refusal) -> u16 {
+    let identity = mail_smime::testing::self_signed("server@rust-mail.test");
+    let certificate = identity.certificate().to_der().unwrap();
+    let tls = fixture::server_tls_config(certificate, identity.key_der().to_vec());
+    let listener = TcpListener::bind((fixture::HOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let refusal = Arc::new(refusal);
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let connection = ServerConnection::new(Arc::clone(&tls)).unwrap();
+            let stream = BufReader::new(StreamOwned::new(connection, client.unwrap()));
+            let refusal = Arc::clone(&refusal);
+            std::thread::spawn(move || answer(stream, &refusal));
+        }
+    });
+    port
+}
+
+/// Answers a client until it is gone.
+fn answer(
+    mut stream: BufReader<StreamOwned<ServerConnection, TcpStream>>,
+    refusal: &Refusal,
+) -> std::io::Result<()> {
+    stream
+        .get_mut()
+        .write_all(b"* OK [CAPABILITY IMAP4rev1] ready\r\n")?;
+    let mut line = String::new();
+    while stream.read_line(&mut line)? > 0 {
+        let (tag, command) = line.trim_end().split_once(' ').unwrap_or_default();
+        let answer = match command.starts_with(refusal.command) {
+            true => format!("{tag} {} {command} {}\r\n", refusal.with, refusal.text),
+            false => format!("{}{tag} OK done\r\n", data(command)),
+        };
+        stream.get_mut().write_all(answer.as_bytes())?;
+        line.clear();
+    }
+    Ok(())
+}
+
+fn data(command: &str) -> &'static str {
+    let answers = [
+        ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n"),
+        ("LIST", "* LIST () \"/\" INBOX\r\n"),
+        (
+            "SELECT",
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] valid\r\n* OK [UIDNEXT 2] next\r\n",
+        ),
+        ("UID SEARCH", "* SEARCH 1\r\n"),
+    ];
+    let answer = answers.iter().find(|(name, _)| command.starts_with(name));
+    answer.map_or("", |(_, data)| data)
 }
 
 fn pass(mut from: TcpStream, mut to: TcpStream, left: &AtomicUsize) {
