@@ -1,0 +1,47 @@
+# The photo of an account signed in with Google, on a demo account that never syncs: without one its
+# photo dialog has `Use my Google photo`, which waits for the browser (no page opens here), and with one
+# `Change it on Google`. Light and dark, then in the smallest window.
+resize 1280x800
+seed 30
+synced
+google none
+wait-idle
+click account
+wait 300
+click account-photo
+wait 500
+expect-label photo-google Use my Google photo
+appearance light
+screenshot google-photo-01-without-light.png
+appearance dark
+screenshot google-photo-01-without-dark.png
+click photo-google
+wait 300
+expect-label photo-google Waiting for Google
+screenshot google-photo-02-waiting-dark.png
+appearance light
+screenshot google-photo-02-waiting-light.png
+key escape
+wait 500
+expect-gone photo-circle
+google etching
+wait-idle
+click account
+wait 300
+click account-photo
+wait 500
+expect-label photo-google Change it on Google
+expect photo-remove
+screenshot google-photo-03-with-light.png
+appearance dark
+screenshot google-photo-03-with-dark.png
+key escape
+wait 500
+resize 900x700
+click account
+wait 300
+click account-photo
+wait 500
+screenshot google-photo-04-narrow-dark.png
+appearance light
+screenshot google-photo-04-narrow-light.png

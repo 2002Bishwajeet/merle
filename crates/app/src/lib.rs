@@ -20,6 +20,7 @@ pub mod driver;
 mod fake_smtp;
 #[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
+mod google;
 mod gravatar;
 mod inbox;
 mod keys;

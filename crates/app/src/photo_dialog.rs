@@ -1,10 +1,11 @@
 //! "Your photo" (docs/DESIGN.md, "Photos"): a picture dropped on a circle, chosen from a file or
-//! found on Gravatar is placed in it, then kept as the account's photo.
+//! found on Gravatar is placed in it, then kept as the account's photo. A Google account can have its Google
+//! photo instead.
 
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use engine::AccountId;
+use engine::{AccountId, Provider};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{
@@ -100,9 +101,12 @@ struct PhotoDialog {
     asking: bool,
     /// The picture on its way; a newer one takes its place.
     loading: Option<Task<()>>,
+    /// The Google photo on its way, or the browser page that asks for it. Closing the dialog gives up on it.
+    google: Option<Task<()>>,
     /// Where the pointer last held the picture.
     held: Point<Pixels>,
     dragged_in: DraggedIn,
+    _account: Subscription,
 }
 
 impl PhotoDialog {
@@ -114,6 +118,7 @@ impl PhotoDialog {
         })
         .detach();
         Self {
+            _account: cx.observe(&mail, |_, _, cx| cx.notify()),
             mail,
             account,
             circle: cx.focus_handle().tab_stop(true),
@@ -121,6 +126,7 @@ impl PhotoDialog {
             problem: None,
             asking: false,
             loading: None,
+            google: None,
             held: Point::default(),
             dragged_in: None,
         }
@@ -179,6 +185,55 @@ impl PhotoDialog {
             }),
         };
         self.load(true, ask, window, cx);
+    }
+
+    /// Has the account show its Google photo, which the circle then has too. When none comes, all stays as
+    /// it was.
+    fn use_google(&mut self, cx: &mut Context<Self>) {
+        let using = self
+            .mail
+            .update(cx, |mail, cx| mail.use_google_photo(self.account, cx));
+        self.google = Some(cx.spawn(async move |this, cx| {
+            using.await;
+            this.update(cx, |this, cx| {
+                this.google = None;
+                if this.state(cx).is_some_and(|state| state.photo_from_google) {
+                    this.problem = None;
+                    if let Some(placed) = this.placed.take() {
+                        placed.picture.shown.drop_images(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// The button of a Google account: it takes the Google photo, or changes it at Google when that is what
+    /// the account has.
+    fn google_button(&self, state: &AccountState, cx: &Context<Self>) -> Option<Button> {
+        let google = Provider::Google;
+        if state.account.oauth != Some(google) || !self.mail.read(cx).signs_in_with(google) {
+            return None;
+        }
+        let label = match (&self.google, state.photo_from_google) {
+            (Some(_), _) => "Waiting for Google\u{2026}",
+            (None, true) => "Change it on Google",
+            (None, false) => "Use my Google photo",
+        };
+        let from_google = state.photo_from_google;
+        let button = small_button("photo-google", label, cx)
+            .disabled(self.google.is_some())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match from_google {
+                    true => this
+                        .mail
+                        .update(cx, |mail, cx| mail.change_photo_on_google(this.account, cx)),
+                    false => this.use_google(cx),
+                }
+            }));
+        Some(button)
     }
 
     /// Runs `read` off the UI thread and places its picture. Until then, and when there is none, the
@@ -339,7 +394,10 @@ impl PhotoDialog {
         if let Some(photo) = &state.photo {
             return circle
                 .role(Role::Image)
-                .aria_label("Your photo now")
+                .aria_label(match state.photo_from_google {
+                    true => "Your photo now, from Google",
+                    false => "Your photo now",
+                })
                 .child(
                     img(covering(photo, 1., window))
                         .size_full()
@@ -503,7 +561,13 @@ impl Render for PhotoDialog {
                     .w_full()
                     .items_center()
                     .gap(space.md)
-                    .child(h_flex().gap(space.sm).child(gravatar).child(file))
+                    .child(
+                        h_flex()
+                            .gap(space.sm)
+                            .children(self.google_button(state, cx))
+                            .child(gravatar)
+                            .child(file),
+                    )
                     .child(muted_line(note, cx).w_full().text_center()),
             )
             .child(
@@ -526,17 +590,27 @@ impl Render for PhotoDialog {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
     use std::path::Path;
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
 
+    use engine::Account;
+    use engine::testing::FakeServer;
     use fixture::HttpServer;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext, WindowOptions, px,
+        AnyWindowHandle, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext, VisualTestContext,
+        WindowOptions, px,
     };
     use image::{ImageFormat, Rgb, RgbImage};
 
+    use mail_store::Store;
+
     use super::*;
+    use crate::Profile;
+    use crate::google::testing::{ABOUT, Answer, MAIL_ONLY, MAIL_TOKEN, PERMITTED, PICTURE, Server};
+    use crate::google::{Google, PERSONAL_INFO};
     use crate::gravatar::{Gravatar, code};
     use crate::inbox::Inbox;
     use crate::mail::Status;
@@ -556,18 +630,29 @@ mod tests {
     impl Demo {
         /// The window, where gravatar.com answers for the first account with `status` and `body`.
         async fn open(cx: &mut TestAppContext, status: u16, body: Vec<u8>) -> Self {
+            Self::open_with(cx, status, body, |_, _| {}).await
+        }
+
+        /// [`Demo::open`] on a profile and store that `prepare` changed.
+        async fn open_with(
+            cx: &mut TestAppContext,
+            status: u16,
+            body: Vec<u8>,
+            prepare: impl FnOnce(&mut Profile, &mut Store),
+        ) -> Self {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::init(cx);
             });
             let directory = tempfile::tempdir().unwrap();
             let gravatar = HttpServer::start(vec![(asked(), status, body)]);
-            let mut profile = crate::Profile::scratch(directory.path());
+            let mut profile = Profile::scratch(directory.path());
             profile.gravatar = Gravatar::via(&gravatar.base());
-            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+            let mut store = Store::open(&profile.database, &profile.key).unwrap();
             for account in [FIRST, SECOND] {
                 assert_eq!(crate::demo::seed(&mut store, 0).unwrap(), account);
             }
+            prepare(&mut profile, &mut store);
             drop(store);
             let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
             mail.update(cx, |mail, cx| {
@@ -601,6 +686,58 @@ mod tests {
                 .unwrap();
             self.settle(cx);
             result
+        }
+
+        /// [`Demo::open`] where the first account signed in with Google, which gave it `token`.
+        async fn open_with_google(
+            cx: &mut TestAppContext,
+            google: &Server,
+            silent: &TcpListener,
+            token: &str,
+            prepare: impl FnOnce(&mut Store),
+        ) -> Self {
+            cx.executor().allow_parking();
+            let demo = Self::open_with(cx, 404, Vec::new(), |profile, store| {
+                let client = google.client();
+                profile.oauth = Arc::new(move |_| Some(client.clone()));
+                profile.google = Google::via(&google.base);
+                let account = Account {
+                    oauth: Some(Provider::Google),
+                    host: "127.0.0.1".into(),
+                    port: silent.local_addr().unwrap().port(),
+                    ..store.accounts().unwrap()[0].clone()
+                };
+                store.save_account(&account).unwrap();
+                profile
+                    .passwords
+                    .set(&account.host, &account.username, token)
+                    .unwrap();
+                prepare(store);
+            })
+            .await;
+            demo.mail.update(cx, |mail, _| {
+                mail.fake_imap = Some(FakeServer::new(FIRST_ADDRESS, MAIL_TOKEN));
+            });
+            demo
+        }
+
+        fn label(&self, cx: &mut TestAppContext, id: &'static str) -> String {
+            self.run(cx, |window, _| {
+                window.find(id).label().map_or_default(str::to_owned)
+            })
+        }
+
+        /// Comes back from the page the browser was sent to with `answer`, and waits for what follows.
+        fn answer_in_browser(&self, cx: &mut TestAppContext, answer: &str) {
+            engine::testing::redirect_back(&cx.opened_url().unwrap(), answer);
+            for _ in 0..1000 {
+                self.settle(cx);
+                if self.label(cx, "photo-google") != "Waiting for Google\u{2026}" {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the dialog still waits for Google");
         }
 
         fn settle(&self, cx: &mut TestAppContext) {
@@ -895,6 +1032,75 @@ mod tests {
         demo.press(cx, &["enter"]);
         assert!(demo.photos(cx)[0].1);
         assert!(demo.focused(cx, "account"));
+    }
+
+    #[gpui_kit::test]
+    async fn an_older_google_account_gets_its_photo_through_the_permission_page(cx: &mut TestAppContext) {
+        let google = Server::start(vec![Answer::ada(), Answer::ok(PICTURE, png())]);
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let demo = Demo::open_with_google(cx, &google, &silent, MAIL_ONLY, |_| {}).await;
+        demo.open_dialog(cx);
+        assert_eq!(demo.label(cx, "photo-google"), "Use my Google photo");
+        demo.click(cx, "photo-google");
+        assert_eq!(demo.label(cx, "photo-google"), "Waiting for Google\u{2026}");
+        let page = cx.opened_url().unwrap();
+        assert!(page.contains("scope=mail%20profile&"), "{page}");
+        demo.answer_in_browser(cx, "error=access_denied");
+        assert_eq!(demo.label(cx, "photo-google"), "Use my Google photo");
+        assert_eq!((demo.problem(cx), demo.photos(cx)[0].1), (None, false));
+        assert_eq!(google.paths(), [""; 0]);
+        demo.click(cx, "photo-google");
+        demo.answer_in_browser(cx, "code=c0de");
+        assert_eq!(demo.label(cx, "photo-circle"), "Your photo now, from Google");
+        assert_eq!(demo.label(cx, "photo-google"), "Change it on Google");
+        assert_eq!(demo.photos(cx).map(|(_, shown)| shown), [true, false]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_photo_from_google_is_changed_there_and_asked_for_again_on_return(cx: &mut TestAppContext) {
+        let google = Server::start(vec![Answer::ada(), Answer::ok(PICTURE, png())]);
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let old = png();
+        let demo = Demo::open_with_google(cx, &google, &silent, PERMITTED, |store| {
+            store.set_google_photo(FIRST, &old, false).unwrap();
+            store.set_google_asked(FIRST, Some(SystemTime::now())).unwrap();
+        })
+        .await;
+        let come_back = |cx: &mut TestAppContext| {
+            VisualTestContext::from_window(demo.window, cx).deactivate_window();
+            demo.run(cx, |window, _| window.activate_window());
+        };
+        demo.open_dialog(cx);
+        come_back(cx);
+        assert_eq!(google.paths(), [""; 0]);
+        demo.click(cx, "photo-google");
+        assert_eq!(cx.opened_url().as_deref(), Some(PERSONAL_INFO));
+        come_back(cx);
+        come_back(cx);
+        assert_eq!(google.paths(), [ABOUT, PICTURE]);
+        let kept = demo.photos(cx)[0].0.take().unwrap();
+        assert_ne!(kept, old);
+        assert_eq!(demo.label(cx, "photo-circle"), "Your photo now, from Google");
+    }
+
+    #[gpui_kit::test]
+    async fn only_a_google_account_is_offered_its_google_photo(cx: &mut TestAppContext) {
+        let google = Server::start(Vec::new());
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let demo = Demo::open_with_google(cx, &google, &silent, MAIL_ONLY, |_| {}).await;
+        demo.press(cx, &["ctrl-,"]);
+        let offered = [
+            ("account-menu-1", "photo-account-1"),
+            ("account-menu-2", "photo-account-2"),
+        ]
+        .map(|(menu, photo)| {
+            demo.click(cx, menu);
+            demo.click(cx, photo);
+            let offered = demo.shows(cx, "photo-google");
+            demo.press(cx, &["escape"]);
+            offered
+        });
+        assert_eq!(offered, [true, false]);
     }
 
     #[gpui_kit::test]
