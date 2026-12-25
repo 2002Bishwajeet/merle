@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use common::{Home, Refusal, Running, account, due, random_secret, refusing, wait_until};
 use engine::testing::FakeServer;
 use engine::{Account, ImapSession as _, MailboxRole, Protocol};
-use mail_store::{AgentCall, DATABASE, Holder, SyncLock};
+use mail_store::{AgentCall, ClientAction, DATABASE, Holder, SyncLock};
 
 #[test]
 fn the_profile_is_the_argument_else_the_variable_else_the_default() {
@@ -179,10 +179,11 @@ fn what_a_mail_server_says_of_a_message_it_cannot_send_is_not_logged() {
 }
 
 #[test]
-fn agents_calls_of_over_a_year_ago_leave_the_log() {
+fn calls_and_actions_of_over_a_year_ago_leave_the_logs() {
     let home = Home::new();
-    let old = AgentCall {
-        at: SystemTime::now() - Duration::from_secs(366 * 24 * 60 * 60),
+    let at = SystemTime::now() - Duration::from_secs(366 * 24 * 60 * 60);
+    let call = AgentCall {
+        at,
         client: None,
         tool: "search".into(),
         arguments: "{}".into(),
@@ -193,10 +194,20 @@ fn agents_calls_of_over_a_year_ago_leave_the_log() {
         send: None,
         uid: None,
     };
-    home.store().log_agent_call(&old).unwrap();
+    let action = ClientAction {
+        at,
+        action: "agents.on".into(),
+        account: None,
+        mailbox: None,
+        outcome: "ok".into(),
+        source: "cli".into(),
+    };
+    let mut store = home.store();
+    store.log_agent_call(&call).unwrap();
+    store.log_client_action(&action).unwrap();
     let running = home.start();
-    let forgotten = || home.store().agent_log(1).unwrap().is_empty();
-    wait_until("shorter log", forgotten, || running.log());
+    let forgotten = || store.agent_log(1).unwrap().is_empty() && store.client_log(1).unwrap().is_empty();
+    wait_until("shorter logs", forgotten, || running.log());
     running.stop("TERM").cleanly();
 }
 
