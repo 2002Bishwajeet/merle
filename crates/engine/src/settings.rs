@@ -890,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_an_account_drops_its_choices() {
+    fn forgetting_an_account_drops_its_choices_and_its_agreement() {
         let mut agents = enabled();
         agents.allow_decryption(ADA, true);
         agents.show_mailbox(ADA, "Spam", true);

@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use super::SettingsScreen;
-use super::controls::{Group, Row, choice_menu, labelled, menu_button, rows};
+use super::controls::{Group, Row, labelled, rows};
 use crate::agents;
 use crate::components::muted_line;
 use crate::mail::AccountState;
@@ -165,41 +165,31 @@ impl SettingsScreen {
         let level = agents.access(id);
         let asks = level == AgentAccess::Nothing && !agents.agreed_accounts.contains(&id);
         let (level_name, allowed) = access_words(level);
-        let choices = AgentAccess::ALL
+        let options = AgentAccess::ALL
             .iter()
-            .map(|level| {
-                let key = format!("{control}-{}", level.key());
-                (key.into(), access_words(*level).0.into())
-            })
-            .collect();
-        let chosen = AgentAccess::ALL.iter().position(|&other| other == level);
-        let (this, label, menu) = (cx.weak_entity(), state.label(), control.clone());
+            .map(|&level| (level, level.key().to_owned(), access_words(level).0.into()))
+            .collect::<Vec<_>>();
+        let save = self.choose(
+            control.clone(),
+            AgentAccess::ALL.to_vec(),
+            move |settings, level| settings.agents.set_access(id, level),
+            cx,
+        );
+        let (this, label) = (cx.weak_entity(), state.label());
         let choose = Rc::new(move |at, window: &mut Window, cx: &mut App| {
-            let Some(&level) = AgentAccess::ALL.get(at) else {
-                return;
-            };
-            if asks && level > AgentAccess::Nothing {
-                let (this, label) = (this.clone(), label.clone());
-                // After the menu has closed, which would otherwise take the focus back.
-                window.defer(cx, move |window, cx| {
-                    this.update(cx, |this, cx| this.ask_to_show(id, level, &label, window, cx))
-                        .ok();
-                });
-            } else {
-                this.update(cx, |this, cx| {
-                    this.save(menu.clone(), |settings| settings.agents.set_access(id, level), cx);
-                })
-                .ok();
+            match AgentAccess::ALL.get(at) {
+                Some(&level) if asks && level > AgentAccess::Nothing => {
+                    let (this, label) = (this.clone(), label.clone());
+                    // After the menu has closed, which would otherwise take the focus back.
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| this.ask_to_show(id, level, &label, window, cx))
+                            .ok();
+                    });
+                }
+                _ => save(at, window, cx),
             }
         });
-        Row::new(LEVEL)
-            .failed(self.failed(&control, cx))
-            .control(choice_menu(
-                menu_button(control, LEVEL, level_name, cx),
-                choices,
-                chosen,
-                choose,
-            ))
+        self.menu_row((control, LEVEL), (level, level_name.into()), &options, choose, cx)
             .note(allowed)
     }
 

@@ -3935,16 +3935,30 @@ async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &m
 }
 
 #[gpui_kit::test]
-async fn turning_agents_on_shows_no_account_the_user_has_not_agreed_to(cx: &mut TestAppContext) {
+async fn turning_agents_on_opens_nothing_and_only_a_new_account_is_asked_about(cx: &mut TestAppContext) {
     let (opened, ids) = on_the_agents_page(cx, 2, |settings, ids| {
         settings.agents.set_access(ids[0], engine::AgentAccess::Read);
     })
     .await;
-    click(cx, opened.window, "agents-enabled");
+    let window = opened.window;
+    // Tall enough for both accounts' menus to be on screen.
+    cx.simulate_window_resize(window, size(px(1280.), px(3000.)));
+    click(cx, window, "agents-enabled");
+    let on = dialog(cx, window).0;
     let seen: Vec<_> = ids.iter().map(|&id| shared(cx, &opened, id)).collect();
+    choose_level(cx, window, ids[0], "draft");
+    let agreed = dialog(cx, window).0;
+    choose_level(cx, window, ids[1], "read");
+    let new = dialog(cx, window).0.is_some();
     assert_eq!(
-        (dialog(cx, opened.window).0, seen),
-        (None, vec![(level("Read only"), true), (level("Nothing"), false)])
+        (on, seen, agreed, new, shared(cx, &opened, ids[1])),
+        (
+            None,
+            vec![(level("Read only"), true), (level("Nothing"), false)],
+            None,
+            true,
+            (level("Nothing"), false)
+        )
     );
 }
 
