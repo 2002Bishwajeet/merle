@@ -63,7 +63,7 @@ Don't:
 - Use yellow, violet or indigo anywhere in the brand.
 - Add gradients, glows, outlines or drop shadows to the mark or the wordmark.
 - Retype the wordmark, capitalise it, stretch it or change its spacing.
-- Put the mark on a photo or a busy pattern, or rotate it.
+- Put the mark on a photo or a busy pattern, or rotate it. The one exception is the calm sky of *Le Pont-au-Change*, where Settings › About and the banner set it.
 - Use emoji alongside the mark or in product copy.
 
 ## Tone of voice
