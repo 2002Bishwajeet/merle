@@ -15,6 +15,7 @@ mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod passphrase;
 mod places;
 mod pop3;
 mod sealed;
@@ -45,8 +46,8 @@ pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
-    PasswordError, Passwords, WithPasswords, account_credential, open_profile, password_login,
-    profile_directory,
+    PasswordError, Passwords, WithPasswords, account_credential, export_root_key, import_root_key,
+    open_profile, open_profile_asking, password_login, profile_directory, rotate_root_key,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use key::{TestKey, open_server_profile};
@@ -56,10 +57,12 @@ pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
+pub use passphrase::{AskPassphrase, Passphrase, RootKeyExport};
 pub use places::AttachmentPlace;
+pub use sealed::SEAL_COMMAND;
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
-use sealed::{ROOT_KEY, SEAL_COMMAND, SEALED_ROOT_KEY};
+use sealed::{ROOT_KEY, SEALED_ROOT_KEY};
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 pub use writer::{Holder, SyncLock};
@@ -89,8 +92,10 @@ pub enum Error {
     Password(#[from] PasswordError),
     #[error("no password saved for account {0}")]
     NoSuchSecret(u64),
-    #[error("there is no secret backend {0:?}: use keyring or tpm2")]
+    #[error("there is no secret backend {0:?}: use keyring, tpm2 or device-unlock")]
     UnknownBackend(String),
+    #[error("the configuration is refused: {0}")]
+    Config(String),
     #[error("the root key is unavailable: {0}")]
     Unavailable(String),
     #[error(
@@ -103,6 +108,14 @@ pub enum Error {
     WrongRootKey,
     #[error("the key file is corrupt: {0}")]
     CorruptKeyFile(String),
+    #[error("no passphrase was given: {0}")]
+    Untyped(String),
+    #[error("the passphrase is wrong")]
+    WrongPassphrase,
+    #[error("no passphrase unlocks this profile yet. Import an export of its root key here first.")]
+    NoPassphrase,
+    #[error("the export is corrupt: {0}")]
+    CorruptExport(String),
     #[error("the mail here can't be opened, because its key file {0} is missing. Restore it from a backup.")]
     NoKeyFile(String),
     #[error("there is no data directory to keep mail in: set RUST_MAIL_HOME")]
@@ -230,8 +243,7 @@ impl Store {
 
     /// [`Store::open_with`], and the key it read.
     fn open_keyed(path: &Path, keys: &dyn KeySource) -> Result<(Store, Key)> {
-        let lock = File::create(beside(path, ".open.lock")).map_err(lock_error)?;
-        lock.lock().map_err(lock_error)?;
+        let _opening = opening(path)?;
         let key = if holds_mail(path) {
             keys.key()
         } else {
@@ -284,6 +296,13 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
+}
+
+/// The lock on opening the database at `path`, and on changing the key file beside it.
+fn opening(path: &Path) -> Result<File> {
+    let lock = File::create(beside(path, ".open.lock")).map_err(lock_error)?;
+    lock.lock().map_err(lock_error)?;
+    Ok(lock)
 }
 
 /// Whether the database at `path` was written to. SQLite creates it empty.

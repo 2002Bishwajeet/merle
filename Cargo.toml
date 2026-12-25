@@ -76,6 +76,13 @@ opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
 
+# Unlocking a server's key file runs Argon2id over 64 MiB (#626); unoptimised, each time takes seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 # Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into
 # many codegen units, so rebuilds take seconds instead of minutes. CI keeps the plain release profile.
 [profile.ui]

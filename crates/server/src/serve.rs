@@ -9,13 +9,15 @@ use mail_service::{
 };
 use mail_smtp::Smtp;
 use mail_store::{
-    Backend, Holder, Key, OpenedProfile, PasswordError, Passwords, Store, SyncLock, account_credential,
-    open_profile, profile_directory,
+    Holder, Key, OpenedProfile, PasswordError, Passwords, Store, SyncLock, account_credential,
+    profile_directory,
 };
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, interval, sleep_until, timeout};
+
+use crate::keys;
 
 /// How long mail that is on its way when the server is told to stop has to get out. What doesn't stays
 /// queued for the next start.
@@ -44,7 +46,7 @@ pub(crate) enum Failed {
 /// SIGTERM or SIGINT.
 pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
     let directory = directory.or_else(profile_directory);
-    let (OpenedProfile { database, key, store }, passwords) = open_profile(directory, Backend::Tpm2, true)?;
+    let (OpenedProfile { database, key, store }, passwords) = keys::open(directory, true)?;
     let _syncing = SyncLock::take(&database, Holder::Server)?;
     let runtime = runtime();
     let stop = {
