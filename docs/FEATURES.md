@@ -123,6 +123,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 ## Dev and test tools
 
+- **Server without a window** — `merle-server serve` syncs every account of a profile and sends its mail under systemd, with the secrets sealed to the machine's TPM (ADR-0009, docs/SECURITY-SERVER.md) — `crates/server/src/serve.rs` `serve`, `crates/server/src/logger.rs`, `packaging/linux/merle-server.service` — `crates/server/tests/serve.rs`, `crates/server/tests/fixture_serve.rs`
 - **Demo account** — seeds N generated messages plus the corpus newsletters — `crates/app/src/demo.rs` `seed` `deliver` — `demo.rs` tests
 - **UI driver** — plays `scripts/ui/*.txt` flows headless and takes screenshots — `crates/app/src/driver.rs` `run` — `driver.rs` tests
 - **Release channels** — starts an alpha of the newest green commit by itself, promotes an alpha to beta and a beta to stable, picks versions from the tags and writes the notes (docs/RELEASING.md) — `scripts/release/alpha.sh`, `promote.sh`, `versions.sh`, `notes.sh`, `set-version.sh` — `scripts/release/channels-test.sh`

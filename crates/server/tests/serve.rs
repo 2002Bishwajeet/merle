@@ -6,9 +6,10 @@ mod common;
 
 use std::net::TcpListener;
 use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
 
-use common::{Home, Running, due};
-use mail_store::{DATABASE, Holder, SyncLock};
+use common::{Home, Running, due, wait_until};
+use mail_store::{AgentCall, DATABASE, Holder, SyncLock};
 
 #[test]
 fn the_profile_is_the_argument_else_the_variable_else_the_default() {
@@ -100,6 +101,28 @@ fn logs_go_to_stderr_at_the_level_rust_log_sets_and_without_colour() {
         ],
         [[true, true, false], [false, true, false], [true, true, true]]
     );
+}
+
+#[test]
+fn agents_calls_of_over_a_year_ago_leave_the_log() {
+    let home = Home::new();
+    let old = AgentCall {
+        at: SystemTime::now() - Duration::from_secs(366 * 24 * 60 * 60),
+        client: None,
+        tool: "search".into(),
+        arguments: "{}".into(),
+        outcome: "ok".into(),
+        account: None,
+        draft: None,
+        message_id: None,
+        send: None,
+        uid: None,
+    };
+    home.store().log_agent_call(&old).unwrap();
+    let running = home.start();
+    let forgotten = || home.store().agent_log(1).unwrap().is_empty();
+    wait_until("shorter log", forgotten, || running.log());
+    running.stop("TERM").cleanly();
 }
 
 #[test]
