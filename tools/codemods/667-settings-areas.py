@@ -503,6 +503,10 @@ FEATURES.write_text(
                 "`MailboxAccess`, `crates/app/src/settings.rs`",
                 "`MailboxAccess`, `crates/app/src/settings/agents.rs`",
             ),
+            (
+                "`about_section` `check_and_tell`",
+                "`check_and_tell`, `crates/app/src/settings/about.rs` `updates`",
+            ),
         ],
     )
 )
