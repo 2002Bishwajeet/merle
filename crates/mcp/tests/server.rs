@@ -1704,8 +1704,9 @@ async fn revise_draft_keeps_the_drafts_attachment() {
     );
 }
 
-/// Records the server's Drafts mailbox in the store, as the app's sync does.
-async fn synced_drafts(setup: &Setup) {
+#[tokio::test]
+async fn discard_draft_removes_the_agents_draft() {
+    let setup = setup();
     let mut session = setup.imap.session();
     session.login("ada", "secret").await.unwrap();
     let drafts = Mailbox {
@@ -1716,12 +1717,6 @@ async fn synced_drafts(setup: &Setup) {
         sync: Some(session.select("Drafts").await.unwrap()),
     };
     setup.store().save_mailbox(AccountId(1), &drafts).unwrap();
-}
-
-#[tokio::test]
-async fn discard_draft_removes_the_agents_draft() {
-    let setup = setup();
-    synced_drafts(&setup).await;
     let client = connect(setup.server()).await;
     let created = reply(&call(&client, "create_draft", lunch()).await);
     setup.drafts().await;
@@ -2103,7 +2098,11 @@ async fn revising_a_draft_to_be_encrypted_deletes_its_clear_copy_from_drafts() {
     let setup = setup();
     let (bob, _) = with_keys(&setup);
     keep_key(&setup, "bob@example.com", &bob);
-    synced_drafts(&setup).await;
+    let mut session = setup.imap.session();
+    session.login("ada", "secret").await.unwrap();
+    engine::sync_account(&mut session, &mut setup.store(), AccountId(1), |_| {})
+        .await
+        .unwrap();
     let client = connect(encrypting(&setup)).await;
     let id = unfenced_draft(&call(&client, "create_draft", lunch()).await);
     let clear = setup.drafts().await.len();
