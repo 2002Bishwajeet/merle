@@ -53,6 +53,7 @@ fn changed() -> Settings {
             send_with_approval: true,
             executable_attachments: true,
             hidden_accounts: vec![AccountId(2)],
+            agreed_accounts: vec![AccountId(1)],
             decrypt_accounts: vec![AccountId(1)],
             mailboxes: vec![MailboxAccess {
                 account: AccountId(1),

@@ -221,6 +221,8 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 
 **Agents** ([picture](design/settings-agents.webp)). ADR-0008's rules stand: off by default, sending always asks, an agent writes only to the people listed.
 - A `field` card, 16 px round, says at 18/28 what agents can do now, from the settings in force: "Agents can read **both accounts** and write drafts to **4 people**. **Nothing is sent without you.**", with the switch at its right. Off, it says "Agents can't see your mail." over `Let agents in`, with a sample of the approval card below. Turning agents on for the first time leaves every account at Nothing, and so does adding an account; switched off and on again, each keeps its level.
+- Before the accounts, in plain words: "What an agent reads goes to the company that runs it, under that company's terms. An agent that runs on your own computer keeps it there." `Open encrypted mail` says that the decrypted text goes to the same company.
+- The first time the user lets agents see an account, a dialog names the account and what will be visible, with `Let agents see it` and `Cancel`; it asks once for each account, and turning agents on shows none the user hasn't agreed to.
 - A 60 px row per account under four columns, `Read`, `Draft`, `Ask to send`, `Change`: a `cta` check or a `mute` dash, and the same in words under the address ("Read and draft, 1 kind of change"). Open, four radios:
   - `Nothing`: "Agents don't know this account is here."
   - `Read only`: "Search and read, without Junk and Trash." It is `Read` once a change is ticked.

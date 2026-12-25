@@ -4,7 +4,7 @@
 # compact rows and a green accent, see "Saved", and see the list change once back in the mail;
 # open a category in Inbox, then another, which closes it, and pick the size that waits (#671);
 # write new messages in plain text and switch back (#56); generate a key, find a contact's key
-# online and accept it, and open the import form; turn agents on and look at what they may see;
+# online and accept it, and open the import form; turn agents on, look at what they may see and at the question before they see an account (#744);
 # look at About, then at an update ready to install (#273). Then add an account whose server the
 # provider database knows, and one whose server was guessed from DNS, which asks to be checked
 # first. Light and dark at each step.
@@ -112,6 +112,16 @@ appearance light
 screenshot settings-07-agents-light.png
 appearance dark
 screenshot settings-07-agents-dark.png
+scroll agents-enabled 300
+wait 400
+click agents-account-1
+wait 500
+screenshot settings-07b-agents-ask-dark.png
+appearance light
+screenshot settings-07b-agents-ask-light.png
+click cancel
+# The dialog fades out.
+wait 500
 click settings/About
 screenshot settings-08-about-dark.png
 appearance light

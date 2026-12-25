@@ -132,10 +132,15 @@ impl Store {
             executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
-        let mut accounts =
-            conn.prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
-        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
-            let (account, hidden, decrypt): (AccountId, bool, bool) = row?;
+        let mut accounts = conn
+            .prepare("SELECT account_id, hidden, decrypt, agreed FROM agent_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| {
+            Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+        })? {
+            let (account, hidden, decrypt, agreed): (AccountId, bool, bool, bool) = row?;
+            if agreed {
+                agents.agreed_accounts.push(account);
+            }
             if hidden {
                 agents.hidden_accounts.push(account);
             }
@@ -349,15 +354,17 @@ impl Store {
         tx.execute("DELETE FROM agent_accounts", [])?;
         let mut accounts = agents.hidden_accounts.clone();
         accounts.extend(&agents.decrypt_accounts);
+        accounts.extend(&agents.agreed_accounts);
         accounts.sort();
         accounts.dedup();
         for account in accounts {
             tx.execute(
-                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, ?2, ?3)",
+                "INSERT INTO agent_accounts (account_id, hidden, decrypt, agreed) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     account.0,
                     agents.hidden_accounts.contains(&account),
-                    agents.decrypt_accounts.contains(&account)
+                    agents.decrypt_accounts.contains(&account),
+                    agents.agreed_accounts.contains(&account)
                 ],
             )?;
         }

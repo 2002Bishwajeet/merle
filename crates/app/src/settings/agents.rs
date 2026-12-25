@@ -1,11 +1,12 @@
 //! Settings › Agents: what agents connected through MCP may see and do, whom they may write to,
 //! and every call they made (ADR-0008).
 
-use engine::{AgentTool, is_valid_email};
+use engine::{AccountId, AgentTool, is_valid_email};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
@@ -24,17 +25,26 @@ const AGENT_CHANGES: &str = "What agents may change in this account's mail; they
 /// The control that keeps the addresses agents may write to.
 const RECIPIENTS: &str = "agents-recipients";
 
+/// Said before any account is shared, and again in the question (#744).
+const WHERE_MAIL_GOES: &str = "What an agent reads goes to the company that runs it, under that company's terms. An agent that runs on your own computer keeps it there.";
+
+const DECRYPTED: &str = "Agents see it decrypted, and that text goes to the same company. Off, they see only that it is encrypted.";
+
 impl SettingsScreen {
     pub(super) fn agents(&self, cx: &Context<Self>) -> Vec<Group> {
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
+        let accounts: Vec<AccountId> = mail.accounts().iter().map(|state| state.account.id).collect();
         let enabled = self
             .switch_row(
                 "agents-enabled",
                 "Let agents use Merle",
                 agents.enabled,
                 true,
-                |settings, on| settings.agents.enabled = on,
+                move |settings, on| match on {
+                    true => settings.agents.turn_on(&accounts),
+                    false => settings.agents.enabled = false,
+                },
                 cx,
             )
             .note("They connect with merle-mcp and see only what you allow here. Every call is logged.");
@@ -58,8 +68,17 @@ impl SettingsScreen {
                 cx,
             )
             .note("Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them.");
+        let goes = div()
+            .id("agents-where-mail-goes")
+            .aria_label(WHERE_MAIL_GOES)
+            .max_w(theme::accounts::settings_note_width())
+            .text_role(TextRole::Chrome)
+            .child(WHERE_MAIL_GOES)
+            .test_support();
         let mut groups = vec![
-            Group::default().child(rows([enabled, send, attach], cx)),
+            Group::default()
+                .child(goes)
+                .child(rows([enabled, send, attach], cx)),
             self.allowlist(cx),
         ];
         groups.extend(mail.accounts().iter().map(|state| self.agents_account(state, cx)));
@@ -72,14 +91,7 @@ impl SettingsScreen {
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
         let id = state.account.id;
-        let visible = self.switch_row(
-            format!("agents-account-{}", id.0),
-            "Visible to agents",
-            agents.sees_account(id),
-            agents.enabled,
-            move |settings, on| settings.agents.show_account(id, on),
-            cx,
-        );
+        let visible = self.visible_row(state, cx);
         let decrypt = self
             .switch_row(
                 format!("agents-decrypt-{}", id.0),
@@ -89,7 +101,13 @@ impl SettingsScreen {
                 move |settings, on| settings.agents.allow_decryption(id, on),
                 cx,
             )
-            .note("Agents see it decrypted. Off, they see only that it is encrypted.");
+            .note(
+                div()
+                    .id(("agents-decrypt-note", id.0))
+                    .aria_label(DECRYPTED)
+                    .child(DECRYPTED)
+                    .test_support(),
+            );
         let folders = SharedString::from(format!("agents-folders-{}", id.0));
         let folder_boxes = mail
             .store()
@@ -149,6 +167,93 @@ impl SettingsScreen {
                 .children(self.failed(&folders, cx)),
             )
             .child(checkboxes("Changes", explained, tool_boxes, cx).children(self.failed(&changes, cx)))
+    }
+
+    /// The switch that shows one account to agents. The first time, it asks before it saves.
+    fn visible_row(&self, state: &AccountState, cx: &Context<Self>) -> Row {
+        let agents = &self.mail.read(cx).settings().agents;
+        let id = state.account.id;
+        let control = SharedString::from(format!("agents-account-{}", id.0));
+        let enabled = agents.enabled;
+        let asked = agents.agreed_accounts.contains(&id);
+        let label = state.label();
+        let failed = self.failed(&control, cx);
+        let toggle = Switch::new(control.clone())
+            .small()
+            .checked(agents.sees_account(id))
+            .disabled(!enabled)
+            .accessibility_label("Visible to agents")
+            .on_click(cx.listener(move |this, on: &bool, window, cx| {
+                let on = *on;
+                if on && !asked {
+                    this.ask_to_show(id, &label, window, cx);
+                } else {
+                    this.save(
+                        control.clone(),
+                        |settings| settings.agents.show_account(id, on),
+                        cx,
+                    );
+                }
+            }));
+        Row::new("Visible to agents")
+            .disabled(!enabled)
+            .control(toggle)
+            .failed(failed)
+    }
+
+    /// Asks whether agents may see `account`, naming what they would; only agreeing changes anything.
+    fn ask_to_show(&self, account: AccountId, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let title = SharedString::from(format!("Let agents see \u{201c}{label}\u{201d}?"));
+        let description = SharedString::from(self.what_agents_would_see(account, cx));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(title.clone())
+                .description(description.clone())
+                .ok_text("Let agents see it")
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.save(
+                            format!("agents-account-{}", account.0),
+                            |settings| settings.agents.agree_to_account(account),
+                            cx,
+                        );
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn what_agents_would_see(&self, account: AccountId, cx: &App) -> String {
+        let mail = self.mail.read(cx);
+        let mut agreed = mail.settings().agents.clone();
+        agreed.agree_to_account(account);
+        let hidden: Vec<String> = mail
+            .store()
+            .mailboxes(account)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, mailbox)| !agreed.sees_mailbox(account, &mailbox.name, mailbox.purpose()))
+            .map(|(_, mailbox)| {
+                mailbox
+                    .role
+                    .map_or(mailbox.name, |role| crate::inbox::role_name(role).to_owned())
+            })
+            .collect();
+        let folders = match hidden.split_last() {
+            None => "in every folder".to_owned(),
+            Some((last, [])) => format!("in every folder except {last}"),
+            Some((last, rest)) => format!("in every folder except {} and {last}", rest.join(", ")),
+        };
+        let encrypted = match agreed.decrypts(account) {
+            true => "Encrypted mail reaches them decrypted.",
+            false => "Encrypted mail stays encrypted to them.",
+        };
+        format!("Agents will be able to search and read its mail {folders}. {encrypted} {WHERE_MAIL_GOES}")
     }
 
     /// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.

@@ -3863,6 +3863,131 @@ async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_setting
     assert_eq!(switches, [Some(true), Some(false)]);
 }
 
+/// The demo inbox with `accounts` accounts, on Settings, Agents. Accounts exist before `agents` runs.
+async fn on_the_agents_page(
+    cx: &mut TestAppContext,
+    accounts: usize,
+    agents: impl FnOnce(&mut engine::Settings, &[engine::AccountId]),
+) -> (Opened, Vec<engine::AccountId>) {
+    let mut added = Vec::new();
+    let opened = open_with(cx, |store| {
+        added.extend((0..accounts).map(|_| app::demo::seed(store, 0).unwrap()));
+        store
+            .change_settings(|settings| agents(settings, &added))
+            .unwrap();
+    })
+    .await;
+    press(cx, opened.window, "ctrl-,");
+    let settings = cx.update(|cx| opened.inbox.read(cx).settings().cloned()).unwrap();
+    cx.update_window(opened.window, |_, window, cx| {
+        settings.update(cx, |settings, cx| {
+            settings.show(app::settings::Area::Agents, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, opened.window);
+    (opened, added)
+}
+
+fn click_switch(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::Name(id.into()), cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+/// Whether the account's switch is on, and whether agents see it in the store.
+fn shared(cx: &mut TestAppContext, opened: &Opened, id: engine::AccountId) -> (Option<bool>, bool) {
+    let element = ElementId::Name(format!("agents-account-{}", id.0).into());
+    let switch = find_in(cx, opened.window, element).and_then(|switch| switch.checked());
+    let saved = cx.update(|cx| {
+        let mail = opened.inbox.read(cx).mail().read(cx);
+        mail.store().settings().unwrap().agents.sees_account(id)
+    });
+    (switch, saved)
+}
+
+#[gpui_kit::test]
+async fn agents_settings_say_where_what_an_agent_reads_goes(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 1, |_, _| {}).await;
+    let goes = find_in(cx, opened.window, "agents-where-mail-goes");
+    assert_eq!(
+        goes.as_ref().and_then(|line| line.label()),
+        Some(
+            "What an agent reads goes to the company that runs it, under that company's terms. \
+             An agent that runs on your own computer keeps it there."
+        )
+    );
+    let account = find_in(cx, opened.window, ("agents-changes", ids[0].0)).unwrap();
+    assert!(goes.unwrap().bounds().bottom() <= account.bounds().top());
+}
+
+#[gpui_kit::test]
+async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 1, |settings, ids| settings.agents.turn_on(ids)).await;
+    let (window, id) = (opened.window, ids[0]);
+    let switch = format!("agents-account-{}", id.0);
+
+    click_switch(cx, window, switch.clone());
+    let (title, ok) = dialog(cx, window);
+    click(cx, window, "cancel");
+    let cancelled = shared(cx, &opened, id);
+    click_switch(cx, window, switch.clone());
+    let asked_again = dialog(cx, window).0.is_some();
+    click(cx, window, "ok");
+    let agreed = shared(cx, &opened, id);
+    click_switch(cx, window, switch.clone());
+    click_switch(cx, window, switch);
+    let again = (dialog(cx, window).0, shared(cx, &opened, id));
+
+    let label = cx.update(|cx| opened.inbox.read(cx).mail().read(cx).accounts()[0].label());
+    assert_eq!(
+        (title, ok.as_deref()),
+        (
+            Some(format!("Let agents see \u{201c}{label}\u{201d}?")),
+            Some("Let agents see it")
+        )
+    );
+    assert_eq!(
+        (cancelled, asked_again, agreed, again),
+        (
+            (Some(false), false),
+            true,
+            (Some(true), true),
+            (None, (Some(true), true))
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn turning_agents_on_shows_no_account_the_user_has_not_agreed_to(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 2, |settings, ids| {
+        settings.agents.agree_to_account(ids[0]);
+    })
+    .await;
+    click_switch(cx, opened.window, "agents-enabled".into());
+    let seen: Vec<_> = ids.iter().map(|&id| shared(cx, &opened, id)).collect();
+    assert_eq!(
+        (dialog(cx, opened.window).0, seen),
+        (None, vec![(Some(true), true), (Some(false), false)])
+    );
+}
+
+#[gpui_kit::test]
+async fn the_encrypted_mail_switch_says_the_text_goes_to_the_same_company(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 1, |_, _| {}).await;
+    let note = find_in(cx, opened.window, ("agents-decrypt-note", ids[0].0));
+    assert_eq!(
+        note.and_then(|note| note.label().map(str::to_owned)).as_deref(),
+        Some(
+            "Agents see it decrypted, and that text goes to the same company. \
+             Off, they see only that it is encrypted."
+        )
+    );
+}
+
 #[gpui_kit::test]
 async fn settings_does_not_promise_that_every_agent_change_can_be_undone(cx: &mut TestAppContext) {
     let mut accounts = Vec::new();

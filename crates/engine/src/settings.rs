@@ -467,6 +467,8 @@ pub struct Agents {
     /// Agents may attach programs and scripts.
     pub executable_attachments: bool,
     pub hidden_accounts: Vec<AccountId>,
+    /// Accounts the user has agreed agents may see, who are not asked about again.
+    pub agreed_accounts: Vec<AccountId>,
     /// Accounts whose encrypted mail agents may read decrypted.
     pub decrypt_accounts: Vec<AccountId>,
     /// Mailboxes shown or hidden against their default.
@@ -516,6 +518,22 @@ impl Agents {
         self.sees_account(account) && self.decrypt_accounts.contains(&account)
     }
 
+    /// Lets agents in. Of `accounts`, those the user never agreed to stay hidden.
+    pub fn turn_on(&mut self, accounts: &[AccountId]) {
+        self.enabled = true;
+        for &account in accounts {
+            if !self.agreed_accounts.contains(&account) {
+                self.show_account(account, false);
+            }
+        }
+    }
+
+    /// The user's agreement that agents see `account`, which shows it to them.
+    pub fn agree_to_account(&mut self, account: AccountId) {
+        set_member(&mut self.agreed_accounts, account, true);
+        self.show_account(account, true);
+    }
+
     pub fn show_account(&mut self, account: AccountId, visible: bool) {
         set_member(&mut self.hidden_accounts, account, !visible);
     }
@@ -562,6 +580,7 @@ impl Agents {
     /// Drops what was set for `account`, as when it is removed.
     pub fn forget(&mut self, account: AccountId) {
         self.hidden_accounts.retain(|&hidden| hidden != account);
+        self.agreed_accounts.retain(|&agreed| agreed != account);
         self.decrypt_accounts.retain(|&allowed| allowed != account);
         self.mailboxes.retain(|access| access.account != account);
         self.tools.retain(|access| access.account != account);
@@ -580,6 +599,23 @@ mod tests {
     use super::*;
 
     const ADA: AccountId = AccountId(1);
+
+    #[test]
+    fn turning_agents_on_shows_only_the_accounts_already_agreed_to() {
+        let grace = AccountId(2);
+        let mut agents = Agents::default();
+        agents.agree_to_account(ADA);
+        agents.turn_on(&[ADA, grace]);
+        let on = (agents.sees_account(ADA), agents.sees_account(grace));
+        agents.show_account(ADA, false);
+        agents.turn_on(&[ADA, grace]);
+        let again = agents.sees_account(ADA);
+        agents.forget(ADA);
+        assert_eq!(
+            (on, again, agents.agreed_accounts),
+            ((true, false), false, vec![])
+        );
+    }
 
     fn enabled() -> Agents {
         Agents {
