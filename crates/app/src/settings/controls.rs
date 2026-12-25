@@ -92,41 +92,40 @@ impl SettingsScreen {
     /// name. Its button says `shown`.
     pub(super) fn menu_setting<T: Copy + PartialEq + 'static>(
         &self,
-        (id, name): (&'static str, &'static str),
+        (id, name): (impl Into<SharedString>, &'static str),
         (current, shown): (T, SharedString),
         options: &[(T, String, SharedString)],
-        set: fn(&mut Settings, T),
+        set: impl Fn(&mut Settings, T) + 'static,
         cx: &Context<Self>,
     ) -> Row {
+        let id = id.into();
         let choices = options
             .iter()
             .map(|(_, key, name)| (format!("{id}-{key}").into(), name.clone()))
             .collect();
         let chosen = options.iter().position(|(value, ..)| *value == current);
         let values = options.iter().map(|(value, ..)| *value).collect();
-        Row::new(name)
-            .control(choice_menu(
-                menu_button(id, name, shown, cx),
-                choices,
-                chosen,
-                self.choose(id, values, set, cx),
-            ))
-            .failed(self.failed(id, cx))
+        Row::new(name).failed(self.failed(&id, cx)).control(choice_menu(
+            menu_button(id.clone(), name, shown, cx),
+            choices,
+            chosen,
+            self.choose(id, values, set, cx),
+        ))
     }
 
     /// Saves the one of `values` picked, for the control `id`.
     fn choose<T: Copy + 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         values: Vec<T>,
-        set: fn(&mut Settings, T),
+        set: impl Fn(&mut Settings, T) + 'static,
         cx: &Context<Self>,
     ) -> Choose {
-        let this = cx.weak_entity();
+        let (this, id) = (cx.weak_entity(), id.into());
         Rc::new(move |at, _, cx| {
             if let Some(&value) = values.get(at) {
                 this.update(cx, |this, cx| {
-                    this.save(id, |settings| set(settings, value), cx);
+                    this.save(id.clone(), |settings| set(settings, value), cx);
                 })
                 .ok();
             }

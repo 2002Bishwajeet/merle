@@ -187,7 +187,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0046_identity_addresses.sql"),
     include_str!("../migrations/0047_sealed_private_keys.sql"),
     include_str!("../migrations/0048_key_dates.sql"),
-    include_str!("../migrations/0049_google_photo.sql"),
+    include_str!("../migrations/0049_agent_access.sql"),
+    include_str!("../migrations/0050_google_photo.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

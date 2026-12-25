@@ -30,9 +30,13 @@ Usage: merle-server <command> [--profile <dir>]
   account remove <id>                remove an account, its mail here and its saved password
   agents on                          let agents use the accounts and mailboxes they may see
   agents off                         let agents use nothing
-  agents hide <id> [<mailbox>]       hide an account, or one of its mailboxes, from agents
-  agents show <id> [<mailbox>]       show it to them again
-  agents show                        print what agents may see
+  agents show <id>                   let agents read an account, which starts closed to them. One where
+                                     the app lets them do more stays as it is; only the app can do that
+  agents hide <id>                   close it to them again
+  agents hide <id> <mailbox>         hide one of its mailboxes from them
+  agents show <id> <mailbox>         show it to them again
+  agents show                        print what agents may do with each account (nothing, read, draft or
+                                     send) and which mailboxes they may see
   key export                         print the root key, sealed under a passphrase you choose
   key import <file>                  restore the root key from what `key export` printed
   key rotate                         put everything under a new root key, with the server stopped
