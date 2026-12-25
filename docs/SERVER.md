@@ -3,3 +3,92 @@
 `merle serve` is being built in [#371](https://github.com/2002Bishwajeet/merle/issues/371). How to install and run it lands here with [#382](https://github.com/2002Bishwajeet/merle/issues/382).
 
 Don't make it reachable from outside the machine until [#378](https://github.com/2002Bishwajeet/merle/issues/378) is closed. [SECURITY-SERVER.md](SECURITY-SERVER.md) says what the server, its unit and the gateway in front of it must do, and holds the penetration test to run before you switch over.
+
+## The root key
+
+One root key opens everything the server keeps: the mail store and the passwords of your accounts ([ADR-0009](adr/0009-merle-server.md), section 2). By default it is in `/etc/credstore.encrypted/merle-root-key`, sealed to this machine: only its TPM2 and its installation of the operating system, together, can open that file. So the key is gone when either is gone.
+
+**Make an export before any of them happens.** Afterwards it is too late: nothing on the disk opens the store.
+
+| | What you lose | What brings it back |
+|---|---|---|
+| A cleared TPM (in the firmware settings, or by a firmware update that resets it) | The root key. The profile in `/var/lib/merle` is still there, but doesn't open | The export |
+| A board swap, or a new processor when the TPM is part of it | The root key, as with a cleared TPM. The profile moves with the disk | The export |
+| An OS reinstall | The root key, because the host key in `/var/lib/systemd` is half of what seals it, and `/etc/credstore.encrypted`. If the disk was wiped, the profile too | The export and a backup of the profile |
+
+Without an export you start again with an empty profile. Mail that is still on your mail servers syncs again. What was only here is lost: drafts not yet saved to a server, POP3 mail its server has deleted, settings, the log of what agents did, and the saved passwords.
+
+A backup of the profile is `mail.db`, `mail.keys` and, if there is one, `merle.conf`, copied together while the server is stopped. It holds only ciphertext, and only the root key it was made under opens it.
+
+### Keep an export
+
+As root:
+
+```sh
+merle-ctl key export > merle-root-key.txt
+```
+
+It asks for a passphrase twice. Six random words are a good one: whoever has the file can try passphrases for as long as they like. Keep the file away from the server, and the passphrase apart from the file. Neither is of use without the other.
+
+### Restore it on new hardware
+
+1. Install the server, and put the backup of the profile in `/var/lib/merle`, owned by `merle`. Don't start the server yet.
+2. In bash, as root:
+
+   ```sh
+   merle-server key import merle-root-key.txt --profile /var/lib/merle
+   ```
+
+   It checks the passphrase, and that the export is of this profile. Then it prints the `systemd-creds` command that seals the root key to this machine's TPM2.
+3. Run that command. It asks for the passphrase again. The key goes from Merle to `systemd-creds` through a pipe and is never on the disk. Merle writes it nowhere else.
+4. Start the server.
+
+### Replace it
+
+Do this when someone may have got hold of the root key, or of an export and its passphrase. In bash, as root:
+
+```sh
+systemctl stop merle-server
+merle-ctl key rotate
+```
+
+This changes nothing yet. It prints the command to run, which puts the store key and every saved password under a new root key and seals that one. Then start the server, and make a new export: the old one no longer opens this profile.
+
+If it is cut short at any point, the credential in `/etc` still opens everything, and running the command again finishes it. The old root key stops working once the server has started with the new one. It still opens a backup made before, together with the export from then, so keep the two together or delete both.
+
+## A passphrase instead of the TPM
+
+By default, whoever takes the whole machine can start it and read the mail. The server can instead ask for a passphrase after each start, so that no key is on the disk. Nothing syncs until you type it. A cleared TPM and a board swap then lose nothing, and after an OS reinstall a backup of the profile and the passphrase are enough.
+
+This needs systemd 257 or later, the first with which a user other than root can be asked for a password.
+
+1. Make an export, as above. Its passphrase becomes the one that unlocks the server.
+2. Put this line in `/var/lib/merle/merle.conf`:
+
+   ```
+   unlock = device-unlock
+   ```
+
+3. Have the profile take the passphrase, as the server's user, and give the unit its drop-in from `packaging/linux/`:
+
+   ```sh
+   systemctl stop merle-server
+   install -o merle -m 600 merle-root-key.txt /run/merle-root-key.txt
+   sudo -u merle merle-server key import /run/merle-root-key.txt --profile /var/lib/merle
+   rm /run/merle-root-key.txt
+   cp -r merle-server.service.d /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl start merle-server
+   ```
+
+4. Unlock it, now and after each start:
+
+   ```sh
+   sudo -u merle env XDG_RUNTIME_DIR=/run/merle systemd-tty-ask-password-agent --query
+   ```
+
+5. When it runs, delete `/etc/credstore.encrypted/merle-root-key`. As long as it is there, the TPM still opens the mail.
+
+The other commands then need no credential from systemd, which `merle-ctl` would look for in vain. Run them as `sudo -u merle merle-server <command> --profile /var/lib/merle`, and each asks for the passphrase. `key rotate` keeps the passphrase and needs nothing sealed.
+
+A new profile needs no export. With `merle.conf` in place, the first start asks for a new passphrase, twice.

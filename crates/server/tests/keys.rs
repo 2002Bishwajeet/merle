@@ -338,7 +338,7 @@ fn systemd_ask_password_answers_a_server_without_a_terminal() {
     let options = "--no-tty --timeout=0 --id=merle";
     let new = format!("{options} New passphrase to unlock Merle with []\n{options} The same again []\n");
     let unlock = format!("{options} Passphrase that unlocks Merle []\n");
-    assert_eq!(asked, new + &unlock.repeat(3));
+    assert_eq!(asked, [new, unlock.repeat(3)].concat());
     assert!(home.directory().join("run/systemd/ask-password").is_dir());
 }
 

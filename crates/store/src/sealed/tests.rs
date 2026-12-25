@@ -996,8 +996,9 @@ fn a_password_saved_by_a_process_that_missed_a_rotation_is_refused() {
     assert_eq!(server.password_of_ada(), Ok(Some("one".into())));
 }
 
-/// Runs `rotate` in the child process `name`, which is killed one step later each time until it gets to the
+/// Runs a rotation in the child process `name`, which is killed one step later each time until it gets to the
 /// end, on a fresh server from `new` each. Returns how often it was killed, and calls `check` after each.
+#[cfg(unix)]
 fn killed_at_every_step(name: &str, new: impl Fn() -> Server, check: impl Fn(&Server, usize)) -> usize {
     for step in 1.. {
         let server = new();
