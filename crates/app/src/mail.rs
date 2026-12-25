@@ -3277,6 +3277,10 @@ pub(crate) mod tests {
         let pressed = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
             mail.set_status(account.id, Status::Stopped("disk full".into()));
+            mail.profile
+                .passwords
+                .set(&account.host, &account.username, "secret")
+                .unwrap();
             mail.profile.passwords.fail_next(&account.host, &account.username);
             mail.retry_sync(account.id, cx);
             mail.retry_sync(account.id, cx);
@@ -3321,6 +3325,10 @@ pub(crate) mod tests {
         let removing = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
             mail.set_status(account.id, Status::Stopped("disk full".into()));
+            mail.profile
+                .passwords
+                .set(&account.host, &account.username, "secret")
+                .unwrap();
             mail.retry_sync(account.id, cx);
             mail.remove_account(account.id, cx)
         });
