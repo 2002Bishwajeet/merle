@@ -10,6 +10,24 @@ use crate::Mail;
 /// closed their store connections, so the pages those cached go too.
 pub(crate) const QUIET: Duration = mail_service::IDLE_STORE.saturating_add(Duration::from_secs(2));
 
+/// Has glibc hand large buffers back as they are freed. By itself it raises the size it does that from
+/// each time one is freed, up to 32 MB, and keeps twice as much free at the end of every thread's heap,
+/// which [`give_back`] can't reach: `malloc_trim` cuts the end of the main heap only. Call early in
+/// `main`. Ported from Aviary's `tune_allocator`, with its sizes.
+pub fn limit_kept_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const MMAP_THRESHOLD: libc::c_int = 1024 * 1024;
+        const TRIM_THRESHOLD: libc::c_int = 4 * 1024 * 1024;
+        #[allow(unsafe_code)]
+        // SAFETY: `mallopt` takes these two parameters with any size and may be called at any time.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
+        }
+    }
+}
+
 /// Has the kept mail give memory back once it is quiet, as when its window closed to the tray.
 pub fn give_back_soon(cx: &mut App) {
     if let Some(mail) = crate::kept_mail(cx).cloned() {
@@ -68,6 +86,23 @@ mod tests {
         cx.executor().advance_clock(time);
         cx.run_until_parked();
         given_back()
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_threads_heap_gives_back_what_is_freed_after_a_large_buffer_was() {
+        #[allow(unsafe_code)]
+        // SAFETY: `mallinfo2` only reads the allocator's counters, under its locks.
+        let in_heaps = || unsafe { libc::mallinfo2() }.arena;
+        limit_kept_memory();
+        drop(vec![1_u8; 16 << 20]);
+        let kept = std::thread::spawn(move || {
+            let before = in_heaps();
+            drop((0..40).map(|_| vec![1_u8; 512 << 10]).collect::<Vec<_>>());
+            in_heaps().saturating_sub(before)
+        });
+        let kept = kept.join().unwrap();
+        assert!(kept < 8 << 20, "{kept} bytes");
     }
 
     #[gpui_kit::test]
