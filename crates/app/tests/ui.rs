@@ -2866,6 +2866,8 @@ async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut Tes
     for area in app::settings::Area::ALL.map(app::settings::Area::label) {
         click_area(cx, *window, area);
         let sheet = bounds_of(cx, *window, "sheet");
+        let column = bounds_of(cx, *window, "settings-column");
+        assert!(sheet.right() - column.right() >= px(28.), "{area}: {column:?}");
         let past: Vec<_> = cx
             .update_window(*window, |_, window, _| {
                 gpui_kit::base::test_support::snapshots(window)

@@ -472,7 +472,22 @@ mod tests {
 
     #[gpui_kit::test]
     async fn deciding_on_a_contacts_key_shows_saved(cx: &mut TestAppContext) {
-        let Opened { screen, .. } = &open_settings(cx, one_account).await;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            })
+        });
+        let (_, screen) = opening.await.expect("open the settings window");
         let saved_after =
             |cx: &mut TestAppContext, decide: &dyn Fn(&mut SettingsScreen, &mut Context<SettingsScreen>)| {
                 cx.executor().advance_clock(SAVED_FOR * 2);
@@ -587,7 +602,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn junk_filtering_and_trusting_the_server_are_set_per_account(cx: &mut TestAppContext) {
+    async fn the_inbox_area_sets_junk_filtering_and_trusting_the_server_per_account(cx: &mut TestAppContext) {
         let mut accounts = Vec::new();
         let opened = open_settings(cx, |store| {
             accounts.extend([(); 2].map(|()| crate::demo::seed(store, 0).unwrap()));
@@ -606,7 +621,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn categories_are_renamed_and_turned_off_in_settings(cx: &mut TestAppContext) {
+    async fn the_inbox_area_renames_categories_and_turns_them_off(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::Inbox, cx);
         opened.click("category-on-social", cx);
@@ -625,7 +640,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_junk_settings_say_pop3_accounts_are_not_filtered(cx: &mut TestAppContext) {
+    async fn the_inbox_area_says_pop3_accounts_are_not_filtered(cx: &mut TestAppContext) {
         let mut said = Vec::new();
         for pop3 in [false, true] {
             let opened = open_settings(cx, |store| {
@@ -779,6 +794,35 @@ mod tests {
             (switch, name.as_str(), density, opened.stored(cx)),
             (Some(true), "Forums", Some(false), before)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_notification_switch_that_is_not_kept_goes_back_and_says_why_under_it(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("notifications");
+        std::fs::write(&state, "keep-running 0\n").unwrap();
+        let in_the_way = state.with_extension("new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        cx.update(|cx| crate::desktop::start_on(state.clone(), cx));
+        opened.show(Area::Notifications, cx);
+        for (id, kept) in [("notify-new-mail", true), ("keep-running", false)] {
+            opened.click(id, cx);
+            let reason = opened
+                .find(&format!("failed/{id}"), cx)
+                .expect("the reason shows");
+            let switch = opened.find(id, cx).expect("the switch shows");
+            assert!(reason.label().unwrap_or_default().starts_with("Not saved: "));
+            assert!(reason.bounds().bottom() > switch.bounds().bottom(), "{id}");
+            assert_eq!(switch.checked(), Some(kept), "{id}");
+            assert!(opened.find("settings-saved", cx).is_none(), "{id}");
+        }
+
+        std::fs::remove_dir(&in_the_way).unwrap();
+        opened.click("notify-new-mail", cx);
+        assert!(opened.find("settings-saved", cx).is_some());
+        assert!(opened.find("failed/keep-running", cx).is_none());
+        assert!(std::fs::read_to_string(&state).unwrap().contains("quiet 1"));
     }
 
     #[test]

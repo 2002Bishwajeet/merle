@@ -61,12 +61,17 @@ struct Notice {
     opens: Request,
 }
 
+/// Whether a change was kept, or why not.
+type Kept = Result<(), String>;
+
 struct Desktop {
     notifier: Notifier,
     keep_running: bool,
     viewing: Vec<MailboxId>,
     unread: usize,
     saves: Option<async_channel::Sender<String>>,
+    /// Hears how the user's last change of a switch was written, until its write starts.
+    changed: Option<async_channel::Sender<Kept>>,
     shown: BTreeMap<AlertId, u32>,
     requests: async_channel::Sender<Request>,
     #[cfg(target_os = "linux")]
@@ -82,6 +87,18 @@ impl Global for Desktop {}
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn start_detached(cx: &mut App) {
     cx.set_global(Desktop::detached());
+}
+
+/// Has notifications kept in the state file at `path`, without a tray.
+#[cfg(test)]
+pub(crate) fn start_on(path: PathBuf, cx: &mut App) {
+    let (notifier, _, keep_running) = load(&std::fs::read_to_string(&path).unwrap_or_default());
+    cx.set_global(Desktop {
+        notifier,
+        keep_running,
+        saves: Some(spawn_writer(path, cx)),
+        ..Desktop::detached()
+    });
 }
 
 /// Another Merle already holds the instance lock.
@@ -143,6 +160,7 @@ pub fn start(cx: &mut App) {
         viewing: Vec::new(),
         unread: 0,
         saves: state_file.map(|path| spawn_writer(path, cx)),
+        changed: None,
         shown: BTreeMap::new(),
         requests: requests.clone(),
         #[cfg(any(target_os = "linux", windows))]
@@ -262,6 +280,37 @@ pub fn set_keep_running(keep_running: bool, cx: &mut App) {
     }
 }
 
+/// Has `set` change a switch for the user, and says whether that was kept. A change that wasn't is
+/// put back. The answer never comes for one the user changed again before it was written.
+pub fn change(set: impl FnOnce(&mut App), cx: &mut App) -> async_channel::Receiver<Kept> {
+    let (changed, kept) = async_channel::bounded(1);
+    if cx
+        .try_global::<Desktop>()
+        .is_some_and(|desktop| desktop.saves.is_some())
+    {
+        cx.global_mut::<Desktop>().changed = Some(changed);
+    } else {
+        let _ = changed.try_send(Ok(()));
+    }
+    set(cx);
+    kept
+}
+
+/// Answers the user's change with how it was `written`: the error, and what the state file still
+/// says, when it wasn't.
+fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, String)>, cx: &mut App) {
+    if cx.global::<Desktop>().changed.is_some() {
+        return;
+    }
+    let kept = written.map_err(|(error, still)| {
+        let (notifier, _, keep_running) = load(&still);
+        set_notifies(!notifier.quiet(), cx);
+        set_keep_running(keep_running, cx);
+        error
+    });
+    let _ = changed.try_send(kept);
+}
+
 /// Whether closing the last window leaves the app running in the tray.
 pub fn keeps_running(cx: &App) -> bool {
     cx.try_global::<Desktop>()
@@ -325,6 +374,7 @@ impl Desktop {
             viewing: Vec::new(),
             unread: 0,
             saves: None,
+            changed: None,
             shown: BTreeMap::new(),
             requests: async_channel::unbounded().0,
             #[cfg(any(target_os = "linux", windows))]
@@ -526,13 +576,23 @@ fn load(text: &str) -> (Notifier, Vec<Alert>, bool) {
 /// one overtook before its turn is skipped.
 fn spawn_writer(path: PathBuf, cx: &App) -> async_channel::Sender<String> {
     let (saves, received) = async_channel::unbounded::<String>();
-    cx.background_spawn(async move {
+    cx.spawn(async move |cx| {
         while let Ok(mut text) = received.recv().await {
             while let Ok(newer) = received.try_recv() {
                 text = newer;
             }
-            if let Err(error) = write_replacing(&path, &text) {
-                log::warn!("can't save the notification queue to {}: {error}", path.display());
+            let changed = cx.update(|cx| cx.global_mut::<Desktop>().changed.take());
+            let path = path.clone();
+            let writing = cx.background_spawn(async move {
+                write_replacing(&path, &text).map_err(|error| {
+                    log::warn!("can't save the notification queue to {}: {error}", path.display());
+                    let still = std::fs::read_to_string(&path).unwrap_or_default();
+                    (error.to_string(), still)
+                })
+            });
+            let written = writing.await;
+            if let Some(changed) = changed {
+                cx.update(|cx| answer(&changed, written, cx));
             }
         }
     })
@@ -1042,6 +1102,21 @@ mod tests {
         removing.await;
         let last_saved = std::iter::from_fn(|| saved.try_recv().ok()).last().unwrap();
         assert_eq!(load(&last_saved).0.set_quiet(false), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_change_made_again_before_it_is_written_is_answered_once(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notifications");
+        std::fs::create_dir(path.with_extension("new")).unwrap();
+        let [first, second] = cx.update(|cx| {
+            start_on(path, cx);
+            [false, true].map(|on| change(|cx| set_notifies(on, cx), cx))
+        });
+        cx.run_until_parked();
+        assert!(first.try_recv().is_err_and(|error| error.is_closed()));
+        assert!(second.try_recv().unwrap().is_err());
+        assert!(cx.update(|cx| notifies(cx)));
     }
 
     struct Switches {
