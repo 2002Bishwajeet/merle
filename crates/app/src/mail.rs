@@ -2144,6 +2144,16 @@ impl Mail {
                     .forget_server(account.id)
                     .map_err(|error| error.to_string())?;
             }
+            // Another user's maildrop may give new mail the UIDLs of mail downloaded from this one.
+            if !store_mirrors_server && self.accounts[index].account.username != account.username {
+                self.store
+                    .downloads(account.id)
+                    .and_then(|known| {
+                        let uidls: Vec<_> = known.into_iter().map(|download| download.uidl).collect();
+                        self.store.forget_downloads(account.id, &uidls)
+                    })
+                    .map_err(|error| error.to_string())?;
+            }
         }
         self.store
             .save_account(&account)
@@ -2202,7 +2212,7 @@ impl Mail {
                             ..
                         } => Status::Untrusted,
                         SyncEvent::Retrying {
-                            error: Error::Busy { .. },
+                            error: Error::Busy { .. } | Error::TooManyConnections(_),
                             ..
                         } if self.is_pop3(account) => Status::InUse,
                         SyncEvent::Retrying { .. } => Status::Offline,
@@ -3900,11 +3910,13 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn pop3_setup_edited_to_another_login_keeps_the_protocol_and_the_mail(cx: &mut TestAppContext) {
+    async fn pop3_setup_edited_to_another_login_keeps_the_mail_and_forgets_only_another_users_uidls(
+        cx: &mut TestAppContext,
+    ) {
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = pop3(silent_account(&server));
-        let (protocol, kept) = mail.update(cx, |mail, cx| {
+        let (protocol, kept, known) = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
             let listed = engine::Listed {
                 number: 1,
@@ -3914,21 +3926,28 @@ pub(crate) mod tests {
             mail.store
                 .save_download(account.id, &listed, b"Subject: Kept\r\n\r\nHi\r\n")
                 .unwrap();
-            let moved = Account {
-                username: "grace".into(),
+            let renamed = Account {
+                host: "localhost".into(),
                 ..account.clone()
             };
-            mail.save_account(moved, "new".into(), cx).unwrap();
+            let moved = Account {
+                username: "grace".into(),
+                ..renamed.clone()
+            };
+            let known = [renamed, moved].map(|edited| {
+                mail.save_account(edited, "new".into(), cx).unwrap();
+                mail.store.downloads(account.id).unwrap().len()
+            });
             let mailboxes = mail.store.mailboxes(account.id).unwrap();
             let kept: usize = mailboxes
                 .iter()
                 .map(|(id, _)| mail.store.uids(*id).unwrap().len())
                 .sum();
             mail.runtime = None;
-            (mail.store.accounts().unwrap()[0].protocol, kept)
+            (mail.store.accounts().unwrap()[0].protocol, kept, known)
         });
         drop(server);
-        assert_eq!((protocol, kept), (account.protocol, 1));
+        assert_eq!((protocol, kept, known), (account.protocol, 1, [1, 0]));
     }
 
     #[gpui_kit::test]

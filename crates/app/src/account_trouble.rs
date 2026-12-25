@@ -270,6 +270,7 @@ mod tests {
             reason: "[IN-USE] locked by another session".into(),
             wait: None,
         };
+        let over_limit = Error::TooManyConnections("[IN-USE] Maximum number of connections exceeded".into());
         let said = mail.update(cx, |mail, cx| {
             let brief = |mail: &Mail| {
                 let trouble = Trouble::of(&mail.accounts()[0]).unwrap();
@@ -277,14 +278,18 @@ mod tests {
             };
             mail.report_sync(id, retrying(in_use), cx);
             let in_use = brief(mail);
+            mail.set_status(id, Status::Syncing);
+            mail.report_sync(id, retrying(over_limit), cx);
+            let over_limit = brief(mail);
             mail.report_sync(id, down(), cx);
             let unreachable = brief(mail);
             mail.set_status(id, Status::LoginRefused);
-            [in_use, unreachable, brief(mail)]
+            [in_use, over_limit, unreachable, brief(mail)]
         });
         assert_eq!(
             said,
             [
+                ("Mailbox in use".to_owned(), Fix::TryAgain, false),
                 ("Mailbox in use".to_owned(), Fix::TryAgain, false),
                 ("Can't reach the server".to_owned(), Fix::TryAgain, false),
                 ("Password refused".to_owned(), Fix::UpdatePassword, true),
