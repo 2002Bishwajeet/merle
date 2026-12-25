@@ -317,6 +317,7 @@ fn kept(key: &[u8], origin: KeyOrigin, acceptance: Acceptance) -> KeptKey {
         key: key.to_vec(),
         origin,
         acceptance,
+        checked_at: None,
         pending: None,
     }
 }
@@ -550,6 +551,72 @@ fn an_accepted_autocrypt_key_stays_accepted_when_mail_offers_it_again() {
     );
 }
 
+/// The seconds `time` falls in or after, as the store keeps dates.
+fn seconds(time: std::time::SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[test]
+fn a_backup_keeps_its_date_and_form_when_the_key_is_extended() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_secret_key("AB12", b"key").unwrap();
+    let before = seconds(std::time::SystemTime::now());
+    store.record_key_backup("AB12", b"public").unwrap();
+    let after = seconds(std::time::SystemTime::now());
+
+    store.save_secret_key("AB12", b"extended").unwrap();
+    store.save_secret_key("CD34", b"new").unwrap();
+
+    let backup = store.key_backup("AB12").unwrap().unwrap();
+    assert!((before..=after).contains(&seconds(backup.at)), "{backup:?}");
+    assert_eq!(
+        (backup.held, store.key_backup("CD34").unwrap()),
+        (b"public".to_vec(), None)
+    );
+}
+
+#[test]
+fn a_key_is_dated_when_the_user_verifies_it_and_loses_the_date_with_that_decision() {
+    let checked_at = |change: fn(&mut Store) -> mail_store::Result<()>| {
+        let mut fixture = decided(Acceptance::Verified);
+        change(&mut fixture.store).unwrap();
+        let kept = fixture.store.public_key("bob@example.org").unwrap();
+        kept.unwrap().checked_at.map(seconds)
+    };
+    let before = seconds(std::time::SystemTime::now());
+    let verified = checked_at(|_| Ok(()));
+    let offered_again = checked_at(|store| store.collect_autocrypt_key("bob@example.org", b"key", at(200)));
+    let after = seconds(std::time::SystemTime::now());
+
+    for checked in [verified, offered_again] {
+        assert!(
+            checked.is_some_and(|at| (before..=after).contains(&at)),
+            "{checked:?}"
+        );
+    }
+    assert_eq!(
+        [
+            checked_at(|store| store.set_acceptance("bob@example.org", Acceptance::Accepted)),
+            checked_at(|store| store.import_public_key("bob@example.org", b"imported")),
+            checked_at(|store| {
+                store.collect_autocrypt_key("bob@example.org", b"other key", at(200))?;
+                store.use_pending_key("bob@example.org")
+            }),
+        ],
+        [None; 3]
+    );
+}
+
+/// The key kept for Bob, without the date it was checked on.
+fn undated(store: &Store) -> Option<KeptKey> {
+    let kept = store.public_key("bob@example.org").unwrap()?;
+    Some(KeptKey {
+        checked_at: None,
+        ..kept
+    })
+}
+
 /// Bob's store with the Autocrypt key `key` from mail sent at 100, decided as `acceptance`.
 fn decided(acceptance: Acceptance) -> Fixture {
     let mut fixture = open();
@@ -573,7 +640,7 @@ fn a_decided_key_keeps_a_different_autocrypt_key_pending() {
             .collect_autocrypt_key("bob@example.org", b"other key", at(200))
             .unwrap();
         assert_eq!(
-            store.public_key("bob@example.org").unwrap(),
+            undated(store),
             Some(KeptKey {
                 pending: Some(b"other key".to_vec()),
                 ..kept(b"key", KeyOrigin::Autocrypt, acceptance)
@@ -605,7 +672,7 @@ fn a_pending_key_can_be_used_or_dismissed() {
             .collect_autocrypt_key("bob@example.org", b"other key", at(200))
             .unwrap();
         decide(store, "Bob@example.org").unwrap();
-        store.public_key("bob@example.org").unwrap()
+        undated(store)
     };
     assert_eq!(
         (
