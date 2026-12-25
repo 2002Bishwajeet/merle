@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{call, connect, failed, text};
+use common::{call, connect, failed, sending_is_off, text};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, AgentTool, Agents, Connect, Flags, Identities, Identity, ImapSession, MailboxRole,
@@ -500,6 +500,7 @@ async fn the_server_threat_model_names_the_boundary_of_every_tool() {
     let mut offered: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
     named.sort_unstable();
     offered.sort_unstable();
+    named.retain(|tool| *tool != "send_email" || !sending_is_off());
     assert_eq!(named, offered);
 }
 

@@ -5,9 +5,11 @@ mod agent_changes;
 mod agent_log;
 mod categories;
 mod client_log;
+mod config;
 mod contacts;
 mod drafts;
 mod files;
+mod grants;
 mod junk;
 mod key;
 mod listing;
@@ -34,7 +36,8 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_changes::{
-    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, LoggedChange, Undone,
+    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, GRANTS_COUNT_AS,
+    LoggedChange, Undone,
 };
 pub use agent_log::{
     AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend,
@@ -42,8 +45,10 @@ pub use agent_log::{
 };
 pub use categories::FormerCategory;
 pub use client_log::ClientAction;
+pub use config::ServerConfig;
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
+pub use grants::{Agent, AgentGrant, AuthRefused, GrantName, TokenKey};
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, WithPasswords, account_credential, create_private, export_root_key,
@@ -59,10 +64,10 @@ pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use passphrase::{AskPassphrase, Passphrase, RootKeyExport};
 pub use places::AttachmentPlace;
-pub use sealed::SEAL_COMMAND;
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
+pub use sealed::{SEAL_COMMAND, to_journal};
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 pub use writer::{Holder, SyncLock};
@@ -186,6 +191,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0045_client_log.sql"),
     include_str!("../migrations/0046_identity_addresses.sql"),
     include_str!("../migrations/0047_sealed_private_keys.sql"),
+    include_str!("../migrations/0048_agent_grants.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

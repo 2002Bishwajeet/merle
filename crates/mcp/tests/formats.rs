@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{call, connect, failed, text};
+use common::{call, connect, failed, sending_is_off, text};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
@@ -409,6 +409,9 @@ async fn revise_draft_changes_the_format() {
 
 #[tokio::test]
 async fn send_email_takes_format_and_html() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(setup.server()).await;
     let args = lunch(json!({"html": "<p>Noon at <b>Luigi's</b>?</p>"}));
@@ -592,6 +595,9 @@ async fn a_revision_that_leaves_an_image_unheld_is_refused() {
 
 #[tokio::test]
 async fn html_over_the_limit_is_refused_by_every_writing_tool() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(setup.server()).await;
     let html = |length: usize| format!("<p>{}</p>", "x".repeat(length - "<p></p>".len()));

@@ -13,11 +13,14 @@ use engine::{
     Account, AccountId, Credential, Identities, Identity, MailboxId, Protocol, Secret, SmtpServer, TlsMode,
 };
 use jiff::Timestamp;
+use mail_mcp::{ScopeError, check_scope};
 use mail_service::autoconfig::HttpNet;
 use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
-use mail_store::{ClientAction, OpenedProfile, PasswordError, Passwords, Store, profile_directory};
+use mail_store::{
+    ClientAction, OpenedProfile, PasswordError, Passwords, Store, TokenKey, profile_directory, to_journal,
+};
 use zeroize::Zeroizing;
 
 use crate::keys;
@@ -39,6 +42,11 @@ pub(crate) enum Command {
     /// Shows an account, or one of its mailboxes, to agents, or hides it.
     ShowAgents(AccountId, Option<String>, bool),
     ListAgents,
+    /// A label and scopes.
+    CreateToken(String, Vec<String>),
+    ListTokens,
+    /// One token, or all of them.
+    RevokeTokens(Option<u64>),
 }
 
 /// The servers named on the command line, over the ones autoconfig finds. At most one of `imap` and `pop3`.
@@ -84,6 +92,10 @@ pub(crate) enum Failed {
     NoAccount(AccountId),
     #[error("account {} has no mailbox {name:?}", .account.0)]
     NoMailbox { account: AccountId, name: String },
+    #[error(transparent)]
+    Scope(#[from] ScopeError),
+    #[error("there is no token {0}")]
+    NoToken(u64),
     #[error("it is done, but isn't in the client log: {0}")]
     Unlogged(mail_store::Error),
     #[error("the export can't be read: {0}")]
@@ -124,6 +136,11 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
         }
         Command::ShowAgents(id, mailbox, visible) => show_agents(&mut store, id, mailbox.as_deref(), visible),
         Command::ListAgents => list_agents(&store),
+        Command::CreateToken(label, scopes) => {
+            create_token(&mut store, &passwords?.token_key()?, &label, &scopes)
+        }
+        Command::ListTokens => list_tokens(&store),
+        Command::RevokeTokens(id) => revoke_tokens(&mut store, id),
     }
 }
 
@@ -168,9 +185,68 @@ fn client_action(
         action: action.to_owned(),
         account,
         mailbox,
+        grant: None,
         outcome: outcome.to_owned(),
         source: SOURCE.to_owned(),
+        count: 1,
     }
+}
+
+/// Logs what was done with token `id`, in the journal too (LOG-5).
+fn logged_token(store: &mut Store, id: u64, done: &str) -> Result<(), Failed> {
+    let said = format!("the token {id} was {done}");
+    log::info!("{said}");
+    to_journal(6, &said);
+    let action = ClientAction {
+        grant: Some(id),
+        ..client_action(&format!("token.{done}"), None, None, "ok")
+    };
+    store.log_client_action(&action).map_err(Failed::Unlogged)
+}
+
+fn create_token(store: &mut Store, key: &TokenKey, label: &str, scopes: &[String]) -> Result<(), Failed> {
+    let mut named: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    for scope in &named {
+        check_scope(scope)?;
+    }
+    named.sort_unstable();
+    named.dedup();
+    let (id, token) = store.create_local_token(label, &named, key, SystemTime::now())?;
+    #[cfg(feature = "testing")]
+    crate::crash_if_asked(&token);
+    let logged = logged_token(store, id, "created");
+    let line = Zeroizing::new(record(&["token", &id.to_string(), token.expose()]));
+    let printed = print(&line);
+    logged?;
+    Ok(printed?)
+}
+
+fn list_tokens(store: &Store) -> Result<(), Failed> {
+    let mut lines = String::new();
+    for grant in store.grants()? {
+        lines += &record(&[
+            &grant.id.to_string(),
+            &grant.label,
+            &grant.scopes.join(","),
+            &utc(grant.created_at)?,
+            &grant.last_used_at.map_or_else(|| Ok("-".to_owned()), utc)?,
+        ]);
+    }
+    Ok(print(&lines)?)
+}
+
+fn revoke_tokens(store: &mut Store, id: Option<u64>) -> Result<(), Failed> {
+    let ids = match id {
+        Some(id) => vec![id],
+        None => store.grants()?.into_iter().map(|grant| grant.id).collect(),
+    };
+    for id in ids {
+        if !store.revoke_grant(id, SystemTime::now())? {
+            return Err(Failed::NoToken(id));
+        }
+        logged_token(store, id, "revoked")?;
+    }
+    Ok(())
 }
 
 fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers) -> Result<(), Failed> {

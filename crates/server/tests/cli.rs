@@ -62,6 +62,10 @@ fn help_lists_every_command() {
         "  agents off ",
         "  agents hide <id> [<mailbox>] ",
         "  agents show ",
+        "  token create <label> ",
+        "--scopes <scope,...>",
+        "  token list ",
+        "  token revoke <id|all> ",
     ] {
         assert!(help.contains(command), "{command}: {help}");
     }

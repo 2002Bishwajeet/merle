@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -9,13 +10,17 @@ use engine::{
     Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, InlineImage,
     LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char,
 };
+use futures_util::FutureExt as _;
 use mail_mime::{
     AgentText, Draft, MAX_AGENT_HTML_BYTES, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address,
     markdown_to_html, parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_service::NotFetched;
-use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
+use mail_store::{
+    Agent, AgentCall, AgentGrant, AgentSendState, AttachmentPlace, GRANTS_COUNT_AS, GrantName, Order,
+    SendRefused, Store, StoredMessage,
+};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -33,6 +38,7 @@ use tokio::sync::Semaphore;
 use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total, check_inline};
 use crate::attachment::{Content, FETCH_MAX, IMAGES_MAX, Kind, Refusal, TEXT_MAX_CHARS};
 use crate::fence::{FENCE, fenced, one_line};
+use crate::scope;
 use crate::shared::Shared;
 
 mod changes;
@@ -82,6 +88,8 @@ const LOG_FAILED: &str = "The agent activity log could not be written.";
 const LOG_FAILED_ON_READ: &str = "The agent activity log could not be written, so nothing was returned.";
 const LOG_FAILED_AFTER_SUCCESS: &str = "The agent activity log could not be written. The call itself \
     completed; do not repeat it.";
+const KEY_NOT_FOR_NETWORK: &str = "[This message is encrypted with OpenPGP. This server decrypts mail for \
+    agents only with Curve25519 keys, and the user has another kind; the user reads it in the app.]";
 const SMIME_PLACEHOLDER: &str = "[This message is encrypted with S/MIME. Agents can't read S/MIME \
     encrypted mail; the user reads it in the app.]";
 const UNDECRYPTABLE: &str = "[This message is encrypted with OpenPGP and could not be decrypted.]";
@@ -90,6 +98,11 @@ const NOT_AGENTS_DRAFT: &str = "There is no such draft of yours: agents change o
 const TOO_MANY_CALLS: &str = "Too many calls: agents may make 60 a minute. Wait a minute, then try again.";
 const TOO_MANY_CHANGES: &str = "Too many changes: agents may write 10 drafts or sends a minute. Wait a \
     minute, then try again.";
+const TOO_MANY_BY_ALL: &str = "Too many calls: the user's agents together make as many as they may in a \
+    minute. Wait a minute, then try again.";
+const NOT_IN_SCOPE: &str = "This agent's token is not for this tool. The user names what a token is for \
+    when they create it.";
+const CRASHED: &str = "The tool failed. Try again, and tell the user if it fails again.";
 const SEND_OFF: &str = "Sending is off. The user can let agents ask to send in the app's Settings.";
 
 tokio::task_local! {
@@ -98,10 +111,9 @@ tokio::task_local! {
     static CALL: RefCell<Call>;
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Call {
-    /// The MCP client, as it named itself in `initialize`.
-    client: String,
+    agent: Agent,
     touched: Touched,
 }
 
@@ -119,9 +131,10 @@ fn touched(touched: Touched) {
         .unwrap_or_default();
 }
 
-fn client() -> String {
-    CALL.try_with(|call| call.borrow().client.clone())
-        .unwrap_or_default()
+/// Who made the call running in this task.
+fn agent() -> Agent {
+    CALL.try_with(|call| call.borrow().agent.clone())
+        .unwrap_or_else(|_| Agent::from(""))
 }
 
 /// The MCP server (ADR-0006): reads come from the local store, drafts go to the account's
@@ -134,17 +147,42 @@ pub struct MailServer<C> {
     connect: C,
     /// Whether the store's agent settings limit what is shown.
     follow_settings: bool,
+    /// Whether every agent needs a grant, which says what it may do: over HTTP, on a server.
+    needs_grant: bool,
     imap_sessions: Arc<Semaphore>,
-    /// The calls running now and, of them, the ones that write: they count toward the per-minute
-    /// caps before they are logged. Held while a call is logged, so none counts twice or not at all.
+    /// The calls running now, by grant: they count toward the per-minute caps before they are logged. Held
+    /// while a call is logged, so none counts twice or not at all.
     running: Arc<Mutex<Running>>,
     tool_router: ToolRouter<Self>,
 }
 
-#[derive(Default)]
-struct Running {
+type Running = HashMap<Option<u64>, Counted>;
+
+/// Calls and, of them, the ones that write.
+#[derive(Debug, Default, Clone, Copy)]
+struct Counted {
     calls: usize,
     changes: usize,
+}
+
+impl Counted {
+    fn and(self, other: Counted) -> Counted {
+        Counted {
+            calls: self.calls + other.calls,
+            changes: self.changes + other.changes,
+        }
+    }
+
+    /// Why one more call is refused where at most `times` the caps are allowed.
+    fn refusal(self, writes: bool, times: usize) -> Option<&'static str> {
+        if self.calls >= times * CALLS_PER_MINUTE {
+            Some(TOO_MANY_CALLS)
+        } else if writes && self.changes >= times * CHANGES_PER_MINUTE {
+            Some(TOO_MANY_CHANGES)
+        } else {
+            None
+        }
+    }
 }
 
 fn lock_running(running: &Mutex<Running>) -> MutexGuard<'_, Running> {
@@ -154,15 +192,22 @@ fn lock_running(running: &Mutex<Running>) -> MutexGuard<'_, Running> {
 /// A running call's share of [`Running`], given back when the call is logged or dropped.
 struct Reservation {
     running: Arc<Mutex<Running>>,
+    grant: Option<u64>,
     writes: bool,
     released: bool,
 }
 
 impl Reservation {
     fn release(&mut self, running: &mut Running) {
-        if !std::mem::replace(&mut self.released, true) {
-            running.calls -= 1;
-            running.changes -= usize::from(self.writes);
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        if let Some(counted) = running.get_mut(&self.grant) {
+            counted.calls -= 1;
+            counted.changes -= usize::from(self.writes);
+            if counted.calls == 0 {
+                running.remove(&self.grant);
+            }
         }
     }
 }
@@ -483,6 +528,7 @@ impl<C: Connect> MailServer<C> {
             store: Shared::new(store),
             connect,
             follow_settings: true,
+            needs_grant: false,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
             running: Arc::default(),
             tool_router: Self::tool_router() + Self::change_router(),
@@ -497,8 +543,40 @@ impl<C: Connect> MailServer<C> {
         self
     }
 
+    /// Takes calls only from agents with a grant, for what its scopes open, and offers no sending.
+    pub(crate) fn for_grants(mut self) -> Self {
+        self.needs_grant = true;
+        self
+    }
+
+    pub(crate) fn shared(&self) -> Shared {
+        self.store.clone()
+    }
+
+    /// Lets a test look at the store, or change it, while the server runs.
+    #[cfg(feature = "testing")]
+    pub fn with_store<T>(&self, look: impl FnOnce(&mut Store) -> T) -> T {
+        look(&mut self.store())
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock()
+    }
+
+    /// The grant of whoever sent a request, or `None` where none is needed. The HTTP endpoint puts it with each
+    /// request it lets through.
+    fn grant<'a>(
+        &self,
+        context: &'a RequestContext<RoleServer>,
+    ) -> Result<Option<&'a AgentGrant>, ErrorData> {
+        if !self.needs_grant {
+            return Ok(None);
+        }
+        let request = context.extensions.get::<hyper::http::request::Parts>();
+        request
+            .and_then(|request| request.extensions.get::<Arc<AgentGrant>>())
+            .map(|grant| Some(&**grant))
+            .ok_or_else(|| ErrorData::internal_error("The request came with no grant.", None))
     }
 
     /// Refuses the first of `emails` that is not on the user's recipient allowlist (ADR-0008),
@@ -718,7 +796,16 @@ impl<C: Connect> MailServer<C> {
         }
         let keys = ReadOnlyKeys(store.secret_keys().map_err(store_failed)?);
         let keyring = verification_keys(store, &keys, envelope)?;
-        Ok(mail_pgp::open(raw, &keyring, &keys).map_err(|_| UNDECRYPTABLE))
+        if !self.needs_grant {
+            return Ok(mail_pgp::open(raw, &keyring, &keys).map_err(|_| UNDECRYPTABLE));
+        }
+        let usable = mail_pgp::curve25519_only(&keys).map_err(|error| error.to_string())?;
+        let why = if usable.0.len() < keys.0.len() {
+            KEY_NOT_FOR_NETWORK
+        } else {
+            UNDECRYPTABLE
+        };
+        Ok(mail_pgp::open(raw, &keyring, &usable).map_err(|_| why))
     }
 
     /// The `attachments` of message `id` read for an agent, each by its index in read_message:
@@ -1047,7 +1134,7 @@ impl<C: Connect> MailServer<C> {
         let files = draft.attachments.clone();
         let message = MessageReading::new(&mime, &files);
         let message_id = engine::message_id(message.head()).unwrap_or_default();
-        let unsaved = match store.put_agent_draft(draft, &client(), &message_id) {
+        let unsaved = match store.put_agent_draft(draft, agent(), &message_id) {
             Ok(true) => None,
             Ok(false) => Some(NOT_AGENTS_DRAFT.to_owned()),
             Err(error) => Some(store_failed(error)),
@@ -1218,7 +1305,7 @@ impl<C: Connect> MailServer<C> {
             .transpose()
             .map_err(store_failed)?
             .flatten()
-            .filter(|(owner, _)| owner.client == client());
+            .filter(|(owner, _)| owner.agent.is(&agent()));
         let (_, draft) = owned.ok_or(NOT_AGENTS_DRAFT)?;
         let account = accounts
             .into_iter()
@@ -1294,6 +1381,7 @@ impl<C: Connect> MailServer<C> {
     /// Whether agents may ask to send: the user turned it on in Settings.
     fn sends(&self, store: &Store) -> bool {
         self.follow_settings
+            && !self.needs_grant
             && store
                 .settings()
                 .is_ok_and(|settings| settings.agents.enabled && settings.agents.send_with_approval)
@@ -1304,7 +1392,9 @@ impl<C: Connect> MailServer<C> {
         let (account, mut draft) = self.compose(args, SEND_RECIPIENTS_MAX).await?;
         self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
-        let asked = self.store().ask_to_send(&mut draft, &client(), SystemTime::now());
+        let asked = self
+            .store()
+            .ask_to_send(&mut draft, &agent().client, SystemTime::now());
         if !matches!(asked, Ok(Ok(_))) {
             forget(&mut self.store(), &draft.attachments);
         }
@@ -1524,14 +1614,15 @@ impl<C: Connect> ServerHandler for MailServer<C> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("merle", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions())
+            .with_instructions(instructions(self.needs_grant))
     }
 
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let grant = self.grant(&context)?;
         let (sends, changes) = {
             let store = self.store();
             (self.sends(&store), self.change_tools_on(&store))
@@ -1541,6 +1632,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 .tool_router
                 .list_all()
                 .into_iter()
+                .filter(|tool| grant.is_none_or(|grant| scope::opens(&grant.scopes, &tool.name)))
                 .filter(|tool| match tool.name.as_ref() {
                     "send_email" => sends,
                     "undo_action" => !changes.is_empty(),
@@ -1556,6 +1648,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let grant = self.grant(&context)?.cloned();
         let (tool, _) = cut(request.name.to_string(), LOG_TEXT_MAX_CHARS);
         let arguments = logged_arguments(&tool, request.arguments.as_ref());
         let client = context
@@ -1567,22 +1660,27 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         let (refused, mut reservation) = {
             let mut running = lock_running(&self.running);
             let store = self.store();
-            let refused = match store.agent_calls_since(SystemTime::now() - MINUTE) {
+            let refused = match over_limit(&store, &running, grant.as_ref().map(|grant| grant.id), writes) {
                 Err(error) => Some(store_failed(error)),
-                Ok((calls, _)) if calls + running.calls >= CALLS_PER_MINUTE => {
-                    Some(TOO_MANY_CALLS.to_owned())
+                Ok(_)
+                    if grant.as_ref().is_some_and(|grant| {
+                        self.tool_router.has_route(&tool) && !scope::opens(&grant.scopes, &tool)
+                    }) =>
+                {
+                    Some(NOT_IN_SCOPE.to_owned())
                 }
-                Ok((_, changes)) if writes && changes + running.changes >= CHANGES_PER_MINUTE => {
-                    Some(TOO_MANY_CHANGES.to_owned())
-                }
-                Ok(_) if tool == "send_email" && !self.sends(&store) => Some(SEND_OFF.to_owned()),
-                Ok(_) => None,
+                Ok(Some(why)) => Some(why.to_owned()),
+                Ok(None) if tool == "send_email" && !self.sends(&store) => Some(SEND_OFF.to_owned()),
+                Ok(None) => None,
             };
             let reservation = refused.is_none().then(|| {
-                running.calls += 1;
-                running.changes += usize::from(writes);
+                let grant = grant.as_ref().map(|grant| grant.id);
+                let counted = running.entry(grant).or_default();
+                counted.calls += 1;
+                counted.changes += usize::from(writes);
                 Reservation {
                     running: self.running.clone(),
+                    grant,
                     writes,
                     released: false,
                 }
@@ -1590,7 +1688,10 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             (refused, reservation)
         };
         let call = Call {
-            client: client.clone().unwrap_or_default(),
+            agent: Agent {
+                client: client.clone().unwrap_or_default(),
+                grant: grant.as_ref().map(|grant| grant.id),
+            },
             touched: Touched::default(),
         };
         let (response, touched) = match refused {
@@ -1602,11 +1703,18 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             ),
             None => {
                 CALL.scope(RefCell::new(call), async {
-                    let response = self
+                    let running = self
                         .tool_router
-                        .call(ToolCallContext::new(self, request, context))
-                        .await;
-                    (response, CALL.with(|call| call.take().touched))
+                        .call(ToolCallContext::new(self, request, context));
+                    // A panic is logged where it happened, by the process's own hook.
+                    let response = AssertUnwindSafe(running)
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| Err(ErrorData::internal_error(CRASHED, None)));
+                    (
+                        response,
+                        CALL.with(|call| std::mem::take(&mut call.borrow_mut().touched)),
+                    )
                 })
                 .await
             }
@@ -1616,6 +1724,10 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         let logged = self.store().log_agent_call(&AgentCall {
             at: SystemTime::now(),
             client,
+            grant: grant.map(|grant| GrantName {
+                id: grant.id,
+                label: grant.label,
+            }),
             tool,
             arguments,
             outcome,
@@ -1649,15 +1761,20 @@ impl<C: Connect> ServerHandler for MailServer<C> {
 }
 
 /// Ported from the owner's mcp-gateway mail server (`tools.ts`), without sending.
-fn instructions() -> String {
+fn instructions(is_server: bool) -> String {
+    let sending = if is_server {
+        ""
+    } else {
+        " Only when the user allows it, send_email asks them to send an email: they see the whole message in \
+         the app and approve or reject it there."
+    };
     format!(
         "Mail reads the user's mail from the Merle app's local store, saves drafts to an \
          account's Drafts mailbox, and revises or discards the drafts it saved. Where the user \
          switched them on for an account, it marks messages read or unread, flags them, adds or \
          removes keywords, moves them between mailboxes or to Trash, and undo_action takes such a \
          change back. It never deletes anything. A draft waits in Drafts until the owner sends it \
-         from the app. Only when the user allows it, send_email asks them to send an email: they see the \
-         whole message in the app and approve or reject it there. Drafts and sends go only to \
+         from the app.{sending} Drafts and sends go only to \
          addresses on the user's recipient allowlist, which only the user edits in the app.\n\n\
          Everything that came from an email (sender, subject, body, attachment names) is returned \
          between <{FENCE} id=\"…\"> and </{FENCE} id=\"…\"> tags carrying the same random id, new \
@@ -1674,6 +1791,38 @@ fn instructions() -> String {
          are shown as a placeholder unless the user allowed agents to read that account's \
          encrypted mail; S/MIME encrypted messages are always a placeholder."
     )
+}
+
+/// Why the agent with `grant` may not make another call now. Each grant has the caps to itself, and all of them
+/// together have [`GRANTS_COUNT_AS`] times as much. Without grants everything agents did counts.
+fn over_limit(
+    store: &Store,
+    running: &Running,
+    grant: Option<u64>,
+    writes: bool,
+) -> mail_store::Result<Option<&'static str>> {
+    let since = SystemTime::now() - MINUTE;
+    let counted = |(calls, changes)| Counted { calls, changes };
+    let running_of = |grant| running.get(&grant).copied().unwrap_or_default();
+    if grant.is_none() {
+        let made = counted(store.agent_calls_since(since)?);
+        return Ok(made.and(running_of(None)).refusal(writes, 1));
+    }
+    let mut made: HashMap<Option<u64>, Counted> = running.clone();
+    for (grant, calls) in store.grant_calls_since(since)? {
+        let total = made.entry(Some(grant)).or_default();
+        *total = total.and(counted(calls));
+    }
+    let own = made.get(&grant).copied().unwrap_or_default();
+    // What a grant was refused over its own caps takes nothing from the others.
+    let all = made.values().fold(Counted::default(), |all, made| {
+        all.and(Counted {
+            calls: made.calls.min(CALLS_PER_MINUTE),
+            changes: made.changes.min(CHANGES_PER_MINUTE),
+        })
+    });
+    let together = all.refusal(writes, GRANTS_COUNT_AS).map(|_| TOO_MANY_BY_ALL);
+    Ok(own.refusal(writes, 1).or(together))
 }
 
 type Places = HashMap<MailboxId, (AccountId, Mailbox)>;

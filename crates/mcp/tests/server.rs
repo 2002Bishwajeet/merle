@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use common::{call, connect, connect_as, failed, text, unfenced};
+use common::{call, connect, connect_as, failed, over_http, sending_is_off, text, unfenced, writing_tools};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
@@ -685,6 +685,9 @@ async fn takes_nothing_from(raw: &[u8], parts: &[u32]) {
 
 #[tokio::test]
 async fn no_text_of_the_server_calls_the_app_rust_mail() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let tools = serde_json::to_string(&client.list_all_tools().await.unwrap()).unwrap();
@@ -890,6 +893,9 @@ async fn draft_body_is_not_logged() {
 
 #[tokio::test]
 async fn html_an_agent_writes_is_not_logged() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let html = "<p>Meet at noon by the fountain.</p>";
@@ -970,6 +976,10 @@ impl Connect for Stalls {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_imap_connections_release_their_permits() {
+    // The paused clock runs out while a socket is waited for.
+    if over_http() {
+        return;
+    }
     let setup = setup();
     let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
     synced_inbox(&setup).await;
@@ -1340,6 +1350,32 @@ async fn decryption_follows_the_settings_while_the_server_runs() {
     );
 }
 
+/// rPGP's RSA takes a time that tells about the key (RUSTSEC-2023-0071), which an agent on a server could measure.
+#[tokio::test]
+async fn a_message_to_an_rsa_key_is_not_decrypted_over_http() {
+    let setup = setup();
+    let mut keys = Keys::default();
+    TestKey::with_rsa_subkey(&["ada@example.com"]).save(&mut keys);
+    let draft = Draft {
+        to: vec![address("ada@example.com")],
+        text: SECRET.into(),
+        ..Draft::new(&identity())
+    };
+    let encrypted = protect(&draft, Protection::Encrypt, &[], &keys).unwrap();
+    let mut store = setup.store();
+    store.save_secret_key("RSA", &keys.0[0]).unwrap();
+    store.save_body(MessageId(3), &encrypted).unwrap();
+    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    allow_decryption(&setup, true);
+    let read = call(&client, "read_message", json!({"id": 3})).await;
+    assert_eq!(
+        (text(&read).contains(SECRET), text(&read).contains("Curve25519")),
+        (!over_http(), over_http()),
+        "{}",
+        text(&read)
+    );
+}
+
 fn big_encrypted(bytes: usize) -> Vec<u8> {
     let mut raw = b"From: a@example.com\r\nSubject: Big\r\nContent-Type: multipart/encrypted; \
         protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n--b\r\n\
@@ -1512,6 +1548,9 @@ async fn tools(server: MailServer<Fake>) -> Vec<String> {
 
 #[tokio::test]
 async fn send_email_is_offered_only_when_the_user_lets_agents_ask() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let reading = follow_settings(&setup, |agents| agents.enabled = true);
     let off = tools(reading.clone()).await;
@@ -1530,6 +1569,9 @@ async fn send_email_is_offered_only_when_the_user_lets_agents_ask() {
 
 #[tokio::test]
 async fn send_email_waits_for_approval_and_says_it_was_approved() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let (sent, (pending, _)) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, true));
@@ -1547,6 +1589,9 @@ async fn send_email_waits_for_approval_and_says_it_was_approved() {
 
 #[tokio::test]
 async fn a_rejected_send_tells_the_agent() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let (sent, (pending, _)) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, false));
@@ -1562,6 +1607,9 @@ async fn a_rejected_send_tells_the_agent() {
 
 #[tokio::test]
 async fn a_pending_send_holds_the_whole_message() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let args = json!({
@@ -1592,6 +1640,9 @@ async fn a_pending_send_holds_the_whole_message() {
 
 #[tokio::test]
 async fn send_email_comes_from_the_accounts_identity() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let (_, (_, message)) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, false));
@@ -1600,6 +1651,9 @@ async fn send_email_comes_from_the_accounts_identity() {
 
 #[tokio::test]
 async fn send_email_takes_plain_addresses_only() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let mut results = Vec::new();
@@ -1619,6 +1673,9 @@ async fn send_email_takes_plain_addresses_only() {
 
 #[tokio::test]
 async fn send_email_takes_at_most_twenty_recipients() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let many = |n: usize| (0..n).map(|i| format!("r{i}@example.com")).collect::<Vec<_>>();
@@ -1636,6 +1693,9 @@ async fn send_email_takes_at_most_twenty_recipients() {
 
 #[tokio::test]
 async fn send_email_has_no_from_or_reply_to_argument() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let mut refused = Vec::new();
@@ -1768,6 +1828,10 @@ impl Connect for Hangs {
 
 #[tokio::test(start_paused = true)]
 async fn concurrent_calls_over_the_per_minute_cap_are_refused() {
+    // As above. http.rs has this test with a running clock.
+    if over_http() {
+        return;
+    }
     let setup = setup();
     let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
     synced_inbox(&setup).await;
@@ -1847,7 +1911,7 @@ async fn revise_draft_keeps_the_drafts_attachment() {
     });
     let kept = setup
         .store()
-        .put_agent_draft(&mut draft, &owner.client, &owner.message_id)
+        .put_agent_draft(&mut draft, &owner.agent, &owner.message_id)
         .unwrap();
     let revised = call(&client, "revise_draft", json!({"draft": id, "body": "Noon."})).await;
     let drafts = setup.drafts().await;
@@ -2117,6 +2181,9 @@ async fn revise_adding_a_bcc_off_the_allowlist_is_refused() {
 
 #[tokio::test]
 async fn send_email_off_the_allowlist_is_refused() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(allowing(&setup, &["bob@example.com"])).await;
     let mut args = lunch();
@@ -2163,6 +2230,9 @@ async fn a_known_contact_off_the_allowlist_is_refused() {
 
 #[tokio::test]
 async fn an_address_on_the_allowlist_is_drafted_and_sent() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let client = connect(allowing(&setup, &["Bob@Example.com", "carol@example.com"])).await;
     let forward =
@@ -2180,6 +2250,9 @@ async fn an_address_on_the_allowlist_is_drafted_and_sent() {
 
 #[tokio::test]
 async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let (bob, _) = with_keys(&setup);
     keep_key(&setup, "bob@example.com", &bob);
@@ -2278,6 +2351,9 @@ async fn revising_a_draft_to_be_encrypted_deletes_its_clear_copy_from_drafts() {
 
 #[tokio::test]
 async fn encrypt_is_refused_naming_the_recipients_without_keys() {
+    if sending_is_off() {
+        return;
+    }
     let setup = setup();
     let (bob, _) = with_keys(&setup);
     keep_key(&setup, "bob@example.com", &bob);
@@ -2366,7 +2442,7 @@ async fn encrypt_is_refused_for_a_contact_whose_key_expired_or_was_revoked() {
         bob().revoke_subkey(Subkey::Encryption, 1),
     ] {
         keep_key(&setup, "bob@example.com", &key.public_key());
-        for tool in ["create_draft", "send_email"] {
+        for tool in writing_tools() {
             let refused = call(&client, tool, args.clone()).await;
             assert!(
                 failed(&refused)
@@ -2460,7 +2536,7 @@ async fn a_key_argument_is_refused() {
     plain["sign"] = json!(true);
     let control = !failed(&call(&client, "create_draft", plain).await);
     let mut refused = Vec::new();
-    for tool in ["create_draft", "send_email"] {
+    for tool in writing_tools() {
         for field in ["public_key", "key", "keys", "fingerprint"] {
             let mut args = lunch();
             args["encrypt"] = json!(true);
@@ -2474,7 +2550,7 @@ async fn a_key_argument_is_refused() {
             refused,
             setup.store().public_key("bob@example.com").unwrap().is_none()
         ),
-        (true, vec![true; 8], true)
+        (true, vec![true; 4 * writing_tools().len()], true)
     );
 }
 
@@ -2588,7 +2664,7 @@ async fn recipients_with_format_characters_are_refused_but_international_ones_ar
     let client = connect(allowing(&setup, &allowed)).await;
     let mut refused = Vec::new();
     for email in disguised {
-        for tool in ["create_draft", "send_email"] {
+        for tool in writing_tools() {
             let args = json!({"to": [email], "subject": "Lunch?", "body": "Noon?"});
             let result = tokio::time::timeout(Duration::from_secs(5), call(&client, tool, args))
                 .await
@@ -2605,7 +2681,7 @@ async fn recipients_with_format_characters_are_refused_but_international_ones_ar
             setup.drafts().await.len(),
             setup.store().pending_agent_send().unwrap()
         ),
-        (vec![true; 8], false, 1, None)
+        (vec![true; 4 * writing_tools().len()], false, 1, None)
     );
 }
 
@@ -2614,11 +2690,14 @@ async fn a_subject_with_format_characters_is_refused() {
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let mut refused = Vec::new();
-    for tool in ["create_draft", "send_email"] {
+    for tool in writing_tools() {
         let args = json!({"to": ["bob@example.com"], "subject": "Re\u{202e}port", "body": "Noon?"});
         refused.push(failed(&call(&client, tool, args).await));
     }
-    assert_eq!((refused, setup.drafts().await.len()), (vec![true, true], 0));
+    assert_eq!(
+        (refused, setup.drafts().await.len()),
+        (vec![true; writing_tools().len()], 0)
+    );
 }
 
 #[tokio::test]

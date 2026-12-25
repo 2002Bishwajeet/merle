@@ -355,6 +355,7 @@ pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) ->
         .log_agent_call(&AgentCall {
             at: SystemTime::now(),
             client: Some(client.into()),
+            grant: None,
             tool: "search".into(),
             arguments: r#"{"query":"from:grace review"}"#.into(),
             outcome: "ok".into(),
@@ -369,6 +370,7 @@ pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) ->
         .log_agent_call(&AgentCall {
             at: SystemTime::now(),
             client: Some(client.into()),
+            grant: None,
             tool: "send_email".into(),
             arguments:
                 r#"{"to":["grace@example.org"],"cc":["ada@example.org"],"subject":"Notes from Tuesday"}"#
@@ -747,6 +749,7 @@ mod tests {
             .log_agent_call(&AgentCall {
                 at: SystemTime::now(),
                 client: Some("claude-code".into()),
+                grant: None,
                 tool: "create_draft".into(),
                 arguments: "{}".into(),
                 outcome: "ok".into(),
@@ -780,6 +783,7 @@ mod tests {
         let call = |tool: &str, outcome: &str| AgentCall {
             at: SystemTime::now(),
             client: Some("claude-code".into()),
+            grant: None,
             tool: tool.into(),
             arguments: "{}".into(),
             outcome: outcome.into(),
