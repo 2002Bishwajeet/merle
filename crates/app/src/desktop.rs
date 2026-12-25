@@ -18,17 +18,20 @@ pub(crate) use macos::{panel_takes, show_about_panel};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use engine::{Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
+use engine::{AccountId, Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
     App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Window,
 };
 
-use crate::labels;
+use crate::mail::AccountState;
+use crate::{Mail, labels};
 
 /// More notifications than this on screen close the oldest: on Linux each one holds a D-Bus
 /// connection.
 const MAX_SHOWN: usize = 5;
+/// How many of a summary's messages, from the newest, are looked up for the senders it names.
+const SENDERS_AMONG: usize = 50;
 const STATE_FILE: &str = "rust-mail/notifications";
 /// The line the state file carries when closing the window quits the app.
 const QUIT_ON_CLOSE: &str = "keep-running 0";
@@ -38,12 +41,24 @@ const QUIT_ON_CLOSE: &str = "keep-running 0";
 enum Request {
     /// Bring up the Inbox, at this message when there is one.
     Open(Option<MailKey>),
+    /// Bring up the Inbox with the newest of these messages, listed newest first, selected.
+    OpenNewest(Vec<MailKey>),
     Quit,
     SetQuiet(bool),
     SetKeepRunning(bool),
     /// The notification server shows `AlertId` under this id; macOS shows every one under 0.
     Shown(AlertId, u32),
     Closed(AlertId),
+}
+
+/// A notification as the platform shows it.
+struct Notice {
+    id: AlertId,
+    title: String,
+    body: String,
+    sound: bool,
+    /// What a click on it asks.
+    opens: Request,
 }
 
 struct Desktop {
@@ -61,6 +76,13 @@ struct Desktop {
 }
 
 impl Global for Desktop {}
+
+/// Has notifications without a tray or a state file, for the tests and the driver: do not disturb
+/// can be turned on and off.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn start_detached(cx: &mut App) {
+    cx.set_global(Desktop::detached());
+}
 
 /// Another Merle already holds the instance lock.
 #[derive(Debug)]
@@ -127,6 +149,8 @@ pub fn start(cx: &mut App) {
         tray: None,
     });
     cx.spawn(async move |cx| {
+        // Naming their accounts and senders takes the mail, which the caller keeps open after this.
+        cx.update(|cx| show(recovered, cx));
         while let Ok(request) = received.recv().await {
             cx.update(|cx| handle(&request, cx));
         }
@@ -157,7 +181,6 @@ pub fn start(cx: &mut App) {
     linux::spawn_tray(requests, cx);
     #[cfg(windows)]
     windows::start(requests, cx);
-    show(recovered, cx);
 }
 
 /// Reports what sync changed in an Inbox, as [`engine::InboxChanges`] tells it: new mail
@@ -173,10 +196,8 @@ pub fn mail_changed(change: InboxChange, cx: &mut App) {
     match change {
         InboxChange::Arrived(mail) => {
             let alerts = cx.global_mut::<Desktop>().notifier.arrived(&mail, &viewing);
-            if !alerts.is_empty() {
-                save(cx);
-                show(alerts, cx);
-            }
+            save(cx);
+            show(alerts, cx);
         }
         InboxChange::Gone(gone) => withdraw(&gone, cx),
     }
@@ -185,6 +206,18 @@ pub fn mail_changed(change: InboxChange, cx: &mut App) {
 /// The user read, or marked read, `keys` in this app.
 pub fn read(keys: &[MailKey], cx: &mut App) {
     withdraw(keys, cx);
+}
+
+/// The user removed `account`: its mail leaves the queue, the state file and the screen.
+pub fn account_removed(account: AccountId, cx: &mut App) {
+    if !cx.has_global::<Desktop>() {
+        return;
+    }
+    let desktop = cx.global_mut::<Desktop>();
+    let withdrawn = desktop.notifier.forget(account);
+    let ids = desktop.take_shown(&withdrawn);
+    save(cx);
+    close(ids, cx);
 }
 
 /// The mailboxes whose list is on screen; their new mail doesn't notify while a window has focus.
@@ -208,7 +241,7 @@ pub fn set_unread(count: usize, cx: &mut App) {
 /// Whether new Inbox mail shows a notification, as the tray menu and Settings set it.
 pub fn notifies(cx: &App) -> bool {
     cx.try_global::<Desktop>()
-        .is_none_or(|desktop| !desktop.notifier.quiet)
+        .is_none_or(|desktop| !desktop.notifier.quiet())
 }
 
 pub fn set_notifies(notifies: bool, cx: &mut App) {
@@ -284,6 +317,21 @@ pub(crate) fn drag_area(bar: Stateful<Div>, window: &mut Window, cx: &mut App) -
 }
 
 impl Desktop {
+    #[cfg(any(test, feature = "driver"))]
+    fn detached() -> Desktop {
+        Desktop {
+            notifier: Notifier::default(),
+            keep_running: true,
+            viewing: Vec::new(),
+            unread: 0,
+            saves: None,
+            shown: BTreeMap::new(),
+            requests: async_channel::unbounded().0,
+            #[cfg(any(target_os = "linux", windows))]
+            tray: None,
+        }
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     fn has_tray(&self) -> bool {
         self.tray.is_some()
@@ -304,7 +352,7 @@ impl Desktop {
     fn tray_state(&self) -> TrayState {
         TrayState {
             unread: self.unread,
-            quiet: self.notifier.quiet,
+            quiet: self.notifier.quiet(),
             keep_running: self.keep_running,
         }
     }
@@ -329,12 +377,14 @@ impl Desktop {
         if withdrawn.is_empty() {
             return None;
         }
-        Some(
-            withdrawn
-                .iter()
-                .filter_map(|alert| self.shown.remove(alert))
-                .collect(),
-        )
+        Some(self.take_shown(&withdrawn))
+    }
+
+    fn take_shown(&mut self, alerts: &[AlertId]) -> Vec<u32> {
+        alerts
+            .iter()
+            .filter_map(|alert| self.shown.remove(alert))
+            .collect()
     }
 
     fn take_on_screen(&mut self) -> Vec<u32> {
@@ -349,12 +399,18 @@ fn handle(request: &Request, cx: &mut App) {
             cx.activate(true);
             crate::open_inbox(key, cx);
         }
+        Request::OpenNewest(ref mail) => {
+            #[cfg(target_os = "macos")]
+            cx.activate(true);
+            crate::select_in_inbox(newest_unread(mail, cx), cx);
+        }
         Request::Quit => cx.quit(),
         Request::SetQuiet(quiet) => {
-            cx.global_mut::<Desktop>().notifier.quiet = quiet;
+            let held = cx.global_mut::<Desktop>().notifier.set_quiet(quiet);
             save(cx);
             update_tray(cx);
             cx.refresh_windows();
+            show(held, cx);
         }
         Request::SetKeepRunning(keep_running) => {
             cx.global_mut::<Desktop>().keep_running = keep_running;
@@ -384,26 +440,27 @@ fn withdraw(gone: &[MailKey], cx: &mut App) {
     close(ids, cx);
 }
 
-fn show(alerts: Vec<Alert>, cx: &mut App) {
+fn show(alerts: impl IntoIterator<Item = Alert>, cx: &mut App) {
+    let notices: Vec<Notice> = alerts.into_iter().map(|alert| notice(alert, cx)).collect();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let requests = cx.global::<Desktop>().requests.clone();
-        for alert in alerts {
-            platform::show(&alert, requests.clone());
+        for notice in notices {
+            platform::show(notice, requests.clone());
         }
     }
     #[cfg(windows)]
-    if !alerts.is_empty() {
+    if !notices.is_empty() {
         let requests = cx.global::<Desktop>().requests.clone();
         cx.background_spawn(async move {
-            for alert in alerts {
-                windows::show(&alert, &requests);
+            for notice in notices {
+                windows::show(notice, &requests);
             }
         })
         .detach();
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let _ = (alerts, cx);
+    let _ = notices;
 }
 
 fn close(ids: Vec<u32>, cx: &mut App) {
@@ -505,32 +562,98 @@ fn state_file() -> Option<PathBuf> {
     Some(state_home.join(STATE_FILE))
 }
 
-/// The title and body of `alert`'s notification.
-fn text(alert: &Alert) -> (String, String) {
-    match &alert.kind {
+fn notice(alert: Alert, cx: &App) -> Notice {
+    let (title, body, opens) = match alert.kind {
         AlertKind::Message {
+            key,
             from,
             subject,
             encrypted,
-            ..
         } => {
-            let body = if *encrypted {
+            let body = if encrypted {
                 "Encrypted message".into()
             } else {
                 labels::subject(subject.as_deref())
             };
-            (labels::sender(from.as_ref()), body)
+            (labels::sender(from.as_ref()), body, Request::Open(Some(key)))
         }
-        AlertKind::Summary { count, .. } => (format!("{count} new messages"), "Merle".into()),
+        AlertKind::Summary { mail } => {
+            let (accounts, senders) = crate::kept_mail(cx).map_or_default(|kept| {
+                let kept = kept.read(cx);
+                (accounts_of(&mail, kept), senders_of(&mail, kept))
+            });
+            (
+                summary_title(mail.len(), &accounts),
+                summary_body(&senders),
+                Request::OpenNewest(mail),
+            )
+        }
+    };
+    Notice {
+        id: alert.id,
+        title,
+        body,
+        sound: alert.sound,
+        opens,
     }
 }
 
-/// The message a click on `alert` opens; `None` opens the Inbox.
-fn target(alert: &Alert) -> Option<MailKey> {
-    match alert.kind {
-        AlertKind::Message { key, .. } => Some(key),
-        AlertKind::Summary { .. } => None,
+fn accounts_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
+    let accounts = kept.accounts().iter();
+    accounts
+        .filter(|state| mail.iter().any(|key| key.account == state.account.id))
+        .map(AccountState::label)
+        .collect()
+}
+
+/// Up to three senders of `mail`, each once: two to name, and whether there are others.
+fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
+    let mut senders = Vec::new();
+    for key in mail.iter().take(SENDERS_AMONG) {
+        let message = kept.store().message_at(key.mailbox, key.uid).ok().flatten();
+        let Some(from) = message.and_then(|message| message.envelope.from.into_iter().next()) else {
+            continue;
+        };
+        let sender = labels::sender(Some(&from));
+        if !senders.contains(&sender) {
+            senders.push(sender);
+        }
+        if senders.len() == 3 {
+            break;
+        }
     }
+    senders
+}
+
+fn summary_title(count: usize, accounts: &[String]) -> String {
+    let messages = match count {
+        1 => "1 new message".to_owned(),
+        count => format!("{count} new messages"),
+    };
+    match accounts {
+        [] => messages,
+        [account] => format!("{messages} in {account}"),
+        accounts => format!("{messages} in {} accounts", accounts.len()),
+    }
+}
+
+fn summary_body(senders: &[String]) -> String {
+    match senders {
+        [first, second, _, ..] => format!("{first}, {second} and others"),
+        senders => senders.join(", "),
+    }
+}
+
+/// The first of `mail` that is still there and unread, else its first.
+fn newest_unread(mail: &[MailKey], cx: &App) -> Option<MailKey> {
+    let unread = crate::kept_mail(cx).and_then(|kept| {
+        let store = kept.read(cx).store();
+        mail.iter().find(|key| {
+            let message = store.message_at(key.mailbox, key.uid).ok().flatten();
+            message.is_some_and(|message| !message.flags.seen)
+        })
+    });
+    unread.or(mail.first()).copied()
 }
 
 /// The tray icon's tooltip line.
@@ -545,7 +668,7 @@ fn unread_label(unread: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use engine::{AccountId, Address, NewMail, Uid};
+    use engine::{Address, MailboxRole, NewMail, Uid};
 
     use super::*;
 
@@ -573,58 +696,33 @@ mod tests {
         }
     }
 
-    fn desktop() -> Desktop {
-        Desktop {
-            notifier: Notifier::default(),
-            keep_running: true,
-            viewing: Vec::new(),
-            unread: 0,
-            saves: None,
-            shown: BTreeMap::new(),
-            requests: async_channel::unbounded().0,
-            #[cfg(any(target_os = "linux", windows))]
-            tray: None,
-        }
-    }
-
-    #[test]
-    fn a_click_on_a_message_opens_it() {
+    #[gpui_kit::test]
+    fn a_click_on_a_message_opens_it(cx: &mut gpui_kit::TestAppContext) {
         let alert = message(Some(grace(None)), Some("Lunch?"), false);
         let AlertKind::Message { key, .. } = alert.kind else {
             unreachable!("message() makes a message alert");
         };
-        assert_eq!(target(&alert), Some(key));
+        let opens = cx.update(|cx| notice(alert, cx).opens);
+        assert_eq!(opens, Request::Open(Some(key)));
     }
 
-    #[test]
-    fn a_click_on_a_summary_opens_the_inbox() {
-        let alert = Alert {
-            id: AlertId(1),
-            kind: AlertKind::Summary {
-                account: AccountId(1),
-                count: 5,
-            },
-            sound: false,
-        };
-        assert_eq!(target(&alert), None);
-    }
-
-    #[test]
-    fn a_message_shows_its_sender_name_and_subject() {
+    #[gpui_kit::test]
+    fn a_message_shows_its_sender_name_and_subject(cx: &mut gpui_kit::TestAppContext) {
         let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
-        assert_eq!(text(&alert), ("Grace Hopper".into(), "Lunch?".into()));
+        let notice = cx.update(|cx| notice(alert, cx));
+        assert_eq!((&*notice.title, &*notice.body), ("Grace Hopper", "Lunch?"));
     }
 
-    #[test]
-    fn a_sender_without_a_name_shows_the_address() {
+    #[gpui_kit::test]
+    fn a_sender_without_a_name_shows_the_address(cx: &mut gpui_kit::TestAppContext) {
         let alert = message(Some(grace(None)), Some("Lunch?"), false);
-        assert_eq!(text(&alert).0, "grace@example.org");
+        assert_eq!(cx.update(|cx| notice(alert, cx).title), "grace@example.org");
     }
 
-    #[test]
-    fn an_encrypted_message_says_so_instead_of_a_subject() {
+    #[gpui_kit::test]
+    fn an_encrypted_message_says_so_instead_of_a_subject(cx: &mut gpui_kit::TestAppContext) {
         let alert = message(Some(grace(None)), None, true);
-        assert_eq!(text(&alert).1, "Encrypted message");
+        assert_eq!(cx.update(|cx| notice(alert, cx).body), "Encrypted message");
     }
 
     #[test]
@@ -650,8 +748,8 @@ mod tests {
     #[test]
     fn the_keep_running_setting_leaves_the_queue_readable() {
         let mut notifier = Notifier::default();
-        notifier.quiet = true;
-        assert!(load(&state(&notifier, false)).0.quiet);
+        notifier.set_quiet(true);
+        assert!(load(&state(&notifier, false)).0.quiet());
     }
 
     #[test]
@@ -700,7 +798,7 @@ mod tests {
 
     #[test]
     fn quitting_closes_every_notification_the_server_shows() {
-        let mut desktop = desktop();
+        let mut desktop = Desktop::detached();
         let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2)], &[]);
         let unwanted: Vec<u32> = alerts
             .iter()
@@ -714,7 +812,7 @@ mod tests {
 
     #[test]
     fn a_notification_whose_mail_went_on_its_way_is_closed_at_once() {
-        let mut desktop = desktop();
+        let mut desktop = Desktop::detached();
         let alerts = desktop.notifier.arrived(&[new_mail(1)], &[]);
         desktop.notifier.withdraw(&[new_mail(1).key]);
         assert_eq!(desktop.record_shown(alerts[0].id, 7), [7]);
@@ -723,7 +821,7 @@ mod tests {
 
     #[test]
     fn mail_marked_read_here_closes_its_notifications() {
-        let mut desktop = desktop();
+        let mut desktop = Desktop::detached();
         let alerts = desktop
             .notifier
             .arrived(&[new_mail(1), new_mail(2), new_mail(3)], &[]);
@@ -739,7 +837,7 @@ mod tests {
 
     #[test]
     fn marking_part_of_a_summary_read_keeps_it_on_screen() {
-        let mut desktop = desktop();
+        let mut desktop = Desktop::detached();
         let mail: Vec<NewMail> = (1..=5).map(new_mail).collect();
         let alerts = desktop.notifier.arrived(&mail, &[]);
         desktop.record_shown(alerts[0].id, 7);
@@ -757,7 +855,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = crate::Profile::scratch(directory.path());
         let mail = cx.update(|cx| {
-            cx.set_global(desktop());
+            cx.set_global(Desktop::detached());
             let mail = crate::Mail::open(profile, cx).unwrap();
             crate::keep_mail(mail.clone(), cx);
             mail
@@ -780,7 +878,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = crate::Profile::scratch(directory.path());
         let (mail, alert) = cx.update(|cx| {
-            cx.set_global(desktop());
+            cx.set_global(Desktop::detached());
             let mail = crate::Mail::open(profile, cx).unwrap();
             crate::keep_mail(mail.clone(), cx);
             let alerts = cx.global_mut::<Desktop>().notifier.arrived(&[new_mail(1)], &[]);
@@ -799,7 +897,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
-            cx.set_global(desktop());
+            cx.set_global(Desktop::detached());
             let mail = crate::Mail::open(profile, cx).unwrap();
             crate::keep_mail(mail, cx);
         });
@@ -812,29 +910,138 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_counts_the_messages() {
-        let alert = Alert {
-            id: AlertId(1),
-            kind: AlertKind::Summary {
-                account: AccountId(1),
-                count: 5,
-            },
-            sound: false,
-        };
-        assert_eq!(text(&alert).0, "5 new messages");
+    fn a_summary_counts_one_or_several_messages() {
+        let work = ["Work".to_owned()];
+        assert_eq!(
+            [1, 5].map(|count| summary_title(count, &work)),
+            ["1 new message in Work", "5 new messages in Work"]
+        );
+    }
+
+    /// Opens `profile` with a demo account and keeps it, as `main` does. Answers with the Inbox's
+    /// messages from the newest UID.
+    fn keep_demo_mail(
+        profile: crate::Profile,
+        count: usize,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> Vec<MailKey> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            start_detached(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            crate::keep_mail(mail.clone(), cx);
+            mail.update(cx, |mail, cx| {
+                let account = crate::demo::seed(mail.store_mut(), count).unwrap();
+                mail.reload(cx);
+                let mailboxes = mail.store().mailboxes(account).unwrap();
+                let inbox = mailboxes.iter().find(|(_, m)| m.role == Some(MailboxRole::Inbox));
+                let mailbox = inbox.unwrap().0;
+                let newest_first = mail.store().uids(mailbox).unwrap().into_iter().rev();
+                newest_first
+                    .map(|uid| MailKey {
+                        account,
+                        mailbox,
+                        uid,
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_summary_names_its_account_and_its_first_senders(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let mail = keep_demo_mail(crate::Profile::scratch(directory.path()), 20, cx);
+        let notices = [1, mail.len()].map(|count| {
+            let alert = Alert {
+                id: AlertId(1),
+                kind: AlertKind::Summary {
+                    mail: mail[..count].to_vec(),
+                },
+                sound: false,
+            };
+            let notice = cx.update(|cx| notice(alert, cx));
+            (notice.title, notice.body)
+        });
+        let expected = [
+            ("1 new message in demo1@example.org", "Example News"),
+            (
+                "25 new messages in demo1@example.org",
+                "Example News, Slow Reading and others",
+            ),
+        ];
+        assert_eq!(
+            notices,
+            expected.map(|(title, body)| (title.to_owned(), body.to_owned()))
+        );
     }
 
     #[test]
-    fn a_summary_is_signed_merle() {
-        let alert = Alert {
-            id: AlertId(1),
-            kind: AlertKind::Summary {
-                account: AccountId(1),
-                count: 5,
-            },
-            sound: false,
+    fn a_summary_of_several_accounts_says_how_many() {
+        let accounts = ["Work", "Home"].map(str::to_owned);
+        assert_eq!(summary_title(3, &accounts), "3 new messages in 2 accounts");
+    }
+
+    #[gpui_kit::test]
+    async fn a_click_on_a_summary_selects_the_newest_message_still_new(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let mail = keep_demo_mail(crate::Profile::scratch(directory.path()), 3, cx);
+        let deleted = MailKey {
+            uid: Uid::new(9999).unwrap(),
+            ..mail[0]
         };
-        assert_eq!(text(&alert).1, "Merle");
+        let new = vec![deleted, mail[1], mail[2]];
+        cx.update(|cx| handle(&Request::OpenNewest(new), cx));
+        cx.run_until_parked();
+        let selected = cx.update(|cx| {
+            let Some(crate::MainWindow::Open { inbox, .. }) = cx.try_global() else {
+                return None;
+            };
+            inbox.upgrade()?.read(cx).reader().read(cx).key()
+        });
+        assert_eq!(selected, Some(mail[1]));
+    }
+
+    #[gpui_kit::test]
+    fn mail_arriving_under_do_not_disturb_is_saved_for_its_summary(cx: &mut gpui_kit::TestAppContext) {
+        let (saves, saved) = async_channel::unbounded();
+        let mut quiet = Desktop {
+            saves: Some(saves),
+            ..Desktop::detached()
+        };
+        quiet.notifier.set_quiet(true);
+        cx.update(|cx| {
+            cx.set_global(quiet);
+            mail_changed(InboxChange::Arrived(vec![new_mail(1), new_mail(2)]), cx);
+        });
+        let mut restarted = load(&saved.try_recv().unwrap()).0;
+        let mail = [2, 1].map(|uid| new_mail(uid).key).to_vec();
+        assert_eq!(
+            restarted.set_quiet(false).map(|alert| alert.kind),
+            Some(AlertKind::Summary { mail })
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn removing_an_account_drops_its_mail_held_under_do_not_disturb(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let account = keep_demo_mail(crate::Profile::scratch(directory.path()), 1, cx)[0].account;
+        let (saves, saved) = async_channel::unbounded();
+        let removing = cx.update(|cx| {
+            let desktop = cx.global_mut::<Desktop>();
+            desktop.saves = Some(saves);
+            desktop.notifier.set_quiet(true);
+            let mut held = new_mail(1);
+            held.key.account = account;
+            mail_changed(InboxChange::Arrived(vec![held]), cx);
+            let mail = crate::kept_mail(cx).unwrap().clone();
+            mail.update(cx, |mail, cx| mail.remove_account(account, cx))
+        });
+        removing.await;
+        let last_saved = std::iter::from_fn(|| saved.try_recv().ok()).last().unwrap();
+        assert_eq!(load(&last_saved).0.set_quiet(false), None);
     }
 
     struct Switches {
@@ -857,7 +1064,7 @@ mod tests {
         let seen = std::rc::Rc::new(std::cell::Cell::new((true, true)));
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(desktop());
+            cx.set_global(Desktop::detached());
         });
         let opening = cx.update(|cx| {
             let seen = seen.clone();

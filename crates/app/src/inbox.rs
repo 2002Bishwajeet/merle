@@ -102,6 +102,8 @@ actions!(
         FocusSearch,
         /// Looks for new mail in every mailbox of every account now.
         CheckForMail,
+        /// Turns the notifications of new mail off, or back on.
+        ToggleDoNotDisturb,
         /// Asks each account's server for more messages matching the search, 25 at a time.
         SearchOnServer,
         OpenPalette,
@@ -173,6 +175,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-d", ToggleDoNotDisturb, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::UNDO, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
@@ -1370,22 +1373,49 @@ impl Inbox {
         self.parsing = Some(((key, message), task));
     }
 
-    /// Shows the message at `key` in its mailbox's list and in the reader, and marks it read, as a
-    /// click on its notification asks.
+    /// Shows the message at `key` in its mailbox's list and in the reader, which takes the focus,
+    /// and marks it read, as a click on its notification asks.
     pub fn open_message(&mut self, key: MailKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.account_of(key.mailbox).is_none() {
+        if !self.list_message(key, window, cx) {
+            window.push_notification(GONE, cx);
             return;
+        }
+        self.show_selected(cx);
+        self.uncover_reader(window, cx);
+        self.open_reader(window, cx);
+        if !self.reader_hidden(cx) {
+            self.reader.focus_handle(cx).focus(window, cx);
+        }
+        self.mark_shown_read(window, cx);
+    }
+
+    /// Selects the message at `key` in its mailbox's list, which takes the focus, as a click on
+    /// the notification that counts it asks.
+    pub(crate) fn select_message(&mut self, key: MailKey, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.list_message(key, window, cx) {
+            window.push_notification(GONE, cx);
+            return;
+        }
+        self.show_selected(cx);
+        self.mark_shown_read_soon(window, cx);
+    }
+
+    /// Lists the mailbox of the message at `key` with the cursor on it. Returns `false` when the
+    /// message is no longer there.
+    fn list_message(&mut self, key: MailKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.account_of(key.mailbox).is_none() {
+            return false;
         }
         let store = self.mail.read(cx).store();
         let Some(message) = store.message_at(key.mailbox, key.uid).ok().flatten() else {
-            return;
+            return false;
         };
         let id = message.id;
         let row = thread_list::found(message);
         let category = store.thread_category(key.mailbox, row.thread).unwrap_or_default();
         self.select_category(Place::Mailbox(key.mailbox), category, window, cx);
         let Some(index) = self.list.read(cx).delegate().index_of(&row) else {
-            return;
+            return false;
         };
         self.opened = Some(id);
         self.list.update(cx, |list, cx| {
@@ -1394,10 +1424,7 @@ impl Inbox {
             list.set_selected_index(Some(path), window, cx);
             thread_list::reveal_cursor(list, window, cx);
         });
-        self.show_selected(cx);
-        self.uncover_reader(window, cx);
-        self.open_reader(window, cx);
-        self.mark_shown_read(window, cx);
+        true
     }
 
     pub(crate) fn select(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
@@ -3594,6 +3621,12 @@ impl Inbox {
         };
         entries.push(Entry::action("Search", FocusSearch));
         entries.push(Entry::action("Check for new mail", CheckForMail));
+        let do_not_disturb = if crate::desktop::notifies(cx) {
+            "Turn on do not disturb"
+        } else {
+            "Turn off do not disturb"
+        };
+        entries.push(Entry::action(do_not_disturb, ToggleDoNotDisturb));
         entries.push(Entry::action("Add an account", AddAccount));
         if self.settings.is_none() {
             entries.push(Entry::action("Settings", OpenSettings));
@@ -4968,6 +5001,16 @@ impl Inbox {
             .gap(space.sm)
             .child(mark)
             .when(!compact, |brand| brand.child(wordmark));
+        let do_not_disturb = (!crate::desktop::notifies(cx)).then(|| {
+            ToolbarButton::new(
+                "do-not-disturb",
+                IconName::BellOff,
+                "Do not disturb is on",
+                &ToggleDoNotDisturb,
+                WINDOW_KEY_CONTEXT,
+            )
+            .icon_only(compact)
+        });
         let account = self.render_account_menu(cx);
         let bar = h_flex()
             .id("top-bar")
@@ -4976,7 +5019,13 @@ impl Inbox {
             .pr(space.md)
             .justify_between()
             .child(h_flex().flex_1().min_w_0().child(brand).child(search))
-            .child(account);
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(space.xs)
+                    .children(do_not_disturb)
+                    .child(account),
+            );
         crate::desktop::drag_area(bar, window, cx).test_support()
     }
 
@@ -5234,6 +5283,9 @@ impl Render for Inbox {
             .on_action(cx.listener(|this, _: &CheckForMail, _, cx| {
                 this.mail.update(cx, Mail::check_mail);
             }))
+            .on_action(|_: &ToggleDoNotDisturb, _, cx| {
+                crate::desktop::set_notifies(!crate::desktop::notifies(cx), cx);
+            })
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 if let Some(page) = this.setup().cloned() {
                     return page.update(cx, |page, cx| page.leave(window, cx));
@@ -5470,6 +5522,9 @@ fn subject_of(targets: &[Target]) -> Option<String> {
 
 /// Mail moved here a moment ago has no UID until the mailbox syncs, so nothing can act on it yet.
 const STILL_MOVING: &str = "This mail is still being moved. Try again in a moment.";
+
+/// What a click on a notification finds of a message no longer where it arrived.
+const GONE: &str = "This message was moved or deleted";
 
 const QUEUED: &str = "Queued, will send when online";
 
@@ -7497,6 +7552,99 @@ mod tests {
         let by_palette = demo.mail.update(cx, |mail, _| mail.asked(account));
         drop(server);
         assert_eq!([by_key, by_palette], [[Wake::Everything], [Wake::Everything]]);
+    }
+
+    #[gpui_kit::test]
+    async fn do_not_disturb_turns_on_by_key_and_off_by_the_palette_and_the_top_bar_shows_it(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 1).await;
+        cx.update(crate::desktop::start_detached);
+        let on = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let shown = window.try_find("do-not-disturb").is_some();
+                (shown, crate::desktop::notifies(cx))
+            })
+            .unwrap()
+        };
+        let before = on(cx);
+        demo.press(cx, "shift-d");
+        let by_key = on(cx);
+        demo.press(cx, keys::PALETTE);
+        cx.update_window(demo.window, |_, window, cx| window.input("not disturb", cx))
+            .unwrap();
+        cx.run_until_parked();
+        demo.press(cx, "enter");
+        assert_eq!(
+            [before, by_key, on(cx)],
+            [(false, true), (true, false), (false, true)]
+        );
+    }
+
+    /// The message of the demo Inbox with the lowest UID.
+    fn oldest(demo: &Demo, cx: &mut TestAppContext) -> MailKey {
+        let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
+        cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            MailKey {
+                account: mail.accounts()[0].account.id,
+                mailbox,
+                uid: mail.store().uids(mailbox).unwrap()[0],
+            }
+        })
+    }
+
+    /// The message shown, and whether the reader has the focus.
+    fn reading(demo: &Demo, cx: &mut TestAppContext) -> (Option<MailKey>, bool) {
+        cx.update_window(demo.window, |_, window, cx| {
+            let reader = demo.inbox.read(cx).reader();
+            (reader.read(cx).key(), reader.focus_handle(cx).is_focused(window))
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn a_click_on_a_message_notification_opens_it_with_the_reader_focused(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let key = oldest(&demo, cx);
+        demo.press(cx, "/");
+        cx.update_window(demo.window, |_, window, cx| window.input("Weekly", cx))
+            .unwrap();
+        cx.run_until_parked();
+        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
+        assert_eq!(reading(&demo, cx), (Some(key), true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_click_on_a_summary_leaves_the_focus_in_the_list(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let key = oldest(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.reader.focus_handle(cx).focus(window, cx);
+            inbox.select_message(key, window, cx);
+        });
+        assert_eq!(reading(&demo, cx), (Some(key), false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_click_on_a_notification_whose_message_is_gone_says_so(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let key = MailKey {
+            uid: Uid::new(9999).unwrap(),
+            ..oldest(&demo, cx)
+        };
+        let before = reading(&demo, cx);
+        let clicks: [Step; 2] = [
+            &|inbox, window, cx| inbox.open_message(key, window, cx),
+            &|inbox, window, cx| inbox.select_message(key, window, cx),
+        ];
+        let toasts = clicks.map(|click| {
+            demo.run(cx, click);
+            cx.update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+                .unwrap()
+        });
+        assert_eq!((toasts, reading(&demo, cx)), ([1, 2], before));
     }
 
     /// Saves the demo account over POP3, with an empty store, and answers with its id.

@@ -2,13 +2,12 @@
 //! StatusNotifierItem with ksni.
 
 use async_channel::Sender;
-use engine::Alert;
 use gpui_kit::App;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Category, ToolTip, TrayMethods as _};
 use notify_rust::{Hint, Notification};
 
-use super::{Desktop, Request, TrayState, target, text, unread_label, update_tray};
+use super::{Desktop, Notice, Request, TrayState, unread_label, update_tray};
 
 const APP_NAME: &str = "Merle";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -17,20 +16,18 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// action (Desktop Notifications Specification 1.2, "Actions").
 const DEFAULT_ACTION: &str = "default";
 
-/// Shows `alert` from a thread of its own, which waits for a click until the notification closes.
-pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
-    let (title, body) = text(alert);
-    let opens = target(alert);
-    let id = alert.id;
+/// Shows `notice` from a thread of its own, which waits for a click until the notification closes.
+pub(super) fn show(notice: Notice, requests: Sender<Request>) {
+    let Notice { id, opens, .. } = notice;
     let mut notification = Notification::new();
     notification
         .appname(APP_NAME)
-        .summary(&title)
-        .body(&body)
+        .summary(&notice.title)
+        .body(&notice.body)
         .icon("mail-unread")
         .action(DEFAULT_ACTION, "Open")
         .hint(Hint::Category("email.arrived".into()))
-        .hint(if alert.sound {
+        .hint(if notice.sound {
             Hint::SoundName("message-new-email".into())
         } else {
             Hint::SuppressSound(true)
@@ -42,7 +39,7 @@ pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
                 let _ = requests.send_blocking(Request::Shown(id, shown.id()));
                 shown.wait_for_action(|action| {
                     if action == DEFAULT_ACTION {
-                        let _ = requests.send_blocking(Request::Open(opens));
+                        let _ = requests.send_blocking(opens);
                     }
                 });
                 let _ = requests.send_blocking(Request::Closed(id));

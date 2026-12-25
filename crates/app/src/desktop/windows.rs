@@ -12,13 +12,12 @@ use ::windows::UI::Notifications::{
 };
 use ::windows::core::{HSTRING, IInspectable};
 use async_channel::Sender;
-use engine::Alert;
 use gpui_kit::App;
 use tokio::net::windows::named_pipe::ServerOptions;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::{Desktop, Request, TrayState, target, text, unread_label, update_tray};
+use super::{Desktop, Notice, Request, TrayState, unread_label, update_tray};
 
 const APP_NAME: &str = "Merle";
 /// The AppUserModelID toasts show under. An unpackaged app has none until it registers one, and
@@ -55,23 +54,29 @@ fn register_app_id() -> windows_registry::Result<()> {
         .set_string("DisplayName", APP_NAME)
 }
 
-/// Shows `alert` as a toast; a click on it asks for its message. The first one registers
+/// Shows `notice` as a toast; a click on it asks for its mail. The first one registers
 /// [`APP_ID`].
-pub(super) fn show(alert: &Alert, requests: &Sender<Request>) {
+pub(super) fn show(notice: Notice, requests: &Sender<Request>) {
     REGISTERED.call_once(|| {
         if let Err(error) = register_app_id() {
             log::warn!("can't register Merle for notifications: {error}");
         }
     });
-    if let Err(error) = toast(alert, requests) {
+    if let Err(error) = toast(notice, requests) {
         log::warn!("can't show a notification: {error}");
     }
 }
 
-fn toast(alert: &Alert, requests: &Sender<Request>) -> ::windows::core::Result<()> {
-    let (title, body) = text(alert);
+fn toast(notice: Notice, requests: &Sender<Request>) -> ::windows::core::Result<()> {
+    let Notice {
+        id,
+        title,
+        body,
+        sound,
+        opens,
+    } = notice;
     let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(if alert.sound { TOAST } else { SILENT_TOAST }))?;
+    xml.LoadXml(&HSTRING::from(if sound { TOAST } else { SILENT_TOAST }))?;
     let lines = xml.GetElementsByTagName(&HSTRING::from("text"))?;
     for (index, line) in (0..).zip([title, body]) {
         lines
@@ -82,11 +87,9 @@ fn toast(alert: &Alert, requests: &Sender<Request>) -> ::windows::core::Result<(
     let tag = NEXT_TAG.fetch_add(1, Ordering::Relaxed);
     toast.SetTag(&HSTRING::from(tag.to_string()))?;
     toast.SetGroup(&HSTRING::from(GROUP))?;
-    let id = alert.id;
-    let opens = target(alert);
     let clicks = requests.clone();
     let clicked: TypedEventHandler<ToastNotification, IInspectable> = TypedEventHandler::new(move |_, _| {
-        let _ = clicks.try_send(Request::Open(opens));
+        let _ = clicks.try_send(opens.clone());
         Ok(())
     });
     toast.Activated(&clicked)?;
