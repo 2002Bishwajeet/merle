@@ -376,6 +376,7 @@ Short and functional: 120–180 ms ease-out, and only where it explains a change
 
 Allowed:
 - **Archive, delete, snooze.** A click collapses the row's height (~140 ms) while the next row moves up into the cursor; a key, or the last row of a day, removes it at once. Then one toast at the foot of the list for 5 s: "Archived" with `Undo`.
+- **Caret.** Blinks every 500 ms; after 10 s with no key or click it stays visible and still.
 - **Selection move.** The cursor fill moves at once, and the reader content cross-fades for ~100 ms.
 - **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
 - **Toggle.** The switch knob slides (120 ms).

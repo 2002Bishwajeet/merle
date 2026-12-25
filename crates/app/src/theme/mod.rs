@@ -12,9 +12,11 @@ pub mod sign_in;
 
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings};
 use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
     App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Point,
@@ -90,6 +92,8 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
         dark
     };
     theme.list.active_highlight = false;
+    theme.cursor_blink =
+        CursorBlink::blinking(Duration::from_millis(500)).with_idle_timeout(Duration::from_secs(10));
     theme.notification.width = toast_width();
 }
 
@@ -958,8 +962,12 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::component::input::{Input, InputState};
     use gpui_kit::component::{Size, StyleSized as _};
-    use gpui_kit::{AppContext as _, Hsla, Rgba, div};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Background, Entity, Hsla, Rgba, TestAppContext, div};
 
     use super::*;
 
@@ -1441,6 +1449,106 @@ mod tests {
             assert_eq!(Theme::global(cx).dark_theme.name, DARK);
             assert_eq!(Theme::global(cx).light_theme.name, LIGHT);
         });
+    }
+
+    struct Field(Entity<InputState>);
+
+    impl Render for Field {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Input::new(&self.0)
+        }
+    }
+
+    /// Moves the test clock in small steps, since each blink timer starts the next.
+    fn pass(millis: u64, cx: &mut TestAppContext) {
+        for _ in 0..millis / 100 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn an_idle_caret_stays_visible_without_redraws_until_a_key(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let state = cx.new(|cx| InputState::new(window, cx));
+                cx.new(|_| Field(state))
+            })
+        });
+        let (window, field) = opening.await.expect("open a window");
+        let state = cx.update(|cx| field.read(cx).0.clone());
+        cx.update_window(window, |_, window, cx| {
+            window.activate_window();
+            state.update(cx, |state, cx| state.focus(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let caret_shown = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let caret = Background::from(Theme::global(cx).caret);
+                let widest = 2. * window.scale_factor();
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == caret && quad.bounds.size.width.as_f32() <= widest)
+            })
+            .unwrap()
+        };
+        let redraws = Rc::new(Cell::new(0));
+        let _watch = cx.update(|cx| {
+            let redraws = redraws.clone();
+            cx.observe(&state, move |_, _| redraws.set(redraws.get() + 1))
+        });
+
+        assert!(caret_shown(cx));
+        pass(500, cx);
+        assert!(!caret_shown(cx), "a focused field blinks");
+
+        pass(10_000, cx);
+        redraws.set(0);
+        pass(3_000, cx);
+        assert_eq!(redraws.get(), 0, "an idle field still asks for frames");
+        assert!(caret_shown(cx), "an idle caret is visible");
+
+        cx.simulate_keystrokes(window, "a");
+        assert!(caret_shown(cx));
+        pass(300, cx);
+        assert!(!caret_shown(cx), "a key starts the blinking again");
+    }
+
+    #[gpui_kit::test]
+    fn the_idle_caret_policy_survives_every_appearance_and_accent(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let policy =
+            CursorBlink::blinking(Duration::from_millis(500)).with_idle_timeout(Duration::from_secs(10));
+        for appearance in [
+            Appearance::System,
+            Appearance::Light,
+            Appearance::Dark,
+            Appearance::Dusk,
+        ] {
+            for accent in Accent::ALL {
+                let settings = Settings {
+                    appearance,
+                    accent: *accent,
+                    ..Settings::default()
+                };
+                cx.update(|cx| {
+                    apply(&settings, cx);
+                    // The caret reads the Base layer's copy of the theme.
+                    assert_eq!(gpui_kit::base::Theme::global(cx).cursor_blink, policy);
+                });
+            }
+        }
     }
 
     #[test]
