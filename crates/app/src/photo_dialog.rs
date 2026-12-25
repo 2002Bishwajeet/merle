@@ -510,6 +510,7 @@ impl Render for PhotoDialog {
         v_flex()
             .key_context(KEY_CONTEXT)
             .w_full()
+            .pt(space.sm)
             .items_center()
             .gap(space.lg)
             .child(self.render_circle(state, window, cx))

@@ -3089,7 +3089,7 @@ async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx:
                 "Test connection",
                 "Edit account\u{2026}",
                 "Rename",
-                "Choose photo\u{2026}",
+                "Your photo\u{2026}",
                 "Remove account\u{2026}"
             ]
             .map(str::to_owned)

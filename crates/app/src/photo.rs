@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn the_photo_is_the_part_of_the_picture_in_the_circle() {
-        let picture = open_bytes(&encoded(&wide(900, 300), ImageFormat::Png)).unwrap();
+        let picture = open_bytes(&encoded(&wide(1800, 600), ImageFormat::Png)).unwrap();
         let middle = picture.centred();
         let colour = |placement: Placement| {
             let square = picture.square(placement);
