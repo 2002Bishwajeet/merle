@@ -28,8 +28,9 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, re
 /// so they are all here; an agent's can be, so it counts as a plain one does.
 ///
 /// A plain draft, or an agent's, is here while a save of it is queued or was refused, or one is
-/// still to be queued, or its saved copy was deleted since. With none of those, the server saved it
-/// without saying its UID, or renumbered Drafts since, so it is there.
+/// still to be queued, or its saved copy was deleted since; one this computer moved out of Drafts
+/// isn't deleted. With none of those, the server saved it without saying its UID, or renumbered
+/// Drafts since, so it is there, and a plain draft stays out while a newer version waits.
 const KEPT_HERE: &str = "account_id = ?1 AND sending = 0
     AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
     AND id NOT IN (SELECT draft FROM trashed_drafts)
@@ -39,14 +40,22 @@ const KEPT_HERE: &str = "account_id = ?1 AND sending = 0
         JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
         LEFT JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
         WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'
-        AND (c.uid IS NOT NULL OR v.uid >= b.uid_next))
+        AND (c.uid IS NOT NULL OR (v.uid >= b.uid_next AND NOT (drafts.encrypt = 0 AND v.alone = 1
+            AND (drafts.owed > 0 OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
+                AND o.action = 'draft' AND o.draft = drafts.id))))))
+    AND (encrypt = 1 OR (id NOT IN (SELECT draft FROM draft_blind_saves)
+        AND NOT EXISTS (SELECT 1 FROM draft_versions v
+            JOIN mailboxes b ON b.account_id = v.account_id AND b.role = 'drafts'
+            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id
+            AND v.uid_validity != b.uid_validity)))
     AND ((encrypt = 1 AND id NOT IN (SELECT draft FROM agent_drafts))
         OR owed > 0
         OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
             AND o.action = 'draft' AND o.draft = drafts.id)
         OR EXISTS (SELECT 1 FROM draft_versions v
             JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
-            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'))";
+            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'
+            AND v.moved_out = 0))";
 
 /// Leaves out the drafts in Trash with their copy ([`Store::trash_drafts`]).
 pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_drafts WHERE restored = 0)";
@@ -668,7 +677,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_draft_to_be_encrypted_is_kept_here_until_it_is_handed_over() {
+    fn every_unfinished_draft_is_kept_here_until_it_is_handed_over() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         for id in [1, 2, 3] {
@@ -833,7 +842,83 @@ pub(crate) mod tests {
         store.put_draft(&plain(1)).unwrap();
         let id = queue_save(&mut store);
         store.draft_saved(AccountId(1), id, 1, &[]).unwrap();
+        let saved = kept_here(&store);
+        store.put_draft(&plain(1)).unwrap();
+        let typed = kept_here(&store);
+        queue_save(&mut store);
+        assert_eq!((saved, typed, kept_here(&store)), (vec![], vec![], vec![]));
+    }
+
+    #[test]
+    fn a_plain_draft_whose_copy_drafts_renumbered_is_not_kept_here() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 6);
+        store.adopt_draft(&plain(1), copy_at(5)).unwrap();
+        let mut drafts = store.mailboxes(AccountId(1)).unwrap()[0].1.clone();
+        drafts.sync = drafts.sync.map(|sync| engine::SyncState {
+            uid_validity: UidValidity::new(2).unwrap(),
+            ..sync
+        });
+        store.save_mailbox(AccountId(1), &drafts).unwrap();
+        store.put_draft(&plain(1)).unwrap();
         assert_eq!(kept_here(&store), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_first_save_drafts_has_not_synced_is_kept_here_once_typed_on() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 7);
+        store.put_draft(&plain(1)).unwrap();
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(7)]).unwrap();
+        let saved = kept_here(&store);
+        store.put_draft(&plain(1)).unwrap();
+        let typed = kept_here(&store);
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(8)]).unwrap();
+        store.put_draft(&plain(1)).unwrap();
+        let typed_again = kept_here(&store);
+        drafts_holds(&mut store, 8);
+        drafts_synced(&mut store, 9);
+        assert_eq!(
+            (saved, typed, typed_again, kept_here(&store)),
+            (vec![], vec![1], vec![1], vec![])
+        );
+    }
+
+    #[test]
+    fn a_plain_draft_moved_out_of_drafts_is_not_kept_here() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 6);
+        drafts_holds(&mut store, 5);
+        store.adopt_draft(&plain(1), copy_at(5)).unwrap();
+        let archive = engine::Mailbox {
+            name: "Archive".into(),
+            delimiter: None,
+            role: Some(engine::MailboxRole::Archive),
+            spare_role: None,
+            sync: None,
+        };
+        store.save_mailbox(AccountId(1), &archive).unwrap();
+        let moved = engine::Action::Move {
+            messages: engine::Messages {
+                mailbox: "Drafts".into(),
+                uid_validity: copy_at(5).uid_validity,
+                uids: vec![copy_at(5).uid],
+            },
+            to: "Archive".into(),
+        };
+        let undo = store.queue(AccountId(1), &moved).unwrap();
+        let queued = kept_here(&store);
+        store.undo(&undo).unwrap();
+        let undone = kept_here(&store);
+        store.queue(AccountId(1), &moved).unwrap();
+        let id = store.next_action(AccountId(1)).unwrap().unwrap().id;
+        store.dequeue(id).unwrap();
+        assert_eq!((queued, undone, kept_here(&store)), (vec![], vec![], vec![]));
     }
 
     #[test]
@@ -873,7 +958,22 @@ pub(crate) mod tests {
     fn a_draft_whose_save_is_on_its_way_to_the_server_is_not_kept_here() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
-        drafts_synced(&mut store, 7);
+        let synced = |store: &mut Store, uid_next| {
+            let mailbox = engine::Mailbox {
+                name: "Drafts".into(),
+                delimiter: None,
+                role: Some(engine::MailboxRole::Drafts),
+                spare_role: None,
+                sync: Some(engine::SyncState {
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uid_next: Uid::new(uid_next).unwrap(),
+                    message_count: 0,
+                    highest_modseq: None,
+                }),
+            };
+            store.save_mailbox(AccountId(1), &mailbox).unwrap();
+        };
+        synced(&mut store, 7);
         store.put_draft(&draft(1, None)).unwrap();
         let save = engine::Action::AppendDraft {
             draft: 1,
@@ -885,9 +985,13 @@ pub(crate) mod tests {
         let id = store.next_action(AccountId(1)).unwrap().unwrap().id;
         store.give_up(id, "refused").unwrap();
         let refused = kept_here(&store);
-        store.draft_saved(AccountId(1), id, 1, &[copy_at(7)]).unwrap();
+        let copy = SavedDraft {
+            uid_validity: UidValidity::new(1).unwrap(),
+            uid: Uid::new(7).unwrap(),
+        };
+        store.draft_saved(AccountId(1), id, 1, &[copy]).unwrap();
         let saved = kept_here(&store);
-        drafts_synced(&mut store, 8);
+        synced(&mut store, 8);
         let deleted_elsewhere = kept_here(&store);
         assert_eq!(
             (queued, refused, saved, deleted_elsewhere),
