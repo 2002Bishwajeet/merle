@@ -9,7 +9,7 @@
 
 *Open code. Sealed letters. Agents by invitation.*
 
-A mail client written entirely in Rust, built to use little memory and to keep your mail yours. It reads IMAP and POP3 accounts, sends over SMTP, encrypts and verifies with OpenPGP and S/MIME, keeps everything in an encrypted local store with instant search, and lets AI agents work with your mail only as far as you allow.
+A mail client written entirely in Rust, built to keep your mail yours. It reads IMAP and POP3 accounts, sends over SMTP, encrypts and verifies with OpenPGP and S/MIME, keeps everything in an encrypted local store with instant search, and lets AI agents work with your mail only as far as you allow.
 
 **Status: alpha.** The owner uses it daily. Expect rough edges, and keep another client around for now.
 
