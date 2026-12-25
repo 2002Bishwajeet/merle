@@ -13,6 +13,7 @@ use pgp::packet::{
 };
 use pgp::ser::Serialize;
 use pgp::types::{ExpirationDuration, KeyDetails, Password, SigningKey, Timestamp};
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{Error, Result};
 
@@ -154,10 +155,10 @@ fn own_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k 
 /// it and nowhere else; it stores them without a passphrase because the store is encrypted.
 pub trait SecretKeyStore {
     /// Keeps `key` (binary OpenPGP transferable secret key), replacing one with the same
-    /// fingerprint.
+    /// fingerprint, and wipes it.
     fn save_secret_key(&mut self, fingerprint: &Fingerprint, key: Vec<u8>) -> Result<()>;
 
-    /// Every secret key saved, in the form it was saved.
+    /// Every secret key saved, in the form it was saved. The caller wipes them.
     fn secret_keys(&self) -> Result<Vec<Vec<u8>>>;
 }
 
@@ -350,8 +351,15 @@ pub fn public_keys(store: &dyn SecretKeyStore) -> Result<Vec<PublicKey>> {
         .collect())
 }
 
-/// Secret keys read from a store, for opening or protecting mail: nothing can be saved.
+/// Secret keys read from a store, for opening or protecting mail: nothing can be saved. They are wiped when
+/// this is dropped.
 pub struct ReadOnlyKeys(pub Vec<Vec<u8>>);
+
+impl Drop for ReadOnlyKeys {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl SecretKeyStore for ReadOnlyKeys {
     fn save_secret_key(&mut self, _: &Fingerprint, _: Vec<u8>) -> Result<()> {
@@ -364,9 +372,8 @@ impl SecretKeyStore for ReadOnlyKeys {
 }
 
 pub(crate) fn secret_keys(store: &dyn SecretKeyStore) -> Result<Vec<SignedSecretKey>> {
-    store
-        .secret_keys()?
-        .iter()
+    let keys = Zeroizing::new(store.secret_keys()?);
+    keys.iter()
         .map(|bytes| Ok(SignedSecretKey::from_bytes(bytes.as_slice())?))
         .collect()
 }

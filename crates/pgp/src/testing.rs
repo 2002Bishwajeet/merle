@@ -15,6 +15,19 @@ use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, Time
 
 use crate::{PublicKey, SecretKeyStore};
 
+/// The parts of the secret `key`, in binary, that its public key lacks, to look for where they must not be.
+pub fn secret_parts(key: &[u8]) -> Vec<[u8; 16]> {
+    let public = crate::public_keys(&crate::ReadOnlyKeys(vec![key.to_vec()])).expect("a secret key")[0]
+        .to_bytes()
+        .expect("a public key");
+    let (parts, _) = key.as_chunks::<16>();
+    parts
+        .iter()
+        .filter(|part| !public.windows(16).any(|window| window == *part))
+        .copied()
+        .collect()
+}
+
 /// 1 January 2020, when every [`TestKey`] was made: day 0.
 const MADE: u32 = 1_577_836_800;
 const DAY: u32 = 24 * 60 * 60;

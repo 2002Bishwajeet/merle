@@ -9,6 +9,7 @@ use mail_pgp::{
     Error, Fingerprint, Protection, PublicKey, SecretKeyStore, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
+use zeroize::Zeroizing;
 
 use crate::{Unprotected, smime};
 
@@ -18,7 +19,7 @@ pub struct Keys<'a>(pub &'a mut Store);
 impl SecretKeyStore for Keys<'_> {
     fn save_secret_key(&mut self, fingerprint: &Fingerprint, key: Vec<u8>) -> mail_pgp::Result<()> {
         self.0
-            .save_secret_key(&fingerprint.0, &key)
+            .save_secret_key(&fingerprint.0, &Zeroizing::new(key))
             .map_err(|error| Error::Store(error.to_string()))
     }
 

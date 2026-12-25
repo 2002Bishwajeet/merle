@@ -7,8 +7,10 @@ use engine::{
     ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
+use zeroize::Zeroizing;
 
 use crate::messages::unix_seconds;
+use crate::sealed::{SECRET_KEYS, SMIME_KEYS};
 use crate::{Result, Store};
 
 const APPEARANCE: &str = "appearance";
@@ -411,19 +413,39 @@ impl Store {
 
     /// Keeps an OpenPGP secret key, replacing the one with the same fingerprint.
     pub fn save_secret_key(&mut self, fingerprint: &str, key: &[u8]) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO secret_keys (fingerprint, key) VALUES (?1, ?2)
-             ON CONFLICT (fingerprint) DO UPDATE SET key = ?2",
-            params![fingerprint, key],
+        let root = self.root.clone();
+        let change = self.write()?;
+        let (key, sealed) = SECRET_KEYS.kept(root.as_deref(), fingerprint, key)?;
+        change.execute(
+            "INSERT INTO secret_keys (fingerprint, key, sealed) VALUES (?1, ?2, ?3)
+             ON CONFLICT (fingerprint) DO UPDATE SET key = ?2, sealed = ?3",
+            params![fingerprint, key, sealed],
         )?;
+        change.commit()?;
         Ok(())
     }
 
-    /// Every secret key, oldest first.
+    /// Every secret key, oldest first. The caller wipes them.
     pub fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
-        let mut keys = self.conn.prepare("SELECT key FROM secret_keys ORDER BY rowid")?;
-        let keys = keys.query_map([], |row| row.get(0))?;
-        Ok(keys.collect::<rusqlite::Result<_>>()?)
+        let mut select = self
+            .conn
+            .prepare("SELECT fingerprint, key, sealed FROM secret_keys ORDER BY rowid")?;
+        let mut keys: Vec<Zeroizing<Vec<u8>>> = Vec::new();
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            keys.push(SECRET_KEYS.opened(self.root.as_deref(), row)?);
+        }
+        Ok(keys.iter_mut().map(|key| std::mem::take(&mut **key)).collect())
+    }
+
+    /// Copies every row that holds a secret key to `fingerprint` as it is, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn copy_secret_keys(&self, fingerprint: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO secret_keys (fingerprint, key, sealed) SELECT ?1, key, sealed FROM secret_keys",
+            [fingerprint],
+        )?;
+        Ok(())
     }
 
     /// Records that a backup file of the secret key with `fingerprint` was just written, which held
@@ -579,20 +601,31 @@ impl Store {
     /// Keeps an S/MIME private key and its certificate chain, replacing the one whose
     /// certificate has the same fingerprint.
     pub fn save_smime_identity(&mut self, fingerprint: &str, key: &[u8], chain: &[u8]) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO smime_identities (fingerprint, key, chain) VALUES (?1, ?2, ?3)",
-            params![fingerprint, key, chain],
+        let root = self.root.clone();
+        let change = self.write()?;
+        let (key, sealed) = SMIME_KEYS.kept(root.as_deref(), fingerprint, key)?;
+        change.execute(
+            "INSERT OR REPLACE INTO smime_identities (fingerprint, key, chain, sealed) VALUES (?1, ?2, ?3, ?4)",
+            params![fingerprint, key, chain, sealed],
         )?;
+        change.commit()?;
         Ok(())
     }
 
-    /// Every S/MIME private key with its certificate chain, by fingerprint.
+    /// Every S/MIME private key with its certificate chain, by fingerprint. The caller wipes the keys.
     pub fn smime_identities(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let mut identities = self
+        let mut select = self
             .conn
-            .prepare("SELECT key, chain FROM smime_identities ORDER BY fingerprint")?;
-        let identities = identities.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(identities.collect::<rusqlite::Result<_>>()?)
+            .prepare("SELECT fingerprint, key, sealed, chain FROM smime_identities ORDER BY fingerprint")?;
+        let mut identities: Vec<(Zeroizing<Vec<u8>>, Vec<u8>)> = Vec::new();
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            identities.push((SMIME_KEYS.opened(self.root.as_deref(), row)?, row.get(3)?));
+        }
+        Ok(identities
+            .iter_mut()
+            .map(|(key, chain)| (std::mem::take(&mut **key), std::mem::take(chain)))
+            .collect())
     }
 
     pub fn remove_smime_identity(&mut self, fingerprint: &str) -> Result<()> {

@@ -47,8 +47,8 @@ pub use junk::{
     junk_tokens, server_verdict,
 };
 pub use notifications::{
-    Alert, AlertId, AlertKind, InboxChange, InboxChanges, MailKey, NewMail, Notifier, SUMMARY_OVER,
-    is_automated,
+    Alert, AlertId, AlertKind, FILING_WAIT, InboxChange, InboxChanges, MailKey, NewMail, Notifier,
+    SUMMARY_OVER, is_automated,
 };
 pub use oauth::{Credential, Provider};
 pub use pacing::{Check, Pacing, server_busy};

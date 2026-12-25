@@ -32,6 +32,7 @@ sha1 = { version = "0.10", features = ["oid"] }
 sha2 = { version = "0.10", features = ["oid"] }
 thiserror = "2"
 x509-cert = { version = "0.2", features = ["builder"] }
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # The roots Windows trusts for email: rustls-native-certs keeps only those trusted for TLS.

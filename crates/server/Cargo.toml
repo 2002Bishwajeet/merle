@@ -37,6 +37,7 @@ engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 mail-server = { path = ".", features = ["testing"] }
 mail-mcp = { path = "../mcp" }
+mail-pgp = { path = "../pgp", features = ["testing"] }
 # The certificate of a mail server a test scripts.
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }

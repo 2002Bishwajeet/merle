@@ -129,6 +129,14 @@ impl Store {
     pub fn category(&self, message: MessageId) -> Result<Option<Category>> {
         category_of(&self.conn, message)
     }
+
+    /// The category `message` was filed under, or `None` while it has yet to be.
+    pub fn filed_under(&self, message: MessageId) -> Result<Option<Category>> {
+        match due(&self.conn, message)? {
+            Some(false) => self.category(message),
+            _ => Ok(None),
+        }
+    }
 }
 
 fn category_of(conn: &Connection, message: MessageId) -> Result<Option<Category>> {

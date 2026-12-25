@@ -289,6 +289,18 @@ pub struct Settings {
     pub agents: Agents,
 }
 
+impl Settings {
+    /// Whether new mail of `account` that is filed under `category` is notified. Primary takes in
+    /// the categories turned off, whose mail is listed there.
+    pub fn notifies(&self, account: AccountId, category: Category) -> bool {
+        match self.notify_accounts.mail(account) {
+            NotifyMail::All => true,
+            NotifyMail::Primary => self.categories.listed_in(Category::Primary).contains(&category),
+            NotifyMail::Nothing => false,
+        }
+    }
+}
+
 /// The narrowest the message list column goes, in pixels.
 pub const MIN_LIST_WIDTH: u32 = 308;
 /// The width of the message list column until the user drags it, in pixels.

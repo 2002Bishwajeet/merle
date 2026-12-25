@@ -122,7 +122,13 @@ impl Home {
 
     /// Hands a draft from `account` to bob, with `text` as its subject and body, over to be sent now.
     pub fn send(&self, id: u64, account: &Account, text: &str) {
+        self.send_signed(id, account, text, false);
+    }
+
+    /// As [`Home::send`], signed with the sender's key if `sign`.
+    pub fn send_signed(&self, id: u64, account: &Account, text: &str, sign: bool) {
         let draft = LocalDraft {
+            sign,
             to: vec![person(fixture::BOB.email)],
             subject: text.into(),
             text: text.into(),

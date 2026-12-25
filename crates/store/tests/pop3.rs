@@ -136,6 +136,19 @@ fn a_download_lands_unread_in_the_local_inbox_with_its_body() {
 }
 
 #[test]
+fn a_download_with_an_armored_message_in_its_text_is_known_as_encrypted() {
+    let (_dir, mut store) = open();
+    let armored = b"From: Bob <bob@example.com>\r\nSubject: Layoffs\r\n\r\n\
+        -----BEGIN PGP MESSAGE-----\r\n\r\nwV4D\r\n-----END PGP MESSAGE-----\r\n";
+    let encrypted = [armored.to_vec(), raw("lunch")].map(|raw| {
+        let mail = store.save_download(ACCOUNT, &listed("a"), &raw).unwrap();
+        let stored = store.message_at(mail.key.mailbox, mail.key.uid).unwrap().unwrap();
+        (mail.encrypted, stored.envelope.marks.encrypted)
+    });
+    assert_eq!(encrypted, [(true, true), (false, false)]);
+}
+
+#[test]
 fn downloads_sharing_a_message_id_keep_their_own_bodies_and_envelopes() {
     let (_dir, mut store) = open();
     let direct = raw("lunch");
