@@ -1,11 +1,12 @@
 //! Settings › Agents: what agents connected through MCP may see and do, whom they may write to,
 //! and every call they made (ADR-0008).
 
-use engine::{AccountId, AgentTool, MailboxRole, is_valid_email};
+use std::rc::Rc;
+
+use engine::{AccountId, AgentAccess, AgentTool, MailboxRole, is_valid_email};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -14,7 +15,7 @@ use gpui_kit::{
 };
 
 use super::SettingsScreen;
-use super::controls::{Group, Row, labelled, rows};
+use super::controls::{Group, Row, choice_menu, labelled, menu_button, rows};
 use crate::agents;
 use crate::components::muted_line;
 use crate::mail::AccountState;
@@ -30,34 +31,22 @@ const WHERE_MAIL_GOES: &str = "What an agent reads goes to the company that runs
 
 const DECRYPTED: &str = "Agents see it decrypted, and that text goes to the same company. Off, they see only that it is encrypted.";
 
+const LEVEL: &str = "What agents may do";
+
 impl SettingsScreen {
     pub(super) fn agents(&self, cx: &Context<Self>) -> Vec<Group> {
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
-        let accounts: Vec<AccountId> = mail.accounts().iter().map(|state| state.account.id).collect();
         let enabled = self
             .switch_row(
                 "agents-enabled",
                 "Let agents use Merle",
                 agents.enabled,
                 true,
-                move |settings, on| match on {
-                    true => settings.agents.turn_on(&accounts),
-                    false => settings.agents.enabled = false,
-                },
+                |settings, on| settings.agents.enabled = on,
                 cx,
             )
             .note("They connect with merle-mcp and see only what you allow here. Every call is logged.");
-        let send = self
-            .switch_row(
-                "agents-send",
-                "Agents may ask to send mail",
-                agents.send_with_approval,
-                agents.enabled,
-                |settings, on| settings.agents.send_with_approval = on,
-                cx,
-            )
-            .note("You approve each message in Merle before it goes.");
         let attach = self
             .switch_row(
                 "agents-executables",
@@ -76,9 +65,7 @@ impl SettingsScreen {
             .child(WHERE_MAIL_GOES)
             .test_support();
         let mut groups = vec![
-            Group::default()
-                .child(goes)
-                .child(rows([enabled, send, attach], cx)),
+            Group::default().child(goes).child(rows([enabled, attach], cx)),
             self.allowlist(cx),
         ];
         groups.extend(mail.accounts().iter().map(|state| self.agents_account(state, cx)));
@@ -86,12 +73,12 @@ impl SettingsScreen {
         groups
     }
 
-    /// What agents see of one account, and what they may change in it.
+    /// How far agents may go with one account, what they see of it, and what they may change in it.
     fn agents_account(&self, state: &AccountState, cx: &Context<Self>) -> Group {
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
         let id = state.account.id;
-        let visible = self.visible_row(state, cx);
+        let access = self.level_row(state, cx);
         let decrypt = self
             .switch_row(
                 format!("agents-decrypt-{}", id.0),
@@ -156,7 +143,7 @@ impl SettingsScreen {
             .child(AGENT_CHANGES)
             .test_support();
         Group::new(state.label())
-            .child(rows([visible, decrypt], cx))
+            .child(rows([access, decrypt], cx))
             .child(
                 checkboxes(
                     "Folders",
@@ -169,56 +156,84 @@ impl SettingsScreen {
             .child(checkboxes("Changes", explained, tool_boxes, cx).children(self.failed(&changes, cx)))
     }
 
-    /// The switch that shows one account to agents. The first time, it asks before it saves.
-    fn visible_row(&self, state: &AccountState, cx: &Context<Self>) -> Row {
+    /// The menu of how far agents may go with one account. The first level above Nothing is asked
+    /// about before it saves.
+    fn level_row(&self, state: &AccountState, cx: &Context<Self>) -> Row {
         let agents = &self.mail.read(cx).settings().agents;
         let id = state.account.id;
-        let control = SharedString::from(format!("agents-account-{}", id.0));
-        let enabled = agents.enabled;
-        let asked = agents.agreed_accounts.contains(&id);
-        let label = state.label();
-        let failed = self.failed(&control, cx);
-        let toggle = Switch::new(control.clone())
-            .small()
-            .checked(agents.sees_account(id))
-            .disabled(!enabled)
-            .accessibility_label("Visible to agents")
-            .on_click(cx.listener(move |this, on: &bool, window, cx| {
-                let on = *on;
-                if on && !asked {
-                    this.ask_to_show(id, &label, window, cx);
-                } else {
-                    this.save(
-                        control.clone(),
-                        |settings| settings.agents.show_account(id, on),
-                        cx,
-                    );
-                }
-            }));
-        Row::new("Visible to agents")
-            .disabled(!enabled)
-            .control(toggle)
-            .failed(failed)
+        let control = SharedString::from(format!("agents-access-{}", id.0));
+        let level = agents.access(id);
+        let asks = level == AgentAccess::Nothing && !agents.agreed_accounts.contains(&id);
+        let (level_name, allowed) = access_words(level);
+        let choices = AgentAccess::ALL
+            .iter()
+            .map(|level| {
+                let key = format!("{control}-{}", level.key());
+                (key.into(), access_words(*level).0.into())
+            })
+            .collect();
+        let chosen = AgentAccess::ALL.iter().position(|&other| other == level);
+        let (this, label, menu) = (cx.weak_entity(), state.label(), control.clone());
+        let choose = Rc::new(move |at, window: &mut Window, cx: &mut App| {
+            let Some(&level) = AgentAccess::ALL.get(at) else {
+                return;
+            };
+            if asks && level > AgentAccess::Nothing {
+                let (this, label) = (this.clone(), label.clone());
+                // After the menu has closed, which would otherwise take the focus back.
+                window.defer(cx, move |window, cx| {
+                    this.update(cx, |this, cx| this.ask_to_show(id, level, &label, window, cx))
+                        .ok();
+                });
+            } else {
+                this.update(cx, |this, cx| {
+                    this.save(menu.clone(), |settings| settings.agents.set_access(id, level), cx);
+                })
+                .ok();
+            }
+        });
+        Row::new(LEVEL)
+            .failed(self.failed(&control, cx))
+            .control(choice_menu(
+                menu_button(control, LEVEL, level_name, cx),
+                choices,
+                chosen,
+                choose,
+            ))
+            .note(allowed)
     }
 
     /// Asks whether agents may see `account`, naming what they would; only agreeing changes anything.
-    fn ask_to_show(&self, account: AccountId, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_to_show(
+        &self,
+        account: AccountId,
+        level: AgentAccess,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title = SharedString::from(format!("Let agents see \u{201c}{label}\u{201d}?"));
-        let description = SharedString::from(self.what_agents_would_see(account, cx));
+        let description = SharedString::from(self.what_agents_would_see(account, level, cx));
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
                 .title(title.clone())
-                .description(description.clone())
+                .description(
+                    div()
+                        .id("agents-ask-what")
+                        .aria_label(description.clone())
+                        .child(description.clone())
+                        .test_support(),
+                )
                 .ok_text("Let agents see it")
                 .cancel_text("Cancel")
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.save(
-                            format!("agents-account-{}", account.0),
-                            |settings| settings.agents.agree_to_account(account),
+                            format!("agents-access-{}", account.0),
+                            |settings| settings.agents.set_access(account, level),
                             cx,
                         );
                     })
@@ -228,19 +243,20 @@ impl SettingsScreen {
         });
     }
 
-    fn what_agents_would_see(&self, account: AccountId, cx: &App) -> String {
+    fn what_agents_would_see(&self, account: AccountId, level: AgentAccess, cx: &App) -> String {
         let mail = self.mail.read(cx);
         let mut agreed = mail.settings().agents.clone();
-        agreed.agree_to_account(account);
-        let hidden: Vec<String> = mail
-            .store()
-            .mailboxes(account)
-            .unwrap_or_default()
-            .into_iter()
+        agreed.enabled = true;
+        agreed.set_access(account, level);
+        let mailboxes = mail.store().mailboxes(account).unwrap_or_default();
+        let hidden: Vec<String> = mailboxes
+            .iter()
             .filter(|(_, mailbox)| !agreed.sees_mailbox(account, &mailbox.name, mailbox.purpose()))
             .map(|(_, mailbox)| folder_label(mailbox.role, &mailbox.name))
             .collect();
         let folders = match hidden.split_last() {
+            // Before the first sync there are no folders to name, only the ones hidden by default.
+            None if mailboxes.is_empty() => "in every folder except Junk and Trash".to_owned(),
             None => "in every folder".to_owned(),
             Some((last, [])) => format!("in every folder except {last}"),
             Some((last, rest)) => format!("in every folder except {} and {last}", rest.join(", ")),
@@ -390,6 +406,22 @@ fn checkboxes(name: &'static str, note: impl IntoElement, boxes: Vec<Checkbox>, 
                     .map(|checkbox| div().w_1_3().pr(space.sm).child(checkbox)),
             ),
         )
+}
+
+/// A level's name, and what agents may do at it.
+fn access_words(access: AgentAccess) -> (&'static str, &'static str) {
+    match access {
+        AgentAccess::Nothing => ("Nothing", "Agents don't know this account is here."),
+        AgentAccess::Read => ("Read only", "Search and read, without Junk and Trash."),
+        AgentAccess::Draft => (
+            "Read and draft",
+            "Also write drafts, only to the addresses on the allowlist.",
+        ),
+        AgentAccess::Send => (
+            "Ask before sending",
+            "Also ask to send. You read and approve each message first.",
+        ),
+    }
 }
 
 fn folder_label(role: Option<MailboxRole>, name: &str) -> String {

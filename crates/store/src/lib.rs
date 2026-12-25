@@ -187,7 +187,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0046_identity_addresses.sql"),
     include_str!("../migrations/0047_sealed_private_keys.sql"),
     include_str!("../migrations/0048_key_dates.sql"),
-    include_str!("../migrations/0049_agent_agreement.sql"),
+    include_str!("../migrations/0049_agent_access.sql"),
+    include_str!("../migrations/0050_agent_agreement.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -731,36 +732,32 @@ mod tests {
 
     #[test]
     fn an_update_counts_the_accounts_agents_see_as_agreed_to() {
-        let agreed = |enabled: bool| {
-            let dir = TempDir::new().unwrap();
-            let path = dir.path().join("mail.db");
-            let conn = old_profile(&path, migrations_before("agreed INTEGER"));
-            conn.execute_batch(&format!(
-                "INSERT INTO accounts (id, host, port, tls, username)
-                     VALUES (1, 'h', 993, 'implicit', 'a'), (2, 'h', 993, 'implicit', 'b'),
-                         (3, 'h', 993, 'implicit', 'c');
-                 INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (2, 1, 0), (3, 0, 1);
-                 INSERT INTO settings (name, value) VALUES ('agents', '{}');",
-                u8::from(enabled)
-            ))
-            .unwrap();
-            drop(conn);
-            let agents = Store::open(&path, &test_key())
-                .unwrap()
-                .settings()
-                .unwrap()
-                .agents;
-            let seen: Vec<_> = (1..=3)
-                .map(|id| agents.sees_account(engine::AccountId(id)))
-                .collect();
-            (agents.agreed_accounts, seen)
-        };
-        let ids = |ids: &[u64]| ids.iter().map(|&id| engine::AccountId(id)).collect::<Vec<_>>();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = old_profile(&path, migrations_before("agreed INTEGER"));
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username)
+                 VALUES (1, 'h', 993, 'implicit', 'a'), (2, 'h', 993, 'implicit', 'b'),
+                     (3, 'h', 993, 'implicit', 'c');
+             INSERT INTO agent_accounts (account_id, access, decrypt)
+                 VALUES (1, 'read', 0), (2, 'nothing', 1), (3, 'send', 0);
+             INSERT INTO settings (name, value) VALUES ('agents_enabled', '1');",
+        )
+        .unwrap();
+        drop(conn);
+        let agents = Store::open(&path, &test_key())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .agents;
+        let seen: Vec<_> = (1..=3)
+            .map(|id| agents.sees_account(engine::AccountId(id)))
+            .collect();
         assert_eq!(
-            (agreed(true), agreed(false)),
+            (agents.agreed_accounts, seen),
             (
-                (ids(&[1, 3]), vec![true, false, true]),
-                (ids(&[]), vec![false; 3])
+                vec![engine::AccountId(1), engine::AccountId(3)],
+                vec![true, false, true]
             )
         );
     }

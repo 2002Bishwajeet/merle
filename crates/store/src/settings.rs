@@ -1,10 +1,10 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Categories, Category, ComposeCorner,
-    ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess,
-    NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings, TextSize,
-    ToolAccess, UpdateChannel,
+    Accent, Acceptance, AccountAccess, AccountId, AgentAccess, AgentTool, Agents, Appearance, Categories,
+    Category, ComposeCorner, ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH,
+    MIN_LIST_WIDTH, MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace,
+    SenderPhotos, Settings, TextSize, ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 use zeroize::Zeroizing;
@@ -41,8 +41,8 @@ const QUIET_WEEKENDS: &str = "quiet_weekends";
 const SENDER_PHOTOS: &str = "sender_photos";
 const COMPANY_LOGOS: &str = "company_logos";
 pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
-pub(crate) const AGENTS: &str = "agents";
-const AGENTS_SEND: &str = "agents_send";
+/// Not "agents", which a build from before the levels per account reads as every account open.
+const AGENTS: &str = "agents_enabled";
 const AGENTS_EXECUTABLES: &str = "agents_executables";
 
 /// A contact's OpenPGP public key as the store keeps it.
@@ -128,21 +128,21 @@ impl Store {
         }
         let mut agents = Agents {
             enabled: flag(AGENTS, defaults.agents.enabled),
-            send_with_approval: flag(AGENTS_SEND, defaults.agents.send_with_approval),
             executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
         let mut accounts = conn
-            .prepare("SELECT account_id, hidden, decrypt, agreed FROM agent_accounts ORDER BY account_id")?;
+            .prepare("SELECT account_id, access, decrypt, agreed FROM agent_accounts ORDER BY account_id")?;
         for row in accounts.query_map([], |row| {
             Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
         })? {
-            let (account, hidden, decrypt, agreed): (AccountId, bool, bool, bool) = row?;
+            let (account, access, decrypt, agreed): (AccountId, String, bool, bool) = row?;
             if agreed {
                 agents.agreed_accounts.push(account);
             }
-            if hidden {
-                agents.hidden_accounts.push(account);
+            let access = AgentAccess::from_key(&access).unwrap_or_default();
+            if access > AgentAccess::Nothing {
+                agents.accounts.push(AccountAccess { account, access });
             }
             if decrypt {
                 agents.decrypt_accounts.push(account);
@@ -249,8 +249,8 @@ impl Store {
     }
 
     /// Replaces the saved settings with `settings`. To change the saved ones, use
-    /// [`change_settings`](Self::change_settings): a copy read earlier would show agents an
-    /// account added since.
+    /// [`change_settings`](Self::change_settings): a copy read earlier would undo what another
+    /// process changed since, such as a level the user lowered.
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         let tx = self.write()?;
         Self::save_settings_on(&tx, settings)?;
@@ -316,7 +316,6 @@ impl Store {
             (SENDER_PHOTOS, settings.sender_photos.key()),
             (COMPANY_LOGOS, flag(settings.company_logos)),
             (AGENTS, flag(agents.enabled)),
-            (AGENTS_SEND, flag(agents.send_with_approval)),
             (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
             (CATEGORIES_ON_SERVER, flag(categories.on_server)),
         ];
@@ -352,17 +351,17 @@ impl Store {
             )?;
         }
         tx.execute("DELETE FROM agent_accounts", [])?;
-        let mut accounts = agents.hidden_accounts.clone();
+        let mut accounts: Vec<_> = agents.accounts.iter().map(|given| given.account).collect();
         accounts.extend(&agents.decrypt_accounts);
         accounts.extend(&agents.agreed_accounts);
         accounts.sort();
         accounts.dedup();
         for account in accounts {
             tx.execute(
-                "INSERT INTO agent_accounts (account_id, hidden, decrypt, agreed) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO agent_accounts (account_id, access, decrypt, agreed) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     account.0,
-                    agents.hidden_accounts.contains(&account),
+                    agents.access(account).key(),
                     agents.decrypt_accounts.contains(&account),
                     agents.agreed_accounts.contains(&account)
                 ],

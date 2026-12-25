@@ -8,14 +8,14 @@ stdin. Start the app and add an account first: the server refuses to create a st
 It has no network endpoint. What MCP over HTTP must do before `merle serve` offers it, and which
 boundary protects each tool, is in [SECURITY-SERVER.md](SECURITY-SERVER.md).
 
-Agent access is off until you turn it on in the app's Settings. Until then every tool answers
-that access is off. Settings also hide accounts and mailboxes from agents (Junk and Trash are
-hidden by default); the server reads them on every call. An account added while agent access is
-on starts hidden from agents, until you turn on "Visible to agents" for it in Settings, Agents.
+Agent access is off until you turn it on in the app's Settings. Until then no tool is listed, and
+each answers that access is off. Turning it on opens no account: what agents may do is set per
+account (What agents may do, below). Settings also hide mailboxes from agents (Junk and Trash are
+hidden by default). The server reads all of it on every call, so a change applies to the next one.
 
 Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment`,
-`create_draft`, `revise_draft`, `discard_draft`, `send_email` while Settings lets agents ask to
-send, and the change tools the user switched on (Changing mail, below). Everything that came
+`create_draft`, `revise_draft`, `discard_draft`, `send_email`, and the change tools the user
+switched on (Changing mail, below). A tool that no account allows is not listed. Everything that came
 from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
 (subjects, names, mailbox and attachment names) come back as one line, without control or
 format characters. A message is shown only when every mailbox it is in is allowed. A message whose body
@@ -26,6 +26,49 @@ from the server and one whose mailbox was rebuilt come back with an empty body a
 `body_skipped` reason. So does every message without a body when the download itself fails
 (server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
 exits, so a stale password is tried once.
+
+## What agents may do
+
+Each account has one of four levels, which you choose in Settings, Agents. An account starts at
+Nothing, also one added while agents are on. In the app, the first time you give an account a higher
+level it names what agents will be able to see and asks you to confirm; turning agents on asks
+nothing and opens nothing. `merle-server agents show`, below, does not ask.
+
+| Level | In Settings | What agents may do with the account |
+|---|---|---|
+| Nothing | Nothing | Nothing. No answer, count or error names the account. |
+| Read | Read only | List, search and read its mail, in the mailboxes shown to them. |
+| Draft | Read and draft | Also create, revise and discard drafts, to addresses on the allowlist. |
+| Send | Ask before sending | Also ask to send, which you approve in the app each time. |
+
+A call that needs a higher level than the account has is refused. Reading encrypted mail, the
+mailboxes shown and the change tools are set apart. They are off (Junk and Trash hidden) at every
+level until you change them, and count only at Read or above; the change tools don't need Draft.
+Lowering an account below Draft switches its change tools off, and Nothing also takes back its
+encrypted mail and the mailboxes you showed, such as Junk. Raising it again brings none of them
+back. A mailbox you hid stays hidden at every level. An email that waits for your approval when
+you lower the level still waits, and you can still send or reject it.
+
+`merle-server agents show` prints the level of each account. `agents show <id>` takes an account from
+Nothing to Read and leaves a higher level alone, and `agents hide <id>` takes it to Nothing. Draft and
+Send are given only in the app.
+
+An upgrade from a version without levels gives each account the narrower of what both allow:
+
+| Before | After |
+|---|---|
+| Agents off | Nothing, for every account |
+| Account hidden | Nothing |
+| Visible, nobody on the allowlist | Read |
+| Visible, somebody on the allowlist, sending off | Draft |
+| Visible, somebody on the allowlist, sending on | Send |
+
+An account at Nothing after it also lost its change tools, its encrypted mail and the mailboxes shown
+to agents; those you hid stay hidden. The allowlist, the switch for programs, the switch for agents
+and the log are as they were. An older version that opens the store afterwards finds agents off, or
+fails to read what they may do.
+
+## The tools
 
 `read_message` lists attachments with an `index`, name, type and size. `read_attachment` takes
 the message `id` and the `attachments` to read, by index, and returns each in the same fence as
@@ -144,8 +187,8 @@ Message-ID and send it wrote; Settings, Agents shows the log, with each draft an
 Nothing in Merle changes an entry, or deletes one before it is a year old. When the log can't be
 written, a read returns no mail, and a write says that its entry is missing.
 
-Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
-on agent access and that account's decryption switch in the app's Settings; the server
+Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, let them
+read the account and turn on its decryption switch in the app's Settings; the server
 follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
 
 S/MIME encrypted messages are always a placeholder, with `encryption` `not_decrypted`,
@@ -179,7 +222,7 @@ queue; after, by queuing the opposite flag change or moving the messages back, f
 Message-ID. When a moved message has none, or its mailbox was rebuilt on the server, it says the
 change can't be undone and changes nothing. An agent undoes only its own changes, each once, and
 `undo_action` is not limited. It follows the same switches as the change: once the user switched the
-tool off for the account, or hid the account or a mailbox the messages came from or were moved to,
+tool off for the account, or took the account to Nothing or hid a mailbox the messages came from or were moved to,
 it is refused (`tool_off`) and changes nothing.
 
 A refused change answers with JSON: `refused` is one of `tool_off`, `agents_off`,

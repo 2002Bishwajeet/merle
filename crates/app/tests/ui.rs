@@ -3833,36 +3833,6 @@ async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut Tes
     }
 }
 
-#[gpui_kit::test]
-async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_settings(cx: &mut TestAppContext) {
-    let mut accounts = Vec::new();
-    let Opened { window, inbox, .. } = &open_with(cx, |store| {
-        accounts.push(app::demo::seed(store, 0).unwrap());
-        store
-            .change_settings(|settings| settings.agents.enabled = true)
-            .unwrap();
-        accounts.push(app::demo::seed(store, 0).unwrap());
-    })
-    .await;
-    press(cx, *window, "ctrl-,");
-    let settings = cx.update(|cx| inbox.read(cx).settings().cloned()).unwrap();
-    cx.update_window(*window, |_, window, cx| {
-        settings.update(cx, |settings, cx| {
-            settings.show(app::settings::Area::Agents, window, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, *window);
-    let switches: Vec<_> = accounts
-        .iter()
-        .map(|id| {
-            let id = ElementId::Name(format!("agents-account-{}", id.0).into());
-            find_in(cx, *window, id).and_then(|switch| switch.checked())
-        })
-        .collect();
-    assert_eq!(switches, [Some(true), Some(false)]);
-}
-
 /// The demo inbox with `accounts` accounts, on Settings, Agents. Accounts exist before `agents` runs.
 async fn on_the_agents_page(
     cx: &mut TestAppContext,
@@ -3882,15 +3852,26 @@ async fn on_the_agents_page(
     (opened, added)
 }
 
-/// Whether the account's switch is on, and whether agents see it in the store.
-fn shared(cx: &mut TestAppContext, opened: &Opened, id: engine::AccountId) -> (Option<bool>, bool) {
-    let element = ElementId::Name(format!("agents-account-{}", id.0).into());
-    let switch = find_in(cx, opened.window, element).and_then(|switch| switch.checked());
+/// What the account's level menu says, and whether agents see it in the store.
+fn shared(cx: &mut TestAppContext, opened: &Opened, id: engine::AccountId) -> (String, bool) {
+    let element = ElementId::Name(format!("agents-access-{}", id.0).into());
+    let level = find_in(cx, opened.window, element).and_then(|menu| menu.label().map(str::to_owned));
     let saved = cx.update(|cx| {
         let mail = opened.inbox.read(cx).mail().read(cx);
         mail.store().settings().unwrap().agents.sees_account(id)
     });
-    (switch, saved)
+    (level.unwrap_or_default(), saved)
+}
+
+fn choose_level(cx: &mut TestAppContext, window: AnyWindowHandle, id: engine::AccountId, level: &str) {
+    let menu = format!("agents-access-{}", id.0);
+    click(cx, window, SharedString::from(menu.clone()));
+    click(cx, window, SharedString::from(format!("{menu}-{level}")));
+    settle(cx, window);
+}
+
+fn level(name: &str) -> String {
+    format!("What agents may do: {name}")
 }
 
 #[gpui_kit::test]
@@ -3910,20 +3891,20 @@ async fn agents_settings_say_where_what_an_agent_reads_goes(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &mut TestAppContext) {
-    let (opened, ids) = on_the_agents_page(cx, 1, |settings, ids| settings.agents.turn_on(ids)).await;
+    let (opened, ids) = on_the_agents_page(cx, 1, |settings, _| settings.agents.enabled = true).await;
     let (window, id) = (opened.window, ids[0]);
-    let switch = format!("agents-account-{}", id.0);
 
-    click(cx, window, SharedString::from(switch.clone()));
+    choose_level(cx, window, id, "read");
     let (title, ok) = dialog(cx, window);
+    let what = find_in(cx, window, "agents-ask-what").and_then(|what| what.label().map(str::to_owned));
     click(cx, window, "cancel");
     let cancelled = shared(cx, &opened, id);
-    click(cx, window, SharedString::from(switch.clone()));
+    choose_level(cx, window, id, "read");
     let asked_again = dialog(cx, window).0.is_some();
     click(cx, window, "ok");
     let agreed = shared(cx, &opened, id);
-    click(cx, window, SharedString::from(switch.clone()));
-    click(cx, window, SharedString::from(switch));
+    choose_level(cx, window, id, "nothing");
+    choose_level(cx, window, id, "read");
     let again = (dialog(cx, window).0, shared(cx, &opened, id));
 
     let label = cx.update(|cx| opened.inbox.read(cx).mail().read(cx).accounts()[0].label());
@@ -3935,12 +3916,20 @@ async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &m
         )
     );
     assert_eq!(
+        what.as_deref(),
+        Some(
+            "Agents will be able to search and read its mail in every folder except Junk and Trash. \
+             Encrypted mail stays encrypted to them. What an agent reads goes to the company that runs \
+             it, under that company's terms. An agent that runs on your own computer keeps it there."
+        )
+    );
+    assert_eq!(
         (cancelled, asked_again, agreed, again),
         (
-            (Some(false), false),
+            (level("Nothing"), false),
             true,
-            (Some(true), true),
-            (None, (Some(true), true))
+            (level("Read only"), true),
+            (None, (level("Read only"), true))
         )
     );
 }
@@ -3948,14 +3937,14 @@ async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &m
 #[gpui_kit::test]
 async fn turning_agents_on_shows_no_account_the_user_has_not_agreed_to(cx: &mut TestAppContext) {
     let (opened, ids) = on_the_agents_page(cx, 2, |settings, ids| {
-        settings.agents.agree_to_account(ids[0]);
+        settings.agents.set_access(ids[0], engine::AgentAccess::Read);
     })
     .await;
     click(cx, opened.window, "agents-enabled");
     let seen: Vec<_> = ids.iter().map(|&id| shared(cx, &opened, id)).collect();
     assert_eq!(
         (dialog(cx, opened.window).0, seen),
-        (None, vec![(Some(true), true), (Some(false), false)])
+        (None, vec![(level("Read only"), true), (level("Nothing"), false)])
     );
 }
 
