@@ -7,7 +7,7 @@ use engine::oauth::Grant;
 use engine::{AccountId, Credential, Error, Provider};
 use gpui_kit::{AppContext as _, Context, Task};
 
-use super::{Bodies, Mail, login_hint};
+use super::{Mail, login_hint};
 use crate::google::{Google, Missing, PERSONAL_INFO, Person};
 use crate::photo::{Photo, Picture, encode};
 
@@ -23,8 +23,8 @@ pub(super) enum Ask {
     Instead,
 }
 
-/// Google's answer: a name, and a photo that is kept by now.
-type Answer = Result<(Option<String>, Option<Photo>), Missing>;
+/// Google's answer: a name, and a photo with the PNG to keep of it.
+type Answer = Result<(Option<String>, Option<(Vec<u8>, Photo)>), Missing>;
 
 impl Mail {
     /// Whether the user chose `account`'s photo or to have none; so too when the store can't say.
@@ -114,18 +114,22 @@ impl Mail {
     }
 
     /// Asks Google, off the UI thread, for `account`'s photo and name, and shows what it gives. Whether the
-    /// account's sign-in gives the permission. A failure only goes to the log.
+    /// account's sign-in gives the permission. A failure only goes to the log. Dropping the task gives up on
+    /// the answer: nothing of it is kept.
     pub(super) fn ask_google(&mut self, account: AccountId, why: Ask, cx: &mut Context<Self>) -> Task<bool> {
         let Some(grant) = self.google_grant(account) else {
             return Task::ready(false);
         };
         self.record_google_asked(account, Some(SystemTime::now()));
         let with_photo = why == Ask::Instead || !self.photo_is_chosen(account);
-        let (google, store) = (self.profile.google.clone(), self.bodies());
+        let google = self.profile.google.clone();
         let asking = cx.background_spawn(async move {
             let Person { name, picture } = person(&google, &grant)?;
             let picture = picture.filter(|_| with_photo);
-            let photo = picture.and_then(|at| keep_photo(&google, &at, &store, account, why == Ask::Instead));
+            let photo = picture.and_then(|at| {
+                let png = middle_png(&google.picture(&at).ok()?).ok()?;
+                Photo::decode(&png).map(|photo| (png, photo))
+            });
             Ok((name, photo))
         });
         cx.spawn(async move |this, cx| {
@@ -164,8 +168,12 @@ impl Mail {
         {
             log::warn!("the account's name from Google wasn't kept: {error}");
         }
-        if photo.is_some() && !self.photo_is_chosen(account) {
-            self.show_photo(account, photo, cx);
+        if let Some((png, photo)) = photo {
+            match self.store.set_google_photo(account, &png, why == Ask::Instead) {
+                Ok(true) => self.show_photo(account, Some(photo), cx),
+                Ok(false) => {}
+                Err(error) => log::warn!("the photo from Google wasn't kept: {error}"),
+            }
         }
         true
     }
@@ -224,23 +232,6 @@ fn person(google: &Google, grant: &Grant) -> Result<Person, Missing> {
 fn middle_png(encoded: &[u8]) -> Result<Vec<u8>, String> {
     let picture = Picture::decode(Cursor::new(encoded))?;
     encode(&picture.square(picture.centred()))
-}
-
-/// Keeps the middle of the picture at `address` as `account`'s photo, as a chosen one is kept.
-fn keep_photo(
-    google: &Google,
-    address: &str,
-    store: &Bodies,
-    account: AccountId,
-    instead: bool,
-) -> Option<Photo> {
-    let png = middle_png(&google.picture(address).ok()?).ok()?;
-    let kept = store.with_store(|store| {
-        store
-            .set_google_photo(account, &png, instead)
-            .map_err(|error| error.to_string())
-    });
-    kept.ok()?.then(|| Photo::decode(&png)).flatten()
 }
 
 #[cfg(test)]

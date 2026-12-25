@@ -101,7 +101,8 @@ struct PhotoDialog {
     asking: bool,
     /// The picture on its way; a newer one takes its place.
     loading: Option<Task<()>>,
-    /// The Google photo on its way, or the browser page that asks for it. Closing the dialog gives up on it.
+    /// The Google photo on its way, or the browser page that asks for it. Closing the dialog, and choosing or
+    /// removing a photo, gives up on it.
     google: Option<Task<()>>,
     /// Where the pointer last held the picture.
     held: Point<Pixels>,
@@ -326,6 +327,7 @@ impl PhotoDialog {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(placed) = &self.placed else { return };
         let square = placed.picture.square(placed.placement);
+        self.google = None;
         let saving = self
             .mail
             .update(cx, |mail, cx| mail.choose_photo(self.account, square, cx));
@@ -340,6 +342,7 @@ impl PhotoDialog {
     }
 
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.google = None;
         let removed = self
             .mail
             .update(cx, |mail, cx| mail.remove_photo(self.account, cx));
@@ -1081,6 +1084,43 @@ mod tests {
         let kept = demo.photos(cx)[0].0.take().unwrap();
         assert_ne!(kept, old);
         assert_eq!(demo.label(cx, "photo-circle"), "Your photo now, from Google");
+    }
+
+    #[gpui_kit::test]
+    async fn googles_late_answer_changes_nothing_once_the_user_did_something_else(cx: &mut TestAppContext) {
+        let chosen = png();
+        for (button, kept) in [
+            ("photo-cancel", Some(400)),
+            ("photo-remove", None),
+            ("photo-save", Some(128)),
+        ] {
+            let google = Server::start(vec![Answer::ada(), Answer::ok(PICTURE, png())]);
+            let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+            let demo = Demo::open_with_google(cx, &google, &silent, PERMITTED, |store| {
+                store.set_account_photo(FIRST, Some(&chosen)).unwrap();
+                store.set_google_asked(FIRST, Some(SystemTime::now())).unwrap();
+            })
+            .await;
+            demo.open_dialog(cx);
+            if button == "photo-save" {
+                demo.drop_files(cx, &[&demo.picture()]);
+            }
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("photo-google", cx);
+            })
+            .unwrap();
+            while google.paths().len() < 2 {
+                assert!(cx.executor().tick(), "{button}: Google was never asked");
+            }
+            demo.click(cx, button);
+            assert!(!demo.shows(cx, "photo-circle"), "{button}");
+            let (photo, shown) = demo.photos(cx)[0].clone();
+            let width = photo.map(|png| image::load_from_memory(&png).unwrap().width());
+            assert_eq!((width, shown), (kept, kept.is_some()), "{button}");
+            let is_chosen = cx.update(|cx| demo.mail.read(cx).store().photo_is_chosen(FIRST));
+            assert!(is_chosen.unwrap(), "{button}");
+        }
     }
 
     #[gpui_kit::test]
