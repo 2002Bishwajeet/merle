@@ -27,6 +27,16 @@ from the server and one whose mailbox was rebuilt come back with an empty body a
 (server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
 exits, so a stale password is tried once.
 
+A body, in replies, search and snippets, is the text of the HTML part without what a person can't
+see: what inline styles hide by `display:none`, `visibility:hidden`, `opacity:0` or `font-size:0`,
+and text in the colour of its own background. That is an inline `color`, or a `<font color>`,
+with a contrast below 1.1 to 1 against the nearest `bgcolor`, `background-color` or plain
+`background` around it (white when there is none), links and captions included. Text over a
+background image or gradient, and in a colour that can't be read, is kept, and so is a child with
+a readable colour of its own. `<style>` blocks are not applied: what only they hide gets through,
+and white text on a background that only they paint is left out. Like the fence, this is a signal
+and not a boundary. What you see in the app does not change.
+
 ## What agents may do
 
 Each account has one of four levels, which you choose in Settings, Agents. An account starts at

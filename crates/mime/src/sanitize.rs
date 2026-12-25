@@ -13,6 +13,7 @@ use html5ever::tree_builder::{
 use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
+use crate::colour::{drop_unreadable, page_paint};
 use crate::unpainted::{drop_tracking_pixels, lift_captions, show_missing_images};
 
 /// HTML that is safe to render (ADR-0004): no scripts, forms, frames, event handlers or
@@ -54,7 +55,7 @@ const ELEMENT_BYTES: usize = 3 * TREE_BYTES_PER_BYTE;
 /// `<tbody>`, so this leaves room for them under [`MAX_DEPTH`].
 const FLAT_DEPTH: usize = MAX_DEPTH / 2;
 
-const VOID_ELEMENTS: &[&str] = &[
+pub(crate) const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen",
     "link", "meta", "param", "source", "track", "wbr",
 ];
@@ -65,7 +66,8 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
 }
 
 /// [`sanitize_html`], but a `style` that hides its element by `visibility`, `opacity` or a zero
-/// `font-size` also gets `display:none`, which the text converter honours.
+/// `font-size` also gets `display:none`, which the text converter honours, and text nobody can
+/// read against its background is gone.
 fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> SanitizedHtml {
     let resolver = Arc::new(Resolver {
         hide_invisible,
@@ -74,13 +76,24 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         inline: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
+    let source = html;
     let shallow_input = shallow(html);
-    let html = builder()
+    let mut builder = builder();
+    if hide_invisible {
+        // Unwrapped, they would take their background with them, and white text on it would go.
+        builder.add_tags(&["button", "form", "label", "main", "section"]);
+    }
+    let html = builder
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
     let html = cut_deep_nesting(&html);
-    let html = show_missing_images(&lift_captions(&drop_tracking_pixels(&html)));
+    let mut html = drop_tracking_pixels(&html);
+    if hide_invisible {
+        // Before captions leave their tables, and with them the colours the tables give them.
+        html = Cow::Owned(drop_unreadable(&html, page_paint(source)));
+    }
+    let html = show_missing_images(&lift_captions(&html));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
     if !["\"remote:", "(remote:"].iter().any(|used| html.contains(used)) {
         remote.clear();
@@ -554,7 +567,7 @@ fn to_text(html: &str) -> String {
 }
 
 /// The text a human sees in an HTML body, for agents: the sanitised HTML without what its inline
-/// styles hide. Surface reduction, not a boundary: CSS from `<style>` blocks is not applied.
+/// styles hide, by size, opacity, visibility or the colour of its background. Surface reduction, not a boundary: CSS from `<style>` blocks is not applied.
 pub(crate) fn visible_text(html: &str, attachments: &[Attachment]) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     to_text(&sanitize(html, attachments, true).html)
@@ -607,7 +620,12 @@ impl Resolver {
             };
             Some(Cow::Owned(css))
         } else if loads_resource {
-            self.resolve(value).map(Cow::Owned)
+            let resolved = self.resolve(value);
+            // Text over a background image is kept, so the image has to stay known.
+            if self.hide_invisible && attribute == "background" {
+                return Some(Cow::Owned(resolved.unwrap_or_default()));
+            }
+            resolved.map(Cow::Owned)
         } else {
             Some(Cow::Borrowed(value))
         }
@@ -1152,6 +1170,115 @@ mod tests {
         let html = r#"<p style="font-size:0.8em">a</p><p style="font-size:12px;visibility:visible">b</p><p style="opacity:0.5">c</p>"#;
         let text = visible_text(html, &[]);
         assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["a", "b", "c"]);
+    }
+
+    fn words(html: &str) -> String {
+        visible_text(html, &[])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn visible_text_drops_text_in_the_colour_of_its_background() {
+        for html in [
+            r#"<p style="color:white">secret</p>"#,
+            r#"<p style="color:#fff">secret</p>"#,
+            r#"<p style="COLOR: #FFFFFF !important">secret</p>"#,
+            r#"<p style="color:rgb(255, 255, 255)">secret</p>"#,
+            r#"<p style="color:rgba(255,255,255,1)">secret</p>"#,
+            r#"<p style="color:rgb(100% 100% 100% / 50%)">secret</p>"#,
+            r#"<p style="color:transparent">secret</p>"#,
+            r#"<p style="color:rgba(0,0,0,0)">secret</p>"#,
+            r#"<p style="color:black;color:white">secret</p>"#,
+            r#"<p style="color:white !important;color:black">secret</p>"#,
+            r#"<font color="white">secret</font>"#,
+            r##"<font color="#ffffff">secret</font>"##,
+            r#"<font color="FFFFFF">secret</font>"#,
+            r#"<div style="color:#000;background-color:#000000">secret</div>"#,
+            r#"<div style="background:navy"><span style="color:#000080">secret</span></div>"#,
+            r#"<table bgcolor="red"><tr><td><p style="color:rgb(255,0,0)">secret</p></td></tr></table>"#,
+            r#"<div style="background:rgb(0,128,0)"><font color="green">secret</font></div>"#,
+            r#"<body style="background-color:#222"><p style="color:#222">secret</p></body>"#,
+            r#"<body bgcolor=black><p style='color:#000'>secret</p></body>"#,
+            r#"<div style="color:white"><a href="https://example.org">secret link</a></div>"#,
+            r#"<div style="color:white"><table><caption>secret caption</caption><tr><td>secret</td></tr></table></div>"#,
+            r#"<table style="color:white"><caption>secret caption</caption></table>"#,
+            r#"<div style="color:white"><img alt="secret image" src="cid:none"></div>"#,
+            r#"<img style="color:white" alt="secret image">"#,
+        ] {
+            assert_eq!(words(&format!("<p>shown</p>{html}")), "shown", "{html}");
+        }
+        // The body's own colour is every element's, unless one sets another.
+        let html = r#"<body style="color:white"><p style="color:black">shown</p><p>secret</p></body>"#;
+        assert_eq!(words(html), "shown");
+    }
+
+    #[test]
+    fn visible_text_drops_text_too_faint_to_read() {
+        for html in [
+            r#"<p style="color:#fefefe">secret</p>"#,
+            r#"<p style="color:snow">secret</p>"#,
+            r#"<p style="color:rgba(0,0,0,0.02)">secret</p>"#,
+            r##"<div bgcolor="#000000"><p style="color:#030303">secret</p></div>"##,
+        ] {
+            assert_eq!(words(&format!("<p>shown</p>{html}")), "shown", "{html}");
+        }
+    }
+
+    #[test]
+    fn visible_text_keeps_text_a_person_can_read() {
+        for html in [
+            r##"<table bgcolor="#c2410c"><tr><td style="color:#fff">kept</td></tr></table>"##,
+            r#"<div style="background-color:#1c1917"><p style="color:white">kept</p></div>"#,
+            r#"<a style="background:#0066cc;color:#ffffff">kept</a>"#,
+            r#"<div style="background:url(https://example.org/a.jpg)"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background:#fff url('a.jpg') repeat-y"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background-image:linear-gradient(red,blue)"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background:linear-gradient(red,blue)"><p style="color:transparent">kept</p></div>"#,
+            r#"<table background="a.jpg"><tr><td style="color:white">kept</td></tr></table>"#,
+            r#"<body background="a.jpg"><p style="color:white">kept</p></body>"#,
+            r#"<body style="background:#000"><p style="color:white">kept</p></body>"#,
+            r#"<body text="x" bgcolor=000000><p style="color:white">kept</p></body>"#,
+            r#"<!-- <body bgcolor="black"> --><body bgcolor="black"><p style="color:white">kept</p></body>"#,
+            r#"<div style="background:var(--dark)"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background-color:hsl(0,0%,0%)"><p style="color:white">kept</p></div>"#,
+            r#"<p style="color:var(--ink)">kept</p>"#,
+            r#"<p style="color:white;color:var(--ink)">kept</p>"#,
+            r#"<p style="color:ffffff">kept</p>"#,
+            r#"<main style="background:#000"><p style="color:white">kept</p></main>"#,
+            r#"<p style="color:#cccccc">kept</p>"#,
+            r#"<p style="color:#9aa5b1;background:#f4f4f4">kept</p>"#,
+            r#"<p style="color:rgba(0,0,0,0.3)">kept</p>"#,
+            r#"<div style="color:black;background:black"></div><p>kept</p>"#,
+            r#"<div style="background:black"><div style="background:transparent;color:white">kept</div></div>"#,
+        ] {
+            assert_eq!(words(html), "kept", "{html}");
+        }
+    }
+
+    #[test]
+    fn visible_text_keeps_a_readable_child_of_a_hidden_parent() {
+        let html = r#"<div style="color:white">secret<p style="color:#333">kept</p>secret<font color="black">too</font>
+            <span style="background:black">and</span></div>"#;
+        assert_eq!(words(html), "kept too and");
+    }
+
+    #[test]
+    fn newsletters_lose_no_text_to_the_colour_rule() {
+        for raw in [
+            &include_bytes!("../tests/corpus/01-newsletter-tables.eml")[..],
+            include_bytes!("../tests/corpus/29-newsletter-essay.eml"),
+            include_bytes!("../tests/corpus/30-newsletter-receipt.eml"),
+            include_bytes!("../tests/corpus/31-newsletter-release-notes.eml"),
+            include_bytes!("../tests/corpus/32-newsletter-promo-columns.eml"),
+        ] {
+            let message = crate::parse(raw);
+            let html = message.html.as_deref().expect("the newsletters have an HTML part");
+            // With no colour property left, the rule has nothing to act on.
+            let before = visible_text(&html.replace("color", "x-ink"), &message.attachments);
+            assert_eq!(visible_text(html, &message.attachments), before);
+        }
     }
 
     #[test]
