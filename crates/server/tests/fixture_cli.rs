@@ -54,16 +54,16 @@ fn an_account_is_saved_only_once_its_password_signs_in() {
     assert_eq!((store.accounts().unwrap(), saved()), (vec![], None));
 
     let printed = add(&home, &ALICE, ALICE.password).printed();
-    let servers = |protocol: &str, port: u16| {
-        format!("{protocol}\t{HOST}\t{port}\timplicit\nsmtp\t{HOST}\t{SMTPS_PORT}\timplicit\n")
+    let expected = |protocol: &str, port: u16, id: u64| {
+        format!("{protocol}\t{HOST}\t{port}\timplicit\nsmtp\t{HOST}\t{SMTPS_PORT}\timplicit\naccount\t{id}\n")
     };
-    assert_eq!(printed, servers("imap", IMAPS_PORT) + "account\t1\n");
+    assert_eq!(printed, expected("imap", IMAPS_PORT, 1));
     assert_eq!(store.accounts().unwrap(), [alice()]);
     assert_eq!(saved().unwrap().expose(), ALICE.password);
 
     let mut over_pop3 = adding(&home, BOB.email, "--pop3", POP3S_PORT);
     let printed = run(&mut over_pop3, BOB.password).printed();
-    assert_eq!(printed, servers("pop3", POP3S_PORT) + "account\t2\n");
+    assert_eq!(printed, expected("pop3", POP3S_PORT, 2));
     let bob = store.accounts().unwrap().remove(1);
     assert_ne!(bob.protocol, Protocol::Imap);
 
@@ -120,7 +120,7 @@ fn no_secret_is_shown_by_a_command_that_works_is_refused_or_crashes() {
         let ran = run(&mut traced(port), &wrong);
         assert_eq!(ran.code, Some(1), "{}", ran.log);
         assert!(ran.log.contains(why), "{}", ran.log);
-        ran.printed + &ran.log
+        [ran.printed, ran.log].concat()
     });
 
     let mut crash = allowed_core_files(traced(IMAPS_PORT).env("MERLE_TEST_CRASH", "1"), home.directory());
@@ -145,7 +145,7 @@ fn no_secret_is_shown_by_a_command_that_works_is_refused_or_crashes() {
     ];
     let shown = refused
         .into_iter()
-        .chain([crashed.log, worked.printed + &worked.log]);
+        .chain([crashed.log, [worked.printed, worked.log].concat()]);
     for log in shown {
         assert!(log.contains("INFO mail_server::admin: signing in once"), "{log}");
         for (name, secret) in secrets {

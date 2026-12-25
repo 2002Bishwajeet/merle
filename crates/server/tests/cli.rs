@@ -199,6 +199,7 @@ fn a_removed_account_takes_its_password_along() {
     assert_eq!((store.accounts().unwrap(), kept), (vec![bob], [false, true]));
 }
 
+#[derive(Clone)]
 struct Offline;
 
 impl Connect for Offline {

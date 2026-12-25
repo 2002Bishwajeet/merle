@@ -500,10 +500,12 @@ mod tests {
         new_account("ada@example.org", named, Arc::new(At(answers_at)))
     }
 
-    fn server(host: &str, port: u16) -> Option<Server> {
-        let host = host.to_owned();
-        let tls = TlsMode::Implicit;
-        Some(Server { host, port, tls })
+    fn server(host: &str, port: u16) -> Server {
+        Server {
+            host: host.to_owned(),
+            port,
+            tls: TlsMode::Implicit,
+        }
     }
 
     /// Each server as host, port, encryption and user name.
@@ -545,7 +547,7 @@ mod tests {
     #[test]
     fn a_server_named_on_the_command_line_replaces_the_one_found() {
         let named = NewServers {
-            pop3: server("pop.example.net", 995),
+            pop3: Some(server("pop.example.net", 995)),
             ..NewServers::default()
         };
         let (account, _) = planned(named, BY_THE_DOMAIN).unwrap();
@@ -557,8 +559,8 @@ mod tests {
     #[test]
     fn servers_all_named_on_the_command_line_need_no_lookup() {
         let named = NewServers {
-            imap: server("imap.example.net", 993),
-            smtp: server("smtp.example.net", 465),
+            imap: Some(server("imap.example.net", 993)),
+            smtp: Some(server("smtp.example.net", 465)),
             ..NewServers::default()
         };
         let (account, forgeable) = planned(named, "http://autoconfig.example.org/").unwrap();
