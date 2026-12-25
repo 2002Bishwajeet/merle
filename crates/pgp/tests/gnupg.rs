@@ -16,8 +16,7 @@ use mail_pgp::{
 };
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::packet::SignatureType;
-use pgp::ser::Serialize;
-use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_with_photo};
+use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_bytes, public_with_photo};
 
 const ALICE_PASSPHRASE: &str = "alice-passphrase";
 
@@ -447,9 +446,11 @@ impl GnuPg {
             .filter_map(|line| {
                 let mut fields = line.split(':');
                 let (tag, validity) = (fields.next()?, fields.next()?);
-                matches!(tag, "uid" | "uat")
-                    .then(|| tag.to_owned())
-                    .or_else(|| (tag == "sig" || tag == "rev").then(|| format!("{tag}{validity}")))
+                match tag {
+                    "uid" | "uat" => Some(tag.to_owned()),
+                    "sig" | "rev" => Some(format!("{tag}{validity}")),
+                    _ => None,
+                }
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -473,7 +474,12 @@ impl GnuPg {
     fn add_alice_photo(&self, image: &[u8]) -> String {
         self.write("photo.jpg", image);
         self.edit_key("alice@example.org", "addphoto\nphoto.jpg\nsave\n");
-        let export = self.run(&["--armor", "--export", "alice@example.org"]);
+        self.export("alice@example.org")
+    }
+
+    /// `email`'s public key, armored.
+    fn export(&self, email: &str) -> String {
+        let export = self.run(&["--armor", "--export", email]);
         assert!(export.status.success(), "{export:?}");
         String::from_utf8(export.stdout).unwrap()
     }
@@ -505,7 +511,7 @@ fn gpg_accepts_our_key_with_the_photo_removed() {
     add_photo(&mut key, JPEG_96);
     key.details.user_attributes.clear();
 
-    gpg.import("carol.asc", &armored(&key.to_public_key().to_bytes().unwrap()));
+    gpg.import("carol.asc", &armored(&public_bytes(&key)));
 
     assert_eq!(gpg.checked("carol@example.org"), "uid sig! sig!");
 }
@@ -516,10 +522,10 @@ fn gpg_keeps_the_photo_after_we_publish_without_it() {
         return;
     };
     let (_, mut key) = merle_key();
-    let bare = armored(&key.to_public_key().to_bytes().unwrap());
+    let bare = armored(&public_bytes(&key));
     add_photo(&mut key, JPEG_96);
 
-    gpg.import("with.asc", &armored(&key.to_public_key().to_bytes().unwrap()));
+    gpg.import("with.asc", &armored(&public_bytes(&key)));
     gpg.import("without.asc", &bare);
 
     // gpg merges keys, so removing a photo reaches nobody who already has it.
@@ -551,9 +557,9 @@ fn we_read_a_photo_gpg_revoked_and_its_revocation() {
     };
     gpg.add_alice_photo(JPEG_96);
     gpg.edit_key("alice@example.org", "uid 2\nrevuid\ny\n0\n\ny\nsave\n");
-    let export = gpg.run(&["--armor", "--export", "alice@example.org"]);
+    let export = gpg.export("alice@example.org");
 
-    let (key, _) = SignedPublicKey::from_reader_single(export.stdout.as_slice()).unwrap();
+    let (key, _) = SignedPublicKey::from_reader_single(export.as_bytes()).unwrap();
     key.verify_bindings().unwrap();
 
     // A revoked photo stays in the key: a reader has to look for the revocation itself.
@@ -575,18 +581,17 @@ fn a_certification_by_someone_else_gets_the_key_refused_with_or_without_a_photo(
     assert!(made.status.success(), "{made:?}");
     let refused_after_dan_signs = |name: &str, key: &[u8]| {
         gpg.import(name, &armored(key));
-        let unsigned = gpg.run(&["--armor", "--export", "carol@example.org"]);
-        PublicKey::from_armored(&String::from_utf8(unsigned.stdout).unwrap()).unwrap();
+        PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
         gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
-        let export = gpg.run(&["--armor", "--export", "carol@example.org"]);
+        let export = gpg.export("carol@example.org");
         let delete = gpg.run(&["--delete-keys", "carol@example.org"]);
         assert!(delete.status.success(), "{delete:?}");
-        PublicKey::from_armored(&String::from_utf8(export.stdout).unwrap()).is_err()
+        PublicKey::from_armored(&export).is_err()
     };
     let (_, bare) = merle_key();
 
     let refused = (
-        refused_after_dan_signs("bare.asc", &bare.to_public_key().to_bytes().unwrap()),
+        refused_after_dan_signs("bare.asc", &public_bytes(&bare)),
         refused_after_dan_signs("photo.asc", &public_with_photo(JPEG_96)),
     );
 

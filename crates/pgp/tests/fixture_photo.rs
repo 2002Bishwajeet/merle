@@ -65,7 +65,6 @@ fn fixture_a_key_with_a_photo_arrives_in_the_autocrypt_header() {
     }
     fixture::reset();
     let image = padded(JPEG_96, 12 * 1024);
-    // The key's own address is Carol's; the header names the address the mail is from.
     let key = PublicKey::from_bytes(&public_with_photo(&image)).unwrap();
     let header = autocrypt_header("carol@example.org", &key).unwrap();
     let letter = build_message(&draft(

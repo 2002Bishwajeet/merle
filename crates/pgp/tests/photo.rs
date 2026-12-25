@@ -18,7 +18,7 @@ use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::ser::Serialize;
 
 use common::{MemoryStore, address, draft};
-use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_with_photo};
+use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_bytes, public_with_photo};
 
 const JPEG_128: &[u8] = include_bytes!("fixtures/photo-128.jpg");
 
@@ -31,9 +31,7 @@ fn usable(key: &PublicKey) -> bool {
 fn rpgp_reads_merles_exported_key_with_its_photo_back() {
     let (mut store, mut key) = merle_key();
     add_photo(&mut key, JPEG_96);
-    let fingerprint = PublicKey::from_bytes(&key.to_public_key().to_bytes().unwrap())
-        .unwrap()
-        .fingerprint();
+    let fingerprint = PublicKey::from_bytes(&public_bytes(&key)).unwrap().fingerprint();
     store.0 = vec![(fingerprint.clone(), key.to_bytes().unwrap())];
     let armored = export_secret_key(&fingerprint, "correct horse", &store).unwrap();
 
@@ -48,7 +46,7 @@ fn removing_the_photo_leaves_a_valid_key() {
     add_photo(&mut key, JPEG_96);
     key.details.user_attributes.clear();
 
-    let read = PublicKey::from_bytes(&key.to_public_key().to_bytes().unwrap()).unwrap();
+    let read = PublicKey::from_bytes(&public_bytes(&key)).unwrap();
 
     assert_eq!((usable(&read), photos(&read)), (true, Vec::<Vec<u8>>::new()));
 }
@@ -88,7 +86,7 @@ fn an_unsigned_photo_is_dropped_and_the_key_stays_usable() {
     add_photo(&mut key, JPEG_96);
     key.details.user_attributes[0].signatures.clear();
 
-    let read = PublicKey::from_bytes(&key.to_public_key().to_bytes().unwrap()).unwrap();
+    let read = PublicKey::from_bytes(&public_bytes(&key)).unwrap();
 
     assert_eq!((usable(&read), photos(&read)), (true, Vec::<Vec<u8>>::new()));
 }
@@ -100,7 +98,7 @@ fn a_photo_with_a_bad_signature_gets_the_whole_key_refused() {
     let (_, mut other) = merle_key();
     add_photo(&mut other, JPEG_128);
     key.details.user_attributes[0].signatures = other.details.user_attributes[0].signatures.clone();
-    let bytes = key.to_public_key().to_bytes().unwrap();
+    let bytes = public_bytes(&key);
 
     // Not what "the photo is ignored" asks for: the finding, recorded in docs/PRIOR-ART.md.
     let refused = matches!(PublicKey::from_bytes(&bytes), Err(Error::Pgp(_)));
@@ -111,7 +109,7 @@ fn a_photo_with_a_bad_signature_gets_the_whole_key_refused() {
 #[test]
 fn the_autocrypt_header_grows_by_the_base64_of_the_photo() {
     let (_, key) = merle_key();
-    let bare = key.to_public_key().to_bytes().unwrap();
+    let bare = public_bytes(&key);
     let header = |bytes: &[u8]| {
         let key = PublicKey::from_bytes(bytes).unwrap();
         "Autocrypt: \r\n".len() + autocrypt_header("carol@example.org", &key).unwrap().len()
@@ -131,7 +129,7 @@ fn the_autocrypt_header_grows_by_the_base64_of_the_photo() {
             let image = padded(jpeg, kib * 1024);
             let mut with = key.clone();
             add_photo(&mut with, &image);
-            let bytes = with.to_public_key().to_bytes().unwrap();
+            let bytes = public_bytes(&with);
             println!(
                 "{px} px {kib} KiB: {} key bytes, {} header bytes",
                 bytes.len(),

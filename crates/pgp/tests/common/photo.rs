@@ -1,6 +1,6 @@
 //! Photos in OpenPGP keys (RFC 9580 §5.12), made with rPGP as Merle would make them.
 
-use pgp::composed::{Deserializable, SignedSecretKey};
+use pgp::composed::{Deserializable, SignedPublicKey, SignedSecretKey};
 use pgp::packet::{UserAttribute, UserAttributeType};
 use pgp::ser::Serialize;
 use pgp::types::Password;
@@ -59,12 +59,16 @@ pub fn add_photo(key: &mut SignedSecretKey, image: &[u8]) {
 pub fn public_with_photo(image: &[u8]) -> Vec<u8> {
     let (_, mut key) = merle_key();
     add_photo(&mut key, image);
+    public_bytes(&key)
+}
+
+/// The binary public half of `key`.
+pub fn public_bytes(key: &SignedSecretKey) -> Vec<u8> {
     key.to_public_key().to_bytes().unwrap()
 }
 
 /// The image bytes of each photo a parsed public key lists, whatever they hold.
 pub fn photos(key: &PublicKey) -> Vec<Vec<u8>> {
-    use pgp::composed::SignedPublicKey;
     let key = SignedPublicKey::from_bytes(key.to_bytes().unwrap().as_slice()).unwrap();
     key.details
         .user_attributes
