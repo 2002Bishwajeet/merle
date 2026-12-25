@@ -153,6 +153,18 @@ impl Fetched {
         }
     }
 
+    /// What raising the caps starts from: a retry that may also fetch what was over the limit,
+    /// with the raised caps less the bytes already spent.
+    pub(crate) fn raising(&self) -> Self {
+        let mut raising = self.retrying();
+        let responses = raising.responses.get_mut().unwrap_or_else(PoisonError::into_inner);
+        responses.retain(|_, response| !matches!(response, Err(Failure::OverLimit)));
+        let spent: u64 = responses.values().flatten().map(|bytes| bytes.len() as u64).sum();
+        raising.max_requests = RAISED_REQUESTS;
+        raising.bytes_left = AtomicU64::new(RAISED_FETCHED_BYTES.saturating_sub(spent));
+        raising
+    }
+
     fn responses(&self) -> MutexGuard<'_, HashMap<String, Response>> {
         self.responses.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -943,6 +955,35 @@ mod tests {
                 failed(&huge, 1, &Session::raised()),
             ],
             [over(6), over(0), over(1), over(0), too_large]
+        );
+    }
+
+    #[test]
+    fn a_raising_session_fetches_only_what_the_caps_stopped() {
+        let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
+        let html = remote_images(MAX_REQUESTS + 6, &url);
+        let session = Session::default();
+        let capped = paint(&html, 100., Remote::Allowed, &session).failed_remote;
+        let raised = paint(&html, 100., Remote::Allowed, &session.raising()).failed_remote;
+        assert_eq!(
+            (capped.over_limit, raised, requests.served.load(Ordering::SeqCst)),
+            (6, FailedRemote::default(), MAX_REQUESTS + 6)
+        );
+    }
+
+    #[test]
+    fn a_raising_session_has_left_what_was_not_spent() {
+        let body = vec![0; 7 << 20];
+        let (url, _) = image_server(&body, Duration::ZERO);
+        let html = remote_images(3, &url);
+        let session = Session::default();
+        let capped = paint(&html, 100., Remote::Allowed, &session).failed_remote;
+        let raising = session.raising();
+        let left = raising.fetched.bytes_left.load(Ordering::SeqCst);
+        let raised = paint(&html, 100., Remote::Allowed, &raising).failed_remote;
+        assert_eq!(
+            (capped.over_limit, left, raised),
+            (1, RAISED_FETCHED_BYTES - (14 << 20), FailedRemote::default())
         );
     }
 

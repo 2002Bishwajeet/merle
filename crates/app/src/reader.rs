@@ -680,6 +680,9 @@ impl Reader {
         self.drop_previews(cx);
         self.message = None;
         self.plain_text = None;
+        self.load_all = false;
+        self.session.cancel();
+        self.session = Session::default();
         self.placeholder = placeholder;
         self.drop_page(cx);
         self._render = None;
@@ -818,7 +821,8 @@ impl Reader {
     pub fn load_all_remote_content(&mut self, cx: &mut Context<Self>) {
         if self.remote_bar_shown() && self.can_load_all() {
             self.load_all = true;
-            self.restart_session();
+            self.session.cancel();
+            self.session = self.session.raising();
             self.update_body_with(true, cx);
         }
     }
@@ -3404,6 +3408,32 @@ mod tests {
         inbox.press("i", cx);
         let next = inbox.failed(cx).map(|failed| failed.over_limit);
         assert_eq!((capped, raised, next), ((Some(6), true), (None, false), Some(6)));
+    }
+
+    #[gpui_kit::test]
+    async fn load_all_requests_no_served_image_again(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
+        inbox.press("i", cx);
+        inbox.press("shift-l", cx);
+        assert_eq!(
+            (inbox.failed(cx), inbox.requests.load(Ordering::SeqCst)),
+            (None, 70)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn clearing_the_reader_releases_its_session(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
+        inbox.press("i", cx);
+        inbox.press("shift-l", cx);
+        let (before, load_all) = inbox.reader.update(cx, |reader, cx| {
+            let before = reader.session.clone();
+            reader.clear(Placeholder::Blank, cx);
+            (before, reader.load_all)
+        });
+        let html = SanitizedHtml::default();
+        let renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &before);
+        assert_eq!((matches!(renders, Ok(None)), load_all), (true, false));
     }
 
     #[gpui_kit::test]
