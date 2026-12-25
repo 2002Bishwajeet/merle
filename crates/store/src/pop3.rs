@@ -63,16 +63,12 @@ impl Store {
             params![account.0, listed.uidl, listed.size, now],
         )?;
         tx.commit()?;
-        Ok(NewMail {
-            key: MailKey {
-                account,
-                mailbox,
-                uid,
-            },
-            from: envelope.from.into_iter().next(),
-            subject: envelope.subject,
-            seen: false,
-        })
+        let key = MailKey {
+            account,
+            mailbox,
+            uid,
+        };
+        Ok(NewMail::of(key, &envelope, false))
     }
 
     /// Files `raw` in the local mailbox with `role` of `account` under its next UID. Only a POP3

@@ -158,6 +158,34 @@ async fn every_new_message_gets_one_category_of_the_fixed_list() {
 }
 
 #[tokio::test]
+async fn a_message_is_filed_under_no_category_until_it_is_filed() {
+    let (server, mut fixture) = synced().await;
+    let mail = raw("a", "news@shop.example", CAMPAIGN, "Sale");
+    server.deliver("INBOX", &mail).unwrap();
+    sync(&server, &mut fixture.store).await;
+    let message = messages(&fixture.store)[1].id;
+    let before = fixture.store.filed_under(message).unwrap();
+    file(&server, &mut fixture.store).await;
+    let after = fixture.store.filed_under(message).unwrap();
+    assert_eq!((before, after), (None, Some(Category::Promotions)));
+}
+
+#[tokio::test]
+async fn the_store_keeps_that_a_message_is_encrypted() {
+    let (server, mut fixture) = synced().await;
+    for kind in ["multipart/encrypted; boundary=b", "text/plain"] {
+        let mail = raw("a", "ann@example.org", &format!("Content-Type: {kind}\r\n"), "Hi");
+        server.deliver("INBOX", &mail).unwrap();
+    }
+    sync(&server, &mut fixture.store).await;
+    let marks: Vec<bool> = messages(&fixture.store)[1..]
+        .iter()
+        .map(|message| message.envelope.marks.encrypted)
+        .collect();
+    assert_eq!(marks, [true, false]);
+}
+
+#[tokio::test]
 async fn a_thread_is_listed_under_the_category_of_its_newest_message() {
     let (server, mut fixture) = synced().await;
     let store = &mut fixture.store;

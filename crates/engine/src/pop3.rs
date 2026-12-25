@@ -592,6 +592,7 @@ mod tests {
                 },
                 from: None,
                 subject: Some(listed.uidl.clone()),
+                encrypted: false,
                 seen: false,
             })
         }
