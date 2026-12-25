@@ -271,9 +271,9 @@ mod tests {
     }
 
     /// What is kept of the picture `bytes` hold when it is used as it opens.
-    fn kept(bytes: &[u8]) -> Vec<u8> {
-        let picture = open_bytes(bytes).unwrap();
-        encode(&picture.square(picture.centred())).unwrap()
+    fn read_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let picture = open_bytes(bytes)?;
+        encode(&picture.square(picture.centred()))
     }
 
     /// Whether `png` is a green square, and its side.
@@ -289,7 +289,7 @@ mod tests {
     fn a_photo_is_the_middle_of_the_picture_at_the_size_kept() {
         for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
             for picture in [wide(900, 300), wide(900, 300).rotate90(), wide(960, 640)] {
-                let kept = kept(&encoded(&picture, format));
+                let kept = read_bytes(&encoded(&picture, format)).unwrap();
                 assert_eq!(
                     green_square(&kept),
                     (SIDE, true),
@@ -302,14 +302,15 @@ mod tests {
 
     #[test]
     fn a_small_picture_is_cropped_and_not_enlarged() {
-        let kept = kept(&encoded(&wide(60, 40), ImageFormat::Png));
+        let kept = read_bytes(&encoded(&wide(60, 40), ImageFormat::Png)).unwrap();
         assert_eq!(green_square(&kept), (40, true));
     }
 
     #[test]
-    fn a_file_that_cannot_be_a_photo_is_refused_with_the_reason() {
+    fn a_folder_or_a_file_that_is_no_photo_is_refused_with_the_reason() {
         let huge = tempfile::NamedTempFile::new().unwrap();
         huge.as_file().set_len(MAX_FILE + 1).unwrap();
+        let folder = tempfile::tempdir().unwrap();
         let picture = encoded(&wide(60, 40), ImageFormat::Png);
         let refused = [
             open_bytes(b"%PDF-1.7"),
@@ -317,6 +318,7 @@ mod tests {
             open_bytes(&picture[..picture.len() / 2]),
             open_bytes(&encoded(&wide(MAX_SIDE + 1, 1), ImageFormat::Png)),
             Picture::open(huge.path()),
+            Picture::open(folder.path()),
         ];
         assert_eq!(
             refused.map(|refused| refused.err().unwrap()),
@@ -326,22 +328,17 @@ mod tests {
                 "That image is damaged or too large to open. Choose another one.",
                 "That image is over 16384 pixels wide or tall. Choose a smaller one.",
                 "That file is over 20 MB. Choose a smaller one.",
+                NOT_A_PICTURE,
             ]
         );
     }
 
     #[test]
     fn a_photo_is_drawn_from_the_smallest_copy_that_covers_it() {
-        let photo = Photo::decode(&kept(&encoded(&wide(900, 300), ImageFormat::Png))).unwrap();
+        let photo = Photo::decode(&read_bytes(&encoded(&wide(900, 300), ImageFormat::Png)).unwrap()).unwrap();
         let widths =
             [24, 32, 40, 64, 112, 400].map(|side: i32| i32::from(photo.covering(side.into()).size(0).width));
         assert_eq!(widths, [32, 32, 64, 64, 128, 128]);
-    }
-
-    #[test]
-    fn a_folder_is_refused_as_no_picture() {
-        let folder = tempfile::tempdir().unwrap();
-        assert_eq!(Picture::open(folder.path()).err().unwrap(), NOT_A_PICTURE);
     }
 
     #[test]

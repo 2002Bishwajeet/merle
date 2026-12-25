@@ -794,7 +794,7 @@ mod tests {
             ("largest", largest, [-252., -252., 1344.]),
         ] {
             // Layout snaps each edge to a device pixel.
-            let near = |(at, expected): (Pixels, f32)| (at - px(expected)).abs() < px(1.);
+            let near = |(at, expected): (Pixels, f32)| (f32::from(at) - expected).abs() < 1.;
             assert!(
                 placed.into_iter().zip(expected).all(near),
                 "{step}: {placed:?}, not {expected:?}"
