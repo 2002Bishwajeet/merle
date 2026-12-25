@@ -839,7 +839,7 @@ pub fn settings_tile_height() -> Rems {
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
-    rems(6. * 56. / REM_SIZE)
+    rems(6. * settings_row_height().0)
 }
 
 /// The padding around the Save and Open buttons laid over an image preview.
