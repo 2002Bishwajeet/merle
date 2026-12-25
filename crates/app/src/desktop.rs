@@ -387,7 +387,7 @@ pub(crate) fn ask_permission(cx: &mut App) {
     desktop.asked = true;
     let requests = desktop.requests.clone();
     #[cfg(target_os = "macos")]
-    if crate::update::in_app_bundle() {
+    if crate::update::Install::detect().in_app_bundle() {
         cx.background_spawn(async move { macos::ask_permission(requests) })
             .detach();
         return;
