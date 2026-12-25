@@ -45,7 +45,8 @@ pub use files::ReadKept;
 pub use key::TestKey;
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
-    PasswordError, Passwords, account_credential, open_profile, password_login, profile_directory,
+    PasswordError, Passwords, WithPasswords, account_credential, open_profile, password_login,
+    profile_directory,
 };
 pub use listing::{DatedThread, ThreadRow};
 #[cfg(any(test, feature = "testing"))]

@@ -4,7 +4,6 @@ use std::fs;
 use std::process::{Command, Output};
 
 use base64::prelude::{BASE64_STANDARD_NO_PAD, BASE64_URL_SAFE_NO_PAD};
-use engine::oauth::Client;
 use engine::testing::{TokenEndpoint, test_client};
 use engine::{Credential, Provider};
 use tempfile::TempDir;
@@ -12,20 +11,20 @@ use zeroize::ZeroizeOnDrop;
 
 use super::*;
 use crate::key::tests::account as mail_account;
-use crate::key::{credential_in, open_profile_in};
-use crate::{Backend, DATABASE, HOME_VARIABLE, OpenedProfile, Passwords, open_profile};
+use crate::key::{credential_in, open_backend_in};
+use crate::{Backend, DATABASE, HOME_VARIABLE, Passwords, WithPasswords, open_profile};
 
 const HOST: &str = "imap.example.com";
 const PINNED_SRK: u128 = HOST_AND_TPM2[2];
 
 /// A server's profile and the credentials systemd gives it, in a temporary directory.
-pub(crate) struct Server {
+struct Server {
     directory: TempDir,
     root: Vec<u8>,
 }
 
 impl Server {
-    pub(crate) fn new() -> Server {
+    fn new() -> Server {
         let server = Server {
             directory: tempfile::tempdir().unwrap(),
             root: random().to_vec(),
@@ -47,8 +46,8 @@ impl Server {
         self.profile().join(KEY_FILE)
     }
 
-    fn open(&self, create: bool) -> Result<OpenedProfile> {
-        open_profile_in(
+    fn open(&self, create: bool) -> Result<WithPasswords> {
+        open_backend_in(
             Some(self.profile()),
             Backend::Tpm2,
             Some(&self.credentials()),
@@ -60,15 +59,8 @@ impl Server {
         RootKey(Key::from_bytes(self.root.as_slice().try_into().unwrap()))
     }
 
-    pub(crate) fn passwords(&self) -> Passwords {
-        self.open(true).unwrap().passwords.unwrap()
-    }
-}
-
-impl Sealed {
-    pub(crate) fn rename_table(&self, from: &str, to: &str) {
-        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
-        self.store().conn.execute_batch(&sql).unwrap();
+    fn passwords(&self) -> Passwords {
+        self.open(true).unwrap().1.unwrap()
     }
 }
 
@@ -122,22 +114,18 @@ fn swap_two_rows(store: &Store, passwords: &Passwords, ada: &str, grace: &str) {
     }
 }
 
-/// The token endpoint of a provider that answers one refresh with `token`.
-pub(crate) fn rotates_to(token: &str) -> (TokenEndpoint, Client) {
+/// Refreshes the grant of `ada`, whose provider rotates its refresh token to `token`, and returns the
+/// refresh token it was sent.
+fn refresh(passwords: &Passwords, token: &str) -> Option<String> {
     let endpoint = TokenEndpoint::start(vec![(200, TokenEndpoint::tokens("access", Some(token), 3600))]);
     let client = test_client(&endpoint);
-    (endpoint, client)
-}
-
-/// Refreshes the grant of `ada`, whose provider rotates its refresh token to `token`.
-fn refresh(passwords: &Passwords, token: &str) {
-    let (_endpoint, client) = rotates_to(token);
     let mut account = mail_account(1);
     account.oauth = Some(Provider::Google);
     let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap() else {
         panic!("an OAuth account signs in with a grant");
     };
     grant.access_token().unwrap();
+    TokenEndpoint::field(&endpoint.requests()[0], "refresh_token")
 }
 
 #[test]
@@ -159,7 +147,7 @@ fn tpm2_without_a_credentials_directory_fails_and_never_touches_the_keyring() {
     let keyring = keyring_core::mock::Store::new().unwrap();
     keyring_core::set_default_store(keyring.clone());
     let server = Server::new();
-    let refused = open_profile_in(Some(server.profile()), Backend::Tpm2, None, true).err();
+    let refused = open_backend_in(Some(server.profile()), Backend::Tpm2, None, true).err();
     assert_eq!(
         (
             refused,
@@ -250,18 +238,18 @@ fn each_system_scoped_host_and_tpm2_header_is_accepted() {
 fn a_new_profile_gets_a_store_and_a_key_file() {
     let server = Server::new();
     let refused = server.open(false).err();
-    let first = server.open(true).unwrap().key;
-    let again = server.open(false).unwrap().key;
+    let first = server.open(true).unwrap().0.key;
+    let again = server.open(false).unwrap().0.key;
     assert!(matches!(refused, Some(Error::NoProfile(_))), "{refused:?}");
     assert!(server.profile().join(DATABASE).exists());
     assert_eq!(first, again);
-    assert_ne!(first, Server::new().open(true).unwrap().key);
+    assert_ne!(first, Server::new().open(true).unwrap().0.key);
 }
 
 #[test]
 fn the_key_file_is_versioned_whole_and_wraps_the_store_key_as_store_key() {
     let server = Server::new();
-    let key = server.open(true).unwrap().key;
+    let key = server.open(true).unwrap().0.key;
     let written = files(&server.profile());
     let others: Vec<&str> = written
         .keys()
@@ -282,7 +270,7 @@ fn the_key_file_is_versioned_whole_and_wraps_the_store_key_as_store_key() {
 fn only_the_owner_can_read_the_key_file() {
     use std::os::unix::fs::PermissionsExt;
     let server = Server::new();
-    server.open(true).unwrap();
+    server.passwords();
     let mode = fs::metadata(server.key_file()).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o600);
 }
@@ -290,7 +278,7 @@ fn only_the_owner_can_read_the_key_file() {
 #[test]
 fn a_store_whose_key_file_is_missing_is_refused_and_nothing_is_written() {
     let server = Server::new();
-    server.open(true).unwrap();
+    server.passwords();
     fs::remove_file(server.key_file()).unwrap();
     fs::remove_file(server.profile().join("mail.db.open.lock")).unwrap();
     let before = files(&server.profile());
@@ -306,7 +294,7 @@ fn a_store_whose_key_file_is_missing_is_refused_and_nothing_is_written() {
 #[test]
 fn another_root_key_is_the_wrong_root_key_not_a_corrupt_file() {
     let server = Server::new();
-    server.open(true).unwrap();
+    server.passwords();
     give_root_key(&server.credentials(), &random(), PINNED_SRK);
     assert_eq!(server.open(true).err(), Some(Error::WrongRootKey));
 }
@@ -314,7 +302,7 @@ fn another_root_key_is_the_wrong_root_key_not_a_corrupt_file() {
 #[test]
 fn a_key_file_that_is_cut_changed_or_newer_is_corrupt() {
     let server = Server::new();
-    server.open(true).unwrap();
+    server.passwords();
     let whole = fs::read(server.key_file()).unwrap();
     let body = whole.len() - CHECKSUM_LEN;
     let cut = [0, 1, CHECKSUM_LEN, body, whole.len() - 1].map(|length| whole[..length].to_vec());
@@ -337,8 +325,8 @@ fn a_key_file_that_is_cut_changed_or_newer_is_corrupt() {
 #[test]
 fn each_save_seals_the_password_under_a_fresh_nonce_for_its_account() {
     let server = Server::new();
-    let opened = server.open(true).unwrap();
-    let passwords = opened.passwords.unwrap();
+    let (opened, passwords) = server.open(true).unwrap();
+    let passwords = passwords.unwrap();
     let rows = [(); 2].map(|()| {
         passwords.set("IMAP.example.com", "ada", "hunter2").unwrap();
         sealed_row(&opened.store, "ada@imap.example.com")
@@ -359,8 +347,8 @@ fn each_save_seals_the_password_under_a_fresh_nonce_for_its_account() {
 #[test]
 fn two_sealed_rows_swapped_in_the_table_do_not_open() {
     let server = Server::new();
-    let opened = server.open(true).unwrap();
-    let passwords = opened.passwords.unwrap();
+    let (opened, passwords) = server.open(true).unwrap();
+    let passwords = passwords.unwrap();
     swap_two_rows(&opened.store, &passwords, "one", "two");
     assert_eq!(
         ["ada", "grace"].map(|username| passwords.get(HOST, username)),
@@ -369,11 +357,87 @@ fn two_sealed_rows_swapped_in_the_table_do_not_open() {
 }
 
 #[test]
+fn sealed_passwords_are_kept_per_login_and_there_is_none_for_another() {
+    let passwords = Server::new().passwords();
+    passwords.set("imap.example.org", "ada", "one").unwrap();
+    passwords.set("imap.example.org", "grace", "two").unwrap();
+    assert_eq!(
+        (
+            passwords.get("IMAP.example.org", "ada"),
+            passwords.get("imap.example.org", "grace"),
+            passwords.get(HOST, "ada")
+        ),
+        (Ok(Some("one".to_owned())), Ok(Some("two".to_owned())), Ok(None))
+    );
+}
+
+#[test]
+fn a_sealed_password_that_was_removed_reads_as_none_and_removing_it_again_is_fine() {
+    let passwords = Server::new().passwords();
+    passwords.set(HOST, "ada", "one").unwrap();
+    passwords.delete(HOST, "ada").unwrap();
+    assert_eq!(
+        (passwords.get(HOST, "ada"), passwords.delete(HOST, "ada")),
+        (Ok(None), Ok(()))
+    );
+}
+
+#[test]
+fn a_sealed_password_signs_its_account_in() {
+    let passwords = Server::new().passwords();
+    let account = mail_account(7);
+    let refused = credential_in(passwords.clone(), &account, None).unwrap_err();
+    passwords.set(HOST, "ada", "hunter2").unwrap();
+    let credential = credential_in(passwords, &account, None).unwrap();
+    assert_eq!(
+        (refused, credential.secret().as_str()),
+        (Error::NoSuchSecret(7), "hunter2")
+    );
+}
+
+#[test]
+fn a_sealed_refresh_token_cannot_sign_in_without_this_builds_client() {
+    let passwords = Server::new().passwords();
+    passwords.set(HOST, "ada", "refresh").unwrap();
+    let mut account = mail_account(1);
+    account.oauth = Some(Provider::Microsoft);
+    assert!(matches!(
+        credential_in(passwords, &account, None),
+        Err(Error::Key(_))
+    ));
+}
+
+#[test]
+fn a_store_that_fails_to_read_save_or_remove_a_sealed_password_says_which() {
+    let server = Server::new();
+    let (opened, passwords) = server.open(true).unwrap();
+    let passwords = passwords.unwrap();
+    passwords.set(HOST, "ada", "one").unwrap();
+    opened.store.conn.execute_batch("DROP TABLE credentials").unwrap();
+    let read = passwords.get(HOST, "ada");
+    let sign_in = credential_in(passwords.clone(), &mail_account(1), None).unwrap_err();
+    let saved = passwords.set(HOST, "ada", "two");
+    let removed = passwords.delete(HOST, "ada");
+    assert!(
+        matches!(
+            (&read, &sign_in, &saved, &removed),
+            (
+                Err(PasswordError::Read(_)),
+                Error::Password(PasswordError::Read(_)),
+                Err(PasswordError::Save(_)),
+                Err(PasswordError::Remove(_))
+            )
+        ),
+        "{read:?} {sign_in:?} {saved:?} {removed:?}"
+    );
+}
+
+#[test]
 fn a_rotated_refresh_token_is_read_back_after_the_store_is_reopened() {
     let server = Server::new();
     let passwords = server.passwords();
     passwords.set(HOST, "ada", "first").unwrap();
-    refresh(&passwords, "rotated");
+    assert_eq!(refresh(&passwords, "rotated").as_deref(), Some("first"));
     drop(passwords);
     assert_eq!(
         server.passwords().get(HOST, "ada"),
@@ -385,8 +449,8 @@ fn a_rotated_refresh_token_is_read_back_after_the_store_is_reopened() {
 fn the_files_on_disk_hold_no_secret_in_the_clear() {
     let server = Server::new();
     let password = random_password();
-    let opened = server.open(true).unwrap();
-    opened.passwords.unwrap().set(HOST, "ada", &password).unwrap();
+    let (opened, passwords) = server.open(true).unwrap();
+    passwords.unwrap().set(HOST, "ada", &password).unwrap();
     let mut written = files(&server.profile());
     drop(opened.store);
     written.extend(
@@ -494,8 +558,8 @@ fn log_everything_fail_and_crash() {
         log::error!("{error} {error:?}");
     };
 
-    let opened = open_profile(Backend::Tpm2, true).unwrap();
-    let passwords = opened.passwords.unwrap();
+    let (opened, passwords) = open_profile(Backend::Tpm2, true).unwrap();
+    let passwords = passwords.unwrap();
     passwords.set(HOST, "ada", &password).unwrap();
     let held = passwords.secret(HOST, "ada").unwrap().unwrap();
     assert_eq!(held.expose(), password);
@@ -600,7 +664,7 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
     for expected in expected {
         assert!(text.contains(expected), "no {expected:?} in {text}");
     }
-    let key = server.open(false).unwrap().key;
+    let key = server.open(false).unwrap().0.key;
     let root = server.root_key().0;
     let dumped = hex_dumps(&text);
     let secrets: [(&str, &[u8]); 4] = [

@@ -36,12 +36,8 @@ impl Profile {
     /// its key and the account passwords in the OS keyring, and TLS that trusts the web's root
     /// certificates.
     pub fn user() -> Result<Profile, String> {
-        let OpenedProfile {
-            database,
-            key,
-            passwords,
-            ..
-        } = open_profile(Backend::Keyring, true).map_err(|error| error.to_string())?;
+        let (OpenedProfile { database, key, .. }, passwords) =
+            open_profile(Backend::Keyring, true).map_err(|error| error.to_string())?;
         Ok(Profile {
             database,
             key,

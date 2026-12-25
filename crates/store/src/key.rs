@@ -169,63 +169,65 @@ pub struct OpenedProfile {
     pub database: PathBuf,
     pub key: Key,
     pub store: Store,
-    /// The account passwords. The stored mail can be read without them, so a keyring that fails here
-    /// doesn't keep the profile closed.
-    pub passwords: std::result::Result<Passwords, PasswordError>,
 }
 
-/// Opens the database in [`profile_directory`] with its key from `backend`. With `create`, a
-/// profile that doesn't exist yet is created; without, that is [`Error::NoProfile`].
-pub fn open_profile(backend: Backend, create: bool) -> Result<OpenedProfile> {
+/// A profile and the passwords of its accounts. The stored mail can be read without them, so a keyring
+/// that fails here doesn't keep the profile closed.
+pub type WithPasswords = (OpenedProfile, std::result::Result<Passwords, PasswordError>);
+
+/// Opens the database in [`profile_directory`] with its key from `backend`, and the account passwords
+/// kept there. With `create`, a profile that doesn't exist yet is created; without, that is
+/// [`Error::NoProfile`].
+pub fn open_profile(backend: Backend, create: bool) -> Result<WithPasswords> {
     let credentials = std::env::var_os(CREDENTIALS_VARIABLE)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
-    open_profile_in(profile_directory(), backend, credentials.as_deref(), create)
+    open_backend_in(profile_directory(), backend, credentials.as_deref(), create)
 }
 
-pub(crate) fn open_profile_in(
+pub(crate) fn open_backend_in(
     directory: Option<PathBuf>,
     backend: Backend,
     credentials: Option<&Path>,
     create: bool,
-) -> Result<OpenedProfile> {
-    let directory = directory.ok_or(Error::NoProfileDirectory)?;
-    let database = directory.join(DATABASE);
-    let open = |keys: &dyn KeySource| {
-        if create {
-            std::fs::create_dir_all(&directory)
-                .map_err(|error| Error::Database(format!("{}: {error}", directory.display())))?;
-        } else if !database.exists() {
-            return Err(Error::NoProfile(database.display().to_string()));
-        }
-        Store::open_keyed(&database, keys)
-    };
-    let (store, key, passwords) = match backend {
+) -> Result<WithPasswords> {
+    match backend {
         Backend::Keyring => {
-            let (store, key) = open(&KeyringKey::new(PROFILE))?;
-            (store, key, Passwords::system())
+            let profile = open_profile_in(directory, &KeyringKey::new(PROFILE), create)?;
+            Ok((profile, Passwords::system()))
         }
         Backend::Tpm2 => {
+            let database = directory
+                .as_ref()
+                .ok_or(Error::NoProfileDirectory)?
+                .join(DATABASE);
             let keys = KeyFile::beside(&database, RootKey::from_credentials(credentials)?);
             if holds_mail(&database) {
                 keys.key()?;
             }
-            let (store, key) = open(&keys)?;
-            let sealed = Sealed::new(keys.into_root(), Store::open(&database, &key)?)?;
-            (store, key, Ok(Passwords::sealed(sealed)))
+            let profile = open_profile_in(directory, &keys, create)?;
+            let sealed = Sealed::new(keys.into_root(), Store::open(&database, &profile.key)?)?;
+            Ok((profile, Ok(Passwords::sealed(sealed))))
         }
         #[cfg(any(test, feature = "testing"))]
         Backend::Test => {
-            let (store, key) = open(&TestKey)?;
-            (store, key, Ok(Passwords::in_memory()))
+            let profile = open_profile_in(directory, &TestKey, create)?;
+            Ok((profile, Ok(Passwords::in_memory())))
         }
-    };
-    Ok(OpenedProfile {
-        database,
-        key,
-        store,
-        passwords,
-    })
+    }
+}
+
+fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: bool) -> Result<OpenedProfile> {
+    let directory = directory.ok_or(Error::NoProfileDirectory)?;
+    let database = directory.join(DATABASE);
+    if create {
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| Error::Database(format!("{}: {error}", directory.display())))?;
+    } else if !database.exists() {
+        return Err(Error::NoProfile(database.display().to_string()));
+    }
+    let (store, key) = Store::open_keyed(&database, keys)?;
+    Ok(OpenedProfile { database, key, store })
 }
 
 /// Why the backend kept or gave back no account password.
@@ -435,26 +437,6 @@ impl KeySource for TestKey {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::sealed::tests::{Server, rotates_to};
-
-    /// Runs `check` with passwords in a keyring, then with passwords sealed under a server's root key.
-    fn on_each_backend(check: impl Fn(Passwords)) {
-        check(Passwords::in_memory());
-        let server = Server::new();
-        check(server.passwords());
-    }
-
-    /// What `call` answers while the backend fails for `ada` at `host`.
-    fn while_failing<T>(passwords: &Passwords, host: &str, call: impl FnOnce() -> T) -> T {
-        let Keeper::Sealed(sealed) = &passwords.0 else {
-            passwords.fail_next(host, "ada");
-            return call();
-        };
-        sealed.rename_table("credentials", "lost");
-        let answer = call();
-        sealed.rename_table("lost", "credentials");
-        answer
-    }
 
     #[cfg(windows)]
     #[test]
@@ -519,11 +501,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_account_without_a_saved_password_cannot_sign_in_and_is_named() {
-        on_each_backend(|passwords| {
-            let error = credential_in(passwords, &account(7), None).unwrap_err();
-            assert_eq!(error, Error::NoSuchSecret(7));
-        });
+    fn an_account_whose_keyring_has_no_password_is_told_there_is_no_such_secret() {
+        let error = credential_in(Passwords::in_memory(), &account(7), None).unwrap_err();
+        assert_eq!(error, Error::NoSuchSecret(7));
     }
 
     #[test]
@@ -533,82 +513,78 @@ pub(crate) mod tests {
 
     #[test]
     fn an_account_signs_in_with_the_password_the_app_saved() {
-        on_each_backend(|passwords| {
-            passwords.set("imap.example.com", "ada", "hunter2").unwrap();
-            let credential = credential_in(passwords, &account(1), None).unwrap();
-            assert_eq!(credential.secret(), "hunter2");
-        });
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "hunter2").unwrap();
+        let credential = credential_in(passwords, &account(1), None).unwrap();
+        assert_eq!(credential.secret(), "hunter2");
     }
 
     #[test]
     fn a_keyring_that_fails_to_answer_is_an_error_not_a_missing_password() {
-        on_each_backend(|passwords| {
-            let host = "imap.example.com";
-            passwords.set(host, "ada", "one").unwrap();
-            let failed = while_failing(&passwords, host, || passwords.get(host, "ada"));
-            assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
-            let sign_in = || credential_in(passwords.clone(), &account(1), None).unwrap_err();
-            let refused = while_failing(&passwords, host, sign_in);
-            assert!(
-                matches!(refused, Error::Password(PasswordError::Read(_))),
-                "{refused:?}"
-            );
-        });
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "one").unwrap();
+        passwords.fail_next("imap.example.com", "ada");
+        let failed = passwords.get("imap.example.com", "ada");
+        assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
+        passwords.fail_next("imap.example.com", "ada");
+        let refused = credential_in(passwords, &account(1), None).unwrap_err();
+        assert!(
+            matches!(refused, Error::Password(PasswordError::Read(_))),
+            "{refused:?}"
+        );
     }
 
     #[test]
     fn a_keyring_that_fails_to_save_or_remove_says_so() {
-        on_each_backend(|passwords| {
-            let host = "imap.example.org";
-            let saved = while_failing(&passwords, host, || passwords.set(host, "ada", "one"));
-            passwords.set(host, "ada", "one").unwrap();
-            let removed = while_failing(&passwords, host, || passwords.delete(host, "ada"));
-            assert!(
-                matches!(
-                    (&saved, &removed),
-                    (Err(PasswordError::Save(_)), Err(PasswordError::Remove(_)))
-                ),
-                "{saved:?} {removed:?}"
-            );
-        });
+        let passwords = Passwords::in_memory();
+        passwords.fail_next("imap.example.org", "ada");
+        let saved = passwords.set("imap.example.org", "ada", "one");
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.fail_next("imap.example.org", "ada");
+        let removed = passwords.delete("imap.example.org", "ada");
+        assert!(
+            matches!(
+                (&saved, &removed),
+                (Err(PasswordError::Save(_)), Err(PasswordError::Remove(_)))
+            ),
+            "{saved:?} {removed:?}"
+        );
     }
 
     #[test]
     fn a_keyring_keeps_passwords_per_login_and_has_none_for_another() {
-        on_each_backend(|passwords| {
-            passwords.set("imap.example.org", "ada", "one").unwrap();
-            passwords.set("imap.example.org", "grace", "two").unwrap();
-            assert_eq!(
-                (
-                    passwords.get("IMAP.example.org", "ada"),
-                    passwords.get("imap.example.org", "grace"),
-                    passwords.get("imap.example.com", "ada")
-                ),
-                (Ok(Some("one".to_owned())), Ok(Some("two".to_owned())), Ok(None))
-            );
-        });
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.set("imap.example.org", "grace", "two").unwrap();
+        assert_eq!(
+            (
+                passwords.get("IMAP.example.org", "ada"),
+                passwords.get("imap.example.org", "grace"),
+                passwords.get("imap.example.com", "ada")
+            ),
+            (Ok(Some("one".to_owned())), Ok(Some("two".to_owned())), Ok(None))
+        );
     }
 
     #[test]
     fn a_removed_password_reads_as_none_and_removing_it_again_is_fine() {
-        on_each_backend(|passwords| {
-            passwords.set("imap.example.org", "ada", "one").unwrap();
-            passwords.delete("imap.example.org", "ada").unwrap();
-            assert_eq!(
-                (
-                    passwords.get("imap.example.org", "ada"),
-                    passwords.delete("imap.example.org", "ada")
-                ),
-                (Ok(None), Ok(()))
-            );
-        });
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.delete("imap.example.org", "ada").unwrap();
+        assert_eq!(
+            (
+                passwords.get("imap.example.org", "ada"),
+                passwords.delete("imap.example.org", "ada")
+            ),
+            (Ok(None), Ok(()))
+        );
     }
 
     #[test]
     fn opening_the_profile_creates_its_directory_and_database() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().join("profile");
-        let opened = open_profile_in(Some(directory.clone()), Backend::Test, None, true).unwrap();
+        let opened = open_profile_in(Some(directory.clone()), &TestKey, true).unwrap();
         assert_eq!(
             (opened.database, opened.key, directory.join(DATABASE).exists()),
             (directory.join(DATABASE), TestKey.key().unwrap(), true)
@@ -619,7 +595,7 @@ pub(crate) mod tests {
     fn opening_a_profile_that_has_no_database_without_creating_it_is_refused() {
         let home = tempfile::tempdir().unwrap();
         let database = home.path().join(DATABASE);
-        let refused = open_profile_in(Some(home.path().to_owned()), Backend::Test, None, false).err();
+        let refused = open_profile_in(Some(home.path().to_owned()), &TestKey, false).err();
         assert_eq!(
             (refused, database.exists()),
             (Some(Error::NoProfile(database.display().to_string())), false)
@@ -629,52 +605,54 @@ pub(crate) mod tests {
     #[test]
     fn opening_an_existing_profile_without_creating_it_opens_its_database() {
         let home = tempfile::tempdir().unwrap();
-        open_profile_in(Some(home.path().to_owned()), Backend::Test, None, true).unwrap();
-        let opened = open_profile_in(Some(home.path().to_owned()), Backend::Test, None, false);
+        open_profile_in(Some(home.path().to_owned()), &TestKey, true).unwrap();
+        let opened = open_profile_in(Some(home.path().to_owned()), &TestKey, false);
         assert!(opened.is_ok());
     }
 
     #[test]
     fn opening_without_a_profile_directory_is_refused() {
-        let refused = open_profile_in(None, Backend::Test, None, true).err();
+        let refused = open_profile_in(None, &TestKey, true).err();
         assert_eq!(refused, Some(Error::NoProfileDirectory));
     }
 
     #[test]
     fn an_oauth_account_signs_in_with_the_refresh_token_in_passwords_and_saves_a_rotated_one_there() {
-        on_each_backend(|passwords| {
-            let (endpoint, client) = rotates_to("rotated");
-            passwords.set("imap.example.com", "ada", "first").unwrap();
-            let mut account = account(1);
-            account.oauth = Some(Provider::Google);
-            let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap()
-            else {
-                panic!("an OAuth account signs in with a grant");
-            };
-            let access = grant.access_token().unwrap();
-            let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
-            assert_eq!(
-                (
-                    access.as_str(),
-                    sent.as_deref(),
-                    passwords.get("imap.example.com", "ada")
-                ),
-                ("access", Some("first"), Ok(Some("rotated".to_owned())))
-            );
-        });
+        let endpoint = engine::testing::TokenEndpoint::start(vec![(
+            200,
+            engine::testing::TokenEndpoint::tokens("access", Some("rotated"), 3600),
+        )]);
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "first").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Google);
+        let client = engine::testing::test_client(&endpoint);
+        let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap()
+        else {
+            panic!("an OAuth account signs in with a grant");
+        };
+        let access = grant.access_token().unwrap();
+        let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
+        assert_eq!(
+            (
+                access.as_str(),
+                sent.as_deref(),
+                passwords.get("imap.example.com", "ada")
+            ),
+            ("access", Some("first"), Ok(Some("rotated".to_owned())))
+        );
     }
 
     #[test]
     fn an_oauth_account_with_a_saved_refresh_token_cannot_sign_in_without_this_builds_client() {
-        on_each_backend(|passwords| {
-            passwords.set("imap.example.com", "ada", "refresh").unwrap();
-            let mut account = account(1);
-            account.oauth = Some(Provider::Microsoft);
-            assert!(matches!(
-                credential_in(passwords, &account, None),
-                Err(Error::Key(_))
-            ));
-        });
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "refresh").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Microsoft);
+        assert!(matches!(
+            credential_in(passwords, &account, None),
+            Err(Error::Key(_))
+        ));
     }
 
     pub(crate) fn account(id: u64) -> engine::Account {

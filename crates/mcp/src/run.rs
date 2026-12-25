@@ -37,7 +37,7 @@ fn run(backend: Backend, arguments: bool) -> i32 {
 }
 
 fn serve(backend: Backend) -> Result<(), String> {
-    let OpenedProfile { store, passwords, .. } = open_profile(backend, false).map_err(|e| e.to_string())?;
+    let (OpenedProfile { store, .. }, passwords) = open_profile(backend, false).map_err(|e| e.to_string())?;
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), move |account| {

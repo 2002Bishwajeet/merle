@@ -163,7 +163,7 @@ RestrictSUIDSGID=yes
 - **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work.
 - **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. The app installs no logger, so nothing leaks today.
 - **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. A panic message never formats a secret or mail.
-- **SEC-5. Secrets are zeroised on drop**, in the types that hold them. Nothing in the workspace does this today (#403).
+- **SEC-5. Secrets are zeroised on drop**, in the types that hold them. The store's `Key`, `RootKey` and `Secret` do (#374). The engine's `Credential` and `Grant`, and the `String` that `Passwords::get` returns, don't yet (#375).
 - **SEC-6. A backup of the profile holds only ciphertext** and public metadata (the key file's, and the counts of REQ-4), and the export that moves a store to new hardware asks for a passphrase.
 - **SEC-7. Every issue that exposes something has the test below.**
 
@@ -286,7 +286,7 @@ Left for the issues that need them:
 
 - The caller's identity is still the name it gives, and the limits on calls and sends count all clients together (AUTH-9, REQ-9: #379, #380).
 - `send_email` waits for the answer (AGENT-4: #384). The server doesn't offer it until #384 lands (AGENT-3).
-- The payload logging of SEC-3 (#375), no zeroisation (SEC-5: #375), and default file modes on the profile (BOX-1: #375).
+- The payload logging of SEC-3 (#375), no zeroisation outside the store's key types (SEC-5: #375), and default file modes on the profile (BOX-1: #375).
 - Missing timeouts and caps against a hostile mail server (OUT-4: #403).
 
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.
