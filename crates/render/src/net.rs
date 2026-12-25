@@ -75,17 +75,15 @@ impl Failure {
         }
         .to_owned()
     }
-}
 
-impl Failure {
     /// Why a fetch allowed to read `limit` bytes failed.
     fn from_fetch(error: &ureq::Error, limit: u64) -> Self {
+        let cut_by_message_budget = limit < MAX_RESOURCE_BYTES;
         match error {
             ureq::Error::StatusCode(429 | 500..=599) => Self::Unavailable,
             ureq::Error::StatusCode(_) => Self::Refused,
             ureq::Error::Timeout(_) => Self::TimedOut,
-            // A limit under the per-resource cap was what was left of the message's budget.
-            ureq::Error::BodyExceedsLimit(_) if limit < MAX_RESOURCE_BYTES => Self::OverLimit,
+            ureq::Error::BodyExceedsLimit(_) if cut_by_message_budget => Self::OverLimit,
             ureq::Error::BodyExceedsLimit(_) => Self::TooLarge,
             _ => Self::Unreachable,
         }

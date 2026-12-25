@@ -2781,14 +2781,9 @@ fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
 
 fn failed_text(failed: FailedRemote) -> String {
     let total = failed.total();
-    let images = match total {
-        1 => "1 image".to_owned(),
-        _ => format!("{total} images"),
-    };
-    let (werent, theyre) = if total == 1 {
-        ("wasn't", "it's")
-    } else {
-        ("weren't", "they're")
+    let (images, werent, theyre) = match total {
+        1 => ("1 image".to_owned(), "wasn't", "it's"),
+        _ => (format!("{total} images"), "weren't", "they're"),
     };
     match failed {
         FailedRemote { unreachable, .. } if unreachable == total => {
