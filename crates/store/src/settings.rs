@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Accent, Acceptance, AccountAccess, AccountId, AgentAccess, AgentTool, Agents, Appearance, Categories,
@@ -51,11 +51,23 @@ pub struct KeptKey {
     pub key: Vec<u8>,
     pub origin: KeyOrigin,
     pub acceptance: Acceptance,
+    /// When the user marked `key` verified; `None` when they didn't, imported it so, or did it
+    /// before Merle kept the date.
+    pub checked_at: Option<SystemTime>,
     /// A different key Autocrypt offered after the user decided on `key`, until they review it.
     pub pending: Option<Vec<u8>>,
 }
 
-const KEPT_KEY: &str = "SELECT address, key, origin, acceptance, pending_key FROM public_keys";
+/// The last backup of a secret key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBackup {
+    /// When its file was written.
+    pub at: SystemTime,
+    /// The public key as the file held it: extending the key since changes the one kept, not this.
+    pub held: Vec<u8>,
+}
+
+const KEPT_KEY: &str = "SELECT address, key, origin, acceptance, pending_key, checked_at FROM public_keys";
 
 fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
     let (origin, acceptance): (String, String) = (row.get(2)?, row.get(3)?);
@@ -66,6 +78,9 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
             origin: KeyOrigin::from_key(&origin).unwrap_or(KeyOrigin::Imported),
             acceptance: Acceptance::from_key(&acceptance).unwrap_or_default(),
             pending: row.get(4)?,
+            checked_at: row
+                .get::<_, Option<u64>>(5)?
+                .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
         },
     ))
 }
@@ -432,6 +447,34 @@ impl Store {
         Ok(())
     }
 
+    /// Records that a backup file of the secret key with `fingerprint` was just written, which held
+    /// it as the public key `held`.
+    pub fn record_key_backup(&mut self, fingerprint: &str, held: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE secret_keys SET backup_at = ?2, backup_key = ?3 WHERE fingerprint = ?1",
+            params![fingerprint, unix_seconds(SystemTime::now()), held],
+        )?;
+        Ok(())
+    }
+
+    /// The last backup of the secret key with `fingerprint`, if one was written.
+    pub fn key_backup(&self, fingerprint: &str) -> Result<Option<KeyBackup>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT backup_at, backup_key FROM secret_keys
+                 WHERE fingerprint = ?1 AND backup_at IS NOT NULL",
+                [fingerprint],
+                |row| {
+                    Ok(KeyBackup {
+                        at: UNIX_EPOCH + Duration::from_secs(row.get(0)?),
+                        held: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Keeps `key` as the OpenPGP public key of `address`, as the user imported it, verified: it
     /// replaces any key the address had.
     pub fn import_public_key(&mut self, address: &str, key: &[u8]) -> Result<()> {
@@ -473,7 +516,8 @@ impl Store {
     pub fn use_pending_key(&mut self, address: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE public_keys SET key = pending_key, autocrypt_at = pending_at,
-                 origin = 'autocrypt', acceptance = 'accepted', pending_key = NULL, pending_at = NULL
+                 origin = 'autocrypt', acceptance = 'accepted', checked_at = NULL,
+                 pending_key = NULL, pending_at = NULL
              WHERE address = ?1 AND pending_key IS NOT NULL",
             [address.to_lowercase()],
         )?;
@@ -503,11 +547,12 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Records what the user decided about the key kept for `address`.
+    /// Records what the user decided about the key kept for `address`, and when if they verified it.
     pub fn set_acceptance(&mut self, address: &str, acceptance: Acceptance) -> Result<()> {
+        let checked_at = (acceptance == Acceptance::Verified).then(|| unix_seconds(SystemTime::now()));
         self.conn.execute(
-            "UPDATE public_keys SET acceptance = ?2 WHERE address = ?1",
-            params![address.to_lowercase(), acceptance.key()],
+            "UPDATE public_keys SET acceptance = ?2, checked_at = ?3 WHERE address = ?1",
+            params![address.to_lowercase(), acceptance.key(), checked_at],
         )?;
         Ok(())
     }

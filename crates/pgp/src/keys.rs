@@ -7,7 +7,10 @@ use pgp::composed::{
     SignedPublicKey, SignedPublicSubKey, SignedSecretKey, SubkeyParamsBuilder,
 };
 use pgp::crypto::ecc_curve::ECCCurve;
-use pgp::packet::{KeyFlags, Signature, SignatureType};
+use pgp::packet::{
+    KeyFlags, PacketTrait as _, SecretKey, Signature, SignatureConfig, SignatureType, Subpacket,
+    SubpacketData,
+};
 use pgp::ser::Serialize;
 use pgp::types::{ExpirationDuration, KeyDetails, Password, SigningKey, Timestamp};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -80,6 +83,16 @@ impl PublicKey {
 
     pub fn fingerprint(&self) -> Fingerprint {
         self.0.fingerprint().into()
+    }
+
+    pub fn created(&self) -> SystemTime {
+        self.0.primary_key.created_at().into()
+    }
+
+    /// When the key expires, by its self-signatures that count at `at`; `None` for never.
+    pub fn expires(&self, at: SystemTime) -> Option<SystemTime> {
+        let lifetime = primary_lifetime(&self.0.details, at)?;
+        ends(self.0.primary_key.created_at(), lifetime)
     }
 
     /// The lower-cased email addresses of the key's user IDs.
@@ -202,10 +215,7 @@ pub fn export_secret_key(
     passphrase: &str,
     store: &dyn SecretKeyStore,
 ) -> Result<String> {
-    let mut key = secret_keys(store)?
-        .into_iter()
-        .find(|key| Fingerprint::from(key.fingerprint()) == *fingerprint)
-        .ok_or_else(|| Error::NoSecretKey(fingerprint.0.clone()))?;
+    let mut key = secret_key(fingerprint, store)?;
     let passphrase = Password::from(passphrase);
     let mut rng = rand::thread_rng();
     key.primary_key.set_password(&mut rng, &passphrase)?;
@@ -213,6 +223,127 @@ pub fn export_secret_key(
         subkey.key.set_password(&mut rng, &passphrase)?;
     }
     Ok(key.to_armored_string(ArmorOptions::default())?)
+}
+
+fn secret_key(fingerprint: &Fingerprint, store: &dyn SecretKeyStore) -> Result<SignedSecretKey> {
+    secret_keys(store)?
+        .into_iter()
+        .find(|key| Fingerprint::from(key.fingerprint()) == *fingerprint)
+        .ok_or_else(|| Error::NoSecretKey(fingerprint.0.clone()))
+}
+
+/// Makes the secret key in `store` with `fingerprint` expire at `until`, or never, and returns its
+/// public key. The primary key signs itself, its user IDs and its subkeys again, expired ones too;
+/// what was revoked stays revoked. Refused, and the key left as it was, when it can't sign.
+pub fn set_expiry(
+    fingerprint: &Fingerprint,
+    until: Option<SystemTime>,
+    store: &mut dyn SecretKeyStore,
+) -> Result<PublicKey> {
+    if until.is_some_and(|until| until <= SystemTime::now()) {
+        return Err(Error::BadExpiry);
+    }
+    let mut key = secret_key(fingerprint, store)?;
+    if !key.details.revocation_signatures.is_empty() {
+        return Err(Error::UnusableKey(fingerprint.0.clone(), Unusable::Revoked));
+    }
+    let refused =
+        |error: pgp::errors::Error| Error::CannotSignItself(fingerprint.0.clone(), error.to_string());
+
+    let (primary, details) = (&key.primary_key, &mut key.details);
+    let (public, unlocked) = (primary.public_key(), Password::empty());
+    let lifetime = lifetime_until(primary.created_at(), until)?;
+    renew(&mut details.direct_signatures, primary, lifetime, |config| {
+        config.sign_key(primary, &unlocked, public)
+    })
+    .map_err(refused)?;
+    for user in &mut details.users {
+        renew(&mut user.signatures, primary, lifetime, |config| {
+            config.sign_certification(primary, public, &unlocked, user.id.tag(), &user.id)
+        })
+        .map_err(refused)?;
+    }
+    for photo in &mut details.user_attributes {
+        renew(&mut photo.signatures, primary, lifetime, |config| {
+            config.sign_certification(primary, public, &unlocked, photo.attr.tag(), &photo.attr)
+        })
+        .map_err(refused)?;
+    }
+    let subkeys = key
+        .secret_subkeys
+        .iter_mut()
+        .map(|subkey| (subkey.key.public_key(), &mut subkey.signatures))
+        .chain(
+            key.public_subkeys
+                .iter_mut()
+                .map(|subkey| (&subkey.key, &mut subkey.signatures)),
+        )
+        .filter(|(_, signatures)| !revoked(signatures));
+    for (subkey, signatures) in subkeys {
+        let lifetime = lifetime_until(subkey.created_at(), until)?;
+        renew(signatures, primary, lifetime, |config| {
+            config.sign_subkey_binding(primary, public, &unlocked, subkey)
+        })
+        .map_err(refused)?;
+    }
+    key.verify_bindings().map_err(refused)?;
+    save(&key, store)
+}
+
+/// How long a key made at `created` lasts to expire at `until`.
+fn lifetime_until(created: Timestamp, until: Option<SystemTime>) -> Result<Option<ExpirationDuration>> {
+    let lasts = |until: SystemTime| until.duration_since(created.into()).ok()?.try_into().ok();
+    until
+        .map(|until| lasts(until).ok_or(Error::BadExpiry))
+        .transpose()
+}
+
+/// Replaces the newest of `signatures`, by `primary`, with one that `sign` makes: the same but for
+/// its date and the key's `lifetime`. A revocation, and a component nobody signed, stay as they are.
+fn renew(
+    signatures: &mut [Signature],
+    primary: &SecretKey,
+    lifetime: Option<ExpirationDuration>,
+    sign: impl FnOnce(SignatureConfig) -> pgp::errors::Result<Signature>,
+) -> pgp::errors::Result<()> {
+    let Some(signature) = signatures
+        .iter_mut()
+        .max_by_key(|sig| precedence(sig))
+        .filter(|sig| sig.typ() != Some(SignatureType::CertRevocation))
+    else {
+        return Ok(());
+    };
+    let Some(old) = signature.config() else {
+        return Ok(());
+    };
+    // Whoever has the old signature takes the newer of the two, so never the same second.
+    let after_old = old
+        .created()
+        .map_or(0, |created| created.as_secs().saturating_add(1));
+    let made = Timestamp::now().max(Timestamp::from_secs(after_old));
+    let says = [
+        SubpacketData::SignatureCreationTime(made),
+        SubpacketData::IssuerFingerprint(primary.fingerprint()),
+    ];
+    let mut config = SignatureConfig::from_key(rand::thread_rng(), primary, old.typ)?;
+    config.hashed_subpackets = says
+        .into_iter()
+        .chain(lifetime.map(SubpacketData::KeyExpirationTime))
+        .map(Subpacket::regular)
+        .collect::<pgp::errors::Result<_>>()?;
+    let kept = old.hashed_subpackets().filter(|subpacket| {
+        !matches!(
+            subpacket.data,
+            SubpacketData::SignatureCreationTime(_)
+                | SubpacketData::SignatureExpirationTime(_)
+                | SubpacketData::IssuerFingerprint(_)
+                | SubpacketData::KeyExpirationTime(_)
+        )
+    });
+    config.hashed_subpackets.extend(kept.cloned());
+    config.unhashed_subpackets.clone_from(&old.unhashed_subpackets);
+    *signature = sign(config)?;
+    Ok(())
 }
 
 /// The public keys of the secret keys in `store`, to show and to publish.
@@ -318,7 +449,7 @@ fn stands_for(
 /// How long the primary key lasts, read as GnuPG does: from its newest direct key signature, or
 /// else from the user ID certified last among those whose newest signature names a lifetime.
 fn primary_lifetime(details: &SignedKeyDetails, at: SystemTime) -> Option<ExpirationDuration> {
-    let ends = |sig: &&Signature| {
+    let names_end = |sig: &&Signature| {
         sig.key_expiration_time()
             .is_some_and(|lifetime| lifetime.as_secs().is_some())
     };
@@ -327,8 +458,8 @@ fn primary_lifetime(details: &SignedKeyDetails, at: SystemTime) -> Option<Expira
         .iter()
         .filter_map(|user| newest(&user.signatures, at));
     newest(&details.direct_signatures, at)
-        .filter(ends)
-        .or_else(|| newest(users.filter(ends), at))?
+        .filter(names_end)
+        .or_else(|| newest(users.filter(names_end), at))?
         .key_expiration_time()
 }
 
@@ -373,13 +504,24 @@ fn newest<'s>(signatures: impl IntoIterator<Item = &'s Signature>, at: SystemTim
             sig.created()
                 .is_some_and(|created| !expired(created, sig.signature_expiration_time(), at))
         })
-        .max_by_key(|sig| (sig.created(), sig.typ() == Some(SignatureType::CertRevocation)))
+        .max_by_key(|sig| precedence(sig))
+}
+
+/// Which of a component's signatures counts: the greatest.
+fn precedence(sig: &Signature) -> (Option<Timestamp>, bool) {
+    (sig.created(), sig.typ() == Some(SignatureType::CertRevocation))
 }
 
 fn expired(created: Timestamp, lifetime: Option<ExpirationDuration>, at: SystemTime) -> bool {
     lifetime
-        .and_then(ExpirationDuration::as_secs)
-        .is_some_and(|seconds| SystemTime::from(created) + Duration::from_secs(seconds.into()) <= at)
+        .and_then(|lifetime| ends(created, lifetime))
+        .is_some_and(|end| end <= at)
+}
+
+/// When what was made at `created` to last `lifetime` ends; `None` for never.
+fn ends(created: Timestamp, lifetime: ExpirationDuration) -> Option<SystemTime> {
+    let seconds = lifetime.as_secs()?;
+    Some(SystemTime::from(created) + Duration::from_secs(seconds.into()))
 }
 
 fn revoked(binding: &[Signature]) -> bool {

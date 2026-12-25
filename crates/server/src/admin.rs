@@ -457,21 +457,18 @@ fn show_agents(store: &mut Store, id: AccountId, mailbox: Option<&str>, visible:
             })?)
         }
     };
-    let mut closed = false;
+    // Opening the account clears the mailboxes shown while it was closed.
+    if visible && mailbox.is_some() && store.settings()?.agents.access(id) == AgentAccess::Nothing {
+        return Err(Failed::Closed(id));
+    }
     store.change_settings(|settings| {
         let agents = &mut settings.agents;
-        let access = agents.access(id);
         match &mailbox {
-            // Opening the account would clear it, as it clears what was shown before.
-            Some(_) if visible && access == AgentAccess::Nothing => closed = true,
             Some((_, mailbox)) => agents.show_mailbox(id, &mailbox.name, visible),
-            None if visible => agents.set_access(id, access.max(AgentAccess::Read)),
+            None if visible => agents.set_access(id, agents.access(id).max(AgentAccess::Read)),
             None => agents.set_access(id, AgentAccess::Nothing),
         }
     })?;
-    if closed {
-        return Err(Failed::Closed(id));
-    }
     let action = if visible { "agents.show" } else { "agents.hide" };
     logged(store, action, Some(id), mailbox.map(|(id, _)| id))
 }

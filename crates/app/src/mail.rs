@@ -743,9 +743,7 @@ impl Mail {
         decided.map_err(|error| error.to_string())
     }
 
-    /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
-    /// `passphrase`, readable by the user alone. Protecting it runs the key's S2K, so it happens
-    /// off the UI thread on a store connection of its own.
+    /// [`openpgp::back_up`], off the UI thread on a store connection of its own.
     pub fn export_secret_key(
         &self,
         fingerprint: Fingerprint,
@@ -756,12 +754,7 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            let armored = mail_pgp::export_secret_key(&fingerprint, &passphrase, &Keys(&mut store))
-                .map_err(|error| error.to_string())?;
-            let mut file = staged(&to).map_err(|error| error.to_string())?;
-            file.write_all(armored.as_bytes())
-                .map_err(|error| error.to_string())?;
-            put_in_place(file, &to).map_err(|error| error.to_string())
+            openpgp::back_up(&mut store, &fingerprint, &passphrase, &to)
         })
     }
 

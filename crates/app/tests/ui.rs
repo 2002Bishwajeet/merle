@@ -2697,6 +2697,47 @@ async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(
 }
 
 #[gpui_kit::test]
+async fn a_cancelled_export_stores_no_backup_date(cx: &mut TestAppContext) {
+    let mut own = None;
+    let Opened {
+        directory,
+        window,
+        inbox,
+    } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        let owner = store.accounts().unwrap()[0]
+            .identities
+            .default_identity()
+            .address();
+        let key = mail_pgp::generate_key(&owner, &mut app::openpgp::Keys(store)).unwrap();
+        own = Some((owner.email, key.fingerprint()));
+    })
+    .await;
+    let (email, fingerprint) = own.unwrap();
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Encryption");
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::Name(format!("export-key-{email}").into()), cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    type_text(cx, *window, "correct horse");
+    let mut export_to = |to: Option<std::path::PathBuf>| {
+        click(cx, *window, "finish-export");
+        cx.simulate_new_path_selection(move |_| to);
+        settle(cx, *window);
+        cx.update(|cx| {
+            let store = inbox.read(cx).mail().read(cx).store();
+            store.key_backup(&fingerprint.0).unwrap().is_some()
+        })
+    };
+    let cancelled = export_to(None);
+    let written = export_to(Some(directory.path().join("backup.asc")));
+    assert_eq!((cancelled, written), (false, true));
+}
+
+#[gpui_kit::test]
 async fn settings_offers_a_new_key_to_an_address_whose_key_cannot_sign(cx: &mut TestAppContext) {
     use mail_pgp::testing::{Subkey, TestKey};
     let mut owner = String::new();
