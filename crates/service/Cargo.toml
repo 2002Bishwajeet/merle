@@ -12,6 +12,8 @@ testing = []
 [dependencies]
 engine = { path = "../engine" }
 env_logger = { version = "0.11", default-features = false }
+# Mail exchanger lookups for account autoconfig.
+hickory-resolver = "0.26"
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"
@@ -26,6 +28,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }

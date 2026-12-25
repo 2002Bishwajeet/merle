@@ -20,7 +20,7 @@ fn a_damaged_queue_loads_what_it_can() {
     );
     let (mut notifier, _) = Notifier::load(&text);
     assert_eq!(notifier.withdraw(&[key(6), key(7), key(8)]), [AlertId(5)]);
-    notifier.quiet = false;
+    notifier.set_quiet(false);
     let new = NewMail {
         key: key(9),
         from: None,

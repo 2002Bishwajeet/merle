@@ -179,7 +179,7 @@ fn may_log(metadata: &Metadata) -> bool {
 }
 
 /// Escapes control characters, so text from elsewhere can't start a line of its own or steer a terminal.
-struct OneLine<'a>(&'a fmt::Arguments<'a>);
+pub struct OneLine<'a>(pub &'a fmt::Arguments<'a>);
 
 impl fmt::Display for OneLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

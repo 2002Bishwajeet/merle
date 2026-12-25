@@ -105,6 +105,11 @@ struct KeptMail(Entity<Mail>);
 
 impl Global for KeptMail {}
 
+/// The mail [`keep_mail`] keeps open.
+pub(crate) fn kept_mail(cx: &App) -> Option<&Entity<Mail>> {
+    cx.try_global::<KeptMail>().map(|kept| &kept.0)
+}
+
 /// Keeps `mail` open for the rest of the run, window or no window, so sync goes on in the tray:
 /// its new Inbox mail notifies, and the tray counts its unread Inbox mail. [`open_inbox`] shows it.
 pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
@@ -122,6 +127,8 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
 #[derive(Clone, Copy)]
 enum Show {
     Message(MailKey),
+    /// The newest of the messages a summary counts, selected in its mailbox's list.
+    NewMail(MailKey),
     /// What a check for updates finds.
     Updates,
     /// A message to write.
@@ -132,6 +139,7 @@ impl Show {
     fn apply(self, inbox: &Entity<Inbox>, window: &mut gpui_kit::Window, cx: &mut App) {
         match self {
             Self::Message(key) => inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx)),
+            Self::NewMail(key) => inbox.update(cx, |inbox, cx| inbox.select_message(key, window, cx)),
             Self::Updates => update::check_and_tell(window, cx),
             // Compose would open behind the dialog.
             Self::Compose if window.has_active_dialog(cx) => {}
@@ -157,6 +165,11 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
     bring_up(message.map(Show::Message), cx);
 }
 
+/// Brings the Inbox window up as [`open_inbox`] does, with `message` selected in its mailbox's list.
+pub(crate) fn select_in_inbox(message: Option<MailKey>, cx: &mut App) {
+    bring_up(message.map(Show::NewMail), cx);
+}
+
 /// Brings the Inbox window up as [`open_inbox`] does, checks for updates and says there what it found.
 pub(crate) fn check_for_updates(cx: &mut App) {
     bring_up(Some(Show::Updates), cx);
@@ -169,7 +182,7 @@ pub(crate) fn compose_message(cx: &mut App) {
 
 /// Has every account look for new mail now, window or no window.
 pub(crate) fn check_for_mail(cx: &mut App) {
-    if let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) {
+    if let Some(mail) = kept_mail(cx).cloned() {
         mail.update(cx, Mail::check_mail);
     }
 }
@@ -196,7 +209,7 @@ fn bring_up(show: Option<Show>, cx: &mut App) {
             return;
         }
     }
-    let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) else {
+    let Some(mail) = kept_mail(cx).cloned() else {
         return;
     };
     cx.set_global(MainWindow::Opening(show));

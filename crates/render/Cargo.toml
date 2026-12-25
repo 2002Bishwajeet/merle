@@ -16,6 +16,7 @@ blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["
 blitz-html = "=0.3.0-beta.7"
 blitz-paint = { version = "=0.3.0-beta.7", default-features = false }
 blitz-traits = "=0.3.0-beta.7"
+engine = { path = "../engine" }
 htmd = "0.7"
 # Blitz leaves the image formats to the embedder.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

@@ -1,17 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, Url};
 use image::{ColorType, ImageDecoder as _, ImageReader};
-use ureq::config::{Config, ConfigBuilder};
-use ureq::http::Uri;
+use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::{Content, FailedRemote, Remote};
 
@@ -23,6 +19,9 @@ const MAX_RESOURCE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_REQUESTS: usize = 64;
 /// Bytes a message may fetch across all its renders; they stay cached while it is shown.
 const MAX_FETCHED_BYTES: u64 = 16 << 20;
+/// The same two caps once the user asked to load all of a message.
+const RAISED_REQUESTS: usize = 512;
+const RAISED_FETCHED_BYTES: u64 = 64 << 20;
 /// Bytes a page's remote images may take to decode, together, counted at their peak. A small
 /// file can declare a huge image, and Blitz decodes whatever it is given.
 const MAX_IMAGE_BYTES: u64 = 128 << 20;
@@ -44,6 +43,7 @@ pub(crate) struct RemoteNet {
 pub(crate) struct Fetched {
     responses: Mutex<HashMap<String, Response>>,
     requested: Mutex<HashSet<String>>,
+    max_requests: usize,
     bytes_left: AtomicU64,
 }
 
@@ -52,18 +52,42 @@ type Response = Result<Bytes, Failure>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
     Unreachable,
+    TimedOut,
     Refused,
+    Unavailable,
     OverLimit,
+    TooLarge,
 }
 
 impl Failure {
+    /// Matches what [`FailedRemote::retryable`] counts.
+    fn retryable(self) -> bool {
+        matches!(self, Self::Unreachable | Self::TimedOut | Self::Unavailable)
+    }
+
     fn message(self) -> String {
         match self {
-            Self::Unreachable => "the server could not be reached",
-            Self::Refused => "the server refused the request",
+            Self::Unreachable => "the image host could not be reached",
+            Self::TimedOut => "the image host took too long",
+            Self::Refused => "the image host refused the request",
+            Self::Unavailable => "the image host could not answer the request",
             Self::OverLimit => "over the message's limits on remote content",
+            Self::TooLarge => "too large to load",
         }
         .to_owned()
+    }
+
+    /// Why a fetch allowed to read `limit` bytes failed.
+    fn from_fetch(error: &ureq::Error, limit: u64) -> Self {
+        let cut_by_message_budget = limit < MAX_RESOURCE_BYTES;
+        match error {
+            ureq::Error::StatusCode(429 | 500..=599) => Self::Unavailable,
+            ureq::Error::StatusCode(_) => Self::Refused,
+            ureq::Error::Timeout(_) => Self::TimedOut,
+            ureq::Error::BodyExceedsLimit(_) if cut_by_message_budget => Self::OverLimit,
+            ureq::Error::BodyExceedsLimit(_) => Self::TooLarge,
+            _ => Self::Unreachable,
+        }
     }
 }
 
@@ -97,15 +121,38 @@ struct Fetch {
 
 impl Default for Fetched {
     fn default() -> Self {
-        Self {
-            responses: Mutex::default(),
-            requested: Mutex::default(),
-            bytes_left: AtomicU64::new(MAX_FETCHED_BYTES),
-        }
+        Self::capped(MAX_REQUESTS, MAX_FETCHED_BYTES)
     }
 }
 
 impl Fetched {
+    pub(crate) fn raised() -> Self {
+        Self::capped(RAISED_REQUESTS, RAISED_FETCHED_BYTES)
+    }
+
+    fn capped(max_requests: usize, max_bytes: u64) -> Self {
+        Self {
+            responses: Mutex::default(),
+            requested: Mutex::default(),
+            max_requests,
+            bytes_left: AtomicU64::new(max_bytes),
+        }
+    }
+
+    /// What a retry starts from: everything fetched, and what was spent on it, less the
+    /// failures that fetching again may mend.
+    pub(crate) fn retrying(&self) -> Self {
+        let mut responses = self.responses().clone();
+        responses.retain(|_, response| !matches!(response, Err(failure) if failure.retryable()));
+        let requested = self.requested.lock().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            responses: Mutex::new(responses),
+            requested: Mutex::new(requested.clone()),
+            max_requests: self.max_requests,
+            bytes_left: AtomicU64::new(self.bytes_left.load(Ordering::SeqCst)),
+        }
+    }
+
     fn responses(&self) -> MutexGuard<'_, HashMap<String, Response>> {
         self.responses.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -114,7 +161,7 @@ impl Fetched {
     /// another URL.
     fn take_request(&self, url: &str) -> bool {
         let mut requested = self.requested.lock().unwrap_or_else(PoisonError::into_inner);
-        requested.contains(url) || (requested.len() < MAX_REQUESTS && requested.insert(url.to_owned()))
+        requested.contains(url) || (requested.len() < self.max_requests && requested.insert(url.to_owned()))
     }
 }
 
@@ -122,84 +169,18 @@ impl FailedRemote {
     fn count(&mut self, failure: Failure) {
         match failure {
             Failure::Unreachable => self.unreachable += 1,
+            Failure::TimedOut => self.timed_out += 1,
             Failure::Refused => self.refused += 1,
+            Failure::Unavailable => self.unavailable += 1,
             Failure::OverLimit => self.over_limit += 1,
+            Failure::TooLarge => self.too_large += 1,
         }
     }
 }
 
-/// Resolves names to public addresses only, so mail can't make the app reach the machine
-/// itself, the local network or a cloud metadata service. The connection goes to the addresses
-/// checked here, so a second lookup can't rebind the name to a private one.
-#[derive(Debug, Default)]
-struct PublicResolver(DefaultResolver);
-
-impl Resolver for PublicResolver {
-    fn resolve(
-        &self,
-        uri: &Uri,
-        config: &Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let mut public = self.empty();
-        for address in &self.0.resolve(uri, config, timeout)? {
-            if reachable(address.ip()) {
-                public.push(*address);
-            }
-        }
-        if public.is_empty() {
-            return Err(ureq::Error::HostNotFound);
-        }
-        Ok(public)
-    }
-}
-
-fn reachable(ip: IpAddr) -> bool {
-    is_public(ip) || (cfg!(any(test, feature = "testing")) && ip.is_loopback())
-}
-
-/// Not loopback, private, shared (CGNAT), link-local, documentation, multicast, broadcast or
-/// otherwise reserved, as IANA's special-purpose registries list them.
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(ip.is_unspecified()
-                || ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_documentation()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && (18..20).contains(&b)))
-        }
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => is_public(IpAddr::V4(v4)),
-            None => {
-                let [first, second, ..] = ip.segments();
-                !(ip.is_multicast()
-                    || ip.is_unique_local()
-                    || ip.is_unicast_link_local()
-                    || (first == 0x2001 && second == 0x0db8)
-                    || (first == 0x0064 && second == 0xff9b)
-                    || first == 0)
-            }
-        },
-    }
-}
-
-/// An HTTP client that only reaches public addresses (see [`PublicResolver`]). It ignores the
-/// environment's proxy: a proxy resolves the target itself, past the resolver's check.
+/// An HTTP client that only reaches public addresses, and in tests this machine.
 fn public_agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
-    ureq::Agent::with_parts(
-        config.proxy(None).build(),
-        DefaultConnector::default(),
-        PublicResolver::default(),
-    )
+    engine::public::agent(config, cfg!(any(test, feature = "testing")))
 }
 
 /// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
@@ -257,11 +238,11 @@ impl RemoteNet {
         queue.waiting.len() + queue.running
     }
 
-    /// Fetches that failed, with the ones still unfinished counted as unreachable.
+    /// Fetches that failed, with the ones still unfinished counted as timed out.
     pub(crate) fn failed(&self) -> FailedRemote {
         let queue = self.fetcher.queue();
         FailedRemote {
-            unreachable: queue.failed.unreachable + queue.waiting.len() + queue.running,
+            timed_out: queue.failed.timed_out + queue.waiting.len() + queue.running,
             ..queue.failed
         }
     }
@@ -317,7 +298,7 @@ impl Fetcher {
                 response
             });
             match response {
-                Ok(bytes) if !self.take_image_bytes(&bytes) => self.fail(fetch, Failure::OverLimit),
+                Ok(bytes) if !self.take_image_bytes(&bytes) => self.fail(fetch, Failure::TooLarge),
                 Ok(bytes) => {
                     let styles = self.styles();
                     fetch.handler.bytes(fetch.requested, bytes);
@@ -338,22 +319,13 @@ impl Fetcher {
     /// Fetches `url` within what is left of the message's byte budget.
     fn download(&self, url: &str) -> Response {
         let left = &self.fetched.bytes_left;
+        let limit = MAX_RESOURCE_BYTES.min(left.load(Ordering::SeqCst));
         let bytes = self
             .agent
             .get(url)
             .call()
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .with_config()
-                    .limit(MAX_RESOURCE_BYTES.min(left.load(Ordering::SeqCst)))
-                    .read_to_vec()
-            })
-            .map_err(|error| match error {
-                ureq::Error::StatusCode(_) => Failure::Refused,
-                ureq::Error::BodyExceedsLimit(_) => Failure::OverLimit,
-                _ => Failure::Unreachable,
-            })?;
+            .and_then(|mut response| response.body_mut().with_config().limit(limit).read_to_vec())
+            .map_err(|error| Failure::from_fetch(&error, limit))?;
         let size = bytes.len() as u64;
         left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(size))
             .map_err(|_| Failure::OverLimit)?;
@@ -422,7 +394,10 @@ impl NetProvider for RemoteNet {
         if !own {
             queue.requests += 1;
         }
-        if !own && (queue.requests > MAX_REQUESTS || !self.fetcher.fetched.take_request(&url)) {
+        if !own
+            && (queue.requests > self.fetcher.fetched.max_requests
+                || !self.fetcher.fetched.take_request(&url))
+        {
             queue.count(&url, Failure::OverLimit);
             drop(queue);
             handler.error(requested, Failure::OverLimit.message());
@@ -714,36 +689,6 @@ mod tests {
     }
 
     #[test]
-    fn only_public_addresses_are_reachable() {
-        let reachable: Vec<bool> = [
-            "93.184.215.14",
-            "2606:4700::6810:84e5",
-            "127.0.0.1",
-            "10.0.0.1",
-            "172.16.5.4",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "255.255.255.255",
-            "::1",
-            "fd00::1",
-            "fe80::1",
-            "::ffff:192.168.1.1",
-        ]
-        .iter()
-        .map(|ip| is_public(ip.parse().unwrap()))
-        .collect();
-        assert_eq!(
-            reachable,
-            [
-                true, true, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            ]
-        );
-    }
-
-    #[test]
     fn a_proxy_does_not_reach_private_addresses_for_the_page() {
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
         let proxied = format!("http://{}", proxy.local_addr().unwrap());
@@ -854,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_counts_remote_images_over_the_limits() {
+    fn a_page_counts_images_over_the_decode_cap_as_too_large() {
         let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
         let page = paint(
             &remote_images(2, &url),
@@ -865,7 +810,7 @@ mod tests {
         assert_eq!(
             page.failed_remote,
             FailedRemote {
-                over_limit: 2,
+                too_large: 2,
                 ..FailedRemote::default()
             }
         );
@@ -892,6 +837,124 @@ mod tests {
             page.failed_remote,
             FailedRemote {
                 refused: 1,
+                ..FailedRemote::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_splits_refusals_from_errors_worth_retrying() {
+        let failed = [
+            "403 Forbidden",
+            "404 Not Found",
+            "410 Gone",
+            "429 Too Many Requests",
+            "500 Internal Server Error",
+            "503 Service Unavailable",
+        ]
+        .map(|status| {
+            let (url, _asked) = one_request_server(status);
+            let page = paint(
+                &remote_images(1, &url),
+                100.,
+                Remote::Allowed,
+                &Session::default(),
+            );
+            let failed = page.failed_remote;
+            (failed.refused, failed.unavailable, failed.retryable())
+        });
+        assert_eq!(
+            failed,
+            [(1, 0, 0), (1, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, 1), (0, 1, 1)]
+        );
+    }
+
+    #[test]
+    fn a_retried_session_fetches_again_only_what_may_now_load() {
+        let (loads, requests) = image_server(&GREEN_PNG, Duration::ZERO);
+        let (gone, _asked_gone) = one_request_server("404 Not Found");
+        let (busy, _asked_busy) = one_request_server("503 Service Unavailable");
+        let html = SanitizedHtml {
+            remote_resources: vec![loads, gone, busy],
+            ..remote_images(3, "")
+        };
+        let session = Session::default();
+        let first = paint(&html, 100., Remote::Allowed, &session).failed_remote;
+        let second = paint(&html, 100., Remote::Allowed, &session.retrying()).failed_remote;
+        let failed = |unreachable, unavailable| FailedRemote {
+            unreachable,
+            unavailable,
+            refused: 1,
+            ..FailedRemote::default()
+        };
+        assert_eq!(
+            (first, second, requests.served.load(Ordering::SeqCst)),
+            (failed(0, 1), failed(1, 0), 1)
+        );
+    }
+
+    #[test]
+    fn a_timed_out_request_is_its_own_failure() {
+        let error = ureq::Error::Timeout(ureq::Timeout::Global);
+        assert_eq!(Failure::from_fetch(&error, MAX_RESOURCE_BYTES), Failure::TimedOut);
+    }
+
+    #[test]
+    fn fetches_unfinished_at_the_timeout_count_as_timed_out() {
+        let (url, _) = image_server(&GREEN_PNG, Duration::from_secs(2));
+        let net = remote_net(
+            &remote_images(2, &url).remote_resources,
+            Arc::default(),
+            AbortSignal::default(),
+        );
+        fetch_all(&net, 2, || Box::new(Answers(Arc::default())));
+        assert_eq!(
+            net.failed(),
+            FailedRemote {
+                timed_out: 2,
+                ..FailedRemote::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_raised_session_loads_past_the_message_caps_but_not_the_decode_cap() {
+        let failed = |body: &[u8], count, session: &Session| {
+            let (url, _) = image_server(body, Duration::ZERO);
+            paint(&remote_images(count, &url), 100., Remote::Allowed, session).failed_remote
+        };
+        let many = MAX_REQUESTS + 6;
+        let seven_mib = vec![0; 7 << 20];
+        let huge = png_declaring(20_000, 20_000, 8, 6);
+        let over = |over_limit| FailedRemote {
+            over_limit,
+            ..FailedRemote::default()
+        };
+        let too_large = FailedRemote {
+            too_large: 1,
+            ..FailedRemote::default()
+        };
+        assert_eq!(
+            [
+                failed(&GREEN_PNG, many, &Session::default()),
+                failed(&GREEN_PNG, many, &Session::raised()),
+                failed(&seven_mib, 3, &Session::default()),
+                failed(&seven_mib, 3, &Session::raised()),
+                failed(&huge, 1, &Session::raised()),
+            ],
+            [over(6), over(0), over(1), over(0), too_large]
+        );
+    }
+
+    #[test]
+    fn a_resource_over_its_own_cap_is_too_large_for_load_all() {
+        let body = vec![0; usize::try_from(MAX_RESOURCE_BYTES).unwrap() + 1];
+        let (url, _) = image_server(&body, Duration::ZERO);
+        let page = paint(&remote_images(1, &url), 100., Remote::Allowed, &Session::raised());
+        assert_eq!(
+            page.failed_remote,
+            FailedRemote {
+                too_large: 1,
                 ..FailedRemote::default()
             }
         );

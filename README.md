@@ -37,13 +37,17 @@ Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `ru
 
 `merle-mcp` gives an agent your mail over MCP, and is off until you turn it on in Settings. You choose the accounts and folders it sees, everything it does is logged, and nothing is sent without your approval.
 
-```sh
-# macOS
-claude mcp add merle -- /Applications/Merle.app/Contents/MacOS/merle-mcp
+Any agent that can start a local MCP server can use it. Most take a configuration like this one:
 
-# Linux, installed from the .deb
-claude mcp add merle -- merle-mcp
+```json
+{
+  "mcpServers": {
+    "merle": { "command": "merle-mcp" }
+  }
+}
 ```
+
+`merle-mcp` is on the path when Merle was installed from the `.deb`. On macOS the command is `/Applications/Merle.app/Contents/MacOS/merle-mcp`.
 
 Details in [docs/MCP.md](docs/MCP.md). A headless Merle server, with web and mobile clients, is planned in [#371](https://github.com/2002Bishwajeet/merle/issues/371).
 

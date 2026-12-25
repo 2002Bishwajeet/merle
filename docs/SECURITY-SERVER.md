@@ -1,8 +1,16 @@
 # Security of `merle serve`
 
-The threat model and the requirements `merle serve` must meet before it can be reached from the internet (#378, epic #371). The decisions come from [ADR-0009](adr/0009-merle-server.md) (server, secrets, authentication) and [ADR-0008](adr/0008-agent-threat-model.md) (agents). This page turns them into numbered requirements. "Must" is a condition for exposure. Each requirement has an id, so an issue or a review can point at it.
+The threat model and the requirements `merle serve` must meet before it can be reached from another machine (#378, epic #371). The decisions come from [ADR-0009](adr/0009-merle-server.md) (server, secrets, authentication) and [ADR-0008](adr/0008-agent-threat-model.md) (agents). This page turns them into numbered requirements. "Must" is a condition for exposure. Each requirement has an id, so an issue or a review can point at it.
 
-`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail, and listens on no port. Until the owner closes #378, no part of it may be reachable from outside the machine.
+`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail, and listens on no port. It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
+
+| Stage | Reachable from | Starts when |
+|---|---|---|
+| 1 | The machine itself | Now |
+| 2 | The owner's private network (Tailscale or another VPN), through a gateway on it | The owner closes #378. Before real mail goes on the server: `device-unlock` (#626) and sealed private keys (#663) |
+| 3 | The internet, and then the MCP endpoint and its sign-in only | Some weeks of stage 2, the gateway test below, the penetration checklist, and the owner's written yes in #382. Closing #378 is not that yes |
+
+The client API, the web client and the approval page stay at stage 2. Only agents that run in someone else's cloud need stage 3. A private network keeps strangers out but is no authentication: every requirement here holds at stage 2 as well.
 
 ## What we protect, and from whom
 
@@ -23,7 +31,7 @@ What an attacker wants, most valuable first:
 | Another user or service on the same machine | Connect to loopback, read files the modes allow | Authentication on loopback too, dedicated user, modes |
 | Someone who takes the machine or the disk | Read the disk, and memory if it is running | Sealed root key, which protects a disk taken on its own. In `tpm2` mode the whole machine is not protected, running or not (ADR-0009) |
 
-The gateway is trusted for TLS and for passing requests on unchanged. It is not trusted to authenticate anyone.
+The gateway is trusted for TLS and for passing requests on unchanged. It is not trusted to authenticate anyone. A tunnel provider that ends TLS is part of the gateway. So is a VPN's own proxy, such as `tailscale serve`, and the identity headers that it adds are ignored.
 
 ## Attack surface
 
@@ -44,7 +52,7 @@ The gateway is trusted for TLS and for passing requests on unchanged. It is not 
 The [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), revision 2026-07-28, is the reference. ADR-0009 links 2025-11-25 and asks for the current one.
 
 - **AUTH-1. Every request is authenticated, on every listener.** The server refuses to start an HTTP endpoint that has no authentication configured. There is no static shared token on the public path.
-- **AUTH-2. Local tokens stay local.** The bearer tokens of #379 work only on a second listener on `127.0.0.1` with its own port, which the gateway never forwards to. A check that the peer is loopback is not enough: every request from the gateway comes from loopback too. They are compared in constant time.
+- **AUTH-2. Local tokens stay local.** The bearer tokens of #379 work only on a second listener on `127.0.0.1` with its own port, which the gateway never forwards to. A check that the peer is loopback is not enough: every request from the gateway comes from loopback too. They are compared in constant time. In case a gateway is misrouted to it, the local listener refuses any request with a `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via` or `Tailscale-*` header. Local tokens and access tokens start with different prefixes, and each listener refuses the other kind. A local token is created with named scopes, `read` by default.
 - **AUTH-3. OAuth 2.1 with PKCE.** Authorization code only, and only `S256`; `plain` and a missing challenge are refused. The authorization server metadata (RFC 8414) lists `code_challenge_methods_supported`, and the authorization response carries `iss` (RFC 9207), which the metadata announces with `authorization_response_iss_parameter_supported`.
 - **AUTH-4. Protected resource metadata** (RFC 9728) is served at its well-known path. A request with no token, or an invalid, expired or revoked one, gets 401 with a `WWW-Authenticate` that points to it. A valid token without the scope gets 403 with `error="insufficient_scope"`.
 - **AUTH-5. Tokens are bound to Merle.** The client sends the resource indicator (RFC 8707) when it asks for the code and for the token. Merle accepts only tokens it issued for its own MCP resource. There is no token passthrough: Merle never sends a client's token on, and never accepts one issued for another service. A token in the query string is refused.
@@ -64,8 +72,8 @@ The [MCP authorization specification](https://modelcontextprotocol.io/specificat
 
 - **AUTH-10. Passkeys (WebAuthn)**, with user verification required, the relying party id fixed in the configuration, the origin checked, and each challenge random, used once and valid for 5 minutes. The first passkey is enrolled with a single-use code from the server's CLI, valid for 10 minutes. The code is random, at least 128 bits, and only its HMAC is stored, as for tokens (AUTH-8): whoever guesses it owns the server. There is never an open "create the first account" page.
 - **AUTH-11. The fallback is a password and TOTP together**, never either alone. The password goes through Argon2id with ADR-0009's parameters, the TOTP window is one step either side, and each code works once. A wrong password and a wrong code get the same answer.
-- **AUTH-12. Client sessions and MCP tokens are separate.** Neither works on the other's endpoints. An MCP token never approves a send: that takes the owner, signed in to a Merle client or on Merle's approval page (AGENT-4).
-- **AUTH-13. A fresh passkey assertion**, at most 10 minutes old, is needed to add or remove a passkey, change the password, create a grant or widen one, and turn on auto-send for a grant (AGENT-8). The server's CLI asks for none, because only the server's own user can run it.
+- **AUTH-12. Client sessions and MCP tokens are separate.** Neither works on the other's endpoints. An MCP token never approves a send: that takes the owner's passkey, in a Merle client or on Merle's approval page (AGENT-4).
+- **AUTH-13. A fresh passkey assertion**, at most 10 minutes old, is needed to add or remove a passkey, change the password, create a grant or widen one, and turn on auto-send for a grant (AGENT-8). The server's CLI asks for none. It runs as root or as the server's own user, so anyone with `sudo` on the machine can create tokens and grants, and the machine's administrators are trusted.
 
 ## Requests
 
@@ -101,7 +109,7 @@ The [MCP authorization specification](https://modelcontextprotocol.io/specificat
 
 ## Network
 
-- **NET-1. Merle binds loopback only** (`127.0.0.1` or `::1`), and no flag changes that (ADR-0009 section 4). It has no TLS of its own, so on any other address passwords, cookies and tokens would cross the network in clear text.
+- **NET-1. Merle binds loopback only** (`127.0.0.1` or `::1`), and no flag changes that (ADR-0009 section 4). It has no TLS of its own, so on any other address passwords, cookies and tokens would cross the network in clear text. A forwarder from another address to Merle's port (`socat`, a DNAT rule, a published container port) counts as binding that address and is not allowed: it also hides who is calling (NET-5).
 - **NET-2. TLS only on the public path.** The gateway serves TLS 1.2 or later with a valid certificate and HSTS, and answers plain HTTP with a redirect or nothing.
 - **NET-3. The gateway passes these through untouched:** `Authorization`, `WWW-Authenticate`, `Host`, `Origin`, the `Mcp-*` headers and `/.well-known/oauth-*`. It adds no sign-in of its own to Merle's paths, because an agent could not complete it.
 - **NET-4. The gateway does not buffer or cache.** Merle also sends `X-Accel-Buffering: no` on event streams and `Cache-Control: no-store`.
@@ -159,7 +167,7 @@ RestrictSUIDSGID=yes
 
 ## Secrets
 
-- **SEC-1. ADR-0009 section 2 holds**: one root key from one configured mode, everything else sealed under it, no plaintext fallback, and an error when the key is missing. A store whose key is gone is refused, and no new key is made over it. The desktop did make one until this review (see below).
+- **SEC-1. ADR-0009 section 2 holds**: one root key from one configured mode, everything else sealed under it (OpenPGP and S/MIME private keys too, which #663 adds), no plaintext fallback, and an error when the key is missing. A store whose key is gone is refused, and no new key is made over it. The desktop did make one until this review (see below).
 - **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work. What a mail server says when it refuses can repeat the password, so a log line names the kind of failure (`engine::Error::kind`) and never quotes the server.
 - **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. So the one logger of the server, the app and `merle-mcp` (`crates/service/src/diagnostics.rs`) hears every library but Merle's own crates from `info` up only.
 - **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. The server logs where it panicked and never the message, which could show a secret or mail. So do the app and `merle-mcp`, in the log and the crash reports they keep in the profile.
@@ -182,8 +190,8 @@ ADR-0008 holds over HTTP as it does over stdio. The transport changes who can ca
 
 - **AGENT-1. Every result with text from mail is fenced** in `<untrusted-email-content id="…">`, with a new random id for each result, and stripped of hidden text. That covers error messages too: the name of an attachment is the sender's text. Fencing is a signal and not a boundary, so no requirement here rests on it.
 - **AGENT-2. What a grant may not see is dropped before the result is built**: hidden accounts and mailboxes, accounts outside the grant, decrypted text the owner did not allow. Counts and "not found" answers don't reveal it.
-- **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted. **Until Merle serves its own approval page, nobody gets `send` on the server** (ADR-0009, Consequences): of the three scopes a grant, remote or local, has at most `read` and `draft`, the consent page doesn't offer `send`, and `send_email` is neither listed nor accepted. #384 builds the page and lifts this.
-- **AGENT-4. A send stays queued until the owner approves it, or the grant's auto-send policy allows it** (AGENT-8). The owner approves in a client session or on Merle's own approval page. An answer given in the agent's app, typed or in a form, approves nothing. The call returns the id at once (ADR-0009 section 5). Today's `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
+- **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted. **Until Merle serves its own approval page, nobody gets `send` on the server** (ADR-0009, Consequences): of the three scopes a grant, remote or local, has at most `read` and `draft`, the consent page doesn't offer `send`, and `send_email` is neither listed nor accepted. #664 builds the page and lifts this. The tools that flag, move, trash and undo get a scope of their own, which an ADR has to name. Until then no remote grant lists or accepts them. A local token gets them only when they are named as it is created, and then they still follow the switches in Settings.
+- **AGENT-4. A send stays queued until the owner approves it, or the grant's auto-send policy allows it** (AGENT-8). The owner approves in a Merle client or on Merle's own approval page, each time with a passkey assertion made for that one send. A session signed in with password and TOTP can reject a send but not approve it, because both can be relayed live by a look-alike page. A pending send can't change: the assertion is bound to a digest of all that will be sent, and what leaves is checked against it. An answer given in the agent's app, typed or in a form, approves nothing. The call returns the id at once (ADR-0009 section 5). Today's `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
 - **AGENT-5. Wherever a send is approved**, on the approval page or in a Merle client, the owner first sees the whole message, the account it leaves from, every recipient as it will be sent (Bcc too), the grant's label and where the request came from. An endpoint that lists pending sends returns all of these.
 - **AGENT-6. No tool opens a connection, a file or a program for an agent**, and none reads or changes the allowlist, the settings, the grants or the log.
 - **AGENT-7. The server follows the agent settings by default.** Only a test build can turn that off.
@@ -205,10 +213,10 @@ The boundary that protects each tool. A test fails when the server offers a tool
 | `create_draft`, `revise_draft` | Recipient allowlist; the sender is always the account's own address; an agent revises only its own drafts; programs and scripts refused; log | `draft` |
 | `discard_draft` | Only the agent's own drafts, until the owner edits them; log | `draft` |
 | `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log. Not offered on the server before its approval page exists (AGENT-3) | `send` |
-| `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword` | Off until the owner switches the tool on for the account; fixed set of flags and checked keywords; limits; log, with undo | See the open points |
-| `move` | The same switch; only to mailboxes the agent sees, never into Junk or Trash; nothing is deleted for good; limits; log, with undo | See the open points |
-| `trash` | A switch of its own; only into the account's own Trash, even where the agent doesn't see it, and then the agent can't find or read the mail there; nothing is deleted for good; limits; log, with undo | See the open points |
-| `undo_action` | Only the agent's own changes, each once, and only while the change's own switch is still on; log | See the open points |
+| `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword` | Off until the owner switches the tool on for the account; fixed set of flags and checked keywords; limits; log, with undo | None yet (AGENT-3) |
+| `move` | The same switch; only to mailboxes the agent sees, never into Junk or Trash; nothing is deleted for good; limits; log, with undo | None yet (AGENT-3) |
+| `trash` | A switch of its own; only into the account's own Trash, even where the agent doesn't see it, and then the agent can't find or read the mail there; nothing is deleted for good; limits; log, with undo | None yet (AGENT-3) |
+| `undo_action` | Only the agent's own changes, each once, and only while the change's own switch is still on; log | None yet (AGENT-3) |
 
 ## Audit log
 
@@ -252,7 +260,7 @@ jobs:
 
 The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so outside the gate.
 
-**Before #389 lands, check the ignored advisories in `deny.toml` again.** RUSTSEC-2023-0071 (timing of RSA decryption) is ignored because decryption is local. On the server that reason no longer holds: a client can time how long a decryption takes. The same goes for RUSTSEC-2026-0387.
+**Before #379 lands, check the ignored advisories in `deny.toml` again.** It is the first to let a caller cause an OpenPGP decryption. RUSTSEC-2023-0071 (timing of RSA decryption) is ignored because decryption is local. On the server that reason no longer holds: a client can time how long a decryption takes. The same goes for RUSTSEC-2026-0387.
 
 ## Fuzzing
 
@@ -294,7 +302,7 @@ Fixed with the server (#375), each with a test:
 Left for the issues that need them:
 
 - The caller's identity is still the name it gives, and the limits on calls and sends count all clients together (AUTH-9, REQ-9: #379, #380).
-- `send_email` waits for the answer (AGENT-4: #384). The server doesn't offer it until #384 lands (AGENT-3).
+- `send_email` waits for the answer (AGENT-4). The server doesn't offer it until #664 lands (AGENT-3).
 
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.
 
@@ -376,16 +384,17 @@ An issue isn't done until its tests cover its row. Each of these issues links he
 | Issue | Requirements |
 |---|---|
 | #375 | OUT-1 to OUT-4, BOX-1 to BOX-3, SEC-1 to SEC-7, AGENT-7, LOG-1, LOG-3 to LOG-6 |
-| #376 | AUTH-13 (from the CLI: nothing but the server's own user can run it), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
-| #379 | AUTH-1, AUTH-2, AUTH-8 and AUTH-9 for local tokens, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, REQ-16 for local tokens, from the CLI, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-3, AGENT-6, AGENT-7, LOG-1 to LOG-6, FUZZ-1 |
+| #376 | AUTH-13 (from the CLI: root or the server's own user), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
+| #379 | AUTH-1, AUTH-2, AUTH-8 and AUTH-9 for local tokens, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, REQ-16 for local tokens, from the CLI, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-3, AGENT-6, AGENT-7, LOG-1 to LOG-6, FUZZ-1, and the ignored advisories checked again |
 | #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-16 for grants, REQ-18 for its own pages, REQ-14, REQ-15 and REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-1, SEC-2, SEC-7, AGENT-2, AGENT-3, AGENT-4 if a grant can carry `send` by then, LOG-1, LOG-2, LOG-4, LOG-5, FUZZ-1 |
 | #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-7, LOG-2, LOG-5. The sign-in opens no port |
 | #382 | NET-2 to NET-6, BOX-3 on the installed unit, and the whole checklist above |
-| #384 | AUTH-9, AUTH-12, AUTH-13, REQ-9, REQ-17, REQ-18, AGENT-3 to AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
+| #384 | AUTH-9, AUTH-12, AUTH-13, REQ-9, AGENT-3 to AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
 | #388 | AUTH-1, AUTH-10 to AUTH-13, REQ-1 to REQ-8, REQ-10, REQ-11, REQ-13 to REQ-18, NET-1, NET-4, NET-5, SEC-2, SEC-7, LOG-2 to LOG-6, FUZZ-1 |
-| #389 | AUTH-12, AUTH-13, REQ-10, REQ-17, REQ-18, SEC-7, AGENT-4, AGENT-5, LOG-2, LOG-5, LOG-6, FUZZ-1, and the ignored advisories checked again |
+| #389 | AUTH-12, AUTH-13, REQ-10, REQ-17, REQ-18, SEC-7, AGENT-4, AGENT-5, LOG-2, LOG-5, LOG-6, FUZZ-1 |
+| #664 | AUTH-1, AUTH-10, AUTH-12, REQ-1 to REQ-8, REQ-10, REQ-13 to REQ-18, NET-1, NET-5, SEC-2, SEC-7, AGENT-3 to AGENT-5, LOG-1, LOG-2, LOG-5 |
 
-#374 and #626 build the secret store and its passphrase, and expose nothing. They meet SEC-1, SEC-2 and SEC-5 to SEC-7, and #626 also LOG-5 for its unlocks.
+#374, #626 and #663 build the secret store, its passphrase and the sealing of private keys, and expose nothing. They meet SEC-1, SEC-2 and SEC-5 to SEC-7, and #626 also LOG-5 for its unlocks.
 
 No issue builds the unlock endpoint of `device-unlock` yet. The one that does also meets REQ-4 to REQ-8 and LOG-5.
 
@@ -394,23 +403,26 @@ No issue builds the unlock endpoint of `device-unlock` yet. The one that does al
 The controls above don't remove these:
 
 - ADR-0008's residual risks, with its first now remote: an agent with other tools can be steered by mail it read, and nothing here limits those tools.
-- A taken-over running server reads all mail and can use every credential. In `tpm2` mode so does whoever takes the whole machine, running or not (ADR-0009).
-- A compromised gateway sees all traffic in clear text.
+- **Reading is enough to do harm elsewhere.** Password reset links arrive by mail. A misled agent with `read` that can also browse can ask another service for a reset link, read it and take over that account. An account that receives such mail is safest hidden from agents that can browse.
+- A taken-over running server reads all mail, including mail encrypted to the owner, because their private keys are on it, and it can use every credential.
+- **A stolen machine.** In `tpm2` mode whoever takes the whole machine can read all of it, running or not: another system started from a USB stick can unseal the key (ADR-0009). `device-unlock` closes this for a machine that is switched off. The price is that nothing syncs after a restart until the owner unlocks it.
+- A compromised gateway sees all traffic in clear text, and so can a tunnel provider that ends TLS. One on the same machine can also reach the local port, where it still needs a token.
+- An agent with `draft` writes into the account's real Drafts, Bcc included. Another mail app shows such a draft without saying that an agent wrote it. The recipient allowlist limits who it can be addressed to.
 - Approval by habit. Phones make it easier.
 - A mail in an allowlisted thread can carry data out once the owner approves it. With auto-send on, a misled agent can send whatever it may read to any address the allowlist and the grant's rules let through, up to the caps, and nobody sees it first.
 
 ## Sign-off
 
-Only the owner closes #378. An agent never does.
+Only the owner closes #378. An agent never does. Closing it opens stage 2, the owner's private network, and nothing more.
 
-Points the documents leave open, for the owner to settle first:
+The seven points that the documents had left open, as the owner settled them on 25 Dec 2026 after a second review:
 
-1. **Scope of the change tools.** ADR-0009 names `read`, `draft` and `send`, and the tools that flag, move and trash came later (#386). Until an ADR says which scope covers them, a remote grant (#380) neither lists nor accepts them. With a local token (#379) they follow the switches in Settings, as over stdio.
-2. **System or user unit.** #382 describes a user unit with lingering. #375, ADR-0009 and this page need a system unit with its own user.
-3. **#379's loopback rule.** It refuses a local token "on any request that is not from loopback". Behind a gateway every request is, so AUTH-2's second listener replaces that rule. Its `Mcp-Session-Id` criterion applies only to protocol revisions before 2026-07-28.
-4. **#379's flag for another address.** It lets an explicit flag bind something other than loopback. ADR-0009 section 4 says localhost only, so NET-1 has no such flag and #379 drops it. A gateway that can't reach loopback, in another container say, needs a change to the ADR first.
-5. **#384's form in the agent's app.** It accepts a send when the owner answers a form that the agent's app shows. ADR-0009 section 5 rules that out and allows only a link to Merle's own approval page, and AGENT-4 follows it. #384 also brings ADR-0008's send approval in line with ADR-0009.
-6. **The gateway itself was not tested.** That an agent can complete the MCP sign-in through it is an assumption here, and a stop condition of #380.
-7. **Sending waits for #384.** The approval page comes before any `send` (AGENT-3). #384 has to build it, but its criteria don't name the page, it is on hold, and it needs the sign-in of #380, which it doesn't list as a dependency. Until it lands, #379 can't offer all the tools stdio has, and #382 can't test a send with approval. Either #384 comes off hold before #382, or the page gets a small issue of its own.
+1. **Tools that change mail** (flag, move, trash, undo) get their own scope, named in an ADR. Until then no remote grant has them, and a local token starts with `read` (AGENT-3, AUTH-2).
+2. **A system unit with its own user**, not a user unit. The CLI needs root or that user (AUTH-13).
+3. **Local tokens work only on the second, local listener**, which also refuses anything that came through a gateway (AUTH-2). The `Mcp-Session-Id` criterion of #379 applies only to protocol revisions before 2026-07-28.
+4. **Loopback only, with no flag and no forwarder around it** (NET-1). A gateway that can't reach loopback needs a change to ADR-0009 first.
+5. **A send is approved only in Merle, with a passkey**, and can't change while it waits (AGENT-4). A form in the agent's app approves nothing.
+6. **The sign-in is tested through the real gateway before stage 3**, on a separate instance and host name with one throwaway mailbox and no private keys, removed afterwards. It passes only when a request without a token gets Merle's own 401, a token issued by the gateway is refused, and the whole flow works with the client it is meant for. If that client needs dynamic registration, stop and report.
+7. **Nobody gets `send` on the server, local or remote, until the approval page exists** (#664). Until then the test of #382 stops at `create_draft`.
 
-- [ ] The owner has read this page, settled the seven points and accepts the risks above.
+- [ ] The owner has read this page and accepts what stays open to attack.

@@ -137,17 +137,28 @@ impl Page {
 /// Remote resources a page could not load, by why.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FailedRemote {
-    /// The network failed or was still unfinished at the timeout: often the user is offline.
+    /// The network failed: often the user is offline.
     pub unreachable: usize,
-    /// The server answered with an error status.
+    /// The fetch timed out, or was still unfinished when the page stopped waiting.
+    pub timed_out: usize,
+    /// The image host answered with an error status that asking again won't change.
     pub refused: usize,
-    /// Over the message's caps on requests, bytes or decoded image size; retrying won't help.
+    /// The image host answered 429 or 5xx.
+    pub unavailable: usize,
+    /// Over the message's caps on requests or bytes, which [`Session::raised`] lifts.
     pub over_limit: usize,
+    /// Over the caps on one resource or on decoded image size; nothing lifts those.
+    pub too_large: usize,
 }
 
 impl FailedRemote {
     pub fn total(&self) -> usize {
-        self.unreachable + self.refused + self.over_limit
+        self.retryable() + self.refused + self.over_limit + self.too_large
+    }
+
+    /// The failures that fetching again may mend.
+    pub fn retryable(&self) -> usize {
+        self.unreachable + self.timed_out + self.unavailable
     }
 }
 
@@ -195,6 +206,24 @@ pub struct Session {
 }
 
 impl Session {
+    /// A session whose caps on the message's requests and bytes are higher, for the user who
+    /// asked for all of it. The cap on decoded images stays.
+    pub fn raised() -> Self {
+        Self {
+            fetched: Arc::new(net::Fetched::raised()),
+            ..Self::default()
+        }
+    }
+
+    /// A session for fetching again what failed in this one and may now load. It keeps what
+    /// this one fetched, so each retry gets further, and its caps.
+    pub fn retrying(&self) -> Self {
+        Self {
+            fetched: Arc::new(self.fetched.retrying()),
+            ..Self::default()
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
     }

@@ -167,6 +167,7 @@ icon_assets!(
         MailCheck,
         AlarmClock,
         AlarmClockOff,
+        BellOff,
         CalendarClock,
         Bold,
         Italic,

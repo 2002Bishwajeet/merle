@@ -549,6 +549,7 @@ fn start(mut cx: HeadlessAppContext, window_size: Size<Pixels>) -> Result<(Drive
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::init(cx);
+        crate::desktop::start_detached(cx);
     });
     let (profile, scratch) = profile()?;
     let mail = cx.update(|cx| Mail::open(profile, cx))?;
