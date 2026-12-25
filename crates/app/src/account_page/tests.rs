@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::Error;
 use engine::autoconfig::{ISPDB, Net};
 use engine::oauth::Client;
 use engine::testing::{FakeServer, TokenEndpoint, test_client};
+use engine::{Error, SyncEvent};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Entity, TestAppContext, Window, WindowOptions,
@@ -620,4 +620,46 @@ async fn an_added_account_can_make_its_encryption_key(cx: &mut TestAppContext) {
     let fingerprint = made.first().map(|key| key.fingerprint().0);
     assert!(!before && fingerprint.is_some());
     assert_eq!(opened.label(cx, "added-key"), fingerprint);
+}
+
+#[gpui_kit::test]
+async fn an_added_account_looks_for_its_folders_until_the_first_count(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.answer(cx, "secret");
+    let account = cx.update(|cx| opened.mail.read(cx).accounts().last().unwrap().account.id);
+    let line = |cx: &mut TestAppContext| opened.label(cx, "added-line");
+    opened
+        .mail
+        .update(cx, |mail, _| mail.set_status(account, Status::Syncing));
+    let looking = (line(cx), opened.shows(cx, "added-progress"));
+    opened.mail.update(cx, |mail, cx| {
+        let first = SyncEvent::Progress {
+            mailbox: "INBOX".into(),
+            done: 2000,
+            total: 5040,
+        };
+        mail.report_sync(account, first, cx);
+    });
+    let counted = (line(cx), opened.shows(cx, "added-progress"));
+    opened
+        .mail
+        .update(cx, |mail, _| mail.set_status(account, Status::Offline));
+    let offline = (line(cx), opened.shows(cx, "added-progress"));
+    let said = |line: &str| Some(line.to_owned());
+    assert_eq!(
+        [looking, counted, offline],
+        [
+            (said("Signed in. Looking for your folders…"), true),
+            (
+                said("2,000 of 5,040 messages in Inbox are here. You can start reading."),
+                true
+            ),
+            (
+                said("Can't reach 127.0.0.1. Working offline; changes will sync when it's back."),
+                false
+            ),
+        ]
+    );
 }

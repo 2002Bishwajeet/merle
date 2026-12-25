@@ -36,8 +36,8 @@ impl Fix {
 pub struct Trouble {
     /// What is wrong, and since when.
     pub text: SharedString,
-    /// What is wrong in a word or two, for the menu.
-    brief: SharedString,
+    /// What is wrong in a word or two, for the menu and the sidebar.
+    pub brief: SharedString,
     pub fix: Fix,
     icon: IconName,
     /// It lasts until someone acts, unlike a server that is out of reach for a while.

@@ -8,7 +8,6 @@ use engine::AccountId;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -20,9 +19,9 @@ use mail_pgp::own_encryption_key;
 
 use crate::assets::Etching;
 use crate::components::{
-    Avatar, address_lines, error_line, muted_line, page_button, page_heading, small_button,
+    Avatar, address_lines, error_line, first_sync, muted_line, page_button, page_heading, small_button,
 };
-use crate::mail::{Mail, Status};
+use crate::mail::{Mail, SyncProgress};
 use crate::quiet::{Print, printed};
 use crate::settings::fingerprint;
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
@@ -249,14 +248,9 @@ impl AccountPage {
             true => ("Your account is in Merle".to_owned(), Some(address_lines(&email))),
             false => (format!("{email} is in Merle"), None),
         };
-        let (percent, line) = match (&state.status, &state.progress) {
-            (Status::Syncing, Some(progress)) => (
-                progress.percent(),
-                format!("{}. You can start reading.", progress.arrived_line()),
-            ),
-            (Status::UpToDate, _) => (100., "Your mail is here.".to_owned()),
-            _ => (0., state.status_line().unwrap_or_default()),
-        };
+        let counted =
+            |progress: &SyncProgress| format!("{}. You can start reading.", progress.arrived_line());
+        let (bar, line) = first_sync(state, counted, "Your mail is here.");
         let (size, ring, out) = theme::accounts::tick();
         let tick = div()
             .absolute()
@@ -278,12 +272,20 @@ impl AccountPage {
         let progress = v_flex()
             .gap(space.sm)
             .child(
-                Progress::new("added-progress")
+                div()
                     .h(theme::accounts::progress_height())
-                    .value(percent)
-                    .accessibility_label("Mail fetched"),
+                    .children(bar.map(|bar| {
+                        bar.progress("added-progress", "Mail fetched")
+                            .h(theme::accounts::progress_height())
+                    })),
             )
-            .child(muted_line(line, cx).id("added-line").test_support());
+            .child(
+                muted_line(line.clone(), cx)
+                    .id("added-line")
+                    .test_support()
+                    .aria_label(line)
+                    .tabular_figures(),
+            );
         Some(
             v_flex()
                 .id("account-added")

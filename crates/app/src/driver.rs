@@ -785,11 +785,12 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
-                self.leave_history(&mailbox, done < total)?;
+                self.leave_history(Some(&mailbox), done < total)?;
                 self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
             Command::Synced => {
+                self.leave_history(None, false)?;
                 self.report_sync(SyncEvent::Watching)?;
                 Ok(String::new())
             }
@@ -1016,8 +1017,9 @@ impl Driver {
             .ok_or_else(|| format!("{command}: the list has no row {row}"))
     }
 
-    /// Stores whether sync has older mail of the newest account's `mailbox` still to fetch.
-    fn leave_history(&mut self, mailbox: &str, left: bool) -> Result<(), String> {
+    /// Stores whether sync has older mail of the newest account's `mailbox`, or of any without one,
+    /// still to fetch.
+    fn leave_history(&mut self, mailbox: Option<&str>, left: bool) -> Result<(), String> {
         let mail = self.mail.clone();
         self.cx.update(|cx| {
             mail.update(cx, |mail, cx| {
@@ -1025,7 +1027,7 @@ impl Driver {
                 let store = mail.store_mut();
                 let mailboxes = store.mailboxes(account.ok_or("there is no account")?);
                 for (id, stored) in mailboxes.map_err(|error| error.to_string())? {
-                    if stored.name == mailbox {
+                    if mailbox.is_none_or(|mailbox| stored.name == mailbox) {
                         engine::LocalStore::set_history_below(store, id, Uid::new(1).filter(|_| left))
                             .map_err(|error| error.to_string())?;
                     }

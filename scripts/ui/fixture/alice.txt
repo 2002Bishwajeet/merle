@@ -64,7 +64,23 @@ wait 500
 screenshot alice-02-added-light.png
 appearance dark
 screenshot alice-02-added-dark.png
+# Before the first count, then at one (#755).
+status syncing
+expect-label added-line Signed in. Looking for your folders…
+wait 800
+screenshot alice-02-added-looking-dark.png
 appearance light
+wait 300
+screenshot alice-02-added-looking-light.png
+progress INBOX 2000 5040
+wait 500
+expect-label added-line 2,000 of 5,040 messages in Inbox are here
+screenshot alice-02-added-counting-light.png
+status offline
+expect-gone added-progress
+expect-label added-line Can't reach
+screenshot alice-02-added-offline-light.png
+synced
 click open-inbox
 wait-idle 60000
 expect-gone account-added

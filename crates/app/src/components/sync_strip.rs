@@ -8,6 +8,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
+use engine::Protocol;
+
+use crate::mail::{AccountState, Status, SyncProgress};
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The neutral strip under the list header while an account's mail isn't coming: what is wrong and
@@ -92,19 +95,60 @@ impl RenderOnce for SyncStrip {
     }
 }
 
-/// How far the first fetch of a mailbox is, under its list header: a `mute` line, and a bar once
-/// the server has said how much there is. The element `fetch-line`, labelled with its line.
+/// The bar of a fetch under way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FetchBar {
+    /// Nothing is counted yet: a part of it travels, or stands still with reduced motion.
+    Waiting,
+    /// This much is here, from 0 to 100.
+    At(f32),
+}
+
+impl FetchBar {
+    pub(crate) fn progress(self, id: &'static str, label: &'static str) -> Progress {
+        let bar = Progress::new(id).accessibility_label(label);
+        match self {
+            Self::Waiting => bar.loading(true),
+            Self::At(percent) => bar.value(percent),
+        }
+    }
+}
+
+/// What the page of a new account shows of its first sync: a bar, gone while the sync is stopped,
+/// and the line under it. `counted` puts a count in words, and `done` says that the mail is here.
+pub(crate) fn first_sync(
+    state: &AccountState,
+    counted: impl FnOnce(&SyncProgress) -> String,
+    done: &str,
+) -> (Option<FetchBar>, String) {
+    match (&state.status, &state.progress) {
+        (Status::Syncing, Some(progress)) => (Some(FetchBar::At(progress.percent())), counted(progress)),
+        (Status::Syncing, None) => {
+            let sought = match state.account.protocol {
+                Protocol::Imap => "folders",
+                _ => "mail",
+            };
+            let line = format!("Signed in. Looking for your {sought}…");
+            (Some(FetchBar::Waiting), line)
+        }
+        (Status::UpToDate, _) => (Some(FetchBar::At(100.)), done.to_owned()),
+        _ => (None, state.status_line().unwrap_or_default()),
+    }
+}
+
+/// How far the first fetch of a mailbox is, under its list header: a `mute` line over its bar. The
+/// element `fetch-line`, labelled with its line.
 #[derive(IntoElement)]
 pub(crate) struct FetchLine {
     line: SharedString,
-    percent: f32,
+    bar: FetchBar,
 }
 
 impl FetchLine {
-    pub(crate) fn new(line: impl Into<SharedString>, percent: f32) -> Self {
+    pub(crate) fn new(line: impl Into<SharedString>, bar: FetchBar) -> Self {
         Self {
             line: line.into(),
-            percent,
+            bar,
         }
     }
 }
@@ -130,10 +174,53 @@ impl RenderOnce for FetchLine {
                     .child(self.line),
             )
             .child(
-                Progress::new("fetch-bar")
-                    .with_size(theme::fetch_bar_height())
-                    .value(self.percent)
-                    .accessibility_label("Fetching mail"),
+                self.bar
+                    .progress("fetch-bar", "Fetching mail")
+                    .with_size(theme::fetch_bar_height()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext, WindowOptions};
+
+    use super::*;
+
+    struct Waiting;
+
+    impl Render for Waiting {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            FetchLine::new("Looking for your folders…", FetchBar::Waiting)
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_waiting_bar_stands_still_with_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let opening =
+            cx.update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Waiting)));
+        let (window, _) = opening.await.expect("open a window");
+        let mut travels = |reduced| {
+            cx.update(|cx| cx.set_reduce_motion(reduced));
+            let frames = [300, 300].map(|ms| {
+                cx.executor().advance_clock(Duration::from_millis(ms));
+                cx.update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    let quads = window.painted_quads();
+                    quads.iter().map(|quad| quad.bounds).collect::<Vec<_>>()
+                })
+                .unwrap()
+            });
+            assert!(frames[1].len() > 1, "a bar on its track: {:?}", frames[1]);
+            frames[0] != frames[1]
+        };
+        assert_eq!([travels(false), travels(true)], [true, false]);
     }
 }

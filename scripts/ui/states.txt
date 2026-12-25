@@ -4,7 +4,8 @@
 # with Retry). Then the strip under the list header while the account is offline, while the server
 # refuses its password, with no password saved and once sync has stopped; an empty folder over the
 # whole sheet, and the same folder while sync runs
-# (loading rows, never an empty state); the empty Inbox once all seven are archived; last the
+# (loading rows, never an empty state); a first sync that leaves the Inbox for Archive, then goes
+# offline (#755); the empty Inbox once all seven are archived; last the
 # gallery's empty states, where the key hint of no selection shows. The other empty folders are in
 # quiet.txt.
 seed 1
@@ -62,6 +63,27 @@ appearance light
 screenshot states-loading-rows-light.png
 synced
 click demo1@example.org/Inbox
+wait-idle
+progress INBOX 2000 5040
+progress Archive 200 900
+# The bar eases to the new ratio.
+wait 500
+expect-label fetch-line 2,000 of 5,040, getting Archive first
+expect-label sync-line/demo1@example.org Fetching Archive · 200 of 900
+screenshot states-first-sync-other-folder-light.png
+appearance dark
+wait 300
+screenshot states-first-sync-other-folder-dark.png
+status offline
+expect-gone fetch-line
+expect-label sync-strip Offline
+expect-label sync-line/demo1@example.org Can't reach the server
+screenshot states-first-sync-offline-dark.png
+appearance light
+wait 300
+screenshot states-first-sync-offline-light.png
+synced
+expect-gone sync-line/demo1@example.org
 wait-idle
 key e
 wait 300
