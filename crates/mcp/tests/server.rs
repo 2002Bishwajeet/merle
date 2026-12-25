@@ -627,12 +627,11 @@ async fn a_message_only_signed_with_smime_is_not_encrypted() {
 
 #[tokio::test]
 async fn replying_to_or_forwarding_an_smime_encrypted_message_takes_nothing_from_it() {
-    for raw in [smime_encrypted(), smime_encrypted_then_signed()] {
-        takes_nothing_from(&raw).await;
-    }
+    takes_nothing_from(&smime_encrypted(), &[0]).await;
+    takes_nothing_from(&smime_encrypted_then_signed(), &[0, 1]).await;
 }
 
-async fn takes_nothing_from(raw: &[u8]) {
+async fn takes_nothing_from(raw: &[u8], parts: &[u32]) {
     let setup = with_second_message(raw);
     let client = connect(setup.server()).await;
     for original in ["in_reply_to", "forward"] {
@@ -648,14 +647,16 @@ async fn takes_nothing_from(raw: &[u8]) {
                 .all(|draft| !draft.contains(CIPHERTEXT) && !draft.contains("pkcs7")),
         "{drafts:?}"
     );
-    let mut args = lunch();
-    args["attachments"] = json!([{"from_message": 2, "index": 0}]);
-    let refused = call(&client, "create_draft", args).await;
-    assert!(
-        failed(&refused) && text(&refused).contains("is encrypted"),
-        "{}",
-        text(&refused)
-    );
+    for index in parts {
+        let mut args = lunch();
+        args["attachments"] = json!([{"from_message": 2, "index": index}]);
+        let refused = call(&client, "create_draft", args).await;
+        assert!(
+            failed(&refused) && text(&refused).contains("is encrypted"),
+            "index {index}: {}",
+            text(&refused)
+        );
+    }
 }
 
 #[tokio::test]

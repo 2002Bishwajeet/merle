@@ -1170,7 +1170,7 @@ impl<C: Connect> MailServer<C> {
                     message: id,
                     index: forwarded.index,
                 })?;
-            let smime = place.content_type.ends_with("pkcs7-mime")
+            let smime = place.content_type.contains("pkcs7-")
                 && parse(&store.body(message.id).map_err(store_failed)?.unwrap_or_default()).smime_encrypted;
             if place.sealed || smime {
                 return Err(Refused::Encrypted(id).into());
