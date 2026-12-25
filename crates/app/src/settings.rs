@@ -37,6 +37,7 @@ use crate::mail::Mail;
 use crate::openpgp::ContactKey;
 use crate::theme;
 
+pub(crate) use accounts::item;
 pub(crate) use controls::{fingerprint, segment};
 
 use controls::view_title;
@@ -168,6 +169,8 @@ pub struct SettingsScreen {
     /// The row that is open.
     opened: Option<SharedString>,
     checks: HashMap<AccountId, Check>,
+    /// The focus of each account's `⋯` button.
+    menus: HashMap<AccountId, FocusHandle>,
     renaming: Option<accounts::Renaming>,
     identity: Option<identities::IdentityForm>,
     keys: Vec<PublicKey>,
@@ -233,6 +236,7 @@ impl SettingsScreen {
             failed: None,
             opened: None,
             checks: HashMap::new(),
+            menus: HashMap::new(),
             renaming: None,
             identity: None,
             keys: Vec::new(),

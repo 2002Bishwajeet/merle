@@ -19,6 +19,7 @@ use engine::{
     is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use image::RgbaImage;
 use mail_mime::Attachment;
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
@@ -32,6 +33,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
+use crate::gravatar::Gravatar;
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
@@ -2112,16 +2114,16 @@ impl Mail {
         Ok(())
     }
 
-    /// Shows `account` with the picture at `path`, read and scaled down off the UI thread.
-    pub fn choose_photo(
+    /// Keeps `square` as `account`'s photo, off the UI thread, and shows the account with it.
+    pub(crate) fn choose_photo(
         &self,
         account: AccountId,
-        path: PathBuf,
+        square: RgbaImage,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let store = self.bodies();
-        let reading = cx.background_spawn(async move {
-            let png = photo::read(&path)?;
+        let keeping = cx.background_spawn(async move {
+            let png = photo::encode(&square)?;
             store.with_store(|store| {
                 store
                     .set_account_photo(account, Some(&png))
@@ -2130,11 +2132,16 @@ impl Mail {
             Ok::<_, String>(Photo::decode(&png))
         });
         cx.spawn(async move |this, cx| {
-            let photo = reading.await?;
+            let photo = keeping.await?;
             this.update(cx, |mail, cx| mail.show_photo(account, photo, cx))
                 .ok();
             Ok(())
         })
+    }
+
+    /// Asks gravatar.com for the pictures of accounts.
+    pub(crate) fn gravatar(&self) -> Gravatar {
+        self.profile.gravatar.clone()
     }
 
     pub fn remove_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {

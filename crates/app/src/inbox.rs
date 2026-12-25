@@ -34,7 +34,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity,
+    Anchor, AnyElement, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
     ListSizingBehavior, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
@@ -57,6 +57,7 @@ use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
+use crate::photo_dialog;
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp,
@@ -432,6 +433,7 @@ pub struct Inbox {
     /// The list column's width in pixels as saved while its edge is dragged, until
     /// the drop saves it.
     dragging_list: Option<u32>,
+    account_button: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -557,6 +559,7 @@ impl Inbox {
             reading: false,
             one_pane: false,
             dragging_list: None,
+            account_button: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
@@ -1543,6 +1546,11 @@ impl Inbox {
                 self.open_account_page(Purpose::Renew(account), window, cx);
             }
         }
+    }
+
+    /// Opens the dialog that gives `account` its photo, from the account button's menu.
+    pub(crate) fn choose_photo(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
     /// Focuses the account page or the settings when they are open, else the message list.
@@ -5041,7 +5049,13 @@ impl Inbox {
             Some(Place::Mailbox(id)) => self.account_of(id).map(|mailbox| mailbox.account),
             _ => None,
         };
-        account_button(self.mail.read(cx).accounts(), shown, cx.weak_entity(), cx)
+        account_button(
+            self.mail.read(cx).accounts(),
+            shown,
+            &self.account_button,
+            cx.weak_entity(),
+            cx,
+        )
     }
 
     /// Shows `account`'s Inbox, now or once the server has listed it.

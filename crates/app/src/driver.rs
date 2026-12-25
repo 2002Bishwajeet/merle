@@ -32,7 +32,7 @@
 //! appearance dark     switch the theme to light or dark
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
-//! photo etching       choose a picture (or `text`, which is none) as the last account's photo, in Settings
+//! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -100,6 +100,20 @@ fn element(window: &Window, spec: &str) -> Option<ElementId> {
             matches!(last, ElementId::NamedInteger(name, _) if **name == *spec).then(|| last.clone())
         })
     })
+}
+
+/// Drops `file`, dragged in from another app, on the element with the id `target`.
+fn drop_file(window: &mut Window, target: &str, file: PathBuf, cx: &mut gpui_kit::App) -> Result<(), String> {
+    let position = window
+        .try_find(SharedString::from(target.to_owned()))
+        .ok_or_else(|| format!("drop: no element {target:?}"))?
+        .bounds()
+        .center();
+    let paths = ExternalPaths(vec![file].into());
+    window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
+    window.render_frame(cx);
+    window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+    Ok(())
 }
 
 fn visible(window: &Window, spec: &str) -> Vec<ElementSnapshot> {
@@ -740,18 +754,7 @@ impl Driver {
             Command::Photo(bytes) => {
                 let file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
                 std::fs::write(file.path(), bytes).map_err(|error| error.to_string())?;
-                let (inbox, mail) = (self.inbox.clone(), self.mail.clone());
-                self.cx.update(|cx| {
-                    let account = mail.read(cx).accounts().last().map(|state| state.account.id);
-                    let account = account.ok_or("photo: seed a demo account first")?;
-                    let settings = inbox.and_then(|inbox| inbox.read(cx).settings().cloned());
-                    let settings = settings.ok_or("photo: open Settings first")?;
-                    settings.update(cx, |settings, cx| {
-                        settings.use_photo(account, file.path().to_owned(), cx);
-                    });
-                    Ok::<_, String>(())
-                })?;
-                self.cx.run_until_parked();
+                self.on_window(|window, cx| drop_file(window, "photo-circle", file.path().to_owned(), cx))?;
                 Ok(String::new())
             }
             Command::Body(waiting) => {
@@ -922,19 +925,7 @@ impl Driver {
             Command::Drop { target, path } => {
                 let file = std::fs::canonicalize(&path)
                     .map_err(|error| format!("drop: {}: {error}", path.display()))?;
-                self.on_window(|window, cx| {
-                    let id = SharedString::from(target.clone());
-                    let position = window
-                        .try_find(id.clone())
-                        .ok_or_else(|| format!("drop: no element {id:?}"))?
-                        .bounds()
-                        .center();
-                    let paths = ExternalPaths(vec![file].into());
-                    window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
-                    window.render_frame(cx);
-                    window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
-                    Ok(())
-                })?;
+                self.on_window(|window, cx| drop_file(window, &target, file, cx))?;
                 Ok(format!(",\"drop\":{:?}", path.display().to_string()))
             }
             Command::Wait(duration) => {

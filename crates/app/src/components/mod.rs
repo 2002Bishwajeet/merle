@@ -5,6 +5,7 @@ mod address;
 mod avatar;
 mod body_notice;
 mod empty_state;
+mod file_drop;
 mod loading;
 mod mailbox_row;
 mod message_row;
@@ -18,8 +19,10 @@ mod undo_toast;
 
 pub(crate) use address::{address_line, address_lines};
 pub use avatar::Avatar;
+pub(crate) use avatar::initial;
 pub use body_notice::BodyNotice;
 pub use empty_state::EmptyState;
+pub(crate) use file_drop::{DraggedIn, TakesFiles, on_files};
 pub use loading::{LoadingRows, loading_bar};
 pub use mailbox_row::{Count, MailboxRow};
 pub use message_row::{Density, MessageRow};
