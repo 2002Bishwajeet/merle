@@ -806,8 +806,7 @@ impl Compose {
     /// Whether there is an identity to send the draft as other than the one it has.
     fn picks_from(&self, cx: &App) -> bool {
         let from = &self.draft.from.email;
-        let identities = self.identities(cx);
-        identities
+        self.identities(cx)
             .iter()
             .any(|identity| !identity.email.eq_ignore_ascii_case(from))
     }

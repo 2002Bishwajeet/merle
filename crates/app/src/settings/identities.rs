@@ -5,7 +5,7 @@ use engine::{AccountId, Identity};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -123,10 +123,9 @@ impl SettingsScreen {
                 .default_value(shown.email)
         });
         let signature = cx.new(|cx| {
-            let mut signature =
-                TextareaState::new(window, cx).placeholder("Plain text, added under your messages");
-            signature.set_value(shown.signature, window, cx);
-            signature
+            TextareaState::new(window, cx)
+                .placeholder("Plain text, added under your messages")
+                .default_value(shown.signature)
         });
         email.update(cx, |email, cx| email.focus(window, cx));
         let events = [&name, &email].map(|input| {
@@ -275,7 +274,7 @@ fn identity_row(
                     this.edit_identity(account, Some(edited.clone()), window, cx);
                 },
             ));
-            let default: PopupMenuItem = item("default", IconName::Check, "Make default", false)
+            let default = item("default", IconName::Check, "Make default", false)
                 .disabled(is_default)
                 .on_click(on_screen(&this, {
                     let email = email.clone();
