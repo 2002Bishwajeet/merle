@@ -223,6 +223,7 @@ mod tests {
         let client = engine::oauth::Client {
             authorize_url: "https://login.invalid/authorize".into(),
             token_url: "http://127.0.0.1:1/".into(),
+            device_url: None,
             client_id: "id".into(),
             client_secret: None,
             scope: "mail".into(),

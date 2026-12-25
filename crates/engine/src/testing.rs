@@ -1174,6 +1174,7 @@ pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
     crate::oauth::Client {
         authorize_url: "https://login.invalid/authorize".into(),
         token_url: endpoint.url.clone(),
+        device_url: Some(endpoint.url.clone()),
         client_id: "test-client".into(),
         client_secret: None,
         scope: "mail".into(),

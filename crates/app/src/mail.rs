@@ -598,10 +598,9 @@ impl Mail {
         std::thread::spawn(move || drop(done.try_send(sign_in.finish(oauth::SIGN_IN_TIMEOUT))));
         cx.background_spawn(async move {
             let _cancel = cancel;
-            let tokens = received.recv().await.map_err(|error| error.to_string())?;
-            match tokens.map(|tokens| tokens.refresh_token) {
-                Ok(Some(refresh_token)) => Ok(refresh_token),
-                Ok(None) => Err(format!("{} gave no lasting sign-in.", provider.name())),
+            let grant = received.recv().await.map_err(|error| error.to_string())?;
+            match grant {
+                Ok(grant) => Ok(grant.refresh_token().expose().to_owned()),
                 Err(Error::Auth(detail)) => {
                     Err(format!("The sign-in with {} stopped: {detail}.", provider.name()))
                 }
