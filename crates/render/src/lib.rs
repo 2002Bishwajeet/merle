@@ -224,6 +224,15 @@ impl Session {
         }
     }
 
+    /// A session with [`raised`](Self::raised) caps that keeps what this one fetched, so only
+    /// what did not load is asked for.
+    pub fn raising(&self) -> Self {
+        Self {
+            fetched: Arc::new(self.fetched.raising()),
+            ..Self::default()
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
     }

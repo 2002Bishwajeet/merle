@@ -3,8 +3,9 @@ mod common;
 use common::{Fixture, account, message, open};
 use engine::{
     Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, Categories, Category,
-    DEFAULT_LIST_WIDTH, Density, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess,
-    Messages, Settings, SyncState, ToolAccess, Uid, UidValidity, UpdateChannel,
+    ComposeCorner, ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH,
+    MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, NotifyAccounts, NotifyMail, NotifyShows, NotifySound,
+    ReplyPlace, SenderPhotos, Settings, SyncState, TextSize, ToolAccess, Uid, UidValidity, UpdateChannel,
 };
 use mail_store::{KeptKey, Store};
 
@@ -20,6 +21,24 @@ fn changed() -> Settings {
         check_updates: false,
         update_channel: Some(UpdateChannel::Stable),
         list_width: 400,
+        show_keys: true,
+        text_size: TextSize::Largest,
+        compose_place: ComposePlace::InReader,
+        compose_corner: ComposeCorner::Right,
+        reply_place: ReplyPlace::Panel,
+        notify_shows: NotifyShows::OnlyThatMailCame,
+        notify_accounts: NotifyAccounts {
+            primary_only: vec![AccountId(1)],
+            nothing: vec![AccountId(2)],
+        },
+        notify_sound: NotifySound::Never,
+        icon_number: IconNumber::None,
+        quiet_hours: true,
+        quiet_from: 0,
+        quiet_to: 1439,
+        quiet_weekends: true,
+        sender_photos: SenderPhotos::Everyone,
+        company_logos: true,
         junk: Junk {
             unfiltered_accounts: vec![AccountId(1)],
             trusting_accounts: vec![AccountId(2)],
@@ -836,4 +855,163 @@ fn an_account_another_process_adds_during_a_settings_change_stays_hidden() {
         .unwrap();
     adding.unwrap().join().unwrap();
     assert_eq!(sees(&fixture.store, [1, 2, 1]), [true, false, true]);
+}
+
+#[test]
+fn a_store_without_the_new_settings_gives_their_defaults() {
+    let settings = open().store.settings().unwrap();
+    assert_eq!(
+        (
+            settings.show_keys,
+            settings.text_size,
+            settings.compose_place,
+            settings.compose_corner,
+            settings.reply_place,
+            settings.notify_shows,
+            settings.notify_accounts.mail(AccountId(1)),
+        ),
+        (
+            false,
+            TextSize::Default,
+            ComposePlace::Beside,
+            ComposeCorner::Left,
+            ReplyPlace::UnderMessage,
+            NotifyShows::SenderAndSubject,
+            NotifyMail::All,
+        )
+    );
+    assert_eq!(
+        (
+            settings.notify_sound,
+            settings.icon_number,
+            settings.quiet_hours,
+            settings.quiet_from,
+            settings.quiet_to,
+            settings.quiet_weekends,
+        ),
+        (
+            NotifySound::People,
+            IconNumber::All,
+            false,
+            22 * 60,
+            8 * 60,
+            false
+        )
+    );
+}
+
+#[test]
+fn nobody_is_asked_about_senders_until_the_user_chooses_it() {
+    let settings = open().store.settings().unwrap();
+    assert_eq!(
+        (settings.sender_photos, settings.company_logos),
+        (SenderPhotos::KeysOnly, false)
+    );
+}
+
+#[test]
+fn every_choice_of_the_new_settings_is_kept() {
+    let mut fixture = open();
+    macro_rules! kept {
+        ($field:ident: $type:ty) => {
+            for &choice in <$type>::ALL {
+                fixture
+                    .store
+                    .change_settings(|settings| settings.$field = choice)
+                    .unwrap();
+                assert_eq!(fixture.store.settings().unwrap().$field, choice);
+            }
+        };
+    }
+    kept!(text_size: TextSize);
+    kept!(compose_place: ComposePlace);
+    kept!(compose_corner: ComposeCorner);
+    kept!(reply_place: ReplyPlace);
+    kept!(notify_shows: NotifyShows);
+    kept!(notify_sound: NotifySound);
+    kept!(icon_number: IconNumber);
+    kept!(sender_photos: SenderPhotos);
+    for &choice in NotifyMail::ALL {
+        fixture
+            .store
+            .change_settings(|settings| settings.notify_accounts.set(AccountId(1), choice))
+            .unwrap();
+        let kept = fixture.store.settings().unwrap().notify_accounts;
+        assert_eq!(kept.mail(AccountId(1)), choice);
+    }
+}
+
+#[test]
+fn a_setting_the_store_cannot_read_falls_back_to_its_default() {
+    let fixture = open();
+    let database = common::database(&fixture);
+    for name in [
+        "text_size",
+        "compose_place",
+        "compose_corner",
+        "reply_place",
+        "notify_shows",
+        "notify_mail:1",
+        "notify_mail:one",
+        "notify_sound",
+        "icon_number",
+        "sender_photos",
+    ] {
+        database
+            .execute("INSERT INTO settings (name, value) VALUES (?1, 'newer')", [name])
+            .unwrap();
+    }
+    for (name, minutes) in [("quiet_from", "1440"), ("quiet_to", "-1")] {
+        database
+            .execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)",
+                [name, minutes],
+            )
+            .unwrap();
+    }
+    assert_eq!(fixture.store.settings().unwrap(), Settings::default());
+}
+
+#[test]
+fn removing_an_account_removes_its_notify_mail_and_a_new_one_starts_at_all() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_account(&account(2)).unwrap();
+    store
+        .change_settings(|settings| {
+            settings.notify_accounts.set(AccountId(1), NotifyMail::Nothing);
+            settings.notify_accounts.set(AccountId(2), NotifyMail::Primary);
+        })
+        .unwrap();
+    store.remove_account(AccountId(1)).unwrap();
+    store.save_account(&account(1)).unwrap();
+    let kept = store.settings().unwrap().notify_accounts;
+    assert_eq!(
+        (kept.mail(AccountId(1)), kept.mail(AccountId(2))),
+        (NotifyMail::All, NotifyMail::Primary)
+    );
+}
+
+#[test]
+fn a_change_keeps_what_another_process_saved_before_it() {
+    let mut fixture = open();
+    let mut other = Store::open(&fixture.path, &common::key()).unwrap();
+    other
+        .change_settings(|settings| {
+            settings.quiet_hours = true;
+            settings.notify_accounts.set(AccountId(1), NotifyMail::Primary);
+        })
+        .unwrap();
+    let changed = fixture
+        .store
+        .change_settings(|settings| settings.show_keys = true)
+        .unwrap();
+    assert_eq!(
+        (
+            changed.quiet_hours,
+            changed.notify_accounts.mail(AccountId(1)),
+            other.settings().unwrap()
+        ),
+        (true, NotifyMail::Primary, changed)
+    );
 }

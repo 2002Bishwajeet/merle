@@ -103,7 +103,15 @@ pub async fn stream_part(
             .decode(chunk, &mut decoded);
         write(&decoded)
     })
-    .await
+    .await?;
+    if let Some(mut decoder) = decoder {
+        decoded.clear();
+        decoder.finish(&mut decoded);
+        if !decoded.is_empty() {
+            write(&decoded)?;
+        }
+    }
+    Ok(())
 }
 
 /// `work`, or a network error once `limit` has passed without it finishing: a connection cut

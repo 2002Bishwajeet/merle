@@ -13,8 +13,9 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
+use super::SettingsScreen;
 use super::accounts::item;
-use super::{Section, SettingsScreen, form_buttons, labelled, on_screen};
+use super::controls::{Section, form_buttons, labelled, on_screen};
 use crate::components::{error_line, muted_line};
 use crate::mail::AccountState;
 use crate::theme::{self, StyledText as _, TextRole};

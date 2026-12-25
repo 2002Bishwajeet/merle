@@ -43,6 +43,92 @@ pub enum UpdateChannel {
     Alpha,
 }
 
+/// How large the app's text, rows and mail are (docs/DESIGN.md, "Settings").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextSize {
+    Smaller,
+    #[default]
+    Default,
+    Larger,
+    Large,
+    Largest,
+}
+
+/// Where a new message is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ComposePlace {
+    #[default]
+    Beside,
+    RightCorner,
+    Large,
+    InReader,
+}
+
+/// The bottom corner the compose panel was last dropped in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ComposeCorner {
+    #[default]
+    Left,
+    Right,
+}
+
+/// Where a reply is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReplyPlace {
+    #[default]
+    UnderMessage,
+    Panel,
+}
+
+/// What a notification of new mail says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NotifyShows {
+    #[default]
+    SenderAndSubject,
+    SenderOnly,
+    OnlyThatMailCame,
+}
+
+/// Which of an account's new mail is notified.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NotifyMail {
+    #[default]
+    All,
+    Primary,
+    Nothing,
+}
+
+/// Which mail makes a sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NotifySound {
+    /// Mail from people.
+    #[default]
+    People,
+    All,
+    Never,
+}
+
+/// Which unread mail the number on the app's icon counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IconNumber {
+    Primary,
+    #[default]
+    All,
+    None,
+}
+
+/// Which senders' photos are shown, and so who is asked for them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SenderPhotos {
+    /// Only a photo inside a key the user has; nobody is asked.
+    #[default]
+    KeysOnly,
+    /// Also ask Gravatar about people the user has written to.
+    WrittenTo,
+    /// Also ask Gravatar about everyone.
+    Everyone,
+}
+
 macro_rules! keyed {
     ($type:ty { $($variant:ident => $key:literal),+ $(,)? }) => {
         impl $type {
@@ -65,6 +151,25 @@ macro_rules! keyed {
 keyed!(Appearance { System => "system", Light => "light", Dark => "dark", Dusk => "dusk" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
+keyed!(TextSize {
+    Smaller => "smaller",
+    Default => "default",
+    Larger => "larger",
+    Large => "large",
+    Largest => "largest",
+});
+keyed!(ComposePlace { Beside => "beside", RightCorner => "right_corner", Large => "large", InReader => "in_reader" });
+keyed!(ComposeCorner { Left => "left", Right => "right" });
+keyed!(ReplyPlace { UnderMessage => "under_message", Panel => "panel" });
+keyed!(NotifyShows {
+    SenderAndSubject => "sender_and_subject",
+    SenderOnly => "sender_only",
+    OnlyThatMailCame => "only_that_mail_came",
+});
+keyed!(NotifyMail { All => "all", Primary => "primary", Nothing => "nothing" });
+keyed!(NotifySound { People => "people", All => "all", Never => "never" });
+keyed!(IconNumber { Primary => "primary", All => "all", None => "none" });
+keyed!(SenderPhotos { KeysOnly => "keys_only", WrittenTo => "written_to", Everyone => "everyone" });
 keyed!(UpdateChannel { Stable => "stable", Beta => "beta", Alpha => "alpha" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
@@ -160,6 +265,25 @@ pub struct Settings {
     /// The message list column's width, in pixels at a 16 px rem.
     /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
     pub list_width: u32,
+    /// Buttons and tooltips name their keys.
+    pub show_keys: bool,
+    pub text_size: TextSize,
+    pub compose_place: ComposePlace,
+    pub compose_corner: ComposeCorner,
+    pub reply_place: ReplyPlace,
+    pub notify_shows: NotifyShows,
+    pub notify_accounts: NotifyAccounts,
+    pub notify_sound: NotifySound,
+    pub icon_number: IconNumber,
+    pub quiet_hours: bool,
+    /// When quiet hours start and end, in minutes of the day, below 1440.
+    pub quiet_from: u16,
+    pub quiet_to: u16,
+    /// Quiet all day on Saturday and Sunday.
+    pub quiet_weekends: bool,
+    pub sender_photos: SenderPhotos,
+    /// Ask a company's own domain for its logo.
+    pub company_logos: bool,
     pub junk: Junk,
     pub categories: Categories,
     pub agents: Agents,
@@ -185,6 +309,21 @@ impl Default for Settings {
             check_updates: true,
             update_channel: None,
             list_width: DEFAULT_LIST_WIDTH,
+            show_keys: false,
+            text_size: TextSize::default(),
+            compose_place: ComposePlace::default(),
+            compose_corner: ComposeCorner::default(),
+            reply_place: ReplyPlace::default(),
+            notify_shows: NotifyShows::default(),
+            notify_accounts: NotifyAccounts::default(),
+            notify_sound: NotifySound::default(),
+            icon_number: IconNumber::default(),
+            quiet_hours: false,
+            quiet_from: 22 * 60,
+            quiet_to: 8 * 60,
+            quiet_weekends: false,
+            sender_photos: SenderPhotos::default(),
+            company_logos: false,
             junk: Junk::default(),
             categories: Categories::default(),
             agents: Agents::default(),
@@ -222,6 +361,30 @@ impl Junk {
     pub fn forget(&mut self, account: AccountId) {
         self.set_filter(account, true);
         self.trust_server(account, false);
+    }
+}
+
+/// Which new mail is notified, per account: all of it until the user says otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifyAccounts {
+    pub primary_only: Vec<AccountId>,
+    pub nothing: Vec<AccountId>,
+}
+
+impl NotifyAccounts {
+    pub fn mail(&self, account: AccountId) -> NotifyMail {
+        if self.nothing.contains(&account) {
+            NotifyMail::Nothing
+        } else if self.primary_only.contains(&account) {
+            NotifyMail::Primary
+        } else {
+            NotifyMail::All
+        }
+    }
+
+    pub fn set(&mut self, account: AccountId, mail: NotifyMail) {
+        set_member(&mut self.primary_only, account, mail == NotifyMail::Primary);
+        set_member(&mut self.nothing, account, mail == NotifyMail::Nothing);
     }
 }
 

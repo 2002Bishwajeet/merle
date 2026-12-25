@@ -227,6 +227,9 @@ impl BufRead for Decoded<'_> {
             self.decoder
                 .decode(&self.encoded[self.next..end], &mut self.chunk);
             self.next = end;
+            if end == self.encoded.len() {
+                self.decoder.finish(&mut self.chunk);
+            }
         }
         Ok(&self.chunk[self.at..])
     }
@@ -340,6 +343,15 @@ mod tests {
 
     const PNG_1X1: &str =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn finish_keeps_trailing_escape_in_preview() {
+        let mut out = Vec::new();
+        Decoded::new(TransferEncoding::QuotedPrintable, b"a=")
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, b"a=");
+    }
 
     fn newsletter() -> Vec<u8> {
         format!(

@@ -242,6 +242,7 @@ mod tests {
             })
             .unwrap();
         assert!(found);
+        decoder.finish(&mut out);
         out
     }
 

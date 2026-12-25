@@ -533,3 +533,32 @@ async fn read_attachment_calls_are_logged() {
         ]
     );
 }
+
+/// A message whose only attachment is quoted-printable ending in a lone `=`, whole, and as the
+/// engine stores it when it leaves the attachment on the server.
+fn ends_in_an_escape() -> (Vec<u8>, Vec<u8>) {
+    let head = "From: bob@example.com\r\nSubject: Files\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+        --b\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n\
+        --b\r\nContent-Type: text/csv\r\nContent-Transfer-Encoding: quoted-printable\r\n";
+    let whole = format!("{head}Content-Disposition: attachment\r\n\r\na,b=\r\n--b--\r\n");
+    let readable = format!("{head}Content-Disposition: attachment; size=4\r\n\r\n\r\n--b--\r\n");
+    (whole.into_bytes(), readable.into_bytes())
+}
+
+#[tokio::test]
+async fn finish_keeps_trailing_escape_of_a_stored_attachment() {
+    let setup = setup();
+    let id = setup.stored(&ends_in_an_escape().0);
+    let result = read(setup.server(), id, &[0]).await;
+    assert_eq!(listed(&result)[0]["text"].as_str(), Some("a,b="));
+}
+
+#[tokio::test]
+async fn finish_keeps_trailing_escape_of_an_attachment_on_the_server() {
+    let setup = setup();
+    let (whole, readable) = ends_in_an_escape();
+    let id = setup.on_server(&whole, &readable).await;
+    let result = read(setup.server(), id, &[0]).await;
+    assert_eq!(listed(&result)[0]["text"].as_str(), Some("a,b="));
+}
