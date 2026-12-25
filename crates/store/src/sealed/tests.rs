@@ -1,9 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::process::{Command, Output};
 
 use engine::testing::{TokenEndpoint, test_client};
 use engine::{Credential, Provider};
+use mail_mime::Draft;
+use mail_pgp::{Fingerprint, Protection, ReadOnlyKeys, SecretKeyStore, testing::secret_parts};
 use tempfile::TempDir;
 use zeroize::ZeroizeOnDrop;
 
@@ -123,6 +125,51 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
 fn sealed_row(store: &Store, login: &str) -> Vec<u8> {
     let sql = "SELECT sealed FROM credentials WHERE login = ?1";
     store.conn.query_row(sql, [login], |row| row.get(0)).unwrap()
+}
+
+/// A stand-in for a private key, too long for one page of the database.
+fn private_key() -> Vec<u8> {
+    std::iter::repeat_with(random).take(200).flatten().collect()
+}
+
+/// Keeps `openpgp` and `smime` as a version that didn't seal them did, both as `AB12`.
+fn keep_unsealed(store: &Store, openpgp: &[u8], smime: &[u8]) {
+    let save = "INSERT OR REPLACE INTO secret_keys (fingerprint, key) VALUES ('AB12', ?1)";
+    store.conn.execute(save, [openpgp]).unwrap();
+    let save = "INSERT OR REPLACE INTO smime_identities (fingerprint, key, chain) VALUES ('AB12', ?1, CAST('chain' AS BLOB))";
+    store.conn.execute(save, [smime]).unwrap();
+}
+
+/// The row `AB12` of `table`, and whether it says it is sealed.
+fn private_key_row(store: &Store, table: &str) -> (Vec<u8>, bool) {
+    let sql = format!("SELECT key, sealed FROM {table} WHERE fingerprint = 'AB12'");
+    let row = store
+        .conn
+        .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
+    row.unwrap()
+}
+
+/// The OpenPGP secret keys, and the S/MIME private keys with their chains.
+type PrivateKeys = (Vec<Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>);
+
+fn private_keys(store: &Store) -> PrivateKeys {
+    (store.secret_keys().unwrap(), store.smime_identities().unwrap())
+}
+
+/// What [`private_keys`] returns of `openpgp` and `smime`.
+fn both(openpgp: &[u8], smime: &[u8]) -> PrivateKeys {
+    (vec![openpgp.to_vec()], vec![(smime.to_vec(), b"chain".to_vec())])
+}
+
+/// Whether any 16 bytes in a row of one of `keys` are in the decrypted database, its unused pages too.
+fn decrypted_holds_any(store: &mut Store, keys: &[&[u8]]) -> bool {
+    let parts: HashSet<&[u8]> = keys
+        .iter()
+        .flat_map(|key| key.as_chunks::<16>().0)
+        .map(<[u8; 16]>::as_slice)
+        .collect();
+    let database = store.conn.serialize("main").unwrap();
+    database.windows(16).any(|window| parts.contains(window))
 }
 
 /// Saves a password for `ada` and one for `grace`, then swaps their rows.
@@ -604,7 +651,16 @@ fn shown(output: &Output) -> String {
 }
 
 /// The libraries that log payloads below `info`, which SEC-3 makes the server's logger cap.
-const LOG_PAYLOADS: [&str; 7] = ["ureq", "ureq_proto", "io_imap", "rmcp", "rustls", "hyper", "h2"];
+const LOG_PAYLOADS: [&str; 8] = [
+    "ureq",
+    "ureq_proto",
+    "io_imap",
+    "rmcp",
+    "rustls",
+    "hyper",
+    "h2",
+    "pgp",
+];
 
 /// Logs everything a server may: all levels, but `LOG_PAYLOADS` from `info` up.
 struct StderrLog;
@@ -642,8 +698,9 @@ fn log_everything_fail_and_crash() {
         log::error!("{error} {error:?}");
     };
 
-    let (opened, passwords) = open_profile(profile_directory(), Backend::Tpm2, true).unwrap();
+    let (mut opened, passwords) = open_profile(profile_directory(), Backend::Tpm2, true).unwrap();
     let passwords = passwords.unwrap();
+    read_encrypted_mail_and_fail_to(&mut opened.store);
     passwords.set(HOST, "ada", &password).unwrap();
     let held = passwords.get(HOST, "ada").unwrap().unwrap();
     assert_eq!(held.expose(), password);
@@ -684,6 +741,28 @@ fn log_everything_fail_and_crash() {
     panic!("crashed while it held {held:?}");
 }
 
+/// Reads mail with the secret key in the file `openpgp`, kept in `store`, and then can't, since the row was copied.
+fn read_encrypted_mail_and_fail_to(store: &mut Store) {
+    let key = fs::read("openpgp").unwrap();
+    store.save_secret_key("AB12", &key).unwrap();
+    let keys = ReadOnlyKeys(store.secret_keys().unwrap());
+    let ada = mail_account(1).identities.sending_from("ada@example.com");
+    let draft = Draft {
+        to: vec![engine::Address {
+            name: None,
+            email: ada.email.clone(),
+        }],
+        text: "Meet at noon.".into(),
+        ..Draft::new(&ada)
+    };
+    let encrypted = mail_pgp::protect(&draft, Protection::SignAndEncrypt, &[], &keys).unwrap();
+    let opened = mail_pgp::open(&encrypted, &[], &keys).unwrap();
+    log::info!("encrypted mail was read: {}", opened.encrypted);
+    store.copy_secret_keys("CD34").unwrap();
+    let error = store.secret_keys().unwrap_err();
+    log::error!("{error} {error:?}");
+}
+
 /// Does all that takes the passphrase in the file `passphrase`, in a profile of its own, and what refuses it.
 fn unlock_export_import_and_rotate(profile: &Path) {
     let passphrase = fs::read_to_string("passphrase").unwrap();
@@ -716,6 +795,14 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
     fs::write(server.directory.path().join("password"), &password).unwrap();
     fs::write(server.directory.path().join("passphrase"), &passphrase).unwrap();
     fs::write(server.directory.path().join("token"), &token).unwrap();
+    let ada = engine::Address {
+        name: None,
+        email: "ada@example.com".into(),
+    };
+    let mut generated = Generated::default();
+    mail_pgp::generate_key(&ada, &mut generated).unwrap();
+    let openpgp = generated.0;
+    fs::write(server.directory.path().join("openpgp"), &openpgp).unwrap();
     let output = child(
         "no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_crashes",
         &server,
@@ -728,6 +815,8 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
 
     let expected = [
         "a harmless marker",
+        "encrypted mail was read: true",
+        "SealedPrivateKey(\"CD34\")",
         "Secret(redacted) Key(redacted) Ok(RootKey(Key(redacted)))",
         "NoSuchSecret(9)",
         "Unavailable(",
@@ -759,11 +848,29 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
         ("store key", &key.0),
         ("root key", &root.0),
     ];
-    for (name, secret) in secrets {
+    let openpgp = secret_parts(&openpgp);
+    assert!(openpgp.len() > 3, "{}", openpgp.len());
+    let openpgp = openpgp.iter().map(|part| ("OpenPGP secret key", part.as_slice()));
+    for (name, secret) in secrets.into_iter().chain(openpgp) {
         assert!(!fixture::shows(&capture, secret), "the {name} is in the output");
     }
     let left: Vec<_> = files_named(server.directory.path(), "core");
     assert!(!output.status.success() && left.is_empty(), "{left:?}");
+}
+
+/// The secret key that was generated last.
+#[derive(Default)]
+struct Generated(Vec<u8>);
+
+impl SecretKeyStore for Generated {
+    fn save_secret_key(&mut self, _: &Fingerprint, key: Vec<u8>) -> mail_pgp::Result<()> {
+        self.0 = key;
+        Ok(())
+    }
+
+    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
+        Ok(vec![self.0.clone()])
+    }
 }
 
 fn files_named(directory: &Path, start: &str) -> Vec<String> {
@@ -996,7 +1103,7 @@ fn a_password_saved_by_a_process_that_missed_a_rotation_is_refused() {
     assert_eq!(server.password_of_ada(), Ok(Some("one".into())));
 }
 
-/// Runs a rotation in the child process `name`, which is killed one step later each time until it gets to the
+/// Runs what the test `name` does as a child process, which is killed one step later each time until it gets to the
 /// end, on a fresh server from `new` each. Returns how often it was killed, and calls `check` after each.
 #[cfg(unix)]
 fn killed_at_every_step(name: &str, new: impl Fn() -> Server, check: impl Fn(&Server, usize)) -> usize {
@@ -1013,7 +1120,7 @@ fn killed_at_every_step(name: &str, new: impl Fn() -> Server, check: impl Fn(&Se
         }
         assert_eq!(output.status.code(), None, "{}", shown(&output));
     }
-    unreachable!("a rotation has an end");
+    unreachable!("the child has an end");
 }
 
 #[cfg(unix)]
@@ -1085,4 +1192,168 @@ fn a_device_unlock_rotation_killed_at_any_step_opens_with_the_passphrase() {
     let name = "a_device_unlock_rotation_killed_at_any_step_opens_with_the_passphrase";
     // As with the TPM2, and around the key file that wraps the new root key under the passphrase.
     assert_eq!(killed_at_every_step(name, new, check), 6);
+}
+
+#[test]
+fn a_server_seals_each_private_key_for_its_purpose_and_fingerprint() {
+    let server = Server::new();
+    let mut store = server.open(true).unwrap().0.store;
+    let (openpgp, smime) = (private_key(), private_key());
+    store.save_secret_key("AB12", &openpgp).unwrap();
+    store.save_smime_identity("AB12", &smime, b"chain").unwrap();
+    let root = server.root_key().0;
+    for (table, purpose, key) in [
+        ("secret_keys", "openpgp:AB12", &openpgp),
+        ("smime_identities", "smime:AB12", &smime),
+    ] {
+        let (row, sealed) = private_key_row(&store, table);
+        assert!(sealed, "{table}");
+        assert_eq!(root.unseal(purpose, &row).as_deref(), Some(key), "{table}");
+    }
+    assert_eq!(private_keys(&store), both(&openpgp, &smime));
+}
+
+#[test]
+fn a_private_key_copied_to_another_fingerprint_does_not_open() {
+    let server = Server::new();
+    let mut store = server.open(true).unwrap().0.store;
+    store.save_secret_key("AB12", b"openpgp").unwrap();
+    store.save_smime_identity("AB12", b"smime", b"chain").unwrap();
+    store.copy_secret_keys("CD34").unwrap();
+    let copy = "INSERT INTO smime_identities SELECT 'CD34', key, chain, sealed FROM smime_identities";
+    store.conn.execute_batch(copy).unwrap();
+    let copied = Error::SealedPrivateKey("CD34".into());
+    assert_eq!(store.secret_keys(), Err(copied.clone()));
+    assert_eq!(store.smime_identities(), Err(copied));
+
+    let swap = "DELETE FROM secret_keys;
+                INSERT INTO secret_keys SELECT fingerprint, key, sealed FROM smime_identities WHERE fingerprint = 'AB12'";
+    store.conn.execute_batch(swap).unwrap();
+    assert_eq!(
+        store.secret_keys(),
+        Err(Error::SealedPrivateKey("AB12".into())),
+        "an S/MIME key"
+    );
+}
+
+#[test]
+fn a_sealed_private_key_does_not_open_without_the_root_key() {
+    let server = Server::new();
+    let mut opened = server.open(true).unwrap().0;
+    opened.store.save_secret_key("AB12", b"openpgp").unwrap();
+    let mut rootless = Store::open(&opened.database, &Key::from_bytes(opened.key.0)).unwrap();
+    let refused = Err(Error::SealedPrivateKey("AB12".into()));
+    assert_eq!(rootless.secret_keys(), refused);
+    assert_eq!(
+        Store::open(&opened.database, &opened.key).unwrap().secret_keys(),
+        Ok(vec![b"openpgp".to_vec()])
+    );
+    rootless.save_secret_key("AB12", b"planted").unwrap();
+    assert_eq!(opened.store.secret_keys(), refused, "an unsealed key on a server");
+}
+
+#[test]
+fn the_decrypted_database_of_a_server_holds_no_private_key() {
+    let server = Server::new();
+    // Short keys share a page, which splits as more come, and a long one runs over several.
+    let mut keys: Vec<Vec<u8>> = (0..40).map(|_| [random(), random(), random()].concat()).collect();
+    keys.push(private_key());
+    let mut store = server.open(true).unwrap().0.store;
+    for key in &keys {
+        for save in [
+            "INSERT INTO secret_keys (fingerprint, key) VALUES (hex(randomblob(20)), ?1)",
+            "INSERT INTO smime_identities (fingerprint, key, chain) VALUES (hex(randomblob(20)), ?1, 'chain')",
+        ] {
+            store.conn.execute(save, [key]).unwrap();
+        }
+    }
+    for key in [&keys[0], &keys[40]] {
+        assert!(
+            decrypted_holds_any(&mut store, &[key]),
+            "the search finds nothing"
+        );
+    }
+    drop(store);
+
+    let mut store = server.open(true).unwrap().0.store;
+    let log = server.profile().join(format!("{DATABASE}-wal"));
+    assert_eq!(fs::metadata(log).unwrap().len(), 0);
+    keys.push(private_key());
+    store.save_secret_key("CD34", &keys[41]).unwrap();
+    let all: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    assert!(!decrypted_holds_any(&mut store, &all));
+    assert_eq!(store.secret_keys(), Ok(keys));
+}
+
+#[cfg(unix)]
+#[test]
+fn sealing_the_keys_of_an_older_profile_killed_at_any_step_leaves_them_readable() {
+    if std::env::var_os(CHILD).is_some() {
+        drop(open_profile(profile_directory(), Backend::Tpm2, false).unwrap());
+        return;
+    }
+    let (openpgp, smime) = (private_key(), private_key());
+    let new = || {
+        let server = Server::new();
+        keep_unsealed(&server.open(true).unwrap().0.store, &openpgp, &smime);
+        server
+    };
+    let check = |server: &Server, step| {
+        let mut store = server.open(false).unwrap().0.store;
+        assert_eq!(private_keys(&store), both(&openpgp, &smime), "step {step}");
+        for table in ["secret_keys", "smime_identities"] {
+            assert!(private_key_row(&store, table).1, "step {step}, {table}");
+        }
+        assert!(
+            !decrypted_holds_any(&mut store, &[&openpgp, &smime]),
+            "step {step}"
+        );
+        let log = server.profile().join(format!("{DATABASE}-wal"));
+        assert_eq!(fs::metadata(log).unwrap().len(), 0, "step {step}");
+    };
+    let name = "sealing_the_keys_of_an_older_profile_killed_at_any_step_leaves_them_readable";
+    // After each row, and after the commit.
+    assert_eq!(killed_at_every_step(name, new, check), 3);
+}
+
+#[test]
+fn a_rotation_reseals_the_private_keys() {
+    let server = Server::new();
+    let mut store = server.open(true).unwrap().0.store;
+    store.save_secret_key("AB12", b"openpgp").unwrap();
+    store.save_smime_identity("AB12", b"smime", b"chain").unwrap();
+    let new = server.rotate().unwrap();
+    let old = server.root_key().0;
+    for (table, purpose) in [
+        ("secret_keys", "openpgp:AB12"),
+        ("smime_identities", "smime:AB12"),
+    ] {
+        let (row, _) = private_key_row(&store, table);
+        assert!(new.unseal(purpose, &row).is_some(), "{table}");
+        assert!(old.unseal(purpose, &row).is_none(), "{table}");
+    }
+    for root in [old, new] {
+        server.give(&root);
+        let store = server.open(false).unwrap().0.store;
+        assert_eq!(private_keys(&store), both(b"openpgp", b"smime"));
+    }
+}
+
+/// As with a password, it would be under a root key that no longer opens anything.
+#[test]
+fn a_private_key_saved_by_a_process_that_missed_a_rotation_is_refused() {
+    let server = Server::new();
+    let mut store = server.open(true).unwrap().0.store;
+    store.save_secret_key("AB12", b"openpgp").unwrap();
+    server.rotate().unwrap();
+    assert_eq!(
+        store.save_secret_key("AB12", b"another"),
+        Err(Error::RootKeyReplaced)
+    );
+    assert_eq!(
+        store.save_smime_identity("AB12", b"smime", b"chain"),
+        Err(Error::RootKeyReplaced)
+    );
+    let store = server.open(false).unwrap().0.store;
+    assert_eq!(private_keys(&store), (vec![b"openpgp".to_vec()], vec![]));
 }

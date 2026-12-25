@@ -33,6 +33,8 @@ It asks for a passphrase twice. Six random words are a good one: whoever has the
 ### Restore it on new hardware
 
 1. Install the server, and put the backup of the profile in `/var/lib/merle`, owned by `merle`. Don't start the server yet.
+
+   If its `merle.conf` says `unlock = device-unlock`, don't follow steps 2 to 4, and don't run the import as root: it would leave `mail.keys` owned by root, and the server couldn't read it. Follow steps 3 and 4 of [A passphrase instead of the TPM](#a-passphrase-instead-of-the-tpm), which import as `sudo -u merle`. That import prints no command. The export's passphrase unlocks the server from then on.
 2. In bash, as root:
 
    ```sh
@@ -52,7 +54,7 @@ systemctl stop merle-server
 merle-ctl key rotate
 ```
 
-This changes nothing yet. It prints the command to run, which puts the store key and every saved password under a new root key and seals that one. Then start the server, and make a new export: the old one no longer opens this profile.
+This changes nothing yet. It prints the command to run, which puts the store key, every saved password and every OpenPGP and S/MIME private key under a new root key and seals that one. Then start the server, and make a new export: the old one no longer opens this profile.
 
 If it is cut short at any point, the credential in `/etc` still opens everything, and running the command again finishes it. The old root key stops working once the server has started with the new one. It still opens a backup made before, together with the export from then, so keep the two together or delete both.
 

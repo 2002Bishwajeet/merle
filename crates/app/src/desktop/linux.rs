@@ -110,8 +110,8 @@ impl ksni::Tray for Tray {
 
     fn title(&self) -> String {
         match self.state.unread {
-            0 => APP_NAME.into(),
-            unread => format!("{APP_NAME} ({unread} unread)"),
+            None | Some(0) => APP_NAME.into(),
+            Some(unread) => format!("{APP_NAME} ({unread} unread)"),
         }
     }
 
@@ -120,7 +120,7 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_name(&self) -> String {
-        if self.state.unread > 0 {
+        if self.state.unread.is_some_and(|unread| unread > 0) {
             "mail-unread"
         } else {
             "mail-read"
@@ -182,10 +182,13 @@ mod tests {
 
     #[test]
     fn the_tooltip_counts_unread_mail() {
-        let labels: Vec<String> = [0, 1, 42].into_iter().map(unread_label).collect();
+        let labels: Vec<String> = [None, Some(0), Some(1), Some(42)]
+            .into_iter()
+            .map(unread_label)
+            .collect();
         assert_eq!(
             labels,
-            ["No unread mail", "1 unread message", "42 unread messages"]
+            ["", "No unread mail", "1 unread message", "42 unread messages"]
         );
     }
 }
