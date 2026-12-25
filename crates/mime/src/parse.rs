@@ -108,7 +108,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         .partition(is_unsplit_multipart);
     let unsplit_text = unsplit
         .iter()
-        .map(|part| String::from_utf8_lossy(&part.decoded()).into_owned());
+        .map(|part| String::from_utf8_lossy(&content(part)).into_owned());
     let text = merged_body(message.text_body(), false, html_to_text, unsplit_text);
     let html = merged_body(message.html_body(), true, escape_html, std::iter::empty());
     let root = message.root_part();
@@ -160,7 +160,10 @@ fn merged_body<'m>(
     let mut bodies: Vec<String> = parts
         .filter_map(|part| {
             let is_html = matches!(part.kind(), PartKind::Html);
-            let text = part.text()?;
+            let mut text = part.text()?;
+            if drops_final_equals(&part) {
+                text.to_mut().push('=');
+            }
             has_wanted |= is_html == html;
             Some(if is_html == html {
                 text.into_owned()
@@ -220,7 +223,7 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
         )
         .to_ascii_lowercase();
     let announced = announced_size(&part);
-    let decoded = part.decoded_len();
+    let decoded = part.decoded_len() + usize::from(drops_final_equals(&part));
     Attachment {
         name: part.attachment_name().map(str::to_owned),
         content_type,
@@ -297,8 +300,24 @@ pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Opt
                 part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
             }),
         });
-        each(part.as_ref().map(MessagePart::decoded));
+        each(part.as_ref().map(content));
     }
+}
+
+/// The transfer-decoded body of `part`, as [`crate::TransferDecoder`] decodes it at its end.
+fn content<'m>(part: &MessagePart<'m>) -> Cow<'m, [u8]> {
+    let mut content = part.decoded();
+    if drops_final_equals(part) {
+        content.to_mut().push(b'=');
+    }
+    content
+}
+
+/// Whether mail-parser takes a lone `=` that ends a quoted-printable `part` for a soft line
+/// break and drops it. In a run of `=` each pair is a broken escape, which it keeps.
+fn drops_final_equals(part: &MessagePart<'_>) -> bool {
+    part.encoding() == Encoding::QuotedPrintable
+        && part.raw_body().iter().rev().take_while(|&&byte| byte == b'=').count() % 2 == 1
 }
 
 /// The RFC 2183 `size` parameter of the part's Content-Disposition.
@@ -785,6 +804,32 @@ mod tests {
                 (vec![2], TransferEncoding::QuotedPrintable)
             ]
         );
+    }
+
+    #[test]
+    fn finish_keeps_trailing_escape_in_parse() {
+        let message = |content_type: &str, body: &str| {
+            format!(
+                "Content-Type: {content_type}\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n{body}"
+            )
+            .into_bytes()
+        };
+        for (body, expected) in [
+            ("a=", "a="),
+            ("a=4", "a=4"),
+            ("a==", "a=="),
+            ("a===", "a==="),
+            ("a=3D=", "a=="),
+            ("a=\r\n", "a"),
+        ] {
+            let text = message("text/plain", body);
+            assert_eq!(parse(&text).text.as_deref(), Some(expected), "{body:?}");
+            let file = message("application/octet-stream", body);
+            assert_eq!(part_content(&file, &[1]), Some(expected.into()), "{body:?}");
+            assert_eq!(parse(&file).attachments[0].size, expected.len(), "{body:?}");
+        }
+        let html = message("text/html", "<p>a</p>=");
+        assert_eq!(parse(&html).html.as_deref(), Some("<p>a</p>="));
     }
 
     #[test]

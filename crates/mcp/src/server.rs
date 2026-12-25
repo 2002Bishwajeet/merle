@@ -889,11 +889,12 @@ impl<C: Connect> MailServer<C> {
                 decoder.decode(chunk, &mut data);
                 within(&data, room)
             });
-            return if found? {
-                Ok(data)
-            } else {
-                Err(Unfetched::Unavailable(SKIPPED_GONE.into()))
-            };
+            if !found? {
+                return Err(Unfetched::Unavailable(SKIPPED_GONE.into()));
+            }
+            decoder.finish(&mut data);
+            within(&data, room)?;
+            return Ok(data);
         }
         let kept = self.store().cached_part(message, &place.part, |chunk| {
             data.extend_from_slice(chunk);
