@@ -1211,6 +1211,7 @@ pub(crate) fn mark_bits(marks: HeaderMarks) -> u8 {
         marks.bulk,
         marks.automatic,
         marks.campaign,
+        marks.encrypted,
     ]
     .into_iter()
     .rev()
@@ -1225,6 +1226,7 @@ fn marks_from(bits: u8) -> HeaderMarks {
         bulk: set(2),
         automatic: set(3),
         campaign: set(4),
+        encrypted: set(5),
     }
 }
 

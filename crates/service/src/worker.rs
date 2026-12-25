@@ -27,6 +27,9 @@ const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long work through stored mail leaves the store alone after each batch: longer than
 /// the 100 ms SQLite's busy handler sleeps at most, so a write waiting for the lock gets it.
 pub const BATCH_PAUSE: Duration = Duration::from_millis(250);
+/// How long a job beside the sync keeps its store connection, and the pages it caches, after its last
+/// work: opening another takes a few milliseconds.
+pub const IDLE_STORE: Duration = Duration::from_secs(3);
 /// The longest snoozed or scheduled mail waits before the clock is read again.
 pub(crate) const WAKE_CHECK: Duration = Duration::from_secs(60);
 
@@ -463,6 +466,20 @@ pub(crate) async fn next_wake(wakes: &Wakes, account: AccountId, reports: &Unbou
 /// other wakes ask nothing of a POP3 server: actions stay local and it has only the Inbox.
 pub(crate) async fn next_check(wakes: &Wakes, account: AccountId, reports: &UnboundedSender<Report>) {
     while next_wake(wakes, account, reports).await != Wake::Everything {}
+}
+
+/// What `next` ends in. Lets go of what `kept` holds once that took longer than `idle`.
+pub(crate) async fn next_or_let_go<T, K: Default>(
+    kept: &mut K,
+    idle: Duration,
+    next: impl Future<Output = T>,
+) -> T {
+    let mut next = std::pin::pin!(next);
+    if let Ok(next) = tokio::time::timeout(idle, &mut next).await {
+        return next;
+    }
+    *kept = K::default();
+    next.await
 }
 
 pub(crate) fn opened<'a>(

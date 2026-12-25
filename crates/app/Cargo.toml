@@ -65,6 +65,10 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# `malloc_trim`, which gives freed memory back to the system (src/memory.rs).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # The pipe a second launch opens to bring up the running instance's window.
 tokio = { version = "1", features = ["net"] }

@@ -240,6 +240,44 @@ fn quitting_stops_waiting_once_a_worker_without_a_store_ends_its_round_or_a_work
 }
 
 #[test]
+fn mail_due_while_the_store_cant_be_opened_is_tried_once_it_can() {
+    let (directory, profile, store, submission) = handed_over();
+    drop(store);
+    let login = login(&out_of_reach(submission.account.clone()), &profile);
+    let wake = Notify::new();
+    let (reports, mut reported) = unbounded_channel();
+    let (rounds, asked) = unbounded_channel();
+    let (done, failed_round) = oneshot::channel();
+    rounds.send(done).unwrap();
+    let missing = directory.path().join("missing");
+    let database = missing.join("mail.db");
+    let clock = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let outcomes = clock.block_on(async {
+        let tried = async {
+            failed_round.await.unwrap();
+            std::fs::create_dir(&missing).unwrap();
+            std::fs::rename(&profile.database, &database).unwrap();
+            loop {
+                if let Report::Sending(_, outcomes) = reported.recv().await.unwrap() {
+                    return outcomes;
+                }
+            }
+        };
+        tokio::select! {
+            () = send_drafts(&login, &submission, &database, &profile.key, (&wake, asked), &reports) => {
+                unreachable!("the sender runs until dropped")
+            }
+            outcomes = tokio::time::timeout(Duration::from_secs(3600), tried) => outcomes,
+        }
+    });
+    assert_eq!(outcomes, Ok(vec![(41, Sending::Waiting)]));
+}
+
+#[test]
 fn mail_goes_to_the_accounts_stored_smtp_server() {
     let (directory, _profile, mut store, submission) = handed_over();
     let account = Account {

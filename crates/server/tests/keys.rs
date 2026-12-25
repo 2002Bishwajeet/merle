@@ -6,6 +6,7 @@ mod common;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::ExitStatusExt as _;
@@ -522,4 +523,43 @@ fn no_secret_is_logged_by_an_export_an_import_a_rotation_an_unlock_or_a_crash() 
     assert!(marked(
         "INFO mail_store::sealed: the passphrase unlocked the profile"
     ));
+}
+
+#[test]
+fn an_unlock_reaches_the_journal_when_stderr_is_not_it() {
+    let home = locked_home("correct horse", "secret");
+    let socket = home.directory().join("journal");
+    let journal = UnixDatagram::bind(&socket).unwrap();
+    journal.set_nonblocking(true).unwrap();
+    let show = || {
+        let mut command = home.asked(&["agents", "show"]);
+        command.env("MERLE_TEST_JOURNAL", &socket);
+        command
+    };
+    let sent = || {
+        let mut datagram = [0; 1024];
+        let read = journal.recv(&mut datagram).ok()?;
+        Some(String::from_utf8(datagram[..read].to_vec()).unwrap())
+    };
+    let line = |priority: u8, message: &str| {
+        Some(format!(
+            "PRIORITY={priority}\nSYSLOG_IDENTIFIER=merle-server\nMESSAGE={message}\n"
+        ))
+    };
+
+    typed(show(), &["incorrect horse"], false).refused("the passphrase is wrong");
+    let refused = "the profile was not unlocked: the passphrase is wrong";
+    assert_eq!((sent(), sent()), (line(4, refused), None));
+    typed(show(), &["correct horse"], false).worked();
+    let unlocked = "the passphrase unlocked the profile";
+    assert_eq!((sent(), sent()), (line(6, unlocked), None));
+
+    // As under the unit, where stderr's line is the journal's.
+    let stderr = File::create(home.directory().join("stderr")).unwrap();
+    let file = stderr.metadata().unwrap();
+    let mut command = answering(&home, show(), "echo correct horse");
+    command.env("JOURNAL_STREAM", format!("{}:{}", file.dev(), file.ino()));
+    command.stdout(Stdio::null()).stderr(stderr);
+    assert!(command.status().unwrap().success());
+    assert_eq!(sent(), None);
 }

@@ -63,16 +63,12 @@ impl Store {
             params![account.0, listed.uidl, listed.size, now],
         )?;
         tx.commit()?;
-        Ok(NewMail {
-            key: MailKey {
-                account,
-                mailbox,
-                uid,
-            },
-            from: envelope.from.into_iter().next(),
-            subject: envelope.subject,
-            seen: false,
-        })
+        let key = MailKey {
+            account,
+            mailbox,
+            uid,
+        };
+        Ok(NewMail::of(key, &envelope, false))
     }
 
     /// Files `raw` in the local mailbox with `role` of `account` under its next UID. Only a POP3
@@ -210,9 +206,10 @@ pub(crate) fn save_draft_local(
 
 fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Result<(Uid, Envelope)> {
     let uid = next_uid(tx, mailbox)?;
-    let parsed = mail_mime::parse(raw);
+    let mut parsed = mail_mime::parse(raw);
     let text = parsed.agent_text().text;
     let sealed = parsed.is_encrypted();
+    parsed.envelope.marks.encrypted |= sealed;
     let summary = MessageSummary {
         uid,
         flags,

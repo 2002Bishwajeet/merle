@@ -361,7 +361,8 @@ impl Onboarding {
         let mail = self.mail.clone();
         let first_sync = cx.new(|cx| FirstSync::new(mail, account, window, cx));
         self._subscriptions
-            .push(cx.subscribe(&first_sync, |_, _, _: &FirstSyncEvent, cx| {
+            .push(cx.subscribe(&first_sync, |this, _, _: &FirstSyncEvent, cx| {
+                this.mail.update(cx, Mail::give_memory_back_soon);
                 cx.emit(OnboardingEvent::Done);
             }));
         self.first_sync = Some(first_sync);
@@ -1380,6 +1381,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::memory::{QUIET, given_back};
 
     /// The provider database knows gmail.com and nothing else; example.net's mail goes to Google.
     struct GmailNet;
@@ -1636,6 +1638,20 @@ mod tests {
                 Ok(OnboardingEvent::Done)
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_end_of_onboarding_gives_memory_back(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.sign_in(cx);
+        for key in ["down", "down", "enter"] {
+            opened.press(cx, key);
+        }
+        let before = (opened.step(cx), given_back());
+        opened.press(cx, "enter");
+        cx.executor().advance_clock(QUIET);
+        cx.run_until_parked();
+        assert_eq!((before, given_back()), ((Step::Sync, 0), 1));
     }
 
     #[gpui_kit::test]

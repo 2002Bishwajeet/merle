@@ -27,7 +27,7 @@ mod writer;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
@@ -62,7 +62,7 @@ pub use places::AttachmentPlace;
 pub use sealed::SEAL_COMMAND;
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
-use sealed::{ROOT_KEY, SEALED_ROOT_KEY};
+use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 pub use writer::{Holder, SyncLock};
@@ -106,6 +106,12 @@ pub enum Error {
     RootKeySetOutside,
     #[error("the root key is not the one this profile was made with")]
     WrongRootKey,
+    #[error("the root key was replaced meanwhile, so try again")]
+    RootKeyReplaced,
+    #[error(
+        "the private key {0} doesn't open: its row was changed, or sealed for another key or under another root key"
+    )]
+    SealedPrivateKey(String),
     #[error("the key file is corrupt: {0}")]
     CorruptKeyFile(String),
     #[error("no passphrase was given: {0}")]
@@ -179,6 +185,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0044_credentials.sql"),
     include_str!("../migrations/0045_client_log.sql"),
     include_str!("../migrations/0046_identity_addresses.sql"),
+    include_str!("../migrations/0047_sealed_private_keys.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -195,12 +202,14 @@ static SQLCIPHER_SET_UP: Once = Once::new();
 pub struct Store {
     conn: Connection,
     next_draft: u64,
+    /// On a server, what the private keys in the database are sealed under.
+    root: Option<Arc<KeyFile>>,
 }
 
-/// Page cache per connection, in KiB. SQLite's default (about 2 MB) is smaller than the
-/// `contacts_rank` index at 20,000 contacts, so autocomplete would re-read and decrypt pages on
-/// every keystroke and miss its 5 ms target. The cost is at most 6 MB more resident memory per
-/// connection, and only after a large table has been scanned.
+/// Page cache of [`Store::open_with_large_cache`], in KiB. SQLite's default (about 2 MB) is smaller
+/// than the `contacts_rank` index at 20,000 contacts, so autocomplete would re-read and decrypt pages
+/// on every keystroke and miss its 5 ms target. The cost is at most 6 MB more resident memory, and
+/// only after a large table has been scanned.
 const PAGE_CACHE_KIB: u32 = 8000;
 
 /// Prepared statements kept per connection: storing one message runs more different ones than
@@ -225,13 +234,50 @@ impl Store {
             other => other?,
         }
         enable_wal(&conn)?;
-        conn.execute_batch(&format!(
-            "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA cache_size = -{PAGE_CACHE_KIB};"
-        ))?;
-        let mut store = Store { conn, next_draft: 1 };
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        let mut store = Store {
+            conn,
+            next_draft: 1,
+            root: key.1.clone(),
+        };
         store.migrate()?;
         store.next_draft = outbox::first_free_draft_id(&store.conn)?;
         Ok(store)
+    }
+
+    /// [`Store::open`] with a page cache large enough to suggest contacts at every keystroke, for the
+    /// one connection of a process that does.
+    pub fn open_with_large_cache(path: &Path, key: &Key) -> Result<Store> {
+        let store = Store::open(path, key)?;
+        store
+            .conn
+            .execute_batch(&format!("PRAGMA cache_size = -{PAGE_CACHE_KIB};"))?;
+        Ok(store)
+    }
+
+    /// Frees the pages this connection caches; it reads those it needs again.
+    pub fn release_page_cache(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("PRAGMA shrink_memory;")?)
+    }
+
+    /// How many bytes of pages this connection caches, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn page_cache_bytes(&self) -> i32 {
+        use rusqlite::ffi::{SQLITE_DBSTATUS_CACHE_USED, SQLITE_OK, sqlite3_db_status};
+        let (mut used, mut highest) = (0, 0);
+        #[allow(unsafe_code)]
+        // SAFETY: the connection is open as long as `self`, and SQLite only writes the two integers.
+        let answer = unsafe {
+            sqlite3_db_status(
+                self.conn.handle(),
+                SQLITE_DBSTATUS_CACHE_USED,
+                &raw mut used,
+                &raw mut highest,
+                0,
+            )
+        };
+        assert_eq!(answer, SQLITE_OK);
+        used
     }
 
     /// Opens the database at `path` with the key from `keys`, holding an exclusive lock on
@@ -392,6 +438,49 @@ mod tests {
         let path = dir.path().join("mail.db");
         Store::open(&path, &test_key()).unwrap();
         path
+    }
+
+    #[test]
+    fn only_a_connection_that_asks_has_the_large_page_cache() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let cache_size = |store: Store| -> i64 {
+            store
+                .conn
+                .query_row("PRAGMA cache_size", [], |row| row.get(0))
+                .unwrap()
+        };
+        let sqlites_own: i64 = Connection::open_in_memory()
+            .unwrap()
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            [
+                cache_size(Store::open(&path, &test_key()).unwrap()),
+                cache_size(Store::open_with_large_cache(&path, &test_key()).unwrap()),
+            ],
+            [sqlites_own, -8000]
+        );
+    }
+
+    #[test]
+    fn releasing_the_page_cache_lets_go_of_the_pages_read() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open_with_large_cache(&dir.path().join("mail.db"), &test_key()).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TABLE filler AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n
+                 LIMIT 1000) SELECT randomblob(1000) AS bytes FROM n; SELECT sum(length(bytes)) FROM filler;",
+            )
+            .unwrap();
+        let before = store.page_cache_bytes();
+        store.release_page_cache().unwrap();
+        let after = store.page_cache_bytes();
+        assert!(
+            before > 1_000_000 && after < 100_000,
+            "{before} bytes, then {after}"
+        );
     }
 
     /// A store at the schema version before snippets, holding a body for each of `texts`.

@@ -2,11 +2,11 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, address, mailbox, median_under, message, open, search};
+use common::{Fixture, address, key, mailbox, median_under, message, open, search};
 use engine::{
     AccountId, Day, Flags, MessageId, MessageSummary, Query, ServerHit, SyncState, Uid, UidValidity,
 };
-use mail_store::{Found, Order};
+use mail_store::{Found, Order, Store};
 
 fn add(fixture: &mut Fixture, messages: &[MessageSummary]) -> Vec<MessageId> {
     fixture.store.add_messages(fixture.inbox, messages).unwrap()
@@ -590,6 +590,7 @@ fn words(state: &mut u64, vocabulary: &[String], count: usize) -> String {
 #[test]
 fn perf_searches_ten_thousand_messages_in_under_50_ms() {
     let mut fixture = open();
+    fixture.store = Store::open_with_large_cache(&fixture.path, &key()).unwrap();
     let vocabulary: Vec<String> = (0..5000).map(|i| format!("w{i:x}ord")).collect();
     let mut state = 0x2545_f491_4f6c_dd1d;
     let messages: Vec<MessageSummary> = (1..=10_000)

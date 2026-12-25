@@ -13,9 +13,10 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, Identities, Identity,
-    InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider, Secret,
-    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
+    Identity, InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider,
+    Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
+    is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use image::RgbaImage;
@@ -33,6 +34,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
 use crate::gravatar::Gravatar;
+use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
 use crate::profile::{Passwords, Profile};
@@ -292,6 +294,15 @@ impl Bodies {
         Store::open(&self.database, &self.key).map_err(|error| error.to_string())
     }
 
+    /// Frees the pages the shared connection caches. Waits on what reads there: call it off the UI
+    /// thread.
+    fn release_page_cache(&self) {
+        let guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = &*guard {
+            release_page_cache(store);
+        }
+    }
+
     fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
@@ -299,6 +310,12 @@ impl Bodies {
             None => guard.insert(Store::open(&self.database, &self.key).map_err(|error| error.to_string())?),
         };
         work(store)
+    }
+}
+
+fn release_page_cache(store: &Store) {
+    if let Err(error) = store.release_page_cache() {
+        log::warn!("the store kept its page cache: {error}");
     }
 }
 
@@ -408,6 +425,8 @@ pub struct Mail {
     _quitting: Subscription,
     /// Wakes the snoozed mail next due.
     waking: Option<Task<()>>,
+    /// Gives memory back once the mail is quiet.
+    giving_back: Option<Task<()>>,
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
@@ -426,7 +445,8 @@ impl Mail {
     /// while another process syncs the profile.
     pub fn open(profile: Profile, cx: &mut App) -> Result<Entity<Mail>, String> {
         let syncing = SyncLock::take(&profile.database, Holder::App).map_err(|error| error.to_string())?;
-        let store = Store::open(&profile.database, &profile.key).map_err(|error| error.to_string())?;
+        let store = Store::open_with_large_cache(&profile.database, &profile.key)
+            .map_err(|error| error.to_string())?;
         let settings = store.settings().map_err(|error| error.to_string())?;
         crate::settings::publish(&settings, cx);
         Ok(cx.new(|cx| {
@@ -469,6 +489,7 @@ impl Mail {
                 _listening: listening,
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
                 waking: None,
+                giving_back: None,
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: None,
@@ -523,7 +544,9 @@ impl Mail {
         if settings.max_body != self.settings.max_body {
             self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
         }
-        if settings.categories != self.settings.categories {
+        if settings.categories != self.settings.categories
+            || settings.icon_number != self.settings.icon_number
+        {
             cx.emit(MailEvent::Changed);
         }
         self.settings = settings;
@@ -820,9 +843,23 @@ impl Mail {
             .map_err(|error| error.to_string())
     }
 
-    /// Unread messages in every account's Inbox, as the tray counts them.
-    pub fn inbox_unread(&self) -> usize {
-        self.accounts
+    /// The number on the app's icon: the unread messages in every account's Inbox, or only those
+    /// listed in Primary, as the user chose. `None` when they want no number.
+    pub fn icon_number(&self) -> Option<usize> {
+        let filed = match self.settings.icon_number {
+            IconNumber::None => return None,
+            IconNumber::All => None,
+            IconNumber::Primary => Some(self.settings.categories.listed_in(Category::Primary)),
+        };
+        let filed_unread = |mailbox, categories: &[Category]| -> usize {
+            let categories = categories.iter();
+            categories
+                .filter_map(|&category| self.store.unread_uids_filed(mailbox, category).ok())
+                .map(|uids| uids.len())
+                .sum()
+        };
+        let unread: usize = self
+            .accounts
             .iter()
             .flat_map(|state| {
                 self.store
@@ -830,8 +867,9 @@ impl Mail {
                     .unwrap_or_default()
             })
             .filter(|(_, mailbox, _)| mailbox.role == Some(MailboxRole::Inbox))
-            .map(|(_, _, unread)| unread)
-            .sum()
+            .map(|(id, _, unread)| filed.as_deref().map_or(unread, |filed| filed_unread(id, filed)))
+            .sum();
+        Some(unread)
     }
 
     /// Whether a sync, a body download, a send or an account's removal is under way.
@@ -1312,6 +1350,25 @@ impl Mail {
                 this.update(cx, Mail::wake_snoozed).ok();
             })
         });
+    }
+
+    /// Gives the pages the stores cache and the memory freed so far back to the system once nothing
+    /// was reported or asked for here for [`memory::QUIET`].
+    pub(crate) fn give_memory_back_soon(&mut self, cx: &mut Context<Self>) {
+        self.giving_back = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(memory::QUIET).await;
+            this.update(cx, |mail, cx| {
+                release_page_cache(&mail.store);
+                let bodies = mail.bodies();
+                cx.background_spawn(async move {
+                    bodies.release_page_cache();
+                    memory::give_back();
+                })
+                .detach();
+                mail.giving_back = None;
+            })
+            .ok();
+        }));
     }
 
     /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.
@@ -2328,6 +2385,7 @@ impl Mail {
 
     pub(crate) fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut changed = false;
+        let mut in_step = false;
         for report in reports {
             match report {
                 Report::Sync(account, event) => {
@@ -2365,6 +2423,7 @@ impl Mail {
                     }
                     let Some(status) = status else { continue };
                     let caught_up = status == Status::UpToDate;
+                    in_step |= caught_up;
                     if caught_up {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                         self.save_drafts_back_from_trash(cx);
@@ -2418,6 +2477,9 @@ impl Mail {
         }
         if changed {
             cx.emit(MailEvent::Changed);
+        }
+        if in_step || self.giving_back.is_some() {
+            self.give_memory_back_soon(cx);
         }
         cx.notify();
     }
@@ -4435,10 +4497,10 @@ pub(crate) mod tests {
             };
             mail.store.add_messages(*archive, &[unread]).unwrap();
             mail.reload(cx);
-            mail.inbox_unread()
+            mail.icon_number()
         });
         let newsletters = crate::demo::NEWSLETTERS.len();
-        assert_eq!(unread, newsletters + 1);
+        assert_eq!(unread, Some(newsletters + 1));
     }
 
     #[gpui_kit::test]

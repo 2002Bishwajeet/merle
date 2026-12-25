@@ -2,6 +2,8 @@
 //! produce opens in `gpg` when it is installed.
 
 mod common;
+#[path = "common/photo.rs"]
+mod photo;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -12,6 +14,9 @@ use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
     open, protect,
 };
+use pgp::composed::{Deserializable, SignedPublicKey};
+use pgp::packet::SignatureType;
+use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_bytes, public_with_photo};
 
 const ALICE_PASSPHRASE: &str = "alice-passphrase";
 
@@ -68,8 +73,16 @@ impl GnuPg {
             eprintln!("gpg not installed; skipping");
             return None;
         }
-        let home = std::env::temp_dir().join(format!("rm-pgp-{}-{name}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("g{}-{name}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
+        // gpg-agent refuses a socket path that doesn't fit macOS's 104-byte `sun_path`, and gpg
+        // then only says that it can't connect.
+        let socket = home.canonicalize().unwrap().join("S.gpg-agent.browser");
+        assert!(
+            !cfg!(target_os = "macos") || socket.as_os_str().len() < 103,
+            "too long for a socket: {}",
+            socket.display()
+        );
         let gpg = GnuPg(home);
         let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
         let import = gpg.run(&["--import", &key]);
@@ -416,4 +429,215 @@ fn gpg_verifies_our_signed_message() {
     let output = gpg.run(&["--verify", &signature, &content]);
     let status = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success() && status.contains("GOODSIG"), "{status}");
+}
+
+/// The JPEG image header of RFC 9580 §5.12.1, which `gpg --attribute-file` writes before the image.
+const IMAGE_HEADER: [u8; 16] = [0x10, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+fn armored(binary: &[u8]) -> String {
+    PublicKey::from_bytes(binary).unwrap().to_armored().unwrap()
+}
+
+impl GnuPg {
+    fn import(&self, name: &str, key: &str) {
+        let path = self.write(name, key.as_bytes());
+        let import = self.run(&["--import", &path]);
+        assert!(import.status.success(), "{import:?}");
+    }
+
+    /// The `tag` records of `email`'s key, and whether gpg found each signature below them good.
+    fn checked(&self, email: &str) -> String {
+        let listed = self.run(&["--with-colons", "--check-signatures", email]);
+        assert!(listed.status.success(), "{listed:?}");
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(':');
+                let (tag, validity) = (fields.next()?, fields.next()?);
+                match tag {
+                    "uid" | "uat" => Some(tag.to_owned()),
+                    "sig" | "rev" => Some(format!("{tag}{validity}")),
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The image of `email`'s key as gpg hands it to a photo viewer.
+    fn shown_photo(&self, email: &str) -> Vec<u8> {
+        let listed = self.run(&["--attribute-file", "attribute", "--list-keys", email]);
+        assert!(listed.status.success(), "{listed:?}");
+        std::fs::read(self.0.join("attribute")).unwrap()
+    }
+
+    /// Runs `commands` in `gpg --edit-key email`.
+    fn edit_key(&self, email: &str, commands: &str) {
+        let commands = self.write("commands", commands.as_bytes());
+        let edit = self.run(&["--command-file", &commands, "--edit-key", email]);
+        assert!(edit.status.success(), "{edit:?}");
+    }
+
+    /// Adds `image` as a photo to Alice's key and returns her public key, armored.
+    fn add_alice_photo(&self, image: &[u8]) -> String {
+        self.write("photo.jpg", image);
+        self.edit_key("alice@example.org", "addphoto\nphoto.jpg\nsave\n");
+        self.export("alice@example.org")
+    }
+
+    /// `email`'s public key, armored.
+    fn export(&self, email: &str) -> String {
+        let export = self.run(&["--armor", "--export", email]);
+        assert!(export.status.success(), "{export:?}");
+        String::from_utf8(export.stdout).unwrap()
+    }
+}
+
+#[test]
+fn gpg_checks_and_shows_the_photo_in_our_key() {
+    let Some(gpg) = GnuPg::with_alice("our-photo") else {
+        return;
+    };
+
+    gpg.import("carol.asc", &armored(&public_with_photo(JPEG_96)));
+
+    assert_eq!(
+        (
+            gpg.checked("carol@example.org"),
+            gpg.shown_photo("carol@example.org") == [&IMAGE_HEADER, JPEG_96].concat()
+        ),
+        ("uid sig! uat sig! sig!".to_owned(), true)
+    );
+}
+
+#[test]
+fn gpg_accepts_our_key_with_the_photo_removed() {
+    let Some(gpg) = GnuPg::with_alice("removed-photo") else {
+        return;
+    };
+    let (_, mut key) = merle_key();
+    add_photo(&mut key, JPEG_96);
+    key.details.user_attributes.clear();
+
+    gpg.import("carol.asc", &armored(&public_bytes(&key)));
+
+    assert_eq!(gpg.checked("carol@example.org"), "uid sig! sig!");
+}
+
+#[test]
+fn gpg_keeps_the_photo_after_we_publish_without_it() {
+    let Some(gpg) = GnuPg::with_alice("kept-photo") else {
+        return;
+    };
+    let (_, mut key) = merle_key();
+    let bare = armored(&public_bytes(&key));
+    add_photo(&mut key, JPEG_96);
+
+    gpg.import("with.asc", &armored(&public_bytes(&key)));
+    gpg.import("without.asc", &bare);
+
+    // gpg merges keys, so removing a photo reaches nobody who already has it.
+    assert!(gpg.checked("carol@example.org").contains("uat"));
+}
+
+#[test]
+fn gpg_export_dane_keeps_the_photo() {
+    let Some(gpg) = GnuPg::with_alice("dane-photo") else {
+        return;
+    };
+    gpg.add_alice_photo(JPEG_96);
+
+    let export = |options: &str| {
+        let export = gpg.run(&["--export-options", options, "--export", "alice@example.org"]);
+        assert!(export.status.success(), "{export:?}");
+        export.stdout
+    };
+    // The record is zone text holding the key's bytes; its length says they are all there.
+    let record = String::from_utf8(export("export-dane")).unwrap();
+    let whole = format!("TYPE61 \\# {} (", export("export-local-sigs").len());
+
+    assert!(record.contains(&whole), "{record}");
+}
+
+#[test]
+fn we_read_the_photo_gpg_added() {
+    let Some(gpg) = GnuPg::with_alice("gpg-photo") else {
+        return;
+    };
+    let public = gpg.add_alice_photo(JPEG_96);
+    let secret = gpg.run(&["--armor", "--export-secret-keys", "alice@example.org"]);
+    let secret = String::from_utf8(secret.stdout).unwrap();
+
+    let read = PublicKey::from_armored(&public).unwrap();
+    let imported = import_secret_key(&secret, ALICE_PASSPHRASE, &mut MemoryStore::default()).unwrap();
+
+    assert_eq!(
+        (photos(&read), photos(&imported)),
+        (vec![JPEG_96.to_vec()], vec![JPEG_96.to_vec()])
+    );
+}
+
+#[test]
+fn we_read_a_photo_gpg_revoked_and_its_revocation() {
+    let Some(gpg) = GnuPg::with_alice("revoked-photo") else {
+        return;
+    };
+    gpg.add_alice_photo(JPEG_96);
+    gpg.edit_key("alice@example.org", "uid 2\nrevuid\ny\n0\n\ny\nsave\n");
+    let export = gpg.export("alice@example.org");
+
+    let (key, _) = SignedPublicKey::from_reader_single(export.as_bytes()).unwrap();
+    key.verify_bindings().unwrap();
+
+    // A revoked photo stays in the key: a reader has to look for the revocation itself.
+    let photo = &key.details.user_attributes[0];
+    assert!(
+        photo
+            .signatures
+            .iter()
+            .any(|sig| sig.typ() == Some(SignatureType::CertRevocation))
+    );
+}
+
+#[test]
+fn a_certification_by_someone_else_gets_the_key_refused_with_or_without_a_photo() {
+    let Some(gpg) = GnuPg::with_alice("certified") else {
+        return;
+    };
+    let made = gpg.run(&["--quick-generate-key", "Dan <dan@example.org>", "ed25519", "cert"]);
+    assert!(made.status.success(), "{made:?}");
+    let refused_after_dan_signs = |name: &str, key: &[u8]| {
+        gpg.import(name, &armored(key));
+        PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
+        gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
+        let export = gpg.export("carol@example.org");
+        let delete = gpg.run(&["--delete-keys", "carol@example.org"]);
+        assert!(delete.status.success(), "{delete:?}");
+        PublicKey::from_armored(&export).is_err()
+    };
+    let (_, bare) = merle_key();
+
+    let refused = (
+        refused_after_dan_signs("bare.asc", &public_bytes(&bare)),
+        refused_after_dan_signs("photo.asc", &public_with_photo(JPEG_96)),
+    );
+
+    assert_eq!(refused, (true, true));
+}
+
+#[test]
+fn gpg_refuses_a_key_with_a_five_megabyte_photo() {
+    let Some(gpg) = GnuPg::with_alice("huge-photo") else {
+        return;
+    };
+    let huge = padded(JPEG_96, 5 * 1024 * 1024);
+    let key = gpg.write("carol.asc", armored(&public_with_photo(&huge)).as_bytes());
+
+    let import = gpg.run(&["--import", &key]);
+
+    let status = String::from_utf8_lossy(&import.stderr);
+    assert!(
+        !import.status.success() && status.contains("keyblock too large"),
+        "{status}"
+    );
 }

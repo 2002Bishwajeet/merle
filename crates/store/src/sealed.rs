@@ -1,18 +1,19 @@
 //! A server's secrets: the root key that systemd decrypts with the TPM2 or the owner's passphrase unwraps, and
-//! the store key and account secrets sealed under it (ADR-0009, section 2).
+//! the store key, account secrets and private keys sealed under it (ADR-0009, section 2).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use engine::Secret;
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, PersistError};
 use zeroize::Zeroizing;
@@ -80,9 +81,79 @@ const STORE_KEY: &str = "store-key";
 /// The associated data of a root key sealed under the one it replaced.
 const SUCCESSOR: &str = "root-key-successor";
 
-/// The associated data of an account's password or refresh token.
-fn account(login: &str) -> String {
-    format!("account:{login}")
+/// A table whose rows hold a secret each under the root key.
+pub(crate) struct Table {
+    name: &'static str,
+    /// The column that tells the rows apart.
+    id: &'static str,
+    /// The column with the secret.
+    secret: &'static str,
+    /// What the associated data of a row starts with, before its id.
+    purpose: &'static str,
+}
+
+/// Account passwords and refresh tokens.
+const CREDENTIALS: Table = Table {
+    name: "credentials",
+    id: "login",
+    secret: "sealed",
+    purpose: "account",
+};
+pub(crate) const SECRET_KEYS: Table = Table {
+    name: "secret_keys",
+    id: "fingerprint",
+    secret: "key",
+    purpose: "openpgp",
+};
+pub(crate) const SMIME_KEYS: Table = Table {
+    name: "smime_identities",
+    id: "fingerprint",
+    secret: "key",
+    purpose: "smime",
+};
+
+impl Table {
+    /// The associated data of the row `id`.
+    fn row(&self, id: &str) -> String {
+        format!("{}:{id}", self.purpose)
+    }
+
+    /// The id and the secret column of the rows that `condition` picks.
+    fn rows(&self, conn: &Connection, condition: &str) -> Result<Vec<(String, Zeroizing<Vec<u8>>)>> {
+        let Table { name, id, secret, .. } = self;
+        let mut select = conn.prepare(&format!("SELECT {id}, {secret} FROM {name} {condition}"))?;
+        let rows = select.query_map([], |row| Ok((row.get(0)?, Zeroizing::new(row.get(1)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The private `key` as the row `fingerprint` is to hold it, and whether that is sealed: it is on a server,
+    /// whose root key is in `root`. Call it inside the write transaction.
+    pub(crate) fn kept<'k>(
+        &self,
+        root: Option<&KeyFile>,
+        fingerprint: &str,
+        key: &'k [u8],
+    ) -> Result<(Cow<'k, [u8]>, bool)> {
+        let Some(keys) = root else {
+            return Ok((key.into(), false));
+        };
+        keys.check_not_replaced()?;
+        let sealed = keys.root.0.seal(&self.row(fingerprint), key);
+        Ok((sealed.map_err(Error::Key)?.into(), true))
+    }
+
+    /// The private key in `row`, which has the fingerprint, the key and whether it is sealed. An unsealed key on
+    /// a server is refused like one that doesn't open.
+    pub(crate) fn opened(&self, root: Option<&KeyFile>, row: &Row) -> Result<Zeroizing<Vec<u8>>> {
+        let fingerprint: String = row.get(0)?;
+        let key: Zeroizing<Vec<u8>> = Zeroizing::new(row.get(1)?);
+        match (root, row.get(2)?) {
+            (None, false) => Some(key),
+            (Some(keys), true) => keys.root.0.unseal(&self.row(&fingerprint), &key),
+            _ => None,
+        }
+        .ok_or(Error::SealedPrivateKey(fingerprint))
+    }
 }
 
 /// The key that seals every other secret of a server.
@@ -295,6 +366,41 @@ impl Keys {
     }
 }
 
+const UNLOCKED: &str = "the passphrase unlocked the profile";
+
+/// Puts `message`, which names no secret, in the journal when stderr doesn't go there, as with a command
+/// typed at a terminal (docs/SECURITY-SERVER.md, LOG-5).
+#[cfg(target_os = "linux")]
+fn to_journal(priority: u8, message: &str) {
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::net::UnixDatagram;
+
+    // What systemd names the journal's stream, as `device:inode`.
+    let stderr_is_journal = std::env::var("JOURNAL_STREAM").is_ok_and(|stream| {
+        std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .and_then(|stderr| File::from(stderr).metadata())
+            .is_ok_and(|file| stream == format!("{}:{}", file.dev(), file.ino()))
+    });
+    #[cfg(any(test, feature = "testing"))]
+    let socket = std::env::var_os("MERLE_TEST_JOURNAL").map(PathBuf::from);
+    #[cfg(not(any(test, feature = "testing")))]
+    let socket = Some(PathBuf::from("/run/systemd/journal/socket"));
+    let Some(socket) = socket.filter(|_| !stderr_is_journal) else {
+        return;
+    };
+    let entry = format!("PRIORITY={priority}\nSYSLOG_IDENTIFIER=merle-server\nMESSAGE={message}\n");
+    let sent = UnixDatagram::unbound().and_then(|journal| journal.send_to(entry.as_bytes(), socket));
+    if let Err(error) = sent {
+        log::warn!("the journal didn't get the unlock's outcome: {error}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn to_journal(_priority: u8, _message: &str) {}
+
 /// The key file beside a store, and the root key a server was started with.
 pub(crate) struct KeyFile {
     pub(crate) database: PathBuf,
@@ -320,8 +426,11 @@ impl KeyFile {
             Ok(keys) => {
                 let wrapped = keys.wrapped.ok_or(Error::NoPassphrase)?;
                 let passphrase = ask(Passphrase::Unlock)?;
-                let root = wrapped.open(&passphrase)?;
-                log::info!("the passphrase unlocked the profile");
+                let root = wrapped.open(&passphrase).inspect_err(|error| {
+                    to_journal(4, &format!("the profile was not unlocked: {error}"));
+                })?;
+                log::info!("{UNLOCKED}");
+                to_journal(6, UNLOCKED);
                 (root, passphrase)
             }
             Err(Error::NoKeyFile(_)) if !create && !database.exists() => {
@@ -364,6 +473,23 @@ impl KeyFile {
         Ok(self.open(&Keys::read(&self.path())?)?.1.is_some())
     }
 
+    /// Fails if a row sealed under our root key now would stay under it. A rotation changes the key file before
+    /// the rows, so a row that is written in the transaction this is called in is still resealed by it.
+    fn check_not_replaced(&self) -> Result<()> {
+        match self.was_replaced() {
+            Ok(false) => Ok(()),
+            Ok(true) | Err(Error::WrongRootKey) => Err(Error::RootKeyReplaced),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `store_key` with the root key that the rows of its store are under: `successor`, or else ours.
+    fn with_root(&self, mut store_key: Key, successor: Option<RootKey>) -> Key {
+        let root = successor.unwrap_or_else(|| RootKey(self.root.0.clone()));
+        store_key.1 = Some(Arc::new(KeyFile::beside(self.database.clone(), root)));
+        store_key
+    }
+
     /// Fails unless the root key is one that opens the profile, or there is no profile yet.
     pub(crate) fn check(&self) -> Result<()> {
         match self.key() {
@@ -386,7 +512,8 @@ impl KeyFile {
 
 impl KeySource for KeyFile {
     fn key(&self) -> Result<Key> {
-        Ok(self.open(&Keys::read(&self.path())?)?.0)
+        let (store_key, successor) = self.open(&Keys::read(&self.path())?)?;
+        Ok(self.with_root(store_key, successor))
     }
 
     fn new_key(&self) -> Result<Key> {
@@ -402,7 +529,7 @@ impl KeySource for KeyFile {
             wrapped: self.passphrase.as_ref().map(wrap).transpose()?,
         };
         keys.create(&self.path())?;
-        Ok(key)
+        Ok(self.with_root(key, None))
     }
 }
 
@@ -426,7 +553,7 @@ fn may_crash() {
 fn may_crash() {}
 
 /// Account passwords and refresh tokens in the store's `credentials` table, each sealed again under
-/// the root key.
+/// the root key. Making it leaves the private keys in the store sealed too.
 pub(crate) struct Sealed {
     keys: KeyFile,
     store: Mutex<Store>,
@@ -470,7 +597,7 @@ impl Sealed {
     }
 
     /// Finishes a rotation: one that has only changed the key file, or one whose new root key is now in use,
-    /// so that the old one opens nothing any more.
+    /// so that the old one opens nothing any more. Then seals the private keys that an older version kept.
     fn settle(&mut self) -> Result<()> {
         let path = self.keys.path();
         let _opening = opening(&self.keys.database)?;
@@ -496,6 +623,36 @@ impl Sealed {
             .replace(&path)?,
             (None, None) => {}
         }
+        self.seal_private_keys()
+    }
+
+    /// Seals every private key that isn't yet, or none of them, and leaves no copy of one in the files.
+    /// SQLCipher overwrites what it deletes, so only the write-ahead log is left to empty.
+    fn seal_private_keys(&self) -> Result<()> {
+        let mut store = self.store();
+        let changes = store.write()?;
+        let mut found = false;
+        for table in [&SECRET_KEYS, &SMIME_KEYS] {
+            for (id, key) in table.rows(&changes, "WHERE NOT sealed")? {
+                found = true;
+                let sealed = self.root().0.seal(&table.row(&id), &key).map_err(Error::Key)?;
+                let update = format!(
+                    "UPDATE {} SET {} = ?2, sealed = 1 WHERE {} = ?1",
+                    table.name, table.secret, table.id
+                );
+                changes.execute(&update, params![id, sealed])?;
+                may_crash();
+            }
+        }
+        changes.commit()?;
+        if found {
+            may_crash();
+        }
+        // At every start, as one that was cut short leaves the log. It gives way to another connection that is
+        // busy, and then the next start does it.
+        store
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
     }
 
@@ -503,18 +660,17 @@ impl Sealed {
     fn reseal(&self, root: &RootKey) -> Result<()> {
         let mut store = self.store();
         let changes = store.write()?;
-        let rows: Vec<(String, Vec<u8>)> = changes
-            .prepare("SELECT login, sealed FROM credentials")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (login, sealed) in rows {
-            let purpose = account(&login);
-            if let Some(secret) = self.keys.root.0.unseal(&purpose, &sealed) {
-                let sealed = root.0.seal(&purpose, &secret).map_err(Error::Key)?;
-                changes.execute(
-                    "UPDATE credentials SET sealed = ?2 WHERE login = ?1",
-                    rusqlite::params![login, sealed],
-                )?;
+        for table in [&CREDENTIALS, &SECRET_KEYS, &SMIME_KEYS] {
+            for (id, sealed) in table.rows(&changes, "")? {
+                let purpose = table.row(&id);
+                if let Some(secret) = self.root().0.unseal(&purpose, &sealed) {
+                    let sealed = root.0.seal(&purpose, &secret).map_err(Error::Key)?;
+                    let update = format!(
+                        "UPDATE {} SET {} = ?2 WHERE {} = ?1",
+                        table.name, table.secret, table.id
+                    );
+                    changes.execute(&update, params![id, sealed])?;
+                }
             }
         }
         may_crash();
@@ -536,7 +692,7 @@ impl Sealed {
         let secret = self
             .root()
             .0
-            .unseal(&account(login), &sealed)
+            .unseal(&CREDENTIALS.row(login), &sealed)
             .ok_or(PasswordError::Sealed)?;
         let secret = std::str::from_utf8(&secret).map_err(|_| PasswordError::Sealed)?;
         Ok(Some(secret.into()))
@@ -546,24 +702,17 @@ impl Sealed {
         let sealed = self
             .root()
             .0
-            .seal(&account(login), secret.as_bytes())
+            .seal(&CREDENTIALS.row(login), secret.as_bytes())
             .map_err(PasswordError::Save)?;
         let unsaved = |error: &dyn fmt::Display| PasswordError::Save(error.to_string());
         let mut store = self.store();
         let change = store.write().map_err(|error| unsaved(&error))?;
-        // A rotation changes the key file before the rows, so a row written here is still resealed by it.
-        match self.keys.was_replaced() {
-            Ok(false) => {}
-            Ok(true) | Err(Error::WrongRootKey) => {
-                return Err(unsaved(&"the root key was replaced meanwhile, so try again"));
-            }
-            Err(error) => return Err(unsaved(&error)),
-        }
+        self.keys.check_not_replaced().map_err(|error| unsaved(&error))?;
         change
             .execute(
                 "INSERT INTO credentials (login, sealed) VALUES (?1, ?2)
                  ON CONFLICT (login) DO UPDATE SET sealed = excluded.sealed",
-                rusqlite::params![login, sealed],
+                params![login, sealed],
             )
             .and_then(|_| change.commit())
             .map_err(|error| unsaved(&error))

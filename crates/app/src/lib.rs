@@ -27,6 +27,7 @@ mod labels;
 mod later;
 pub mod mail;
 mod markup;
+pub mod memory;
 mod menu;
 pub mod onboarding;
 pub mod openpgp;
@@ -114,11 +115,15 @@ pub(crate) fn kept_mail(cx: &App) -> Option<&Entity<Mail>> {
 }
 
 /// Keeps `mail` open for the rest of the run, window or no window, so sync goes on in the tray:
-/// its new Inbox mail notifies, and the tray counts its unread Inbox mail. [`open_inbox`] shows it.
+/// its new Inbox mail notifies, and the tray counts its unread Inbox mail, both as the user chose.
+/// [`open_inbox`] shows it.
 pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
-    desktop::set_unread(mail.read(cx).inbox_unread(), cx);
+    desktop::set_unread(mail.read(cx).icon_number(), cx);
     cx.subscribe(&mail, |mail, event: &MailEvent, cx| match event {
-        MailEvent::Changed => desktop::set_unread(mail.read(cx).inbox_unread(), cx),
+        MailEvent::Changed => {
+            desktop::set_unread(mail.read(cx).icon_number(), cx);
+            desktop::mail_filed(cx);
+        }
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
         MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent | MailEvent::Queued => {}
     })
