@@ -11,14 +11,14 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, NoAction, ParentElement as _, PathPromptOptions, Pixels, Point, Render, Role, SharedString,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, NoAction,
+    ParentElement as _, PathPromptOptions, Pixels, Point, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
     Window, div, img, point, prelude::FluentBuilder as _,
 };
 
-use crate::components::{error_line, initial, muted_line, small_button};
+use crate::components::{DraggedIn, TakesFiles, error_line, initial, muted_line, on_files, small_button};
 use crate::gravatar::Missing;
 use crate::mail::{AccountState, Mail};
 use crate::photo::{MAX_ZOOM, Photo, Picture, Placement};
@@ -102,8 +102,7 @@ struct PhotoDialog {
     loading: Option<Task<()>>,
     /// Where the pointer last held the picture.
     held: Point<Pixels>,
-    /// The circle and the files being dragged over it.
-    dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+    dragged_in: DraggedIn,
 }
 
 impl PhotoDialog {
@@ -310,31 +309,8 @@ impl PhotoDialog {
             .relative()
             .flex_shrink_0()
             .size(diameter)
-            .rounded(theme.radius_full())
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.dragged_in = None;
-                this.take(paths.paths().to_vec(), window, cx);
-            }))
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                this.dragged_in = event
-                    .bounds
-                    .contains(&event.event.position)
-                    .then(|| (event.bounds, event.drag(cx).paths().to_vec()));
-                cx.notify();
-            }))
-            // After a key press nothing is hovered, so a drop arrives as a mouse up outside: see
-            // the drop in `Compose`.
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    if let Some((bounds, paths)) = this.dragged_in.take()
-                        && bounds.contains(&event.position)
-                    {
-                        cx.stop_active_drag(window);
-                        this.take(paths, window, cx);
-                    }
-                }),
-            );
+            .rounded(theme.radius_full());
+        let circle = on_files(circle, cx);
         let edge = div()
             .absolute()
             .inset_0()
@@ -392,6 +368,16 @@ impl PhotoDialog {
             )
             .child(muted_line("Drop a picture here", cx))
             .into_any_element()
+    }
+}
+
+impl TakesFiles for PhotoDialog {
+    fn dragged_in(&mut self) -> &mut DraggedIn {
+        &mut self.dragged_in
+    }
+
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.take(paths, window, cx);
     }
 }
 
@@ -482,26 +468,22 @@ impl Render for PhotoDialog {
             "Looking for a Gravatar sends a code made from {} to gravatar.com.",
             state.email()
         );
-        let quiet = |id: &'static str, label: &'static str| {
+        let sized = |id: &'static str, label: &'static str| {
             Button::new(id)
-                .ghost()
                 .h(theme::control_height())
                 .px(space.md)
                 .rounded(theme::accounts::small_radius())
                 .label(label)
         };
         let remove = state.photo.is_some().then(|| {
-            quiet("photo-remove", "Remove photo")
+            sized("photo-remove", "Remove photo")
+                .ghost()
                 .ml(-space.md)
                 .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))
         });
         let nothing = self.placed.is_none();
-        let save = Button::new("photo-save")
+        let save = sized("photo-save", "Use this photo")
             .primary()
-            .h(theme::control_height())
-            .px(space.md)
-            .rounded(theme::accounts::small_radius())
-            .label("Use this photo")
             .disabled(nothing)
             .when(nothing, |save| {
                 save.bg(theme.muted).text_color(theme.muted_foreground)
@@ -531,7 +513,11 @@ impl Render for PhotoDialog {
                     .gap(space.sm)
                     .children(remove)
                     .child(div().flex_1())
-                    .child(quiet("photo-cancel", "Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(
+                        sized("photo-cancel", "Cancel")
+                            .ghost()
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
                     .child(save),
             )
             .into_any_element()
@@ -545,7 +531,9 @@ mod tests {
 
     use fixture::HttpServer;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, FileDropEvent, InputEvent as _, TestAppContext, WindowOptions, px};
+    use gpui_kit::{
+        AnyWindowHandle, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext, WindowOptions, px,
+    };
     use image::{ImageFormat, Rgb, RgbImage};
 
     use super::*;

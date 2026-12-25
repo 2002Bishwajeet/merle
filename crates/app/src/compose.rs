@@ -23,13 +23,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
+    Action, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
-    div, prelude::FluentBuilder as _,
+    ParentElement as _, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 
+use crate::components::{DraggedIn, TakesFiles, on_files};
 use crate::keys;
 use crate::labels;
 use crate::mail::{Mail, MailEvent};
@@ -429,8 +429,7 @@ pub struct Compose {
     unsaved_on_server: Option<u32>,
     /// The autosaves in a row that couldn't keep it; the second is reported.
     failed_keeps: u32,
-    /// Files being dragged over the pane, and its bounds.
-    dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+    dragged_in: DraggedIn,
     /// They are over the message's text, where images go inline.
     over_text: bool,
     /// The keys there are for the sender and the recipients.
@@ -1120,15 +1119,6 @@ impl Compose {
         true
     }
 
-    /// Files dropped on the pane: into the text when they are over it, else attached.
-    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.over_text) {
-            self.drop_into_text(paths, window, cx);
-        } else {
-            self.attach(paths, window, cx);
-        }
-    }
-
     /// Shows the images among `paths` in the text of a rich draft, read off the UI thread, and
     /// attaches the other files and the images too large to show.
     fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1722,12 +1712,27 @@ impl Compose {
     }
 }
 
+impl TakesFiles for Compose {
+    fn dragged_in(&mut self) -> &mut DraggedIn {
+        &mut self.dragged_in
+    }
+
+    /// Files dropped on the pane: into the text when they are over it, else attached.
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.over_text) {
+            self.drop_into_text(paths, window, cx);
+        } else {
+            self.attach(paths, window, cx);
+        }
+    }
+}
+
 impl Render for Compose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_focus(window, cx);
         let space = cx.theme().spacing_tokens();
         let this = cx.weak_entity();
-        v_flex()
+        let pane = v_flex()
             .id("compose")
             .test_support()
             .key_context(KEY_CONTEXT)
@@ -1760,30 +1765,6 @@ impl Render for Compose {
             }))
             .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.dragged_in = None;
-                this.dropped(paths.paths().to_vec(), window, cx);
-            }))
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                this.dragged_in = event
-                    .bounds
-                    .contains(&event.event.position)
-                    .then(|| (event.bounds, event.drag(cx).paths().to_vec()));
-            }))
-            // GPUI drops only on a hovered element, and nothing is hovered while the last input was
-            // a key. Files dragged in from another app move no pointer here, so after typing their
-            // drop arrives as a mouse up outside.
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    if let Some((bounds, paths)) = this.dragged_in.take()
-                        && bounds.contains(&event.position)
-                    {
-                        cx.stop_active_drag(window);
-                        this.dropped(paths, window, cx);
-                    }
-                }),
-            )
             .child(self.render_title(cx))
             .child(self.render_headers(window, cx))
             .children(self.render_key_notes(cx))
@@ -1810,7 +1791,8 @@ impl Render for Compose {
             .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
             .children(self.render_attachments(cx))
             .children(self.render_formatting(cx))
-            .child(self.render_bottom_bar(cx))
+            .child(self.render_bottom_bar(cx));
+        on_files(pane, cx)
     }
 }
 
