@@ -885,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_counts_remote_images_over_the_limits() {
+    fn a_page_counts_images_over_the_decode_cap_as_too_large() {
         let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
         let page = paint(
             &remote_images(2, &url),

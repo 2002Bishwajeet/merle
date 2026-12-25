@@ -4597,7 +4597,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_bar_counts_remote_items_that_failed_and_retry_fetches_them_again(cx: &mut TestAppContext) {
+    async fn retry_fetches_again_what_the_image_host_could_not_send(cx: &mut TestAppContext) {
         let (reader, requests) = reader_with_remote_image(cx);
         reader.update(cx, super::Reader::toggle_remote_content);
         cx.run_until_parked();
@@ -5003,7 +5003,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_says_why_remote_content_did_not_load() {
+    fn the_bar_says_what_happened_to_images_in_plain_words() {
         let none = FailedRemote::default;
         let texts = [
             FailedRemote {
