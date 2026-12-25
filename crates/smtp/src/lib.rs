@@ -224,7 +224,8 @@ async fn quit(mut connection: AsyncSmtpConnection) {
     in_time(QUIT_TIMEOUT, connection.abort()).await.ok();
 }
 
-fn is_loopback(host: &str) -> bool {
+/// Whether `host` is this machine, the only one a password may go to in clear text.
+pub fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(|ip: IpAddr| ip.is_loopback())
 }
 

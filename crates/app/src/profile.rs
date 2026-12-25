@@ -8,11 +8,12 @@ use engine::autoconfig::Net;
 use engine::oauth::Client;
 use engine::{Credential, Provider};
 use mail_pgp::{HttpsKeys, KeyClient};
+use mail_service::autoconfig::HttpNet;
 use mail_smtp::{Smtp, SmtpServer};
 use mail_store::{Backend, DATABASE, Key, OpenedProfile, open_profile, profile_directory};
 use rustls::ClientConfig;
 
-use crate::autoconfig::{HttpNet, Offline};
+use crate::autoconfig::Offline;
 
 pub use mail_store::{HOME_VARIABLE, Passwords};
 

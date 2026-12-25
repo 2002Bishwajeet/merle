@@ -1,0 +1,587 @@
+//! The commands that set up a server's accounts and what agents may see. Each only writes to the store, so
+//! it works while `serve` runs: that looks for changed accounts itself, and the MCP server reads the
+//! settings on every call.
+
+use std::fmt::Write as _;
+use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write as _};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use engine::autoconfig::{self, Net};
+use engine::{
+    Account, AccountId, Credential, Identities, Identity, MailboxId, Protocol, Secret, SmtpServer, TlsMode,
+};
+use jiff::Timestamp;
+use mail_service::autoconfig::HttpNet;
+use mail_service::{Login, answer_within, runtime};
+use mail_smtp::is_loopback;
+use mail_store::{
+    Backend, ClientAction, OpenedProfile, PasswordError, Passwords, Store, open_profile, profile_directory,
+};
+use zeroize::Zeroizing;
+
+use crate::logger::OneLine;
+use crate::serve::trusted;
+
+/// The wrapper in packaging/linux/ that gives a command the server's root key.
+const WRAPPER: &str = "merle-ctl";
+const SOURCE: &str = "cli";
+/// Far beyond any password, and small enough to refuse a file piped in by mistake.
+const LONGEST_PASSWORD: u64 = 4096;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Add(String, NewServers),
+    List,
+    Remove(AccountId),
+    LetAgents(bool),
+    /// Shows an account, or one of its mailboxes, to agents, or hides it.
+    ShowAgents(AccountId, Option<String>, bool),
+    ListAgents,
+}
+
+/// The servers named on the command line, over the ones autoconfig finds. At most one of `imap` and `pop3`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct NewServers {
+    pub imap: Option<Server>,
+    pub pop3: Option<Server>,
+    pub smtp: Option<Server>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Server {
+    pub host: String,
+    pub port: u16,
+    pub tls: TlsMode,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Failed {
+    #[error("{0}. Only the server's systemd unit gets it: run this command as root with {WRAPPER}")]
+    NoRootKey(mail_store::Error),
+    #[error(transparent)]
+    Store(mail_store::Error),
+    #[error(transparent)]
+    Password(#[from] PasswordError),
+    #[error("no mail servers were found for {0}: name them with --imap or --pop3, and --smtp")]
+    NoServers(String),
+    #[error(
+        "these servers were found in a way that someone on the network could forge. If they are right, name them: {0}"
+    )]
+    Forgeable(String),
+    #[error("{0} would get the password in clear text, which only a server on this machine may")]
+    ClearText(String),
+    #[error("account {} signs in to {host} as this user already", .id.0)]
+    SameLogin { id: AccountId, host: String },
+    #[error("no password was given")]
+    NoPassword,
+    #[error("the password can't be read: {0}")]
+    PasswordInput(io::Error),
+    #[error("nothing was saved. {server}: {why}")]
+    SignIn { server: String, why: &'static str },
+    #[error("there is no account {}", .0.0)]
+    NoAccount(AccountId),
+    #[error("account {} has no mailbox {name:?}", .account.0)]
+    NoMailbox { account: AccountId, name: String },
+    #[error("it is done, but isn't in the client log: {0}")]
+    Unlogged(mail_store::Error),
+    #[error("what it says can't be printed: {0}")]
+    Output(#[from] io::Error),
+}
+
+impl From<mail_store::Error> for Failed {
+    fn from(error: mail_store::Error) -> Failed {
+        match error {
+            mail_store::Error::Unavailable(_) => Failed::NoRootKey(error),
+            error => Failed::Store(error),
+        }
+    }
+}
+
+pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Failed> {
+    let create = matches!(command, Command::Add(..));
+    let directory = profile.or_else(profile_directory);
+    let (OpenedProfile { mut store, .. }, passwords) = open_profile(directory, Backend::Tpm2, create)?;
+    match command {
+        Command::Add(email, servers) => add(&mut store, &passwords?, &email, servers),
+        Command::List => list(&store),
+        Command::Remove(id) => remove(&mut store, &passwords?, id),
+        Command::LetAgents(on) => {
+            store.change_settings(|settings| settings.agents.enabled = on)?;
+            logged(
+                &mut store,
+                if on { "agents.on" } else { "agents.off" },
+                None,
+                None,
+            )
+        }
+        Command::ShowAgents(id, mailbox, visible) => show_agents(&mut store, id, mailbox.as_deref(), visible),
+        Command::ListAgents => list_agents(&store),
+    }
+}
+
+/// Writes `text` to standard output.
+pub(crate) fn print(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
+
+/// A line of output. The names in it can come from a mail server, so none can start a line or a field of
+/// its own, or steer a terminal.
+fn record(fields: &[&str]) -> String {
+    let mut line = String::new();
+    for (position, field) in fields.iter().enumerate() {
+        let before = if position == 0 { "" } else { "\t" };
+        write!(line, "{before}{}", OneLine(&format_args!("{field}")))
+            .expect("writing to a String never fails");
+    }
+    line.push('\n');
+    line
+}
+
+fn logged(
+    store: &mut Store,
+    action: &str,
+    account: Option<AccountId>,
+    mailbox: Option<MailboxId>,
+) -> Result<(), Failed> {
+    store
+        .log_client_action(&client_action(action, account, mailbox, "ok"))
+        .map_err(Failed::Unlogged)
+}
+
+fn client_action(
+    action: &str,
+    account: Option<AccountId>,
+    mailbox: Option<MailboxId>,
+    outcome: &str,
+) -> ClientAction {
+    ClientAction {
+        at: SystemTime::now(),
+        action: action.to_owned(),
+        account,
+        mailbox,
+        outcome: outcome.to_owned(),
+        source: SOURCE.to_owned(),
+    }
+}
+
+fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers) -> Result<(), Failed> {
+    let (account, forgeable) = new_account(email, named, Arc::new(HttpNet::public_only()))?;
+    let incoming = (protocol_name(account.protocol), &*account.host, account.port);
+    let servers = [
+        (incoming, account.tls),
+        (("smtp", &account.smtp.host, account.smtp.port), account.smtp.tls),
+    ];
+    for ((_, host, port), tls) in servers {
+        if tls == TlsMode::Plain && !is_loopback(host) {
+            return Err(Failed::ClearText(address(host, port)));
+        }
+    }
+    let same = |there: &&Account| {
+        there.host.eq_ignore_ascii_case(&account.host) && there.username == account.username
+    };
+    if let Some(there) = store.accounts()?.iter().find(same) {
+        let (id, host) = (there.id, there.host.clone());
+        return Err(Failed::SameLogin { id, host });
+    }
+    for ((name, host, port), tls) in servers {
+        print(&record(&[name, host, &port.to_string(), tls_name(tls)]))?;
+    }
+    if forgeable {
+        let named = servers.map(|((name, host, port), _)| format!("--{name} {}", address(host, port)));
+        return Err(Failed::Forgeable(named.join(" ")));
+    }
+
+    let password = read_password(email)?;
+    log::info!("signing in once to check the password");
+    #[cfg(feature = "testing")]
+    crate::crash_if_asked(&password);
+    if let Err((server, error)) = sign_in(&account, &password) {
+        let why = error.kind();
+        let refused = client_action("account.add", None, None, why);
+        if let Err(error) = store.log_client_action(&refused) {
+            log::warn!("the refused sign-in isn't in the client log: {error}");
+        }
+        return Err(Failed::SignIn { server, why });
+    }
+    // The password first: a running server that finds the account wants it at once.
+    passwords.set(&account.host, &account.username, password.expose())?;
+    let id = match store.add_account(&account) {
+        Ok(id) => id,
+        Err(error) => {
+            passwords.delete(&account.host, &account.username)?;
+            return Err(error.into());
+        }
+    };
+    print(&record(&["account", &id.0.to_string()]))?;
+    logged(store, "account.add", Some(id), None)
+}
+
+/// The account of `email` with the servers in `named` and, for the others, the ones autoconfig finds
+/// through `net`, and whether someone on the network could have chosen those.
+fn new_account(email: &str, named: NewServers, net: Arc<dyn Net>) -> Result<(Account, bool), Failed> {
+    let keep = Protocol::Pop3 {
+        delete_after_days: None,
+    };
+    let incoming = named
+        .imap
+        .map(|server| (Protocol::Imap, server))
+        .or_else(|| named.pop3.map(|server| (keep, server)));
+    let found = match incoming.is_some() && named.smtp.is_some() {
+        true => None,
+        false => autoconfig::lookup(email, net),
+    };
+    let forgeable = found.as_ref().is_some_and(|found| !found.trusted());
+    let username = found.as_ref().map_or(email, |found| &found.username).to_owned();
+    let (protocol, server) = match (incoming, &found) {
+        (Some(incoming), _) => incoming,
+        (None, Some(found)) => {
+            let tls = if found.starttls {
+                TlsMode::StartTls
+            } else {
+                TlsMode::Implicit
+            };
+            let host = found.host.clone();
+            let port = found.port;
+            (Protocol::Imap, Server { host, port, tls })
+        }
+        (None, None) => return Err(Failed::NoServers(email.to_owned())),
+    };
+    let found = found.map(|found| found.smtp);
+    let smtp = match named.smtp {
+        Some(Server { host, port, tls }) => SmtpServer {
+            host,
+            port,
+            tls,
+            username: found.map_or_else(|| username.clone(), |found| found.username),
+        },
+        None => found.unwrap_or_else(|| SmtpServer::named_like(&server.host, &username)),
+    };
+    let account = Account {
+        id: AccountId(0),
+        name: None,
+        protocol,
+        host: server.host,
+        port: server.port,
+        tls: server.tls,
+        username,
+        smtp,
+        identities: Identities::new(Identity {
+            name: None,
+            email: email.to_owned(),
+            reply_to: None,
+            signature: String::new(),
+        }),
+        oauth: None,
+    };
+    Ok((account, forgeable))
+}
+
+/// Signs in to both servers of `account` and out again. An error comes with the server it is about.
+fn sign_in(account: &Account, password: &Secret) -> Result<(), (String, engine::Error)> {
+    let (tls, submission) = trusted();
+    let login = Login::new(account, Credential::Password(password.clone()), tls);
+    runtime().block_on(async {
+        let incoming = |error| (address(&account.host, account.port), error);
+        login.check().await.map_err(incoming)?;
+        let smtp = async { submission(&account.smtp, &login.credential)?.sign_in().await };
+        let outgoing = |error| (address(&account.smtp.host, account.smtp.port), error);
+        answer_within(imap::CONNECT_TIMEOUT, smtp).await.map_err(outgoing)
+    })
+}
+
+/// The password for `email`: typed at a prompt that doesn't show it, or the first line of a standard
+/// input that is no terminal.
+fn read_password(email: &str) -> Result<Secret, Failed> {
+    let input = io::stdin();
+    let mut line = Zeroizing::new(String::new());
+    let hidden = match input.is_terminal() {
+        true => Some(HiddenTyping::start().map_err(Failed::PasswordInput)?),
+        false => None,
+    };
+    if hidden.is_some() {
+        write!(io::stderr(), "Password for {email}: ").map_err(Failed::PasswordInput)?;
+    }
+    input
+        .lock()
+        .take(LONGEST_PASSWORD)
+        .read_line(&mut line)
+        .map_err(Failed::PasswordInput)?;
+    drop(hidden);
+    match line.trim_end_matches(['\r', '\n']) {
+        "" => Err(Failed::NoPassword),
+        password => Ok(password.into()),
+    }
+}
+
+/// Keeps the terminal at standard input from showing what is typed, until dropped.
+#[cfg(unix)]
+struct HiddenTyping(rustix::termios::Termios);
+
+#[cfg(unix)]
+impl HiddenTyping {
+    fn start() -> io::Result<HiddenTyping> {
+        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+
+        let before = tcgetattr(io::stdin())?;
+        let mut hidden = before.clone();
+        hidden.local_modes.remove(LocalModes::ECHO);
+        hidden.local_modes.insert(LocalModes::ECHONL);
+        tcsetattr(io::stdin(), OptionalActions::Flush, &hidden)?;
+        Ok(HiddenTyping(before))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HiddenTyping {
+    fn drop(&mut self) {
+        use rustix::termios::{OptionalActions, tcsetattr};
+
+        if let Err(error) = tcsetattr(io::stdin(), OptionalActions::Now, &self.0) {
+            log::warn!("the terminal still hides what is typed: {error}");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct HiddenTyping;
+
+#[cfg(not(unix))]
+impl HiddenTyping {
+    fn start() -> io::Result<HiddenTyping> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this terminal would show it, so pipe it in",
+        ))
+    }
+}
+
+fn list(store: &Store) -> Result<(), Failed> {
+    let mut lines = String::new();
+    for account in store.accounts()? {
+        let (status, since) = sync_status(store, &account)?;
+        lines += &record(&[
+            &account.id.0.to_string(),
+            &account.identities.default_identity().email,
+            protocol_name(account.protocol),
+            status,
+            &since.map_or_else(|| Ok("-".to_owned()), utc)?,
+        ]);
+    }
+    Ok(print(&lines)?)
+}
+
+/// What the store knows of how `account`'s sync goes, and since when.
+fn sync_status(store: &Store, account: &Account) -> Result<(&'static str, Option<SystemTime>), Failed> {
+    if let Some(since) = store.failing_since(account.id)? {
+        return Ok(("failing", Some(since)));
+    }
+    let mut synced_at = None;
+    for (mailbox, _) in store.mailboxes(account.id)? {
+        synced_at = synced_at.max(store.synced_at(mailbox)?);
+    }
+    // The mailboxes of a POP3 account are only here, so none says when it was synced.
+    let synced = synced_at.is_some() || !store.downloads(account.id)?.is_empty();
+    Ok((if synced { "synced" } else { "waiting" }, synced_at))
+}
+
+fn utc(time: SystemTime) -> io::Result<String> {
+    let time = Timestamp::try_from(time).map_err(io::Error::other)?;
+    Ok(time.to_string())
+}
+
+fn remove(store: &mut Store, passwords: &Passwords, id: AccountId) -> Result<(), Failed> {
+    let account = stored(store, id)?;
+    // The password first: without the account, a second try after a failure wouldn't find it.
+    passwords.delete(&account.host, &account.username)?;
+    store.remove_account(id)?;
+    logged(store, "account.remove", Some(id), None)
+}
+
+fn stored(store: &Store, id: AccountId) -> Result<Account, Failed> {
+    let mut accounts = store.accounts()?.into_iter();
+    accounts
+        .find(|account| account.id == id)
+        .ok_or(Failed::NoAccount(id))
+}
+
+fn show_agents(store: &mut Store, id: AccountId, mailbox: Option<&str>, visible: bool) -> Result<(), Failed> {
+    stored(store, id)?;
+    let mailbox = match mailbox {
+        None => None,
+        Some(name) => {
+            let mut mailboxes = store.mailboxes(id)?.into_iter();
+            let there = mailboxes.find(|(_, mailbox)| mailbox.name == name);
+            Some(there.ok_or_else(|| Failed::NoMailbox {
+                account: id,
+                name: name.to_owned(),
+            })?)
+        }
+    };
+    store.change_settings(|settings| match &mailbox {
+        Some((_, mailbox)) => settings.agents.show_mailbox(id, &mailbox.name, visible),
+        None => settings.agents.show_account(id, visible),
+    })?;
+    let action = if visible { "agents.show" } else { "agents.hide" };
+    logged(store, action, Some(id), mailbox.map(|(id, _)| id))
+}
+
+fn list_agents(store: &Store) -> Result<(), Failed> {
+    let mut agents = store.settings()?.agents;
+    let mut lines = record(&["agents", if agents.enabled { "on" } else { "off" }]);
+    // What they see once they are on is what there is to set up while they are off.
+    agents.enabled = true;
+    let word = |visible: bool| if visible { "visible" } else { "hidden" };
+    for account in store.accounts()? {
+        let id = account.id.0.to_string();
+        let email = account.identities.default_identity().email;
+        let visible = word(agents.sees_account(account.id));
+        lines += &record(&["account", &id, &email, visible]);
+        for (_, mailbox) in store.mailboxes(account.id)? {
+            let visible = word(agents.sees_mailbox(account.id, &mailbox.name, mailbox.purpose()));
+            lines += &record(&["mailbox", &id, &mailbox.name, visible]);
+        }
+    }
+    Ok(print(&lines)?)
+}
+
+fn address(host: &str, port: u16) -> String {
+    match host.contains(':') {
+        true => format!("[{host}]:{port}"),
+        false => format!("{host}:{port}"),
+    }
+}
+
+fn protocol_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Imap => "imap",
+        Protocol::Pop3 { .. } => "pop3",
+    }
+}
+
+fn tls_name(tls: TlsMode) -> &'static str {
+    match tls {
+        TlsMode::Implicit => "implicit",
+        TlsMode::StartTls => "starttls",
+        TlsMode::Plain => "none",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = r#"<clientConfig><emailProvider>
+        <incomingServer type="imap"><hostname>imap.example.org</hostname><port>993</port>
+            <socketType>SSL</socketType><username>%EMAILLOCALPART%</username></incomingServer>
+        <outgoingServer type="smtp"><hostname>out.example.org</hostname><port>587</port>
+            <socketType>STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>
+        </emailProvider></clientConfig>"#;
+
+    /// Answers with [`CONFIG`] at the URLs that start with it.
+    struct At(&'static str);
+
+    impl Net for At {
+        fn get(&self, url: &str) -> Option<String> {
+            url.starts_with(self.0).then(|| CONFIG.to_owned())
+        }
+
+        fn mx(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    const BY_THE_DOMAIN: &str = "https://autoconfig.example.org/";
+
+    fn planned(named: NewServers, answers_at: &'static str) -> Result<(Account, bool), Failed> {
+        new_account("ada@example.org", named, Arc::new(At(answers_at)))
+    }
+
+    fn server(host: &str, port: u16) -> Option<Server> {
+        let host = host.to_owned();
+        let tls = TlsMode::Implicit;
+        Some(Server { host, port, tls })
+    }
+
+    /// Each server as host, port, encryption and user name.
+    fn servers(account: &Account) -> [(String, u16, TlsMode, String); 2] {
+        let smtp = account.smtp.clone();
+        [
+            (
+                account.host.clone(),
+                account.port,
+                account.tls,
+                account.username.clone(),
+            ),
+            (smtp.host, smtp.port, smtp.tls, smtp.username),
+        ]
+    }
+
+    #[test]
+    fn an_account_uses_the_servers_autoconfig_finds() {
+        let (account, forgeable) = planned(NewServers::default(), BY_THE_DOMAIN).unwrap();
+        let ada = "ada@example.org".to_owned();
+        assert_eq!(
+            (servers(&account), account.protocol, forgeable),
+            (
+                [
+                    (
+                        "imap.example.org".into(),
+                        993,
+                        TlsMode::Implicit,
+                        "ada".to_owned()
+                    ),
+                    ("out.example.org".into(), 587, TlsMode::StartTls, ada),
+                ],
+                Protocol::Imap,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_server_named_on_the_command_line_replaces_the_one_found() {
+        let named = NewServers {
+            pop3: server("pop.example.net", 995),
+            ..NewServers::default()
+        };
+        let (account, _) = planned(named, BY_THE_DOMAIN).unwrap();
+        let [incoming, smtp] = servers(&account);
+        assert_eq!((&*incoming.0, &*smtp.0), ("pop.example.net", "out.example.org"));
+        assert!(matches!(account.protocol, Protocol::Pop3 { .. }));
+    }
+
+    #[test]
+    fn servers_all_named_on_the_command_line_need_no_lookup() {
+        let named = NewServers {
+            imap: server("imap.example.net", 993),
+            smtp: server("smtp.example.net", 465),
+            ..NewServers::default()
+        };
+        let (account, forgeable) = planned(named, "http://autoconfig.example.org/").unwrap();
+        let [incoming, smtp] = servers(&account);
+        assert_eq!(
+            (&*incoming.3, &*smtp.3, forgeable),
+            ("ada@example.org", "ada@example.org", false)
+        );
+    }
+
+    #[test]
+    fn an_answer_over_plain_http_is_told_apart_and_no_answer_is_an_error() {
+        let over_http = planned(NewServers::default(), "http://autoconfig.example.org/");
+        let nothing = planned(NewServers::default(), "gopher:");
+        assert!(over_http.unwrap().1);
+        assert!(matches!(nothing, Err(Failed::NoServers(_))), "{nothing:?}");
+    }
+
+    #[test]
+    fn a_name_from_a_mail_server_makes_no_field_or_line_of_its_own() {
+        assert_eq!(
+            record(&["mailbox", "1", "a\tvisible\n\u{1b}[2J"]),
+            "mailbox\t1\ta\\tvisible\\n\\u{1b}[2J\n"
+        );
+    }
+}

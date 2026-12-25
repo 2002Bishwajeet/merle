@@ -19,6 +19,7 @@ engine = { path = "../engine" }
 env_logger = { version = "0.11", default-features = false }
 fixture = { path = "../fixture", optional = true }
 imap = { path = "../imap" }
+jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"
 mail-service = { path = "../service" }
 mail-smtp = { path = "../smtp" }
@@ -26,19 +27,27 @@ mail-store = { path = "../store" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+zeroize = "1"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# Marks the process non-dumpable without unsafe code of our own.
-rustix = { version = "1", features = ["process"] }
+[target.'cfg(unix)'.dependencies]
+# Marks the process non-dumpable, and hides a password being typed, without unsafe code of our own.
+rustix = { version = "1", features = ["process", "termios"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 mail-server = { path = ".", features = ["testing"] }
+mail-mcp = { path = "../mcp" }
 # The certificate of a mail server a test scripts.
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }
+rmcp = { version = "3.13", default-features = false, features = ["client", "server", "transport-io"] }
+serde_json = "1"
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+# A terminal for the password prompt.
+rustix = { version = "1", features = ["pty"] }
 
 [lints]
 workspace = true
