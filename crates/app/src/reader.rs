@@ -681,8 +681,7 @@ impl Reader {
         self.message = None;
         self.plain_text = None;
         self.load_all = false;
-        self.session.cancel();
-        self.session = Session::default();
+        self.restart_session();
         self.placeholder = placeholder;
         self.drop_page(cx);
         self._render = None;
