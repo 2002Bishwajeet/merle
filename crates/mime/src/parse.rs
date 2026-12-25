@@ -317,7 +317,14 @@ fn content<'m>(part: &MessagePart<'m>) -> Cow<'m, [u8]> {
 /// break and drops it. In a run of `=` each pair is a broken escape, which it keeps.
 fn drops_final_equals(part: &MessagePart<'_>) -> bool {
     part.encoding() == Encoding::QuotedPrintable
-        && part.raw_body().iter().rev().take_while(|&&byte| byte == b'=').count() % 2 == 1
+        && part
+            .raw_body()
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'=')
+            .count()
+            % 2
+            == 1
 }
 
 /// The RFC 2183 `size` parameter of the part's Content-Disposition.
