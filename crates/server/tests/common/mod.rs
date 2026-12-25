@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Lines, Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -267,6 +267,12 @@ impl Running {
         }
     }
 
+    /// What it reads and what it prints, of a command that pipes them.
+    pub fn pipes(&mut self) -> (ChildStdin, Lines<BufReader<ChildStdout>>) {
+        let printed = BufReader::new(self.child.stdout.take().unwrap()).lines();
+        (self.child.stdin.take().unwrap(), printed)
+    }
+
     pub fn id(&self) -> u32 {
         self.child.id()
     }
@@ -420,31 +426,62 @@ pub struct Refusal {
 /// Starts an IMAP server that refuses what `refusal` says, and has one message in its Inbox. Returns its
 /// port.
 pub fn refusing(refusal: Refusal) -> u16 {
+    scripted(move |stream| answer(stream, &refusal))
+}
+
+/// As [`refusing`], for a server that takes every command.
+pub fn accepting() -> u16 {
+    refusing(Refusal {
+        command: "nothing a client says",
+        with: "NO",
+        text: String::new(),
+    })
+}
+
+/// Starts an SMTP server that takes any sign-in with an OAuth token. Returns its port.
+pub fn submitting() -> u16 {
+    scripted(|mut stream| {
+        stream.get_mut().write_all(b"220 ready\r\n")?;
+        let mut line = String::new();
+        while stream.read_line(&mut line)? > 0 {
+            let answer: &[u8] = match &line[..4] {
+                "EHLO" => b"250-here\r\n250 AUTH XOAUTH2\r\n",
+                "AUTH" => b"235 welcome\r\n",
+                _ => b"250 done\r\n",
+            };
+            stream.get_mut().write_all(answer)?;
+            line.clear();
+        }
+        Ok(())
+    })
+}
+
+type Client = BufReader<StreamOwned<ServerConnection, TcpStream>>;
+
+/// Starts a mail server that treats each client as `answer` does. Returns its port.
+fn scripted(answer: impl Fn(Client) -> std::io::Result<()> + Send + Sync + 'static) -> u16 {
     let identity = mail_smime::testing::self_signed("server@rust-mail.test");
     let certificate = identity.certificate().to_der().unwrap();
     let tls = fixture::server_tls_config(certificate, identity.key_der().to_vec());
     let listener = TcpListener::bind((fixture::HOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let refusal = Arc::new(refusal);
+    let answer = Arc::new(answer);
     std::thread::spawn(move || {
         for client in listener.incoming() {
             let connection = ServerConnection::new(Arc::clone(&tls)).unwrap();
             let stream = BufReader::new(StreamOwned::new(connection, client.unwrap()));
-            let refusal = Arc::clone(&refusal);
-            std::thread::spawn(move || answer(stream, &refusal));
+            let answer = Arc::clone(&answer);
+            std::thread::spawn(move || answer(stream));
         }
     });
     port
 }
 
 /// Answers a client until it is gone.
-fn answer(
-    mut stream: BufReader<StreamOwned<ServerConnection, TcpStream>>,
-    refusal: &Refusal,
-) -> std::io::Result<()> {
+fn answer(mut stream: Client, refusal: &Refusal) -> std::io::Result<()> {
     stream
         .get_mut()
-        .write_all(b"* OK [CAPABILITY IMAP4rev1] ready\r\n")?;
+        .write_all(b"* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2] ready\r\n")?;
     let mut line = String::new();
     while stream.read_line(&mut line)? > 0 {
         let (tag, command) = line.trim_end().split_once(' ').unwrap_or_default();
@@ -460,7 +497,7 @@ fn answer(
 
 fn data(command: &str) -> &'static str {
     let answers = [
-        ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n"),
+        ("CAPABILITY", "* CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2\r\n"),
         ("LIST", "* LIST () \"/\" INBOX\r\n"),
         (
             "SELECT",

@@ -59,10 +59,10 @@ pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use passphrase::{AskPassphrase, Passphrase, RootKeyExport};
 pub use places::AttachmentPlace;
-pub use sealed::SEAL_COMMAND;
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
+pub use sealed::{SEAL_COMMAND, to_journal};
 pub use search::{Found, Order};
 pub use settings::{KeptKey, KeyBackup};
 pub use writer::{Holder, SyncLock};
@@ -187,6 +187,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0046_identity_addresses.sql"),
     include_str!("../migrations/0047_sealed_private_keys.sql"),
     include_str!("../migrations/0048_key_dates.sql"),
+    include_str!("../migrations/0049_login_refused.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

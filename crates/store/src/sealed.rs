@@ -368,10 +368,10 @@ impl Keys {
 
 const UNLOCKED: &str = "the passphrase unlocked the profile";
 
-/// Puts `message`, which names no secret, in the journal when stderr doesn't go there, as with a command
+/// Puts `message`, which names no secret or address, in the journal when stderr doesn't go there, as with a command
 /// typed at a terminal (docs/SECURITY-SERVER.md, LOG-5).
 #[cfg(target_os = "linux")]
-fn to_journal(priority: u8, message: &str) {
+pub fn to_journal(priority: u8, message: &str) {
     use std::os::fd::AsFd as _;
     use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::net::UnixDatagram;
@@ -394,12 +394,12 @@ fn to_journal(priority: u8, message: &str) {
     let entry = format!("PRIORITY={priority}\nSYSLOG_IDENTIFIER=merle-server\nMESSAGE={message}\n");
     let sent = UnixDatagram::unbound().and_then(|journal| journal.send_to(entry.as_bytes(), socket));
     if let Err(error) = sent {
-        log::warn!("the journal didn't get the unlock's outcome: {error}");
+        log::warn!("the journal didn't get what was done: {error}");
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn to_journal(_priority: u8, _message: &str) {}
+pub fn to_journal(_priority: u8, _message: &str) {}
 
 /// The key file beside a store, and the root key a server was started with.
 pub(crate) struct KeyFile {

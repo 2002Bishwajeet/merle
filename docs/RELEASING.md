@@ -185,7 +185,9 @@ The app signs in to Gmail and Outlook with OAuth clients registered by the owner
 | Secret | Where it comes from |
 |---|---|
 | `MERLE_GOOGLE_CLIENT_ID`, `MERLE_GOOGLE_CLIENT_SECRET` | Google Cloud, Google Auth Platform, Clients: a "Desktop app" client. Google says an installed app can't keep this secret confidential; PKCE protects the sign-in. |
-| `MERLE_MICROSOFT_CLIENT_ID` | Microsoft Entra, App registrations: the Application (client) ID of an app for any tenant plus personal accounts, with the "Mobile and desktop applications" redirect `http://localhost`. It has no secret. |
+| `MERLE_MICROSOFT_CLIENT_ID` | Microsoft Entra, App registrations: the Application (client) ID of an app for any tenant plus personal accounts, with the "Mobile and desktop applications" redirect `http://localhost`. It has no secret. "Allow public client flows" (Authentication, Advanced settings) has to be on for the sign-in by code on a server. |
+
+A server signs in on another device ([SERVER.md](SERVER.md#gmail-and-outlook)): by code with Microsoft, and with a pasted address with Google, whose [device flow](https://developers.google.com/identity/protocols/oauth2/limited-input-device#allowedscopes) takes no mail scope.
 
 Google's scope is `https://mail.google.com/`; Microsoft's are `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access` (`crates/engine/src/oauth.rs`). While the Google app's publishing status is Testing, sign-ins expire after 7 days. In production without Google's verification it shows a warning and takes 100 new users in all.
 

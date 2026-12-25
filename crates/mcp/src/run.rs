@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
-use engine::{Account, AccountId, Connect, Credential, Secret};
+use engine::{Account, AccountId, Connect, Credential, Provider, Secret};
 use mail_store::{Backend, OpenedProfile, open_profile, profile_directory};
 use rustls::ClientConfig;
 
@@ -54,7 +54,8 @@ fn serve(backend: Backend) -> Result<(), String> {
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), move |account| {
-            mail_store::account_credential(passwords.clone()?, account)
+            let client = account.oauth.and_then(Provider::client);
+            mail_store::account_credential(passwords.clone()?, account, client)
         }),
     );
     tokio::runtime::Builder::new_current_thread()
