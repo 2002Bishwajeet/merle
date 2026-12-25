@@ -2076,6 +2076,7 @@ impl Mail {
         self.settings.agents.forget(account);
         self.settings.junk.forget(account);
         crate::settings::publish(&self.settings, cx);
+        crate::desktop::account_removed(account, cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());

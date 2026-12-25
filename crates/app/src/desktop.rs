@@ -18,7 +18,7 @@ pub(crate) use macos::{panel_takes, show_about_panel};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use engine::{Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
+use engine::{AccountId, Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
     App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Window,
@@ -208,6 +208,18 @@ pub fn read(keys: &[MailKey], cx: &mut App) {
     withdraw(keys, cx);
 }
 
+/// The user removed `account`: its mail leaves the queue, the state file and the screen.
+pub fn account_removed(account: AccountId, cx: &mut App) {
+    if !cx.has_global::<Desktop>() {
+        return;
+    }
+    let desktop = cx.global_mut::<Desktop>();
+    let withdrawn = desktop.notifier.forget(account);
+    let ids = desktop.take_shown(&withdrawn);
+    save(cx);
+    close(ids, cx);
+}
+
 /// The mailboxes whose list is on screen; their new mail doesn't notify while a window has focus.
 pub fn set_viewing(mailboxes: Vec<MailboxId>, cx: &mut App) {
     if cx.has_global::<Desktop>() {
@@ -365,12 +377,14 @@ impl Desktop {
         if withdrawn.is_empty() {
             return None;
         }
-        Some(
-            withdrawn
-                .iter()
-                .filter_map(|alert| self.shown.remove(alert))
-                .collect(),
-        )
+        Some(self.take_shown(&withdrawn))
+    }
+
+    fn take_shown(&mut self, alerts: &[AlertId]) -> Vec<u32> {
+        alerts
+            .iter()
+            .filter_map(|alert| self.shown.remove(alert))
+            .collect()
     }
 
     fn take_on_screen(&mut self) -> Vec<u32> {
@@ -654,7 +668,7 @@ fn unread_label(unread: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use engine::{AccountId, Address, MailboxRole, NewMail, Uid};
+    use engine::{Address, MailboxRole, NewMail, Uid};
 
     use super::*;
 
@@ -1007,6 +1021,27 @@ mod tests {
             restarted.set_quiet(false).map(|alert| alert.kind),
             Some(AlertKind::Summary { mail })
         );
+    }
+
+    #[gpui_kit::test]
+    async fn removing_an_account_drops_its_mail_held_under_do_not_disturb(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let account = keep_demo_mail(crate::Profile::scratch(directory.path()), 1, cx)[0].account;
+        let (saves, saved) = async_channel::unbounded();
+        let removing = cx.update(|cx| {
+            let desktop = cx.global_mut::<Desktop>();
+            desktop.saves = Some(saves);
+            desktop.notifier.set_quiet(true);
+            let mut held = new_mail(1);
+            held.key.account = account;
+            mail_changed(InboxChange::Arrived(vec![held]), cx);
+            let mail = crate::kept_mail(cx).unwrap().clone();
+            mail.update(cx, |mail, cx| mail.remove_account(account, cx))
+        });
+        removing.await;
+        let last_saved = std::iter::from_fn(|| saved.try_recv().ok()).last().unwrap();
+        assert_eq!(load(&last_saved).0.set_quiet(false), None);
     }
 
     struct Switches {

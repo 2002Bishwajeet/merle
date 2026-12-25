@@ -160,9 +160,19 @@ impl Notifier {
     /// Forgets `gone` mail; returns the alerts left with no mail, which should be closed.
     pub fn withdraw(&mut self, gone: &[MailKey]) -> Vec<AlertId> {
         let gone: HashSet<MailKey> = gone.iter().copied().collect();
+        self.drop_mail(|key| gone.contains(&key))
+    }
+
+    /// Forgets the mail of `account`, which was removed; returns the alerts left with no mail,
+    /// which should be closed.
+    pub fn forget(&mut self, account: AccountId) -> Vec<AlertId> {
+        self.drop_mail(|key| key.account == account)
+    }
+
+    fn drop_mail(&mut self, gone: impl Fn(MailKey) -> bool) -> Vec<AlertId> {
         let mut touched: Vec<AlertId> = Vec::new();
         self.queue.retain(|q| {
-            let keep = !gone.contains(&q.key);
+            let keep = !gone(q.key);
             if !keep && !touched.contains(&q.alert) {
                 touched.push(q.alert);
             }
@@ -859,6 +869,21 @@ mod tests {
         notifier.withdraw(&[key(ADA, 1)]);
         let summary = notifier.set_quiet(false).unwrap();
         assert_eq!(summary.kind, AlertKind::Summary { mail: keys(ADA, [2]) });
+    }
+
+    #[test]
+    fn do_not_disturb_counts_no_mail_of_a_removed_account() {
+        let mut notifier = quiet();
+        notifier.arrived(&batch(ADA, 1..=5), &[]);
+        notifier.arrived(&batch(BOB, 1..=2), &[]);
+        notifier.forget(ADA);
+        let summary = notifier.set_quiet(false).unwrap();
+        assert_eq!(
+            summary.kind,
+            AlertKind::Summary {
+                mail: keys(BOB, [2, 1])
+            }
+        );
     }
 
     #[test]
