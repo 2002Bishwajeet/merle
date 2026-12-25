@@ -184,8 +184,7 @@ fn may_log(metadata: &Metadata) -> bool {
         let rest = target.strip_prefix(module);
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
     };
-    let library = target.split("::").next().unwrap_or_default();
-    !QUOTE_MAIL.iter().any(is_in) && (metadata.level() <= LevelFilter::Info || OURS.contains(&library))
+    !QUOTE_MAIL.iter().any(is_in) && (metadata.level() <= LevelFilter::Info || OURS.iter().any(is_in))
 }
 
 /// Escapes control characters, so text from elsewhere can't start a line of its own or steer a terminal.
