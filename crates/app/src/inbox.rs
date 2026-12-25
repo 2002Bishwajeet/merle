@@ -6454,6 +6454,11 @@ mod tests {
         demo.run(cx, &|inbox, window, cx| {
             inbox.new_message(&NewMessage, window, cx);
         });
+        composed(demo, cx)
+    }
+
+    /// The draft in the compose pane, typing included.
+    fn composed(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
         cx.update(|cx| {
             let compose = demo.inbox.read(cx).compose().expect("the compose pane is open");
             compose.read(cx).draft(cx)
@@ -6496,10 +6501,7 @@ mod tests {
         click(&demo, cx, "compose-body");
         let again = compose_new(&demo, cx);
         type_in(&demo, cx, "ada@example.org");
-        let typed = cx.update(|cx| {
-            let compose = demo.inbox.read(cx).compose().expect("the compose pane is open");
-            compose.read(cx).draft(cx)
-        });
+        let typed = composed(&demo, cx);
         let to: Vec<_> = typed.to.into_iter().map(|address| address.email).collect();
         assert_eq!(
             (again.id, typed.text.as_str(), to),
