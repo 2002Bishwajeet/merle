@@ -8,8 +8,10 @@ use pgp::composed::{
     ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
 };
 use pgp::crypto::ecc_curve::ECCCurve;
-use pgp::packet::{KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData};
-use pgp::types::{ExpirationDuration, KeyDetails as _, Password, Timestamp};
+use pgp::packet::{
+    KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserId,
+};
+use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, Timestamp};
 
 use crate::{PublicKey, SecretKeyStore};
 
@@ -130,6 +132,14 @@ impl TestKey {
             SubpacketData::KeyFlags(self.primary_flags()),
         ];
         self.sign_user(index, SignatureType::CertPositive, on, says);
+        self
+    }
+
+    /// Adds the user ID `user` with no signature over it.
+    #[must_use]
+    pub fn add_unsigned_user(mut self, user: &str) -> TestKey {
+        let id = UserId::from_str(Default::default(), user).expect("a user ID");
+        self.0.details.users.push(SignedUser::new(id, Vec::new()));
         self
     }
 

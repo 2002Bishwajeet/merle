@@ -33,6 +33,8 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
+# `TestKey`, for a key with a user ID that nothing signed.
+mail-pgp = { path = "../pgp", features = ["testing"] }
 # `Smtp::accepting_any_certificate`, for the fixture's self-signed certificate.
 mail-smtp = { path = "../smtp", features = ["testing"] }
 
