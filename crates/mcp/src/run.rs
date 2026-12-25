@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
 use engine::{Account, AccountId, Connect, Credential, Secret};
-use mail_store::{Backend, OpenedProfile, open_profile};
+use mail_store::{Backend, OpenedProfile, open_profile, profile_directory};
 use rustls::ClientConfig;
 
 use crate::{MailServer, serve_stdio};
@@ -37,7 +37,8 @@ fn run(backend: Backend, arguments: bool) -> i32 {
 }
 
 fn serve(backend: Backend) -> Result<(), String> {
-    let (OpenedProfile { store, .. }, passwords) = open_profile(backend, false).map_err(|e| e.to_string())?;
+    let (OpenedProfile { store, .. }, passwords) =
+        open_profile(profile_directory(), backend, false).map_err(|e| e.to_string())?;
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), move |account| {

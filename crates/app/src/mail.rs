@@ -18,10 +18,10 @@ use engine::{
     ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
-use mail_mime::{Attachment, build_message};
+use mail_mime::Attachment;
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Worker, answer_within, build_draft, kept, put_in_place, runtime,
+    BATCH_PAUSE, Login, Report, Sending, Worker, answer_within, draft_save, kept, put_in_place, runtime,
     staged, wait_for, wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
@@ -1064,24 +1064,16 @@ impl Mail {
                 .any(|file| file.kept.is_some())
                 .then(|| Store::open(&database, &key))
                 .transpose();
-            let message = store
-                .map_err(|error| error.to_string())
-                .and_then(|store| {
-                    build_draft(&account.identities, &draft, store.as_ref())
-                        .map_err(|error| error.to_string())
-                })
-                .map(|built| build_message(&built));
-            (draft, message)
+            let save = store.map_err(|error| error.to_string()).and_then(|store| {
+                draft_save(&account.identities, &draft, store.as_ref()).map_err(|error| error.to_string())
+            });
+            (draft, save)
         });
         cx.spawn(async move |this, cx| {
-            let (draft, message) = building.await;
+            let (draft, save) = building.await;
             this.update(cx, |mail, cx| {
                 let still_written = mail.store.draft_state(draft.id).ok().flatten() == Some((false, false));
-                let save = Action::AppendDraft {
-                    draft: draft.id,
-                    message: message?,
-                    replaces: Vec::new(),
-                };
+                let save = save?;
                 if still_written {
                     mail.queue(draft.account, &save, cx)?;
                     mail.store
@@ -2201,21 +2193,12 @@ impl Mail {
                 Report::Sync(account, event) => {
                     changed = true;
                     let mut progress = None;
-                    let status = match event {
+                    let status = Status::after(&event, self.is_pop3(account));
+                    match event {
                         SyncEvent::Progress { mailbox, done, total } => {
                             progress = Some(SyncProgress { mailbox, done, total });
-                            Status::Syncing
                         }
-                        SyncEvent::Watching => Status::UpToDate,
-                        SyncEvent::Retrying {
-                            error: Error::Certificate(_),
-                            ..
-                        } => Status::Untrusted,
-                        SyncEvent::Retrying {
-                            error: Error::Busy { .. } | Error::TooManyConnections(_),
-                            ..
-                        } if self.is_pop3(account) => Status::InUse,
-                        SyncEvent::Retrying { .. } => Status::Offline,
+                        SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
                         SyncEvent::Refused { action, error, .. } => {
                             cx.emit(MailEvent::Problem(refusal(&action, &error)));
                             continue;
@@ -2239,7 +2222,8 @@ impl Mail {
                             }
                             continue;
                         }
-                    };
+                    }
+                    let Some(status) = status else { continue };
                     let caught_up = status == Status::UpToDate;
                     if caught_up {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
@@ -2343,15 +2327,7 @@ impl Mail {
                 state.progress = None;
                 state.checking = false;
             }
-            let since = match status {
-                Status::UpToDate => None,
-                Status::Syncing | Status::NoPassword => state.failing_since,
-                Status::Offline
-                | Status::InUse
-                | Status::Untrusted
-                | Status::LoginRefused
-                | Status::Stopped(_) => state.failing_since.or_else(|| Some(SystemTime::now())),
-            };
+            let since = status.failing_since(state.failing_since);
             state.status = status;
             self.set_failing_since(account, since);
         }
@@ -2573,7 +2549,10 @@ struct RotatedToken {
 
 impl oauth::RefreshKeeper for RotatedToken {
     fn keep(&self, refresh_token: &Secret) {
-        if let Err(error) = self.passwords.set(&self.host, &self.username, refresh_token.expose()) {
+        if let Err(error) = self
+            .passwords
+            .set(&self.host, &self.username, refresh_token.expose())
+        {
             log::warn!("{error}");
         }
     }

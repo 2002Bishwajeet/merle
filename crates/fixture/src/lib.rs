@@ -7,6 +7,7 @@
 
 mod client;
 mod http;
+mod leak;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -19,6 +20,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 pub use client::{Connection, Imap, Reply, Untagged};
 pub use http::HttpServer;
+pub use leak::shows;
 
 /// The fixture listens on localhost only.
 pub const HOST: &str = "127.0.0.1";
@@ -64,8 +66,13 @@ fn scripts_above(cwd: &std::path::Path) -> PathBuf {
 }
 
 fn run(script: &str) {
+    run_with(script, &[]);
+}
+
+fn run_with(script: &str, arguments: &[&str]) {
     let path = scripts().join(script);
     let status = Command::new(&path)
+        .args(arguments)
         .status()
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(status.success(), "{} failed: {status}", path.display());
@@ -107,6 +114,11 @@ fn hold_host_lock() {
 /// Resets the server to the seed state: alice holds the corpus, bob is empty.
 pub fn reset() {
     run("seed.sh");
+}
+
+/// Adds the account `name@rust-mail.test` with `password`, until the next [`reset`].
+pub fn add_account(name: &str, password: &str) {
+    run_with("account.sh", &[name, password]);
 }
 
 /// Stops the server, keeping its data, as an outage would: connections drop and new ones are

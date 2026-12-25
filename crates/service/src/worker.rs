@@ -58,6 +58,36 @@ pub enum Status {
     Stopped(String),
 }
 
+impl Status {
+    /// Where `event` leaves the sync of an account, read over POP3 or not. `None` when it says nothing
+    /// about that.
+    pub fn after(event: &SyncEvent, pop3: bool) -> Option<Status> {
+        match event {
+            SyncEvent::Progress { .. } => Some(Status::Syncing),
+            SyncEvent::Watching => Some(Status::UpToDate),
+            SyncEvent::Retrying { error, .. } => Some(match error {
+                Error::Certificate(_) => Status::Untrusted,
+                Error::Busy { .. } | Error::TooManyConnections(_) if pop3 => Status::InUse,
+                _ => Status::Offline,
+            }),
+            SyncEvent::Failed { .. } | SyncEvent::Refused { .. } | SyncEvent::TooLarge { .. } => None,
+        }
+    }
+
+    /// Since when an account that gets here has been failing, when before it had been since `before`.
+    pub fn failing_since(&self, before: Option<SystemTime>) -> Option<SystemTime> {
+        match self {
+            Status::UpToDate => None,
+            Status::Syncing | Status::NoPassword => before,
+            Status::Offline
+            | Status::InUse
+            | Status::Untrusted
+            | Status::LoginRefused
+            | Status::Stopped(_) => before.or_else(|| Some(SystemTime::now())),
+        }
+    }
+}
+
 /// What a [`Worker`] tells whoever started it.
 #[derive(Debug)]
 pub enum Report {

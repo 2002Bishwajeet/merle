@@ -80,7 +80,7 @@ impl Smtp {
 
     /// A connection, encrypted as the server asks and logged in.
     async fn connect(&self) -> Result<AsyncSmtpConnection> {
-        in_time(TIMEOUT, self.log_in()).await?
+        in_time(TIMEOUT, Box::pin(self.log_in())).await?
     }
 
     async fn log_in(&self) -> Result<AsyncSmtpConnection> {

@@ -1,0 +1,412 @@
+//! `merle-server serve` against the local mail fixture (scripts/fixture/): it syncs and sends, stops
+//! cleanly in the middle of either, and shows no secret. Each test resets the server, so nextest runs
+//! them one at a time (`.config/nextest.toml`).
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::fs;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use common::{Home, Link, Running, account, alice, due, holds, random_secret, stored, wait_until};
+use engine::{Action, Flags, Messages, Protocol, StoreMode};
+use fixture::{ALICE, BOB, Imap};
+
+fn fresh_fixture() -> bool {
+    if !fixture::start() {
+        return false;
+    }
+    fixture::reset();
+    true
+}
+
+fn deliver(to: &fixture::Account, subject: &str) {
+    let message = format!(
+        "From: Dan <dan@rust-mail.test>\r\nTo: {}\r\nSubject: {subject}\r\n\
+         Message-ID: <{}@rust-mail.test>\r\n\r\nHello\r\n",
+        to.email,
+        random_secret()
+    );
+    let append = format!("APPEND INBOX {{{}}}", message.len());
+    let reply = Imap::login(to).run(&append, Some(message.as_bytes())).unwrap();
+    assert!(reply.status.starts_with("OK"), "{}", reply.status);
+}
+
+/// How many messages bob has at the fixture.
+fn received() -> usize {
+    let reply = Imap::login(&BOB).run("SELECT INBOX", None).unwrap();
+    let count = reply
+        .untagged
+        .iter()
+        .find_map(|answer| answer.line.strip_suffix(" EXISTS"));
+    count.unwrap().trim_start_matches("* ").parse().unwrap()
+}
+
+const UP_TO_DATE: &str = "account 1 is up to date";
+
+#[test]
+fn mail_delivered_while_the_server_idles_is_stored_and_a_queued_draft_is_sent() {
+    if !fresh_fixture() {
+        return;
+    }
+    let home = Home::new();
+    home.save(&alice(), ALICE.password);
+    home.send(7, &alice(), "Hello");
+    let running = home.start();
+    running.wait_for_log(UP_TO_DATE);
+    running.wait_for_log("account 1 sent draft 7");
+    let store = home.store();
+    assert_eq!(
+        stored(&store, alice().id, "INBOX").len(),
+        fixture::seeded("INBOX")
+    );
+
+    deliver(&ALICE, "While it idles");
+    let arrived = || holds(&store, alice().id, "While it idles");
+    wait_until("new mail", arrived, || running.log());
+    wait_until("sent mail", || received() == 1, || running.log());
+    running.stop("TERM").cleanly();
+}
+
+#[test]
+fn imap_and_pop3_accounts_sync_side_by_side_and_queued_changes_reach_the_server() {
+    if !fresh_fixture() {
+        return;
+    }
+    deliver(&BOB, "Over POP3");
+    let home = Home::new();
+    let keep = Protocol::Pop3 {
+        delete_after_days: None,
+    };
+    let bob = account(2, BOB.email, keep, fixture::POP3S_PORT);
+    home.save(&alice(), ALICE.password);
+    home.save(&bob, BOB.password);
+    let running = home.start();
+    running.wait_for_log(UP_TO_DATE);
+    running.wait_for_log("account 2 is up to date");
+    running.stop("TERM").cleanly();
+
+    let mut store = home.store();
+    assert!(holds(&store, bob.id, "Over POP3"));
+    let newest = stored(&store, alice().id, "INBOX").pop().unwrap();
+    let mut mailboxes = store.mailboxes(alice().id).unwrap();
+    mailboxes.retain(|(_, mailbox)| mailbox.name == "INBOX");
+    let uid = newest.uid.unwrap();
+    let flag = Action::Flag {
+        messages: Messages {
+            mailbox: "INBOX".into(),
+            uid_validity: mailboxes[0].1.sync.unwrap().uid_validity,
+            uids: vec![uid],
+        },
+        mode: StoreMode::Add,
+        flags: Flags {
+            flagged: true,
+            ..Flags::default()
+        },
+    };
+    store.queue(alice().id, &flag).unwrap();
+    let running = home.start();
+    let mut imap = Imap::login(&ALICE);
+    imap.run("SELECT INBOX", None).unwrap();
+    let mut flagged = || {
+        let reply = imap.run(&format!("UID FETCH {} FLAGS", uid.get()), None).unwrap();
+        reply
+            .untagged
+            .iter()
+            .any(|answer| answer.line.contains("\\Flagged"))
+    };
+    wait_until("flag on the server", &mut flagged, || running.log());
+    running.stop("TERM").cleanly();
+}
+
+#[test]
+fn snoozed_mail_due_comes_back_while_the_server_runs() {
+    if !fresh_fixture() {
+        return;
+    }
+    let home = Home::new();
+    home.save(&alice(), ALICE.password);
+    let running = home.start();
+    running.wait_for_log(UP_TO_DATE);
+    running.stop("TERM").cleanly();
+
+    let mut store = home.store();
+    let inbox = common::mailbox(&store, alice().id, "INBOX").unwrap();
+    let snoozed = stored(&store, alice().id, "INBOX").pop().unwrap();
+    let until = SystemTime::now() + Duration::from_secs(5);
+    store.snooze(inbox, snoozed.thread, until).unwrap();
+    let running = home.start();
+    running.wait_for_log("runs, accounts: 1");
+    assert!(store.next_wake().unwrap().is_some());
+    let back = || store.next_wake().unwrap().is_none();
+    wait_until("mail back", back, || running.log());
+    running.stop("TERM").cleanly();
+}
+
+/// The link goes quiet part way through the mail, so the signal always comes in the middle of the sync.
+#[test]
+fn sigterm_during_a_sync_exits_0_in_time_and_leaves_the_store_consistent() {
+    if !fresh_fixture() {
+        return;
+    }
+    let home = Home::new();
+    let link = Link::quiet_after(30_000);
+    let through = account(1, ALICE.email, Protocol::Imap, link.port);
+    home.save(&through, ALICE.password);
+    let running = home.start();
+    wait_until("quiet link", || link.is_quiet(), || running.log());
+    let log = running.stop("TERM").cleanly();
+    assert!(!log.contains(UP_TO_DATE), "{log}");
+
+    let count = |home: &Home| {
+        let store = home.store();
+        assert_eq!(store.damage().unwrap(), Vec::<String>::new());
+        stored(&store, alice().id, "INBOX").len()
+    };
+    assert!(count(&home) <= fixture::seeded("INBOX"));
+    home.store().save_account(&alice()).unwrap();
+    let running = home.start();
+    running.wait_for_log(UP_TO_DATE);
+    running.stop("TERM").cleanly();
+    assert_eq!(count(&home), fixture::seeded("INBOX"));
+}
+
+#[test]
+fn unsent_mail_stays_queued_and_goes_out_at_the_next_start() {
+    if !fresh_fixture() {
+        return;
+    }
+    let home = Home::new();
+    let mut unreachable = alice();
+    unreachable.smtp.port = 1;
+    home.save(&unreachable, ALICE.password);
+    home.send(7, &unreachable, "Hello");
+    let running = home.start();
+    running.wait_for_log("account 1: draft 7 waits to be sent");
+    running.stop("TERM").cleanly();
+    assert_eq!((due(&home.store(), alice().id), received()), (true, 0));
+
+    home.store().save_account(&alice()).unwrap();
+    let running = home.start();
+    running.wait_for_log("account 1 sent draft 7");
+    running.stop("TERM").cleanly();
+    assert_eq!((due(&home.store(), alice().id), received()), (false, 1));
+}
+
+/// The steps of docs/SECURITY-SERVER.md, "The test for "no secret in logs"".
+#[test]
+fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_connection_or_a_crash() {
+    if !fresh_fixture() {
+        return;
+    }
+    let [password, wrong, body] = [random_secret(), random_secret(), random_secret()];
+    fixture::add_account("carol", &password);
+    let link = Link::quiet_after(usize::MAX);
+    let home = Home::new();
+    let carol = account(1, "carol@rust-mail.test", Protocol::Imap, link.port);
+    home.save(&carol, &password);
+    home.send(7, &carol, &body);
+    home.save(
+        &account(2, BOB.email, Protocol::Imap, fixture::IMAPS_PORT),
+        &wrong,
+    );
+    let mut command = home.command();
+    command.env("RUST_LOG", "trace").env("RUST_BACKTRACE", "full");
+    let running = Running::new(&mut command);
+    running.wait_for_log(UP_TO_DATE);
+    running.wait_for_log("account 1 sent draft 7");
+    running.wait_for_log("account 2: its server refused the sign-in");
+    link.cut();
+    running.wait_for_log("account 1 can't reach its server");
+    let worked = running.stop("TERM").cleanly();
+
+    // The shell lets the crash write a core file, which only the server itself then prevents.
+    let mut crash = Command::new("sh");
+    crash.args(["-c", "ulimit -c unlimited; exec \"$@\"", "sh"]);
+    crash.arg(command.get_program()).args(command.get_args());
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            crash.env(name, value);
+        }
+    }
+    crash.env("MERLE_TEST_CRASH", "1").current_dir(home.directory());
+    let crashed = Running::new(&mut crash).wait();
+    assert_eq!(
+        (crashed.status.signal().is_some(), crashed.status.core_dumped()),
+        (true, false),
+        "{}",
+        crashed.log
+    );
+    assert!(
+        crashed.log.contains("ERROR mail_server::logger: crashed at "),
+        "{}",
+        crashed.log
+    );
+
+    let secrets: [(&str, &[u8]); 4] = [
+        ("password", password.as_bytes()),
+        ("refused password", wrong.as_bytes()),
+        ("body", body.as_bytes()),
+        ("root key", &home.root),
+    ];
+    for log in [worked, crashed.log] {
+        assert!(log.contains("INFO mail_server::serve: merle-server "), "{log}");
+        for (name, secret) in secrets {
+            assert!(
+                !fixture::shows(log.as_bytes(), secret),
+                "the {name} is in the log: {log}"
+            );
+        }
+    }
+}
+
+/// `VmRSS`, which the kernel shows of a process that hides the rest of its memory.
+fn resident_kib(id: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{id}/status")).unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .unwrap();
+    line.trim().trim_end_matches(" kB").parse().unwrap()
+}
+
+#[test]
+#[allow(clippy::print_stderr)] // guard: the measurement is the point of the test
+fn idle_memory_with_one_account_is_measured() {
+    if !fresh_fixture() {
+        return;
+    }
+    let home = Home::new();
+    home.save(&alice(), ALICE.password);
+    let running = home.start();
+    running.wait_for_log(UP_TO_DATE);
+    std::thread::sleep(Duration::from_secs(10));
+    let resident = resident_kib(running.id()) / 1024;
+    running.stop("TERM").cleanly();
+    eprintln!("merle-server idles at {resident} MB with one account");
+    assert!(resident < 64, "{resident} MB");
+}
+
+const TEST_UNIT: &str = "merle-server-test";
+
+fn sudo(arguments: &[&str]) -> String {
+    let output = Command::new("sudo").arg("-n").args(arguments).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{arguments:?}: {said}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The shipped unit, installed under another name and run as the user of the tests, so that the machine
+/// needs no `merle` user and keeps a server it may have. Nothing of the sandbox is changed.
+struct Installed {
+    binary: String,
+    unit: String,
+    state: PathBuf,
+}
+
+impl Installed {
+    fn new(credentials: &Path) -> Installed {
+        let installed = Installed {
+            binary: format!("/usr/local/bin/{TEST_UNIT}"),
+            unit: format!("/run/systemd/system/{TEST_UNIT}.service"),
+            state: Path::new("/var/lib").join(TEST_UNIT),
+        };
+        let id = |what| {
+            let output = Command::new("id").arg(what).output().unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let changes = format!(
+            "[Service]\nUser={}\nStateDirectory=\nStateDirectory={TEST_UNIT}\n\
+             LoadCredentialEncrypted=\nLoadCredential=\nLoadCredential=merle-root-key:{0}/merle-root-key\n\
+             LoadCredential=merle-root-key-sealed:{0}/merle-root-key-sealed\n\
+             Environment=MERLE_TEST_ANY_CERTIFICATE=1\n\
+             ExecStart=\nExecStart={} serve --profile ${{STATE_DIRECTORY}}\n",
+            credentials.display(),
+            installed.binary,
+        );
+        let change = credentials.join("test.conf");
+        fs::write(&change, changes).unwrap();
+        let shipped = fixture::scripts().join("../../packaging/linux/merle-server.service");
+        let install = |from: &Path, to: &str, mode: &str| {
+            sudo(&["install", "-D", "-m", mode, &from.display().to_string(), to]);
+        };
+        install(
+            Path::new(env!("CARGO_BIN_EXE_merle-server")),
+            &installed.binary,
+            "755",
+        );
+        install(&shipped, &installed.unit, "644");
+        install(&change, &format!("{}.d/test.conf", installed.unit), "644");
+        let state = installed.state.display().to_string();
+        sudo(&[
+            "install",
+            "-d",
+            "-m",
+            "700",
+            "-o",
+            &id("-un"),
+            "-g",
+            &id("-gn"),
+            &state,
+        ]);
+        sudo(&["systemctl", "daemon-reload"]);
+        installed
+    }
+
+    fn log() -> String {
+        sudo(&["journalctl", "--unit", TEST_UNIT, "--output=cat", "--no-pager"])
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        let drop_ins = format!("{}.d", self.unit);
+        let state = self.state.display().to_string();
+        for arguments in [
+            ["systemctl", "stop", TEST_UNIT].as_slice(),
+            &["rm", "-rf", &self.binary, &self.unit, &drop_ins, &state],
+            &["systemctl", "daemon-reload"],
+        ] {
+            Command::new("sudo").arg("-n").args(arguments).output().ok();
+        }
+    }
+}
+
+/// A system call the sandbox refuses shows only when it is made (docs/SECURITY-SERVER.md, BOX-3).
+#[test]
+#[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
+fn the_server_syncs_and_sends_inside_its_systemd_sandbox() {
+    let sudo_works = Command::new("sudo").args(["-n", "true"]).output();
+    if !Path::new("/run/systemd/system").is_dir() || !sudo_works.is_ok_and(|output| output.status.success()) {
+        eprintln!("SKIP: installing a system unit needs systemd and sudo without a password, as in CI");
+        return;
+    }
+    if !fresh_fixture() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::at(directory, Path::new("/var/lib").join(TEST_UNIT));
+    let _installed = Installed::new(&home.credentials());
+    home.save(&alice(), ALICE.password);
+    home.send(7, &alice(), "Hello");
+    sudo(&["systemctl", "start", TEST_UNIT]);
+    let logged = |text: &str| wait_until(text, || Installed::log().contains(text), Installed::log);
+    logged(UP_TO_DATE);
+    logged("account 1 sent draft 7");
+    deliver(&ALICE, "Into the sandbox");
+    let store = home.store();
+    let arrived = || holds(&store, alice().id, "Into the sandbox");
+    wait_until("new mail", arrived, Installed::log);
+    wait_until("sent mail", || received() == 1, Installed::log);
+    sudo(&["systemctl", "stop", TEST_UNIT]);
+    let ended = sudo(&["systemctl", "show", "--property=Result,ExecMainStatus", TEST_UNIT]);
+    assert_eq!(
+        ended.trim(),
+        "Result=success\nExecMainStatus=0",
+        "{}",
+        Installed::log()
+    );
+}

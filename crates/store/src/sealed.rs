@@ -34,6 +34,28 @@ const HOST_AND_TPM2: [u128; 4] = [
     0xafbf_eaac_eb6a_4a37_9541_9d13_5c47_f37b,
 ];
 
+#[cfg(any(test, feature = "testing"))]
+const PINNED_SRK: u128 = HOST_AND_TPM2[2];
+
+/// Writes the credentials systemd gives a server whose root key is `root` into `credentials`, for tests.
+#[cfg(any(test, feature = "testing"))]
+pub fn give_root_key(credentials: &Path, root: [u8; KEY_LEN]) {
+    write_credentials(credentials, &root, PINNED_SRK);
+}
+
+/// As [`give_root_key`], with the encrypted copy sealed to the key `header` names.
+#[cfg(any(test, feature = "testing"))]
+fn write_credentials(credentials: &Path, root: &[u8], header: u128) {
+    let encrypted = BASE64_STANDARD.encode([header.to_be_bytes().as_slice(), &[0x5a; 64]].concat());
+    let (first, second) = encrypted.split_at(69);
+    for (name, content) in [
+        (ROOT_KEY, root),
+        (SEALED_ROOT_KEY, format!("{first}\n{second}\n").as_bytes()),
+    ] {
+        std::fs::write(credentials.join(name), content).expect("the test's credentials can be written");
+    }
+}
+
 const KEY_FILE: &str = "mail.keys";
 /// The key file is this, its version, the sealed store key, and the SHA-256 of all before it, which
 /// tells a damaged file from a wrong root key.

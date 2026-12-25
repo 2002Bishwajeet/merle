@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::process::{Command, Output};
 
-use base64::prelude::{BASE64_STANDARD_NO_PAD, BASE64_URL_SAFE_NO_PAD};
 use engine::testing::{TokenEndpoint, test_client};
 use engine::{Credential, Provider};
 use tempfile::TempDir;
@@ -12,10 +10,9 @@ use zeroize::ZeroizeOnDrop;
 use super::*;
 use crate::key::tests::account as mail_account;
 use crate::key::{credential_in, open_backend_in};
-use crate::{Backend, DATABASE, HOME_VARIABLE, Passwords, WithPasswords, open_profile};
+use crate::{Backend, DATABASE, HOME_VARIABLE, Passwords, WithPasswords, open_profile, profile_directory};
 
 const HOST: &str = "imap.example.com";
-const PINNED_SRK: u128 = HOST_AND_TPM2[2];
 
 /// A server's profile and the credentials systemd gives it, in a temporary directory.
 struct Server {
@@ -30,7 +27,7 @@ impl Server {
             root: random().to_vec(),
         };
         fs::create_dir(server.credentials()).unwrap();
-        give_root_key(&server.credentials(), &server.root, PINNED_SRK);
+        write_credentials(&server.credentials(), &server.root, PINNED_SRK);
         server
     }
 
@@ -72,13 +69,6 @@ fn random() -> [u8; KEY_LEN] {
 
 fn random_password() -> String {
     BASE64_STANDARD.encode(random())
-}
-
-fn give_root_key(credentials: &Path, root: &[u8], header: u128) {
-    fs::write(credentials.join(ROOT_KEY), root).unwrap();
-    let encrypted = BASE64_STANDARD.encode([header.to_be_bytes().as_slice(), &random(), &random()].concat());
-    let (first, second) = encrypted.split_at(69);
-    fs::write(credentials.join(SEALED_ROOT_KEY), format!("{first}\n{second}\n")).unwrap();
 }
 
 /// Every file in `directory`, by name.
@@ -179,7 +169,7 @@ fn a_missing_root_key_credential_is_an_unavailable_backend() {
 fn a_root_key_that_is_not_32_bytes_is_refused() {
     let server = Server::new();
     for length in [0, 31, 33, 64] {
-        give_root_key(&server.credentials(), &vec![7; length], PINNED_SRK);
+        write_credentials(&server.credentials(), &vec![7; length], PINNED_SRK);
         assert_eq!(
             server.open(true).err(),
             Some(Error::Unavailable("merle-root-key is not 32 bytes".into())),
@@ -208,7 +198,7 @@ fn a_root_key_not_sealed_to_the_host_and_its_tpm_is_refused() {
         ("unknown", 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
     ];
     for (name, header) in headers {
-        give_root_key(&server.credentials(), &server.root, header);
+        write_credentials(&server.credentials(), &server.root, header);
         assert_eq!(server.open(true).err(), Some(Error::NotTpmBound), "{name}");
     }
     for (name, copy) in [("not base64", "*"), ("cut short", "FBQljBiiQM2Q")] {
@@ -229,7 +219,7 @@ fn each_system_scoped_host_and_tpm2_header_is_accepted() {
         0x1414_2588_18a2_40cd_900b_ce86_2db5_c7b9,
         0xafbf_eaac_eb6a_4a37_9541_9d13_5c47_f37b,
     ] {
-        give_root_key(&server.credentials(), &server.root, header);
+        write_credentials(&server.credentials(), &server.root, header);
         assert_eq!(server.open(true).err(), None, "{header:x}");
     }
 }
@@ -295,7 +285,7 @@ fn a_store_whose_key_file_is_missing_is_refused_and_nothing_is_written() {
 fn another_root_key_is_the_wrong_root_key_not_a_corrupt_file() {
     let server = Server::new();
     server.passwords();
-    give_root_key(&server.credentials(), &random(), PINNED_SRK);
+    write_credentials(&server.credentials(), &random(), PINNED_SRK);
     assert_eq!(server.open(true).err(), Some(Error::WrongRootKey));
 }
 
@@ -439,10 +429,7 @@ fn a_rotated_refresh_token_is_read_back_after_the_store_is_reopened() {
     passwords.set(HOST, "ada", "first").unwrap();
     assert_eq!(refresh(&passwords, "rotated").as_deref(), Some("first"));
     drop(passwords);
-    assert_eq!(
-        server.passwords().get(HOST, "ada"),
-        Ok(Some("rotated".into()))
-    );
+    assert_eq!(server.passwords().get(HOST, "ada"), Ok(Some("rotated".into())));
 }
 
 #[test]
@@ -505,7 +492,7 @@ fn child(name: &str, server: &Server) -> Command {
 #[test]
 fn a_root_key_in_the_environment_is_ignored() {
     if std::env::var_os(CHILD).is_some() {
-        let refused = open_profile(Backend::Tpm2, true).err();
+        let refused = open_profile(profile_directory(), Backend::Tpm2, true).err();
         assert_eq!(
             refused,
             Some(Error::Unavailable("systemd passed no credentials".into()))
@@ -561,11 +548,13 @@ fn log_everything_fail_and_crash() {
     let [password, token] = ["password", "token"].map(|name| fs::read_to_string(name).unwrap());
     let root = fs::read(credentials.join(ROOT_KEY)).unwrap();
     let fail = || {
-        let error = open_profile(Backend::Tpm2, true).err().unwrap();
+        let error = open_profile(profile_directory(), Backend::Tpm2, true)
+            .err()
+            .unwrap();
         log::error!("{error} {error:?}");
     };
 
-    let (opened, passwords) = open_profile(Backend::Tpm2, true).unwrap();
+    let (opened, passwords) = open_profile(profile_directory(), Backend::Tpm2, true).unwrap();
     let passwords = passwords.unwrap();
     passwords.set(HOST, "ada", &password).unwrap();
     let held = passwords.get(HOST, "ada").unwrap().unwrap();
@@ -580,13 +569,13 @@ fn log_everything_fail_and_crash() {
     let error = credential_in(passwords.clone(), &stranger, None).err().unwrap();
     log::error!("{error} {error:?}");
 
-    give_root_key(&credentials, &root[..31], PINNED_SRK);
+    write_credentials(&credentials, &root[..31], PINNED_SRK);
     fail();
-    give_root_key(&credentials, &root, 0);
+    write_credentials(&credentials, &root, 0);
     fail();
-    give_root_key(&credentials, &random(), PINNED_SRK);
+    write_credentials(&credentials, &random(), PINNED_SRK);
     fail();
-    give_root_key(&credentials, &root, PINNED_SRK);
+    write_credentials(&credentials, &root, PINNED_SRK);
     let key_file = fs::read(profile.join(KEY_FILE)).unwrap();
     fs::write(profile.join(KEY_FILE), &key_file[1..]).unwrap();
     fail();
@@ -603,75 +592,6 @@ fn log_everything_fail_and_crash() {
     opened.store.conn.execute_batch(refuse).unwrap();
     refresh(&passwords, &token);
     panic!("crashed while it held {held:?}");
-}
-
-/// `secret` as a log could show it: as it is, in hex, base64, base64url and percent-encoded, and as
-/// `Debug` prints bytes.
-fn spellings(secret: &[u8]) -> Vec<Vec<u8>> {
-    let hex: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
-    let percent = secret.iter().fold(String::new(), |mut text, byte| {
-        match byte.is_ascii_alphanumeric() {
-            true => text.push(char::from(*byte)),
-            false => write!(text, "%{byte:02X}").unwrap(),
-        }
-        text
-    });
-    let debug = format!("{secret:?}");
-    vec![
-        secret.to_vec(),
-        hex.to_uppercase().into_bytes(),
-        hex.into_bytes(),
-        BASE64_STANDARD_NO_PAD.encode(secret).into_bytes(),
-        BASE64_URL_SAFE_NO_PAD.encode(secret).into_bytes(),
-        percent.into_bytes(),
-        debug.trim_matches(['[', ']']).as_bytes().to_vec(),
-    ]
-}
-
-const DUMP_ROW: usize = 16;
-
-/// The bytes of a hex dump's row in `line`, in groups of one or two bytes, without the row's text
-/// column. `--` stands for each byte a short row lacks.
-fn hex_row(line: &str) -> Vec<u8> {
-    let (mut longest, mut run) = (Vec::new(), Vec::new());
-    for word in line.split_whitespace() {
-        let digits = word.trim_end_matches('-');
-        let is_group = matches!(digits.len(), 2 | 4) && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !is_group {
-            run.clear();
-            continue;
-        }
-        let bytes = (0..digits.len()).step_by(2);
-        run.extend(bytes.map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap()));
-        if run.len() > longest.len() {
-            longest.clone_from(&run);
-        }
-    }
-    longest.truncate(DUMP_ROW);
-    longest
-}
-
-/// The bytes of every hex dump in `text`, whose rows would split a secret.
-fn hex_dumps(text: &str) -> Vec<u8> {
-    text.lines().flat_map(hex_row).collect()
-}
-
-#[test]
-fn a_secret_split_across_the_rows_of_a_hex_dump_is_found() {
-    let ureq_proto = "\
-TRACE ureq_proto::util: 7b22 7265 6672 6573 685f 746f 6b65 6e22  {\"refresh_token\"
-TRACE ureq_proto::util: 3a22 6875 6e74 6572 3268 756e 7465 7232  :\"hunter2hunter2
-TRACE ureq_proto::util: 6875 6e74 6572 3222 7d-- ---- ---- ----  hunter2\"}.......
-";
-    let hexdump = "\
-00000000  7b 22 72 65 66 72 65 73  68 5f 74 6f 6b 65 6e 22  |{\"refresh_token\"|
-00000010  3a 22 68 75 6e 74 65 72  32 68 75 6e 74 65 72 32  |:\"hunter2hunter2|
-00000020  68 75 6e 74 65 72 32 22  7d                       |hunter2\"}|
-";
-    for dump in [ureq_proto, hexdump] {
-        let bytes = hex_dumps(dump);
-        assert_eq!(bytes, br#"{"refresh_token":"hunter2hunter2hunter2"}"#, "{dump}");
-    }
 }
 
 #[test]
@@ -711,7 +631,6 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
     }
     let key = server.open(false).unwrap().0.key;
     let root = server.root_key().0;
-    let dumped = hex_dumps(&text);
     let secrets: [(&str, &[u8]); 4] = [
         ("password", password.as_bytes()),
         ("refresh token", token.as_bytes()),
@@ -719,13 +638,7 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
         ("root key", &root.0),
     ];
     for (name, secret) in secrets {
-        for spelling in spellings(secret) {
-            assert!(!holds(&capture, &spelling), "the {name} is in the output");
-            assert!(
-                !holds(&dumped, &spelling),
-                "the {name} is in a hex dump in the output"
-            );
-        }
+        assert!(!fixture::shows(&capture, secret), "the {name} is in the output");
     }
     let left: Vec<_> = files_named(server.directory.path(), "core");
     assert!(!output.status.success() && left.is_empty(), "{left:?}");

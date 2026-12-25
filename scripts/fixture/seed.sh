@@ -4,14 +4,11 @@
 # Bob starts empty. Needs up.sh first.
 source "$(dirname "$0")/lib.sh"
 
-domain=$(jmap '[["x:Domain/query",{},"q"]]' | grep -oE '"ids":\["[^"]+"' | cut -d'"' -f4)
-[ -n "$domain" ] || { echo "fixture: no domain, run scripts/fixture/up.sh first" >&2; exit 1; }
-
-user() { echo '"'"$1"'":{"@type":"User","name":"'"$1"'","domainId":"'"$domain"'","credentials":{"0":{"@type":"Password","secret":"'"$1"'-fixture-pw"}}}'; }
+domain=$(domain_id)
 jmap '[
   ["x:Account/query",{},"q"],
   ["x:Account/set",{"#destroy":{"resultOf":"q","name":"x:Account/query","path":"/ids"}},"d"],
-  ["x:Account/set",{"create":{'"$(user alice),$(user bob)"'}},"c"]
+  ["x:Account/set",{"create":{'"$(user alice alice-fixture-pw),$(user bob bob-fixture-pw)"'}},"c"]
 ]' >/dev/null
 
 imap=(curl -sSf --insecure -u "alice@$DOMAIN:alice-fixture-pw")

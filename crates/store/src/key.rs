@@ -175,14 +175,21 @@ pub struct OpenedProfile {
 /// that fails here doesn't keep the profile closed.
 pub type WithPasswords = (OpenedProfile, std::result::Result<Passwords, PasswordError>);
 
-/// Opens the database in [`profile_directory`] with its key from `backend`, and the account passwords
-/// kept there. With `create`, a profile that doesn't exist yet is created; without, that is
-/// [`Error::NoProfile`].
-pub fn open_profile(backend: Backend, create: bool) -> Result<WithPasswords> {
+/// Opens the database in `directory`, usually [`profile_directory`], with its key from `backend`, and
+/// the account passwords kept there. With `create`, a profile that doesn't exist yet is created; without,
+/// that is [`Error::NoProfile`].
+pub fn open_profile(directory: Option<PathBuf>, backend: Backend, create: bool) -> Result<WithPasswords> {
     let credentials = std::env::var_os(CREDENTIALS_VARIABLE)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
-    open_backend_in(profile_directory(), backend, credentials.as_deref(), create)
+    open_backend_in(directory, backend, credentials.as_deref(), create)
+}
+
+/// Opens the profile of a server in `directory`, created if it doesn't exist yet, as the server does when
+/// systemd hands it `credentials`.
+#[cfg(any(test, feature = "testing"))]
+pub fn open_server_profile(directory: &Path, credentials: &Path) -> Result<WithPasswords> {
+    open_backend_in(Some(directory.to_owned()), Backend::Tpm2, Some(credentials), true)
 }
 
 pub(crate) fn open_backend_in(
@@ -221,13 +228,21 @@ fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: boo
     let directory = directory.ok_or(Error::NoProfileDirectory)?;
     let database = directory.join(DATABASE);
     if create {
-        std::fs::create_dir_all(&directory)
+        create_private(&directory)
             .map_err(|error| Error::Database(format!("{}: {error}", directory.display())))?;
     } else if !database.exists() {
         return Err(Error::NoProfile(database.display().to_string()));
     }
     let (store, key) = Store::open_keyed(&database, keys)?;
     Ok(OpenedProfile { database, key, store })
+}
+
+/// Creates `directory` and those above it that don't exist yet, for their owner only where file modes say so.
+fn create_private(directory: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(directory)
 }
 
 /// Why the backend kept or gave back no account password.
@@ -371,7 +386,10 @@ struct RotatedToken {
 impl RefreshKeeper for RotatedToken {
     fn keep(&self, refresh_token: &Secret) {
         // ponytail: a failed save keeps the old token, which the provider still takes for a while.
-        if let Err(error) = self.passwords.set(&self.host, &self.username, refresh_token.expose()) {
+        if let Err(error) = self
+            .passwords
+            .set(&self.host, &self.username, refresh_token.expose())
+        {
             log::warn!("a new refresh token wasn't saved: {error}");
         }
     }
@@ -493,6 +511,18 @@ pub(crate) mod tests {
     fn an_account_whose_keyring_has_no_password_is_told_there_is_no_such_secret() {
         let error = credential_in(Passwords::in_memory(), &account(7), None).unwrap_err();
         assert_eq!(error, Error::NoSuchSecret(7));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_profile_directory_is_its_owners_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("merle");
+        drop(open_profile(Some(profile.clone()), Backend::Test, true).unwrap());
+        let mode = std::fs::metadata(profile).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

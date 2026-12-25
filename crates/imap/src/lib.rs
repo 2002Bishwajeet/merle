@@ -22,8 +22,8 @@ use std::time::Duration;
 use engine::oauth::Grant;
 use engine::{
     Account, Credential, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure,
-    MessageSummary, ModSeq, PartBytes, Query, Result, Secret, Section, StoreMode, SyncState, TlsMode, Uid, UidRange,
-    UidValidity,
+    MessageSummary, ModSeq, PartBytes, Query, Result, Secret, Section, StoreMode, SyncState, TlsMode, Uid,
+    UidRange, UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;

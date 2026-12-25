@@ -5,10 +5,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Credential, Delivery, Error, Identities, LocalDraft, LocalSent, Outbox, Outgoing,
-    Protocol, SentMailbox, Transport,
+    Account, AccountId, Action, Credential, Delivery, Error, Identities, LocalDraft, LocalSent, Outbox,
+    Outgoing, Protocol, SentMailbox, Transport,
 };
-use mail_mime::{AttachmentUnreadable, Draft};
+use mail_mime::{AttachmentUnreadable, Draft, build_message};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
 use mail_store::{Key, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -412,7 +412,7 @@ fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<
 
 /// `draft` as the mime crate builds it, from the identity it is sent as, with its files read:
 /// those `store` keeps from it, the rest from the disk.
-pub fn build_draft(
+fn build_draft(
     identities: &Identities,
     draft: &LocalDraft,
     store: Option<&Store>,
@@ -423,4 +423,17 @@ pub fn build_draft(
     };
     let files = mail_mime::read_attachments(&draft.attachments, kept)?;
     Ok(Draft::from_local(draft, identities, files))
+}
+
+/// The change that saves `draft`, built as [`build_draft`] does, to its account's Drafts mailbox.
+pub fn draft_save(
+    identities: &Identities,
+    draft: &LocalDraft,
+    store: Option<&Store>,
+) -> Result<Action, AttachmentUnreadable> {
+    Ok(Action::AppendDraft {
+        draft: draft.id,
+        message: build_message(&build_draft(identities, draft, store)?),
+        replaces: Vec::new(),
+    })
 }
