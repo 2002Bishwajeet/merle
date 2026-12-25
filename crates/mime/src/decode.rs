@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_quoted_printable_escape_is_kept() {
+    fn broken_quoted_printable_escapes_are_kept_up_to_the_end() {
         assert_eq!(
             decoded(TransferEncoding::QuotedPrintable, b"a=G1 b=4x =", 64),
             b"a=G1 b=4x ="
