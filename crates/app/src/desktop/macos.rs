@@ -4,7 +4,6 @@
 use std::sync::Once;
 
 use async_channel::Sender;
-use engine::Alert;
 use notify_rust::Notification;
 use objc2::MainThreadMarker;
 use objc2::runtime::AnyObject;
@@ -14,7 +13,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSString, ns_string};
 
-use super::{Request, target, text};
+use super::{Notice, Request};
 use crate::menu::WindowCommand;
 
 /// The bundle the installer makes (`package.metadata.packager` in crates/app/Cargo.toml): the
@@ -32,14 +31,12 @@ const ABOUT: &str =
 
 static APPLICATION: Once = Once::new();
 
-/// Shows `alert` from a thread of its own, which waits for a click until the notification goes.
-pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
-    let (title, body) = text(alert);
-    let opens = target(alert);
-    let id = alert.id;
+/// Shows `notice` from a thread of its own, which waits for a click until the notification goes.
+pub(super) fn show(notice: Notice, requests: Sender<Request>) {
+    let Notice { id, opens, .. } = notice;
     let mut notification = Notification::new();
-    notification.summary(&title).body(&body);
-    if alert.sound {
+    notification.summary(&notice.title).body(&notice.body);
+    if notice.sound {
         notification.sound_name(DEFAULT_SOUND);
     }
     let spawned = std::thread::Builder::new()
@@ -56,7 +53,7 @@ pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
                     let _ = requests.send_blocking(Request::Shown(id, NO_ID));
                     shown.wait_for_action(|action| {
                         if action == DEFAULT_ACTION {
-                            let _ = requests.send_blocking(Request::Open(opens));
+                            let _ = requests.send_blocking(opens);
                         }
                     });
                     let _ = requests.send_blocking(Request::Closed(id));
