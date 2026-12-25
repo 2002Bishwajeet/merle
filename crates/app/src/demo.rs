@@ -84,7 +84,8 @@ const JUNK_MAIL: &[u8] = b"From: Prize Desk <winner@prizes.example>\r\n\
     <p>Dear winner,</p><p>Claim your gift card before midnight.</p>\
     <img src=\"https://prizes.example/banner.png\" width=\"480\" height=\"120\">\r\n";
 
-const PROMOTION: &[u8] = b"From: Kettle & Co <hello@kettle.example>\r\n\
+/// A shop's sale, which is filed under Promotions by its header.
+pub const PROMOTION: &[u8] = b"From: Kettle & Co <hello@kettle.example>\r\n\
     Subject: 20% off every teapot this weekend\r\n\
     Message-ID: <teapots@kettle.example>\r\n\
     List-Unsubscribe: <https://kettle.example/unsubscribe>\r\n\
@@ -238,6 +239,11 @@ pub fn categorise(store: &mut Store) -> engine::Result<()> {
     for raw in [PROMOTION, SOCIAL] {
         deliver(store, raw)?;
     }
+    file(store)
+}
+
+/// Files all demo mail under categories by what is stored of it.
+pub fn file(store: &mut Store) -> engine::Result<()> {
     for account in store.accounts()? {
         loop {
             let batch = store.file_due(account.id, 500)?;
