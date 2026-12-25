@@ -8,7 +8,7 @@ use std::num::NonZeroU16;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use engine::Connect;
 use http_body_util::combinators::BoxBody;
@@ -44,7 +44,6 @@ const FORWARDED: [&str; 3] = ["forwarded", "x-real-ip", "via"];
 const FORWARDED_PREFIXES: [&str; 2] = ["x-forwarded-", "tailscale-"];
 
 const HEADERS_MAX: usize = 64 << 10;
-const HEADERS_TIME: Duration = Duration::from_secs(10);
 const BODY_TIME: Duration = Duration::from_secs(60);
 /// A body longer than this is one of the [`LARGE_BODIES`] in memory at a time.
 const LARGE_BODY: usize = 1 << 20;
@@ -56,11 +55,16 @@ const LINGER_MAX: u64 = 1 << 20;
 const KNOWN_MAX: usize = 64;
 const STRANGERS_MAX: usize = 32;
 const STRANGERS_PER_SOURCE: usize = 4;
-/// How long a connection has to show its token before a newer one can take its place.
+/// How long a connection that lost its place still has to show a token: agents on one machine share one
+/// address, and may open more than its places at once.
 const GRACE: Duration = Duration::from_millis(100);
+/// The most connections in their [`GRACE`]. One more closes the oldest of them at once.
+const LEAVING_MAX: usize = 128;
+/// The most connections with a task of their own: those of the limits above, and some that are closing.
+const TASKS_MAX: usize = KNOWN_MAX + STRANGERS_MAX + LEAVING_MAX + 32;
+/// How long to wait after a connection could not be taken.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 
-const SESSION_IDLE: Duration = Duration::from_secs(5 * 60);
-const EVENT_STREAM_COMMENT: Duration = Duration::from_secs(30);
 /// How often open streams and sessions are checked for a grant that was revoked.
 const LOOK_FOR_REVOKED: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -68,6 +72,27 @@ const MINUTE: Duration = Duration::from_secs(60);
 const SOURCES_LOGGED: usize = 20;
 
 type Answer = Response<BoxBody<Bytes, Infallible>>;
+
+/// What the endpoint waits for, which tests shorten.
+#[derive(Clone, Copy)]
+pub struct Times {
+    /// How long a session may be idle.
+    pub session_idle: Duration,
+    /// How long a client has to send its headers.
+    pub headers: Duration,
+    /// How often an open event stream gets a comment line.
+    pub stream_comment: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Times {
+        Times {
+            session_idle: Duration::from_secs(5 * 60),
+            headers: Duration::from_secs(10),
+            stream_comment: Duration::from_secs(30),
+        }
+    }
+}
 
 /// The local endpoint: `http://127.0.0.1:<port>/mcp`, for whoever has a token.
 pub struct HttpEndpoint<C: Connect> {
@@ -78,34 +103,26 @@ pub struct HttpEndpoint<C: Connect> {
 impl<C: Connect> HttpEndpoint<C> {
     /// Listens on `port` of the loopback address. No other address can be given (NET-1).
     pub async fn bind(server: MailServer<C>, key: TokenKey, port: NonZeroU16) -> std::io::Result<Self> {
-        Self::listen(server, key, port.get(), SESSION_IDLE).await
+        Self::listen(server, key, port.get(), Times::default()).await
     }
 
-    /// Listens on a free port, and ends sessions that are idle for `idle`.
+    /// Listens on a free port.
     #[cfg(feature = "testing")]
-    pub async fn on_a_free_port(
-        server: MailServer<C>,
-        key: TokenKey,
-        idle: Option<Duration>,
-    ) -> std::io::Result<Self> {
-        Self::listen(server, key, 0, idle.unwrap_or(SESSION_IDLE)).await
+    pub async fn on_a_free_port(server: MailServer<C>, key: TokenKey, times: Times) -> std::io::Result<Self> {
+        Self::listen(server, key, 0, times).await
     }
 
-    async fn listen(
-        server: MailServer<C>,
-        key: TokenKey,
-        port: u16,
-        idle: Duration,
-    ) -> std::io::Result<Self> {
+    async fn listen(server: MailServer<C>, key: TokenKey, port: u16, times: Times) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let server = server.for_grants();
-        let sessions = Arc::new(Sessions::new(idle));
+        let sessions = Arc::new(Sessions::new(times.session_idle));
         let config = StreamableHttpServerConfig::default()
             .enforce_origin_validation()
-            .with_sse_keep_alive(Some(EVENT_STREAM_COMMENT))
+            .with_sse_keep_alive(Some(times.stream_comment))
             .with_max_request_body_bytes(MAX_MESSAGE);
         let door = Door {
             port: listener.local_addr()?.port(),
+            headers_time: times.headers,
             store: server.shared(),
             key,
             mcp: StreamableHttpService::new(move || Ok(server.clone()), Arc::clone(&sessions), config),
@@ -136,15 +153,16 @@ impl<C: Connect> HttpEndpoint<C> {
         loop {
             tokio::select! {
                 () = &mut stop => break,
-                accepted = self.listener.accept() => match accepted {
+                // Those past the limits were told to close, so this waits only for their tasks to run.
+                accepted = self.listener.accept(), if connections.len() < TASKS_MAX => match accepted {
                     Ok((stream, peer)) => {
                         let source = source(peer.ip());
-                        self.door.wait_for_place(&source).await;
-                        connections.spawn(Arc::clone(&self.door).connection(stream, source));
+                        let place = self.door.places().enter(&source);
+                        connections.spawn(Arc::clone(&self.door).connection(stream, place, source));
                     }
                     Err(error) => {
                         log::warn!("the agents' endpoint can't take a connection: {error}");
-                        sleep(GRACE).await;
+                        sleep(ACCEPT_AGAIN).await;
                     }
                 },
                 Some(_) = connections.join_next() => {}
@@ -170,6 +188,7 @@ fn source(address: IpAddr) -> String {
 
 struct Door<C: Connect> {
     port: u16,
+    headers_time: Duration,
     store: Shared,
     key: TokenKey,
     mcp: StreamableHttpService<MailServer<C>, Sessions>,
@@ -203,20 +222,7 @@ impl<C: Connect> Door<C> {
         !self.refused().sources.is_empty()
     }
 
-    /// Gives the connections that would make way for a new one of `source` their time to show a token: agents
-    /// on one machine share one address, and may open more than its places at once.
-    async fn wait_for_place(&self, source: &str) {
-        while self
-            .places()
-            .makes_way(source)
-            .is_some_and(|oldest| oldest < GRACE)
-        {
-            sleep(GRACE / 20).await;
-        }
-    }
-
-    async fn connection(self: Arc<Self>, stream: TcpStream, source: String) {
-        let place = self.places().enter(&source);
+    async fn connection(self: Arc<Self>, stream: TcpStream, place: Connection, source: String) {
         let _place = Place {
             door: &self,
             id: place.id,
@@ -227,7 +233,7 @@ impl<C: Connect> Door<C> {
         });
         let connection = http1::Builder::new()
             .timer(TokioTimer::new())
-            .header_read_timeout(HEADERS_TIME)
+            .header_read_timeout(self.headers_time)
             .max_buf_size(HEADERS_MAX)
             .keep_alive(false)
             .serve_connection(TokioIo::new(stream), service)
@@ -242,13 +248,18 @@ impl<C: Connect> Door<C> {
             tokio::select! {
                 biased;
                 () = &mut answered => break,
-                () = place.close.notified() => {
-                    // On a busy machine its token may have arrived and not been read yet.
-                    let is_answered = timeout(GRACE, &mut answered).await.is_ok();
-                    if is_answered || !self.places().knows(place.id) {
-                        break;
-                    }
+                () = place.close.notified() => {}
+            }
+            if self.places().is_leaving(place.id) {
+                tokio::select! {
+                    biased;
+                    () = &mut answered => break,
+                    () = place.close.notified() => {}
+                    () = sleep(GRACE) => {}
                 }
+            }
+            if !self.places().knows(place.id) {
+                break;
             }
         }
     }
@@ -541,7 +552,7 @@ impl Body for Holding {
 #[derive(Clone)]
 struct Connection {
     id: u64,
-    /// Told when it may have lost its place.
+    /// Told when it lost its place, and again when it has to go at once.
     close: Arc<Notify>,
 }
 
@@ -551,13 +562,14 @@ struct Places {
     last: u64,
     /// Those that showed no token, or not yet, oldest first.
     strangers: VecDeque<Stranger>,
+    /// Those that lost their place and may still show a token, oldest first.
+    leaving: VecDeque<Connection>,
     known: Vec<Known>,
 }
 
 struct Stranger {
     connection: Connection,
     source: String,
-    since: Instant,
 }
 
 struct Known {
@@ -580,16 +592,16 @@ impl Places {
         }
     }
 
-    /// How long the stranger that a new connection of `source` closes has been there.
-    fn makes_way(&self, source: &str) -> Option<Duration> {
-        self.in_the_way(source)
-            .map(|index| self.strangers[index].since.elapsed())
-    }
-
     fn enter(&mut self, source: &str) -> Connection {
         let in_the_way = self.in_the_way(source);
         if let Some(stranger) = in_the_way.and_then(|index| self.strangers.remove(index)) {
             stranger.connection.close.notify_one();
+            self.leaving.push_back(stranger.connection);
+        }
+        if self.leaving.len() > LEAVING_MAX
+            && let Some(oldest) = self.leaving.pop_front()
+        {
+            oldest.close.notify_one();
         }
         self.last += 1;
         let connection = Connection {
@@ -599,7 +611,6 @@ impl Places {
         self.strangers.push_back(Stranger {
             connection: connection.clone(),
             source: source.to_owned(),
-            since: Instant::now(),
         });
         connection
     }
@@ -618,7 +629,12 @@ impl Places {
         self.known.iter().any(|known| known.connection.id == id)
     }
 
+    fn is_leaving(&self, id: u64) -> bool {
+        self.leaving.iter().any(|connection| connection.id == id)
+    }
+
     fn leave(&mut self, id: u64) {
+        self.leaving.retain(|connection| connection.id != id);
         self.strangers.retain(|stranger| stranger.connection.id != id);
         self.known.retain(|known| known.connection.id != id);
     }
@@ -678,11 +694,29 @@ mod tests {
         places.enter("new");
         assert_eq!(places.strangers.len(), STRANGERS_MAX);
         assert!(is_closed(&of_a[1]) && !is_closed(&known));
-        assert!(!places.knows(of_a[1].id));
+        assert!(places.is_leaving(of_a[1].id) && !places.knows(of_a[1].id));
         assert!(
             places.admit(of_a[1].clone(), 1),
             "its token was waiting to be read"
         );
+        assert!(!places.is_leaving(of_a[1].id));
+    }
+
+    #[test]
+    fn a_flood_of_connections_leaves_a_bounded_number_open() {
+        let mut places = Places::default();
+        let first = places.enter("a");
+        let fill = STRANGERS_PER_SOURCE + LEAVING_MAX;
+        for _ in 1..fill {
+            places.enter("a");
+        }
+        assert!(places.is_leaving(first.id));
+        places.enter("a");
+        assert!(!places.is_leaving(first.id));
+        for _ in 0..1000 {
+            places.enter("a");
+        }
+        assert_eq!(places.strangers.len() + places.leaving.len(), fill);
     }
 
     #[test]

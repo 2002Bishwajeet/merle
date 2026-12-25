@@ -1,8 +1,7 @@
 #![allow(dead_code)] // guard: each test binary uses a different subset of these helpers
 
 use engine::Connect;
-use mail_mcp::HttpEndpoint;
-use mail_mcp::MailServer;
+use mail_mcp::{HttpEndpoint, MailServer, Times};
 use mail_store::{Key, TokenKey};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
@@ -36,7 +35,12 @@ pub fn token_key() -> TokenKey {
 
 /// The address of `server` over HTTP, from now on.
 pub async fn listen<C: Connect>(server: MailServer<C>) -> std::net::SocketAddr {
-    let endpoint = HttpEndpoint::on_a_free_port(server, token_key(), None)
+    listen_with(server, Times::default()).await
+}
+
+/// As [`listen`], waiting as long as `times` say.
+pub async fn listen_with<C: Connect>(server: MailServer<C>, times: Times) -> std::net::SocketAddr {
+    let endpoint = HttpEndpoint::on_a_free_port(server, token_key(), times)
         .await
         .unwrap();
     let address = endpoint.address().unwrap();

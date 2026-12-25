@@ -8,20 +8,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use common::{all_scopes, call, failed, join, listen, text, token_key};
+use common::{all_scopes, call, failed, join, listen, listen_with, text, token_key};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, AgentTool, Agents, Connect, Envelope, Flags, Identities, Identity,
     ImapSession, Mailbox, MessageSummary, Protocol, TlsMode, Uid,
 };
-use mail_mcp::{HttpEndpoint, MailServer};
+use mail_mcp::{HttpEndpoint, MailServer, Times};
 use mail_store::{Key, Store};
 use rmcp::RoleClient;
 use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
 use rmcp::service::RunningService;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
@@ -564,6 +564,91 @@ async fn connections_without_a_token_can_not_keep_an_agent_out() {
     oldest.await;
 }
 
+/// The agent connects last, so nothing displaces it: only a queue to be accepted would hold it up.
+#[tokio::test]
+async fn perf_a_flood_of_connections_without_a_token_does_not_hold_up_an_agent() {
+    let setup = setup();
+    let here = setup.listen().await;
+    let (_, token) = setup.token(&["read"]);
+    let mut strangers = Vec::new();
+    for _ in 0..400 {
+        strangers.push(TcpStream::connect(here).await.unwrap());
+    }
+    let answered = async {
+        let client = connect(here, &token).await;
+        call(&client, "search", json!({"query": "launch"})).await
+    };
+    let found = timeout(Duration::from_secs(2), answered).await;
+    assert!(!failed(&found.expect("an answer in 2 s")));
+}
+
+#[tokio::test]
+async fn a_connection_that_never_finishes_its_headers_is_closed() {
+    let setup = setup();
+    let times = Times {
+        headers: Duration::from_millis(200),
+        ..Times::default()
+    };
+    let here = listen_with(setup.server(), times).await;
+    for sent in ["", "POST /mcp HTTP/1.1\r\nHost: "] {
+        let mut stream = TcpStream::connect(here).await.unwrap();
+        stream.write_all(sent.as_bytes()).await.unwrap();
+        read_rest(stream).await;
+    }
+}
+
+#[tokio::test]
+async fn an_open_event_stream_gets_comment_lines() {
+    let setup = setup();
+    let times = Times {
+        stream_comment: Duration::from_millis(100),
+        ..Times::default()
+    };
+    let here = listen_with(setup.server(), times).await;
+    let (_, token) = setup.token(&["read"]);
+    let session = open_session(here, &token)
+        .await
+        .map_err(|answer| answer.body)
+        .unwrap();
+    let stream = TcpStream::connect(here).await.unwrap();
+    let mut stream = BufReader::new(stream);
+    let listening = request("GET", here, &in_session(&token, &session), "");
+    stream.write_all(&listening).await.unwrap();
+    let mut lines = stream.lines();
+    let comments = async {
+        for _ in 0..2 {
+            while !lines.next_line().await.unwrap().unwrap().starts_with(':') {}
+        }
+    };
+    timeout(PATIENCE, comments).await.expect("two comment lines");
+}
+
+#[tokio::test]
+async fn a_third_large_body_waits_for_one_of_two() {
+    const LARGE: usize = (1 << 20) + 1;
+    let setup = setup();
+    let here = setup.listen().await;
+    let (_, token) = setup.token(&["read"]);
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut stream = TcpStream::connect(here).await.unwrap();
+        let whole = request("POST", here, &bearer(&token), &" ".repeat(LARGE + 1));
+        stream.write_all(&whole[..whole.len() - 1]).await.unwrap();
+        held.push(stream);
+    }
+    let third = request("POST", here, &bearer(&token), &" ".repeat(LARGE));
+    let started = Instant::now();
+    // It is answered as long as the server has not read the other two so far.
+    while timeout(Duration::from_secs(1), send(here, &third)).await.is_ok() {
+        assert!(started.elapsed() < PATIENCE, "a third large body never waits");
+    }
+    let small = request("POST", here, &bearer(&token), "{");
+    assert!((400..500).contains(&send(here, &small).await.status));
+    held.pop();
+    let answer = timeout(PATIENCE, send(here, &third)).await;
+    assert!((400..500).contains(&answer.expect("its turn comes").status));
+}
+
 #[tokio::test]
 async fn delete_ends_a_session_and_another_token_cannot_use_it() {
     let setup = setup();
@@ -634,12 +719,11 @@ async fn a_session_keeps_no_answer_it_has_sent() {
 #[tokio::test]
 async fn an_idle_session_expires() {
     let setup = setup();
-    let idle = Some(Duration::from_millis(300));
-    let endpoint = HttpEndpoint::on_a_free_port(setup.server(), token_key(), idle)
-        .await
-        .unwrap();
-    let here = endpoint.address().unwrap();
-    tokio::spawn(endpoint.serve(std::future::pending()));
+    let times = Times {
+        session_idle: Duration::from_millis(300),
+        ..Times::default()
+    };
+    let here = listen_with(setup.server(), times).await;
     let (_, token) = setup.token(&["read"]);
     let session = open_session(here, &token)
         .await
@@ -805,4 +889,23 @@ async fn tokens_own_their_drafts_changes_and_limits() {
     }
     assert_eq!(made, 58, "60 a minute, and two were refused");
     assert!(!failed(&call(&again, "list_mailboxes", json!({})).await));
+}
+
+#[tokio::test]
+async fn all_tokens_together_have_a_limit_of_their_own() {
+    let setup = setup();
+    let here = setup.listen().await;
+    for _ in 0..2 {
+        let client = connect(here, &setup.token(&["read"]).1).await;
+        for _ in 0..60 {
+            assert!(!failed(&call(&client, "list_mailboxes", json!({})).await));
+        }
+    }
+    let third = connect(here, &setup.token(&["read"]).1).await;
+    let refused = call(&third, "list_mailboxes", json!({})).await;
+    assert!(
+        failed(&refused) && text(&refused).contains("together"),
+        "{}",
+        text(&refused)
+    );
 }

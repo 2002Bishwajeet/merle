@@ -45,6 +45,8 @@ mail-store = { path = "../store", features = ["testing"] }
 rmcp = { version = "3.13", default-features = false, features = ["client", "server", "transport-io", "transport-streamable-http-client-reqwest"] }
 serde_json = "1"
 tempfile = "3"
+# GPUI turns this on in a build of the whole workspace: what rmcp traces then reaches the log.
+tracing = { version = "0.1", default-features = false, features = ["log"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # A terminal for the password prompt.
