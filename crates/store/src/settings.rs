@@ -1,8 +1,10 @@
 use std::time::SystemTime;
 
 use engine::{
-    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Categories, Category, Density, Junk,
-    KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
+    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Categories, Category, ComposeCorner,
+    ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess,
+    NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings, TextSize,
+    ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -21,6 +23,21 @@ const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const UPDATE_CHANNEL: &str = "update_channel";
 const LIST_WIDTH: &str = "list_width";
+const SHOW_KEYS: &str = "show_keys";
+const TEXT_SIZE: &str = "text_size";
+const COMPOSE_PLACE: &str = "compose_place";
+const COMPOSE_CORNER: &str = "compose_corner";
+const REPLY_PLACE: &str = "reply_place";
+const NOTIFY_SHOWS: &str = "notify_shows";
+const NOTIFY_MAIL: &str = "notify_mail:";
+const NOTIFY_SOUND: &str = "notify_sound";
+const ICON_NUMBER: &str = "icon_number";
+const QUIET_HOURS: &str = "quiet_hours";
+const QUIET_FROM: &str = "quiet_from";
+const QUIET_TO: &str = "quiet_to";
+const QUIET_WEEKENDS: &str = "quiet_weekends";
+const SENDER_PHOTOS: &str = "sender_photos";
+const COMPANY_LOGOS: &str = "company_logos";
 pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
 pub(crate) const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
@@ -51,6 +68,10 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
     ))
 }
 
+fn notify_mail_setting(account: AccountId) -> String {
+    format!("{NOTIFY_MAIL}{}", account.0)
+}
+
 /// The settings that turn `category` off and name it.
 fn category_settings(category: Category) -> [String; 2] {
     ["category_off", "category_name"].map(|setting| format!("{setting}_{}", category.key()))
@@ -75,6 +96,19 @@ impl Store {
         };
         let flag = |name: &str, default: bool| value(name).map_or(default, |value| value == "1");
         let defaults = Settings::default();
+        let minutes = |name: &str, default: u16| {
+            value(name)
+                .and_then(|value| value.parse().ok())
+                .filter(|&minutes: &u16| minutes < 24 * 60)
+                .unwrap_or(default)
+        };
+        let mut notify_accounts = NotifyAccounts::default();
+        for (name, mail) in &values {
+            let account = name.strip_prefix(NOTIFY_MAIL).and_then(|id| id.parse().ok());
+            if let (Some(account), Some(mail)) = (account, NotifyMail::from_key(mail)) {
+                notify_accounts.set(AccountId(account), mail);
+            }
+        }
         let mut agents = Agents {
             enabled: flag(AGENTS, defaults.agents.enabled),
             send_with_approval: flag(AGENTS_SEND, defaults.agents.send_with_approval),
@@ -155,6 +189,37 @@ impl Store {
                 .map_or(defaults.list_width, |width: u32| {
                     width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
                 }),
+            show_keys: flag(SHOW_KEYS, defaults.show_keys),
+            text_size: value(TEXT_SIZE)
+                .and_then(TextSize::from_key)
+                .unwrap_or(defaults.text_size),
+            compose_place: value(COMPOSE_PLACE)
+                .and_then(ComposePlace::from_key)
+                .unwrap_or(defaults.compose_place),
+            compose_corner: value(COMPOSE_CORNER)
+                .and_then(ComposeCorner::from_key)
+                .unwrap_or(defaults.compose_corner),
+            reply_place: value(REPLY_PLACE)
+                .and_then(ReplyPlace::from_key)
+                .unwrap_or(defaults.reply_place),
+            notify_shows: value(NOTIFY_SHOWS)
+                .and_then(NotifyShows::from_key)
+                .unwrap_or(defaults.notify_shows),
+            notify_accounts,
+            notify_sound: value(NOTIFY_SOUND)
+                .and_then(NotifySound::from_key)
+                .unwrap_or(defaults.notify_sound),
+            icon_number: value(ICON_NUMBER)
+                .and_then(IconNumber::from_key)
+                .unwrap_or(defaults.icon_number),
+            quiet_hours: flag(QUIET_HOURS, defaults.quiet_hours),
+            quiet_from: minutes(QUIET_FROM, defaults.quiet_from),
+            quiet_to: minutes(QUIET_TO, defaults.quiet_to),
+            quiet_weekends: flag(QUIET_WEEKENDS, defaults.quiet_weekends),
+            sender_photos: value(SENDER_PHOTOS)
+                .and_then(SenderPhotos::from_key)
+                .unwrap_or(defaults.sender_photos),
+            company_logos: flag(COMPANY_LOGOS, defaults.company_logos),
             junk,
             categories,
             agents,
@@ -189,6 +254,8 @@ impl Store {
             .list_width
             .clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
             .to_string();
+        let quiet_from = settings.quiet_from.to_string();
+        let quiet_to = settings.quiet_to.to_string();
         let categories = &settings.categories;
         let by_category = Category::ALL.iter().flat_map(|&category| {
             let [off, name] = category_settings(category);
@@ -212,13 +279,35 @@ impl Store {
                 settings.update_channel.map_or("", UpdateChannel::key),
             ),
             (LIST_WIDTH, list_width.as_str()),
+            (SHOW_KEYS, flag(settings.show_keys)),
+            (TEXT_SIZE, settings.text_size.key()),
+            (COMPOSE_PLACE, settings.compose_place.key()),
+            (COMPOSE_CORNER, settings.compose_corner.key()),
+            (REPLY_PLACE, settings.reply_place.key()),
+            (NOTIFY_SHOWS, settings.notify_shows.key()),
+            (NOTIFY_SOUND, settings.notify_sound.key()),
+            (ICON_NUMBER, settings.icon_number.key()),
+            (QUIET_HOURS, flag(settings.quiet_hours)),
+            (QUIET_FROM, quiet_from.as_str()),
+            (QUIET_TO, quiet_to.as_str()),
+            (QUIET_WEEKENDS, flag(settings.quiet_weekends)),
+            (SENDER_PHOTOS, settings.sender_photos.key()),
+            (COMPANY_LOGOS, flag(settings.company_logos)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
             (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
             (CATEGORIES_ON_SERVER, flag(categories.on_server)),
         ];
         let values = values.map(|(name, value)| (name.to_owned(), value));
-        for (name, value) in values.into_iter().chain(by_category) {
+        let notify = &settings.notify_accounts;
+        let by_account = notify.primary_only.iter().chain(&notify.nothing);
+        let by_account =
+            by_account.map(|&account| (notify_mail_setting(account), notify.mail(account).key()));
+        tx.execute(
+            "DELETE FROM settings WHERE name GLOB ?1",
+            [format!("{NOTIFY_MAIL}*")],
+        )?;
+        for (name, value) in values.into_iter().chain(by_category).chain(by_account) {
             tx.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = ?2",
@@ -283,8 +372,13 @@ impl Store {
     /// Removes the account with its mailboxes, messages, drafts, queued actions and what agents
     /// may see of it.
     pub fn remove_account(&mut self, account: AccountId) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+        let tx = self.write()?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+        tx.execute(
+            "DELETE FROM settings WHERE name = ?1",
+            [notify_mail_setting(account)],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
