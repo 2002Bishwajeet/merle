@@ -2492,7 +2492,8 @@ impl Mail {
     ///
     /// Sync reports a fetch it takes up again from 0 of what was missing then, and new mail on its
     /// own, so the mailbox's count is the larger of what is `reported` and what the store holds.
-    /// It never goes back, even when mail is deleted meanwhile.
+    /// It never goes back, even when mail is deleted meanwhile, unless it was full: then the
+    /// server holds more than it had said.
     pub(crate) fn history(
         &mut self,
         account: AccountId,
@@ -2516,14 +2517,14 @@ impl Mail {
             done: done.max(stored).min(total),
             total,
         };
-        if total == 0 {
-            return Some(here);
-        }
         let furthest = match kept {
             Some((uids, kept)) if uids == sync.uid_validity && kept.percent() > here.percent() => kept,
             _ => here,
         };
-        state.furthest.insert(id, (sync.uid_validity, furthest.clone()));
+        if furthest.done < furthest.total {
+            let kept = (sync.uid_validity, furthest.clone());
+            state.furthest.insert(id, kept);
+        }
         Some(furthest)
     }
 
@@ -2969,14 +2970,16 @@ pub(crate) mod tests {
             let mailboxes = mail.store.mailboxes(account).unwrap();
             let is_inbox = |(_, mailbox): &(MailboxId, Mailbox)| mailbox.name == "INBOX";
             let (id, mut inbox) = mailboxes.into_iter().find(is_inbox).unwrap();
-            if let Some(sync) = &mut inbox.sync {
-                sync.message_count = 40;
-            }
-            mail.store.save_mailbox(account, &inbox).unwrap();
             let left = |mail: &mut Mail, below| {
                 engine::LocalStore::set_history_below(&mut mail.store, id, below).unwrap();
             };
             left(mail, engine::Uid::new(1));
+            let full = mail.history(account, id, &inbox, None).unwrap();
+            assert_eq!((full.done, full.total), (20, 20));
+            if let Some(sync) = &mut inbox.sync {
+                sync.message_count = 40;
+            }
+            mail.store.save_mailbox(account, &inbox).unwrap();
             let mut reported = |mail: &mut Mail, done, total| {
                 let mailbox = "INBOX".to_owned();
                 mail.report_sync(account, SyncEvent::Progress { mailbox, done, total }, cx);
