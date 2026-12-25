@@ -3978,6 +3978,7 @@ impl Inbox {
             .child(div().flex_shrink_0().px(space.md).pt(space.sm).child(compose))
             .child(
                 v_flex()
+                    .flex_1()
                     .min_h_0()
                     .mt(match compact {
                         true => space.md + space.lg,

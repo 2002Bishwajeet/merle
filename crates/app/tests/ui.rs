@@ -1315,7 +1315,7 @@ async fn sidebar_rows_are_32_px(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx: &mut TestAppContext) {
+async fn settings_stays_at_the_sidebars_foot_however_many_folders_there_are(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_with(cx, |store| {
         for _account in 0..3 {
             app::demo::seed(store, 0).unwrap();
@@ -1336,14 +1336,13 @@ async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx:
         .unwrap()
     };
     let (last_folder, settings) = at(cx, 1280., 1200.);
-    assert_eq!(settings.top() - last_folder, px(12.));
     assert!(
-        settings.bottom() < px(1188.),
-        "at the window's foot: {settings:?}"
+        settings.top() - last_folder > px(12.),
+        "the folders should leave room here: {settings:?}"
     );
-    for (width, height) in [(1280., 800.), (900., 800.)] {
+    for (width, height) in [(1280., 1200.), (900., 1200.), (1280., 800.), (900., 800.)] {
         let (_, settings) = at(cx, width, height);
-        assert_eq!(settings.bottom(), px(height - 12.), "{width}");
+        assert_eq!(settings.bottom(), px(height - 12.), "{width} x {height}");
     }
 }
 

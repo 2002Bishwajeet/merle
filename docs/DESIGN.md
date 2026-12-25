@@ -44,7 +44,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
   - A `Compose` button (40 px, 10 px radius) at the top: `sheet` with a `line` edge, a `cta` icon and its label at 500.
   - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
   - Scheduled also lists mail waiting to go out, before what is scheduled. In place of a time its row says "When online", and beside it "Goes out once the server is reachable" with `Edit` and `Delete`. Once the sender has it, it says "Sending" and has neither button.
-  - Then Labels when they exist, and Settings as one row, 12 px under the last folder. When the folders don't fit, they scroll and Settings stays below them, on the icon rail too.
+  - Then Labels when they exist. Settings is one row at the sidebar's foot, 12 px from the bottom, however few folders there are. When the folders don't fit, they scroll above it. The icon rail does the same.
   - Rows are 32 px, with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with a `cta` icon, its label at 600 and its count in `ink`. Group labels are 12/500 `mute`, in sentence case.
   - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
   - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040", or "Checking for new mail…" from the user's check until it is done), or a glyph beside the name, with a tooltip, only while its mail can't sync. There is no footer paragraph.
