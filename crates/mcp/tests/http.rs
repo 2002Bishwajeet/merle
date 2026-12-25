@@ -11,8 +11,8 @@ use std::time::Duration;
 use common::{all_scopes, call, failed, join, listen, listen_with, text, token_key};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Address, AgentTool, Agents, Connect, Envelope, Flags, Identities, Identity,
-    ImapSession, Mailbox, MessageSummary, Protocol, TlsMode, Uid,
+    Account, AccountAccess, AccountId, Address, AgentAccess, AgentTool, Agents, Connect, Envelope, Flags,
+    Identities, Identity, ImapSession, Mailbox, MessageSummary, Protocol, TlsMode, Uid,
 };
 use mail_mcp::{HttpEndpoint, MailServer, Times};
 use mail_store::{Key, Store};
@@ -120,7 +120,10 @@ fn setup() -> Setup {
         .change_settings(|settings| {
             settings.agents = Agents {
                 enabled: true,
-                send_with_approval: true,
+                accounts: vec![AccountAccess {
+                    account: AccountId(1),
+                    access: AgentAccess::Send,
+                }],
                 recipients: vec!["bob@example.com".into()],
                 tools: AgentTool::ALL
                     .iter()
@@ -814,6 +817,32 @@ async fn a_tool_outside_the_scopes_is_neither_listed_nor_accepted() {
     ] {
         let refused = call(&client, tool, args).await;
         assert!(failed(&refused) && text(&refused).contains("token"), "{tool}");
+    }
+    assert!(setup.store().agent_changes(9).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_closed_to_agents_is_closed_to_every_token() {
+    let setup = setup();
+    let here = setup.listen().await;
+    let (_, token) = setup.token(&all_scopes());
+    let client = connect(here, &token).await;
+    let search = json!({"query": "launch"});
+    assert!(text(&call(&client, "search", search.clone()).await).contains(SECRET));
+    setup
+        .store()
+        .change_settings(|settings| settings.agents.set_access(AccountId(1), AgentAccess::Nothing))
+        .unwrap();
+    assert!(!text(&call(&client, "search", search).await).contains(SECRET));
+    assert!(!text(&call(&client, "list_mailboxes", json!({})).await).contains("INBOX"));
+    let draft = json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?"});
+    for (tool, args) in [
+        ("read_message", json!({"id": 1})),
+        ("create_draft", draft),
+        ("mark_read", json!({"ids": [1]})),
+    ] {
+        let refused = call(&client, tool, args).await;
+        assert!(failed(&refused) && !text(&refused).contains(SECRET), "{tool}");
     }
     assert!(setup.store().agent_changes(9).unwrap().is_empty());
 }
