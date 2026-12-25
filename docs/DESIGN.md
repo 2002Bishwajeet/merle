@@ -155,8 +155,8 @@ A new message opens in a panel over the window, so the message beside it stays r
 - **Several drafts** ([picture](design/compose-drafts.webp)) are tabs in the strip, 36 px high, each with its subject and a ✕ on the active one; one panel, never two. What doesn't fit is "n more". The same draft opened again goes to its tab.
 - **Minimised** ([picture](design/compose-minimised.webp)). Esc in the panel, or its button, folds it to a 44 px strip under the list, 8 px from the bottom and at most 376 px wide, with up to two drafts and "n more". The list ends above it, so it covers no mail. A click on a draft opens it. Focus goes back to the list, or the reader if it was there.
 - **Reply** ([picture](design/compose-reply.webp)). Reply, Reply all and Forward open under the message shown, 300 px high at least, with the original above it. A pop-out icon at its top right moves it to the panel, and ✕ keeps the draft. Going to another message takes the reply to the minimised strip.
-- **Fields.** Rows of 44 px: From (when there are several identities, #92), To with `Cc Bcc` as text toggles at its right, Subject. A reply shows them as one line ("To Inès Laurent") until focused.
-- **Body.** Borderless on the sheet, 15 px, with the caret as the only focus cue: no ring around the whole body.
+- **Fields.** Rows of 44 px: From, To with `Cc Bcc` as text toggles at its right, Subject. From shows once there are several accounts, or several addresses to send from: then it is a ghost button (`Ctrl Shift F`) with a menu of the account's addresses. A reply shows them as one line ("To Inès Laurent") until focused.
+- **Body.** Borderless on the sheet, 15 px, with the caret as the only focus cue: no ring around the whole body. The signature the message goes out with stands under it in `mute`, read only.
 - **Bottom bar (56 px).** `Send` (filled `cta`, with a split arrow for Send later), attach, formatting, then the encryption state in words beside its lock, "Encrypted" in `ok` or "Not encrypted" in `mute`; it is the toggle, and its tooltip says why when it can't be turned on. On the right, "Saved 08:52" in `mute` and Discard. Formatting opens as a row over the bar.
 - **Where it opens** is a choice in Settings › Compose: beside the message, in the right corner, large, or in the reader. "In the reader" is a pane over the reader with the same fields and bar.
 - **Focus.** The panel isn't modal: Tab stays in it, F6 goes to the list and the reader and back, and the list's keys don't act while its fields have the focus. Large is modal.
@@ -174,7 +174,7 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - **Rows that open** (accounts, keys, tabs) have a chevron at the end, and one is open at a time. Return and Space open and close them.
 - **Choosing.** Radios (16 px) when each choice needs its own line of explanation; tiles when a picture explains it, the chosen one with a 2 px `cta` ring; otherwise a 32 px button with a menu. ↑ and ↓ move in a radio group and in tiles. Toggles are 28×16, `cta` when on.
 - **Text fields** are 40 px with their label at 14/500, 8 px above.
-- **One save model.** Every control saves itself and shows "Saved" in `ok` beside the view's title for 2 s. A save that fails puts the control back and says why under it, in `error`. Server and password forms are the exception: a page with one Save.
+- **One save model.** Every control saves itself and shows "Saved" in `ok` beside the view's title for 2 s. A save that fails puts the control back and says why under it, in `error`. Server and password forms are the exception, a page with one Save, and so is an identity's form, since an address counts once it is whole.
 - Fingerprints and keys are in monospace.
 - **Widening asks, narrowing doesn't.** A choice that lets an agent do more, or tells another company more, says in words what it adds.
 
@@ -208,7 +208,7 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - `Pause until tomorrow` stands beside the title; paused, it is `Resume`, and the title's line says until when.
 - When the system is known to block them, a 36 px `field` strip says "This computer doesn't let Merle show notifications." with `Open system settings`. When it can't be known, nothing is claimed.
 
-**Compose** ([picture](design/settings-compose.webp)). `New messages open`, four tiles (`Beside the message`, `In the right corner`, `Large`, `In the reader`); `Replies` (`Under the message`, `In the panel`); `Plain text`; and, once there are several, identities (#92).
+**Compose** ([picture](design/settings-compose.webp)). `New messages open`, four tiles (`Beside the message`, `In the right corner`, `Large`, `In the reader`); `Replies` (`Under the message`, `In the panel`); `Plain text`; and Identities last: under each account's name, when there are several accounts, a row for each address it sends from (its name and the start of its signature under it, a `Default` chip, a `⋯` menu to edit it, make it the default or remove it) and `Add identity`. The form takes the row's place.
 
 **Encryption** ([picture](design/settings-encryption.webp)).
 - A row per account with its state in words: `Backed up on 3 December`, `Not backed up`, `Expired on 1 December`, `No key`. The first one that needs something is open, else the first.

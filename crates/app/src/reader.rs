@@ -916,6 +916,14 @@ impl Reader {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn body_html(&self) -> Option<&str> {
+        match &self.message.as_ref()?.body {
+            Body::Html { html, .. } => Some(&html.html),
+            _ => None,
+        }
+    }
+
     /// Whether the HTML body of `message`, quoted history included, is on screen down to its end, or
     /// to where a page too long to lay out ends: laid out, painted and scrolled there, or without any
     /// text.

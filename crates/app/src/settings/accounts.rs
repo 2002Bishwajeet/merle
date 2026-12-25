@@ -596,7 +596,7 @@ fn setting(
 }
 
 /// A menu item found by `id`, in `error` when it destroys something.
-fn item(id: String, icon: IconName, label: &'static str, destroys: bool) -> PopupMenuItem {
+pub(super) fn item(id: String, icon: IconName, label: &'static str, destroys: bool) -> PopupMenuItem {
     let id = SharedString::from(id);
     PopupMenuItem::element(move |_, cx| {
         let theme = cx.theme();

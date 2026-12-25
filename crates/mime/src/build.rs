@@ -184,16 +184,12 @@ pub fn content_type(name: &str) -> &'static str {
 
 impl Draft {
     /// `draft` as it goes out: from the identity of its address (or the default), with its
-    /// signature, `attachments` already read, and rich unless the draft is plain.
+    /// [`signature`], `attachments` already read, and rich unless the draft is plain.
     pub fn from_local(draft: &LocalDraft, identities: &Identities, attachments: Vec<NewAttachment>) -> Draft {
-        let identity = identities
-            .all()
-            .iter()
-            .find(|identity| identity.email.eq_ignore_ascii_case(&draft.from.email))
-            .cloned()
-            .unwrap_or_else(|| identities.default_identity());
+        let identity = identities.sending_from(&draft.from.email);
         Draft {
             from: draft.from.clone(),
+            signature: signature(&draft.text, &identity).to_owned(),
             to: draft.to.clone(),
             cc: draft.cc.clone(),
             subject: draft.subject.clone(),
@@ -345,38 +341,22 @@ impl Draft {
             return Err("A draft with formatting can't be edited here.".to_owned());
         }
         let envelope = &saved.envelope;
-        let identity = envelope
-            .from
-            .first()
-            .and_then(|from| {
-                identities
-                    .all()
-                    .iter()
-                    .find(|identity| identity.email.eq_ignore_ascii_case(&from.email))
-                    .cloned()
-            })
-            .unwrap_or_else(|| identities.default_identity());
+        let identity = envelope.from.first().map_or_else(
+            || identities.default_identity(),
+            |from| identities.sending_from(&from.email),
+        );
         let whole = saved.plain_text().replace("\r\n", "\n");
-        let signature = identity.signature.trim_end();
-        let split = (!signature.is_empty())
-            .then(|| format!("\n-- \n{signature}"))
+        let own = identity.signature.trim_end();
+        let split = (!own.is_empty())
+            .then(|| format!("\n-- \n{own}"))
             .and_then(|tail| {
                 whole
                     .split_once(&tail)
                     .map(|(text, quoted)| (text.to_owned(), quoted.to_owned()))
             });
-        let (text, quoted, signature) = match split {
-            Some((text, quoted)) => (text, quoted, None),
-            None if whole.starts_with("-- \n") || whole.contains("\n-- \n") => {
-                (whole, String::new(), Some(String::new()))
-            }
-            None => (whole, String::new(), None),
-        };
-        let mut draft = Draft::new(&identity);
-        if let Some(signature) = signature {
-            draft.signature = signature;
-        }
+        let (text, quoted) = split.unwrap_or_else(|| (whole, String::new()));
         Ok(Draft {
+            signature: signature(&text, &identity).to_owned(),
             to: envelope.to.clone(),
             cc: envelope.cc.clone(),
             subject: envelope.subject.clone().unwrap_or_default(),
@@ -384,7 +364,7 @@ impl Draft {
             quoted,
             in_reply_to: envelope.in_reply_to.clone(),
             references: envelope.references.clone(),
-            ..draft
+            ..Draft::new(&identity)
         })
     }
 
@@ -462,6 +442,16 @@ impl Draft {
 
     fn shown_images(&self) -> impl Iterator<Item = &InlineImage> {
         shown_images(&self.inline, &self.text, &self.written_html, &self.quoted_html)
+    }
+}
+
+/// The signature `text` goes out with from `identity`: none when it already holds one, as a draft
+/// saved by another mail app does.
+pub fn signature<'a>(text: &str, identity: &'a Identity) -> &'a str {
+    if text.starts_with("-- \n") || text.contains("\n-- \n") {
+        ""
+    } else {
+        identity.signature.trim_end()
     }
 }
 
@@ -841,6 +831,27 @@ mod tests {
         assert_eq!(
             (built.signature.as_str(), built.subject.as_str(), built.rich),
             ("Ada, at work", "Hi", false)
+        );
+    }
+
+    #[test]
+    fn a_text_with_its_own_signature_is_not_given_another() {
+        let identities = Identities::new(identity("ada@example.org", "Ada"));
+        let built = |text: &str| {
+            let draft = LocalDraft {
+                plain: true,
+                text: text.into(),
+                ..LocalDraft::new(0, engine::AccountId(1), addr(None, "ada@example.org"))
+            };
+            Draft::from_local(&draft, &identities, Vec::new()).body()
+        };
+        assert_eq!(
+            ["Hi", "Hi\n-- \nAda, elsewhere", "Hi -- \nthere"].map(built),
+            [
+                "Hi\n-- \nAda",
+                "Hi\n-- \nAda, elsewhere",
+                "Hi -- \nthere\n-- \nAda"
+            ]
         );
     }
 

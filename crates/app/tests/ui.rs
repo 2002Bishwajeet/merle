@@ -2,8 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader};
 use engine::{
-    AccountId, Address, Density, Envelope, FlagUpdate, Flags, MailKey, MailboxId, MailboxRole, MessageId,
-    MessageSummary, Query, Uid,
+    AccountId, Address, Density, Envelope, FlagUpdate, Flags, Identity, MailKey, MailboxId, MailboxRole,
+    MessageId, MessageSummary, Query, Uid,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
@@ -298,6 +298,93 @@ async fn the_compose_headers_sum_up_in_one_line_until_focused(cx: &mut TestAppCo
             expanded,
         ),
         (true, true, true, [true, false, false], [false, true, true])
+    );
+}
+
+/// Has the demo account send from ada@work.example too, with a signature.
+fn add_work_identity(store: &mut Store) {
+    let mut account = store.accounts().unwrap().remove(0);
+    assert!(account.identities.add(Identity {
+        name: Some("Ada at work".into()),
+        email: "ada@work.example".into(),
+        reply_to: None,
+        signature: "Ada, at work".into(),
+    }));
+    store.save_account(&account).unwrap();
+}
+
+#[gpui_kit::test]
+async fn from_is_picked_with_the_keyboard_and_swaps_the_signature(cx: &mut TestAppContext) {
+    let opened = open_with(cx, |store| {
+        app::demo::seed(store, GENERATED).unwrap();
+        add_work_identity(store);
+    })
+    .await;
+    let window = opened.window;
+    press(cx, window, "r");
+    settle(cx, window);
+    let shown = |cx: &mut TestAppContext| {
+        ["compose-from", "compose-signature"]
+            .map(|id| find_in(cx, window, id).and_then(|element| element.label().map(str::to_owned)))
+    };
+    let pick = |cx: &mut TestAppContext, key: &str| {
+        press(cx, window, "ctrl-shift-f");
+        settle(cx, window);
+        for key in ["enter", key, "enter"] {
+            press(cx, window, key);
+            settle(cx, window);
+        }
+        let focused = find_in(cx, window, "compose-from").and_then(|from| from.focused());
+        (shown(cx), focused)
+    };
+    let work = pick(cx, "up");
+    let sent = cx.update(|cx| {
+        let inbox = opened.inbox.read(cx);
+        let draft = inbox.compose().unwrap().read(cx).draft(cx);
+        let identities = inbox.mail().read(cx).identities(draft.account).unwrap();
+        mail_mime::Draft::from_local(&draft, identities, Vec::new())
+    });
+    let back = pick(cx, "down");
+    let work_from = Some("From Ada at work <ada@work.example>".to_owned());
+    let own_from = Some("From Ada Lovelace <demo1@example.org>".to_owned());
+    assert_eq!(
+        (work, sent.from.email.as_str(), sent.signature.as_str(), back),
+        (
+            (
+                [work_from, Some("Signature: Ada, at work".to_owned())],
+                Some(true)
+            ),
+            "ada@work.example",
+            "Ada, at work",
+            ([own_from, None], Some(true)),
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn an_account_with_one_address_has_no_from_to_pick(cx: &mut TestAppContext) {
+    let opened = composing(cx).await;
+    press(cx, opened.window, "ctrl-shift-f");
+    settle(cx, opened.window);
+    assert_eq!(
+        ["compose-from", "compose-signature"].map(|id| is_shown(cx, opened.window, id)),
+        [false, false]
+    );
+    let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
+    let moved = mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.clone();
+        let identity = Identity {
+            email: "ada@work.example".into(),
+            ..account.identities.default_identity()
+        };
+        mail.save_identity(account.id, Some("demo1@example.org"), identity, cx)
+    });
+    press(cx, opened.window, "ctrl-shift-f");
+    settle(cx, opened.window);
+    assert_eq!(
+        (moved, is_shown(cx, opened.window, "compose-from")),
+        (Ok(()), true),
+        "a draft from an address since given up can move to the one there is"
     );
 }
 
@@ -2778,6 +2865,151 @@ async fn a_setting_saves_itself_and_shows_saved(cx: &mut TestAppContext) {
     assert_eq!(
         (before, stamp, kept),
         (false, Some("Saved".to_owned()), Density::Compact)
+    );
+}
+
+/// The demo account's identities in the store: address, name and signature, the default first.
+fn stored_identities(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Vec<[String; 3]> {
+    cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        let identities = store.accounts().unwrap().remove(0).identities;
+        let default = identities.default_identity();
+        let mut all = identities.all();
+        all.sort_by_key(|identity| *identity != default);
+        all.into_iter()
+            .map(|identity| {
+                [
+                    identity.email,
+                    identity.name.unwrap_or_default(),
+                    identity.signature,
+                ]
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn identities_are_added_edited_made_default_and_removed_in_settings(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Compose");
+    let own = ["demo1@example.org", "Ada Lovelace", ""].map(str::to_owned);
+    let work = |signature: &str| ["ada@work.example", "Ada Lovelace", signature].map(str::to_owned);
+
+    click(cx, *window, "add-identity-1");
+    type_text(cx, *window, "ada@work.example");
+    click(cx, *window, "identity-signature");
+    type_text(cx, *window, "Ada");
+    click(cx, *window, "finish-identity");
+    let added = (
+        stored_identities(cx, inbox),
+        is_shown(cx, *window, "settings-saved"),
+    );
+
+    click(cx, *window, "identity-menu-ada@work.example");
+    click(cx, *window, "edit-identity-ada@work.example");
+    click(cx, *window, "identity-signature");
+    press(cx, *window, "ctrl-a");
+    type_text(cx, *window, "Ada, at work");
+    click(cx, *window, "finish-identity");
+    let edited = stored_identities(cx, inbox);
+
+    click(cx, *window, "identity-menu-ada@work.example");
+    click(cx, *window, "default-identity-ada@work.example");
+    let default = (
+        stored_identities(cx, inbox),
+        is_shown(cx, *window, "default-ada@work.example"),
+    );
+
+    click(cx, *window, "identity-menu-demo1@example.org");
+    click(cx, *window, "remove-identity-demo1@example.org");
+    let asked = dialog(cx, *window);
+    click(cx, *window, "ok");
+    click(cx, *window, "identity-menu-ada@work.example");
+    let left = (stored_identities(cx, inbox), menu_items(cx, *window));
+
+    let signed = work("Ada, at work");
+    assert_eq!(added, (vec![own.clone(), work("Ada")], true));
+    assert_eq!(edited, [own.clone(), signed.clone()]);
+    assert_eq!(default, (vec![signed.clone(), own], true));
+    assert_eq!(
+        asked,
+        (
+            Some("Remove \u{201c}demo1@example.org\u{201d}?".to_owned()),
+            Some("Remove".to_owned())
+        )
+    );
+    assert_eq!(
+        left,
+        (vec![signed], vec!["Edit".to_owned(), "Make default".to_owned()]),
+        "the last identity can't be removed"
+    );
+}
+
+#[gpui_kit::test]
+async fn an_address_two_accounts_send_from_is_made_default_only_for_the_one_whose_row_is_used(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        for _ in 0..2 {
+            app::demo::seed(store, 0).unwrap();
+        }
+        for mut account in store.accounts().unwrap() {
+            let shared = Identity {
+                email: "ada@work.example".into(),
+                ..account.identities.default_identity()
+            };
+            assert!(account.identities.add(shared));
+            store.save_account(&account).unwrap();
+        }
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Compose");
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("identities-2")
+            .click("identity-menu-ada@work.example", cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    click(cx, *window, "default-identity-ada@work.example");
+    let defaults = cx.update(|cx| {
+        let accounts = inbox.read(cx).mail().read(cx).store().accounts().unwrap();
+        accounts
+            .iter()
+            .map(|account| account.identities.default_identity().email)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(defaults, ["demo1@example.org", "ada@work.example"]);
+}
+
+#[gpui_kit::test]
+async fn settings_refuses_an_address_the_account_already_sends_from(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Compose");
+    click(cx, *window, "add-identity-1");
+    type_text(cx, *window, "Demo1@Example.org");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let error = find_in(cx, *window, "identity-error").and_then(|error| error.label().map(str::to_owned));
+    let kept = stored_identities(cx, inbox).len();
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    let after = (
+        is_shown(cx, *window, "identity-email"),
+        cx.update(|cx| inbox.read(cx).settings().is_some()),
+    );
+    assert_eq!(
+        (error.as_deref(), kept, after),
+        (
+            Some("The account already sends from Demo1@Example.org."),
+            1,
+            (false, true)
+        ),
+        "Esc closes the form and stays in Settings"
     );
 }
 

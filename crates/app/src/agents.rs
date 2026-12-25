@@ -74,10 +74,14 @@ fn punycode_domain(domain: &str) -> String {
         .join(".")
 }
 
-/// The whole text that would go, an HTML email's plain-text part: the agent's words, and the quote
-/// or forward below them.
-pub(crate) fn approval_body(draft: &LocalDraft) -> String {
-    format!("{}{}", draft.text, draft.quoted)
+/// The whole text that would go, an HTML email's plain-text part: the agent's words, the signature
+/// of the identity it goes out as, and the quote or forward below them.
+pub(crate) fn approval_body(draft: &LocalDraft, identities: &Identities) -> String {
+    Draft {
+        rich: false,
+        ..Draft::from_local(draft, identities, Vec::new())
+    }
+    .body()
 }
 
 /// The UID the preview of a send is shown under. It names no stored message, and the preview's
@@ -426,8 +430,14 @@ mod tests {
             quoted: "\n\nGrace wrote:\n> Notes?".into(),
             ..LocalDraft::new(1, AccountId(1), address("demo1@example.org"))
         };
+        let identities = Identities::new(engine::Identity {
+            name: None,
+            email: "demo1@example.org".into(),
+            reply_to: None,
+            signature: "Ada".into(),
+        });
         assert_eq!(
-            (approval_fields(&draft), approval_body(&draft)),
+            (approval_fields(&draft), approval_body(&draft, &identities)),
             (
                 vec![
                     ("From", "demo1@example.org".to_owned()),
@@ -436,7 +446,7 @@ mod tests {
                     ("Bcc", "bea@example.org".to_owned()),
                     ("Subject", "Notes".to_owned()),
                 ],
-                "Here they are.\n\nGrace wrote:\n> Notes?".to_owned()
+                "Here they are.\n-- \nAda\n\nGrace wrote:\n> Notes?".to_owned()
             )
         );
     }
@@ -634,11 +644,12 @@ mod tests {
             Vec::new(),
         )));
         let sent_text = sent.text.unwrap_or_default().replace("\r\n", "\n");
+        let body = approval_body(&draft, &identities);
         assert_eq!(
             (
-                sent_text.starts_with(&approval_body(&draft)),
-                approval_body(&draft).contains("- The release moves to the 14th."),
-                approval_body(&draft).contains("the wiki <https://wiki.example.org/release>"),
+                sent_text.starts_with(&body),
+                body.contains("- The release moves to the 14th."),
+                body.contains("the wiki <https://wiki.example.org/release>"),
             ),
             (true, true, true)
         );

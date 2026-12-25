@@ -853,9 +853,10 @@ impl AccountSetup {
         self.out_of_reach = None;
         self.signing_in = account.oauth.filter(|_| !smtp_anyway);
         let signing_in = self.signing_in.map(|provider| {
-            self.mail
-                .read(cx)
-                .sign_in_with_browser(provider, &account.email, cx)
+            let login = Some(&account.username)
+                .filter(|username| username.contains('@'))
+                .unwrap_or(&account.email);
+            self.mail.read(cx).sign_in_with_browser(provider, login, cx)
         });
         self.checking = Some(cx.spawn_in(window, async move |this, cx| {
             let mut account = account;
@@ -1873,6 +1874,42 @@ mod tests {
                 ))
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn signing_in_again_asks_the_provider_for_the_login_not_the_default_alias(cx: &mut TestAppContext) {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let identity = |email: &str| engine::Identity {
+            name: None,
+            email: email.into(),
+            reply_to: None,
+            signature: String::new(),
+        };
+        let mut identities = engine::Identities::new(identity("ada@work.example"));
+        assert!(identities.add(identity("ada@gmail.com")));
+        let account = Account {
+            host: "imap.gmail.com".into(),
+            username: "ada@gmail.com".into(),
+            smtp: SmtpServer {
+                host: "smtp.gmail.com".into(),
+                port: 465,
+                tls: TlsMode::Implicit,
+                username: "ada@gmail.com".into(),
+            },
+            oauth: Some(Provider::Google),
+            identities,
+            ..demo_account()
+        };
+        let client = Some(test_client(&endpoint));
+        let (_directory, window, setup) = open_screen(cx, client, move |mail, window, cx| {
+            AccountSetup::renew(mail, &account, window, cx)
+        })
+        .await;
+        submit(cx, window, &setup);
+        let url = cx.opened_url().unwrap_or_default();
+        engine::testing::redirect_back(&url, "error=access_denied");
+        wait_for_check(cx, &setup);
+        assert!(url.contains("login_hint=ada%40gmail.com"), "{url}");
     }
 
     #[gpui_kit::test]

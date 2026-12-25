@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId,
-    is_valid_email, mentions_attachment,
+    AccountId, Answer, AttachedFile, INLINE_TYPES, Identities, Identity, InlineImage, LARGE_ATTACHMENTS,
+    LocalDraft, MessageId, is_valid_email, mentions_attachment,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -18,6 +18,7 @@ use gpui_kit::component::attachment::{
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -51,6 +52,8 @@ actions!(
         Discard,
         /// Opens To, Cc, Bcc and Subject for editing.
         EditRecipients,
+        /// Goes to From, to pick the identity the draft is sent as.
+        ChooseFrom,
         /// Turns OpenPGP encryption on or off.
         ToggleEncrypt,
         /// Turns the OpenPGP signature on or off.
@@ -113,6 +116,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(keys::ATTACH, AttachFiles, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::DISCARD, Discard, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::EDIT_RECIPIENTS, EditRecipients, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::CHOOSE_FROM, ChooseFrom, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::ENCRYPT, ToggleEncrypt, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::SIGN, ToggleSign, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, Some(KEY_CONTEXT)),
@@ -404,6 +408,7 @@ pub struct Compose {
     mail: Entity<Mail>,
     /// The draft apart from what its fields hold.
     draft: LocalDraft,
+    from: FocusHandle,
     to: Entity<RecipientInput>,
     cc: Entity<RecipientInput>,
     bcc: Entity<RecipientInput>,
@@ -543,6 +548,7 @@ impl Compose {
         let mut compose = Self {
             mail,
             draft,
+            from: cx.focus_handle(),
             to,
             cc,
             bcc,
@@ -730,7 +736,8 @@ impl Compose {
     fn follow_focus(&mut self, window: &Window, cx: &App) {
         if self.body.focus_handle(cx).is_focused(window) {
             self.expanded = false;
-        } else if self.subject.focus_handle(cx).is_focused(window)
+        } else if self.from.is_focused(window)
+            || self.subject.focus_handle(cx).is_focused(window)
             || [&self.to, &self.cc, &self.bcc]
                 .iter()
                 .any(|field| field.read(cx).is_focused(window, cx))
@@ -779,6 +786,36 @@ impl Compose {
     pub(crate) fn edit_recipients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.expand(cx);
         self.to.update(cx, |to, cx| to.focus(window, cx));
+    }
+
+    fn choose_from(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picks_from(cx) {
+            self.expand(cx);
+            self.from.focus(window, cx);
+        }
+    }
+
+    /// The identities the draft's account sends as.
+    fn identities(&self, cx: &App) -> Vec<Identity> {
+        self.mail
+            .read(cx)
+            .identities(self.draft.account)
+            .map_or_else(Vec::new, Identities::all)
+    }
+
+    /// Whether there is an identity to send the draft as other than the one it has.
+    fn picks_from(&self, cx: &App) -> bool {
+        let from = &self.draft.from.email;
+        self.identities(cx)
+            .iter()
+            .any(|identity| !identity.email.eq_ignore_ascii_case(from))
+    }
+
+    /// Sends the draft as `identity`: its address now, its signature and Reply-To as it goes.
+    fn send_as(&mut self, identity: &Identity, cx: &mut Context<Self>) {
+        self.draft.from = identity.address();
+        self.check_keys(cx);
+        self.changed(cx);
     }
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
@@ -1320,8 +1357,9 @@ impl Compose {
     }
 
     fn render_headers(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let from =
-            (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
+        let picks_from = self.picks_from(cx);
+        let from = (picks_from || self.mail.read(cx).accounts().len() > 1)
+            .then(|| mail_mime::display_address(&self.draft.from));
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         if !self.expanded {
@@ -1389,7 +1427,12 @@ impl Compose {
         v_flex()
             .px(space.xl)
             .when_some(from, |rows, from| {
-                rows.child(row("From", false, div().child(from).into_any_element()))
+                let from = if picks_from {
+                    self.render_from(&from, cx).into_any_element()
+                } else {
+                    div().child(from).into_any_element()
+                };
+                rows.child(row("From", false, from))
             })
             .child(to)
             .when(self.cc_shown, |rows| {
@@ -1412,6 +1455,67 @@ impl Compose {
                     .into_any_element(),
             ))
             .into_any_element()
+    }
+
+    /// The address the draft is sent from, which opens a menu of the account's identities.
+    fn render_from(&self, from: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        Button::new("compose-from")
+            .ghost()
+            .small()
+            .ml(-cx.theme().spacing_tokens().sm)
+            .max_w_full()
+            .track_focus(&self.from)
+            .label(from.to_owned())
+            .dropdown_caret(true)
+            .accessibility_label(format!("From {from}"))
+            .tooltip_with_action("Send from another address", &ChooseFrom, Some(KEY_CONTEXT))
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(compose) = this.upgrade() else {
+                    return menu;
+                };
+                let compose = compose.read(cx);
+                let from = &compose.draft.from.email;
+                compose.identities(cx).into_iter().fold(menu, |menu, identity| {
+                    let this = this.clone();
+                    menu.item(
+                        PopupMenuItem::new(mail_mime::display_address(&identity.address()))
+                            .checked(identity.email.eq_ignore_ascii_case(from))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.send_as(&identity, cx)).ok();
+                            }),
+                    )
+                })
+            })
+    }
+
+    /// The signature the draft goes out with, under its text.
+    fn render_signature(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let identity = self
+            .mail
+            .read(cx)
+            .identities(self.draft.account)?
+            .sending_from(&self.draft.from.email);
+        let signature =
+            SharedString::from(mail_mime::signature(&self.body.read(cx).value(), &identity).to_owned());
+        if signature.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("compose-signature")
+                .test_support()
+                .aria_label(format!("Signature: {signature}"))
+                .flex_none()
+                .max_h(theme::quote_height())
+                .overflow_y_scroll()
+                .mx(theme.spacing_tokens().xl)
+                .pl(theme::text_inset())
+                .text_role(TextRole::List)
+                .text_color(theme.muted_foreground)
+                .child(signature),
+        )
     }
 
     /// The formatting buttons of a rich draft, and the switch to plain text.
@@ -1642,6 +1746,7 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
+            .on_action(cx.listener(|this, _: &ChooseFrom, window, cx| this.choose_from(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleEncrypt, _, cx| this.toggle_encrypt(cx)))
             .on_action(cx.listener(|this, _: &ToggleSign, _, cx| this.toggle_sign(cx)))
             .on_action(cx.listener(|this, _: &Bold, window, cx| this.format(Format::Bold, window, cx)))
@@ -1701,6 +1806,7 @@ impl Render for Compose {
                         },
                     )),
             )
+            .children(self.render_signature(cx))
             .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
             .children(self.render_attachments(cx))
             .children(self.render_formatting(cx))

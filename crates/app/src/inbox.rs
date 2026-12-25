@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, LocalDraft,
-    MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit, ServerSearch,
-    StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, Identities,
+    LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -439,6 +439,8 @@ pub struct Inbox {
 /// reader lays out received mail.
 struct AgentPreview {
     send: u64,
+    /// Those it was built with: a signature changed since is in what goes out.
+    identities: Identities,
     reader: Entity<Reader>,
     /// Its plain-text part is shown instead.
     plain_text: bool,
@@ -4579,8 +4581,13 @@ impl Inbox {
         draft: &LocalDraft,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let files = self.mail.read(cx).pending_agent_files();
-        let approvable = self.agent_body_seen(cx) && files.is_some();
+        let mail = self.mail.read(cx);
+        let files = mail.pending_agent_files();
+        let body = mail
+            .identities(draft.account)
+            .map(|identities| agents::approval_body(draft, identities));
+        let approvable = self.agent_body_seen(cx) && files.is_some() && body.is_some();
+        let body = body.unwrap_or_default();
         let files = files.unwrap_or_default().to_vec();
         let preview = self
             .agent_preview
@@ -4592,7 +4599,6 @@ impl Inbox {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
-        let body = agents::approval_body(draft);
         let background = theme.background;
         v_flex()
             .id("agent-send")
@@ -4763,13 +4769,7 @@ impl Inbox {
         let waiting = mail
             .pending_agent_send()
             .filter(|(_, draft)| !draft.plain)
-            .and_then(|(send, draft)| {
-                let account = mail
-                    .accounts()
-                    .iter()
-                    .find(|state| state.account.id == draft.account)?;
-                Some((send.id, draft.clone(), account.account.identities.clone()))
-            });
+            .and_then(|(send, draft)| Some((send.id, draft, mail.identities(draft.account)?)));
         let Some((send, draft, identities)) = waiting else {
             self.agent_preview = None;
             return;
@@ -4777,17 +4777,20 @@ impl Inbox {
         if self
             .agent_preview
             .as_ref()
-            .is_some_and(|preview| preview.send == send)
+            .is_some_and(|preview| preview.send == send && preview.identities == *identities)
         {
             return;
         }
+        let (draft, identities) = (draft.clone(), identities.clone());
         let reader = cx.new(Reader::preview);
         reader.update(cx, |reader, cx| {
             reader.clear(Placeholder::Notice("Rendering the message\u{2026}".into()), cx);
         });
         let shown = reader.downgrade();
-        let building =
-            cx.background_spawn(async move { agents::approval_preview(send, &draft, &identities) });
+        let building = cx.background_spawn({
+            let identities = identities.clone();
+            async move { agents::approval_preview(send, &draft, &identities) }
+        });
         let building = cx.spawn(async move |_, cx| {
             let message = building.await;
             shown
@@ -4801,6 +4804,7 @@ impl Inbox {
         });
         self.agent_preview = Some(AgentPreview {
             send,
+            identities,
             plain_text: false,
             _building: building,
             _drawing: cx.observe(&reader, |_, _, cx| cx.notify()),
@@ -6438,21 +6442,24 @@ mod tests {
         );
     }
 
+    /// Draws the approval card until its HTML is built, laid out and painted.
+    fn settle_card(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn agent_send_state(inbox: &Inbox, send: u64, cx: &App) -> Option<mail_store::AgentSendState> {
+        let store = inbox.mail.read(cx).store();
+        store.agent_send(send).unwrap().map(|send| send.state)
+    }
+
     #[gpui_kit::test]
     async fn an_agents_html_cannot_be_approved_before_it_is_shown(cx: &mut TestAppContext) {
         let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
-        let settle = |cx: &mut TestAppContext| {
-            for _ in 0..4 {
-                cx.run_until_parked();
-                cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-        };
-        let state = |inbox: &Inbox, cx: &App| {
-            let store = inbox.mail.read(cx).store();
-            store.agent_send(send).unwrap().map(|send| send.state)
-        };
-        settle(cx);
+        settle_card(cx, window);
         let rendering = cx
             .update_window(window, |_, window, cx| {
                 view.update(cx, |inbox, cx| {
@@ -6468,18 +6475,18 @@ mod tests {
                         inbox.agent_card_laid_out(),
                         notice,
                         window.find("approve-agent-send").disabled(),
-                        state(inbox, cx),
+                        agent_send_state(inbox, send, cx),
                     )
                 })
             })
             .unwrap();
-        settle(cx);
+        settle_card(cx, window);
         let shown = cx
             .update_window(window, |_, window, cx| {
                 let disabled = window.find("approve-agent-send").disabled();
                 view.update(cx, |inbox, cx| {
                     inbox.approve_agent_send(&ApproveAgentSend, window, cx);
-                    (disabled, state(inbox, cx))
+                    (disabled, agent_send_state(inbox, send, cx))
                 })
             })
             .unwrap();
@@ -6493,6 +6500,58 @@ mod tests {
                     Some(mail_store::AgentSendState::Pending)
                 ),
                 (None, Some(mail_store::AgentSendState::Approved))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_signature_changed_under_the_approval_card_is_shown_before_it_can_be_approved(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        settle_card(cx, window);
+        let signed = |inbox: &Inbox, cx: &App| {
+            let preview = inbox.agent_preview.as_ref().unwrap();
+            let html = preview.reader.read(cx).body_html();
+            (
+                preview.identities.default_identity().signature,
+                html.map(|html| html.contains("Sent from the new office")),
+            )
+        };
+        let before = cx.update(|cx| {
+            let inbox = view.read(cx);
+            (inbox.agent_body_seen(cx), signed(inbox, cx))
+        });
+        cx.update(|cx| {
+            let mail = view.read(cx).mail.clone();
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts()[0].account.clone();
+                let mut identity = account.identities.default_identity();
+                let email = identity.email.clone();
+                identity.signature = "Sent from the new office".into();
+                mail.save_identity(account.id, Some(&email), identity, cx)
+            })
+        })
+        .unwrap();
+        let rendering = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+                    agent_send_state(inbox, send, cx)
+                })
+            })
+            .unwrap();
+        settle_card(cx, window);
+        let after = cx.update(|cx| {
+            let inbox = view.read(cx);
+            (inbox.agent_card_settled(cx), signed(inbox, cx))
+        });
+        assert_eq!(
+            (before, rendering, after),
+            (
+                (true, (String::new(), Some(false))),
+                Some(mail_store::AgentSendState::Pending),
+                (true, ("Sent from the new office".to_owned(), Some(true)))
             )
         );
     }

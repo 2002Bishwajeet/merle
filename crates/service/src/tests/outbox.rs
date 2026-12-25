@@ -388,6 +388,21 @@ fn mail_sent_out_of_reach_of_the_server_is_listed_until_it_is_sent() {
 }
 
 #[test]
+fn mail_goes_out_with_the_signature_saved_after_the_worker_started() {
+    let (directory, _profile, mut store, submission) = handed_over();
+    let mut account = submission.account.clone();
+    let signed = Identity {
+        signature: "Ada".into(),
+        ..account.identities.default_identity()
+    };
+    assert!(account.identities.replace("demo1@example.org", signed));
+    store.save_account(&account).unwrap();
+    let (_directory, _store, _, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    let text = mail_mime::parse(&given[0]).text.unwrap_or_default();
+    assert_eq!(text.replace("\r\n", "\n").trim_end(), "Here they are.\n-- \nAda");
+}
+
+#[test]
 fn waiting_mail_edited_and_sent_again_goes_out_as_edited() {
     let (_directory, profile, mut store, submission) = handed_over();
     let mut edited = LocalDraft {
