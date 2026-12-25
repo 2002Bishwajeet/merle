@@ -188,19 +188,10 @@ A refused change answers with JSON: `refused` is one of `tool_off`, `agents_off`
 `already_undone` or `cannot_undo`, and `message` says why. Over a limit it also has `retry_at`
 and `retry_after_seconds`.
 
-## Claude Code
+## Connect an agent
 
-```sh
-# macOS
-claude mcp add merle -- /Applications/Merle.app/Contents/MacOS/merle-mcp
-
-# Linux, installed from the .deb
-claude mcp add merle -- merle-mcp
-```
-
-## Claude Desktop
-
-In `claude_desktop_config.json`:
+Any agent that can start a local MCP server over stdio can use `merle-mcp`. Most take a
+configuration like this one:
 
 ```json
 {
@@ -212,3 +203,15 @@ In `claude_desktop_config.json`:
 
 Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`. On macOS that is
 `/Applications/Merle.app/Contents/MacOS/merle-mcp`, inside the app.
+
+Some agents have a command for it. In Claude Code:
+
+```sh
+# macOS
+claude mcp add merle -- /Applications/Merle.app/Contents/MacOS/merle-mcp
+
+# Linux, installed from the .deb
+claude mcp add merle -- merle-mcp
+```
+
+Claude Desktop reads the configuration above from `claude_desktop_config.json`.
