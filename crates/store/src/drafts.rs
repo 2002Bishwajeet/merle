@@ -23,27 +23,39 @@ pub const UNDO_SEND_MAX: u32 = 30;
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
-/// The drafts of account `?1` that only this computer has. An agent's encrypted draft can have a
-/// save on its way to the server, one the Drafts mailbox lists already or will at its next sync, or
-/// one on its way to Trash or back. Every version an agent writes is queued as a save, so unless
-/// the server refused it, one with no version under Drafts' current UIDVALIDITY is there too: the
-/// server didn't say its UID, or renumbered since.
-const KEPT_HERE: &str = "account_id = ?1 AND sending = 0 AND encrypt = 1
+/// The drafts of account `?1` whose latest version has no copy in the server's Drafts, unless a
+/// copy of an older one is listed there. Those to be encrypted are never saved there by the user,
+/// so they are all here; an agent's can be, so it counts as a plain one does.
+///
+/// A plain draft, or an agent's, is here while a save of it is queued or was refused, or one is
+/// still to be queued, or its saved copy was deleted since; one this computer moved out of Drafts
+/// isn't deleted. With none of those, the server saved it without saying its UID, or renumbered
+/// Drafts since, so it is there, and a plain draft stays out while a newer version waits.
+const KEPT_HERE: &str = "account_id = ?1 AND sending = 0
     AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
     AND id NOT IN (SELECT draft FROM trashed_drafts)
-    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
-        AND o.action = 'draft' AND o.draft = drafts.id AND o.failed IS NULL)
+    AND (encrypt = 0 OR NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
+        AND o.action = 'draft' AND o.draft = drafts.id AND o.failed IS NULL))
     AND NOT EXISTS (SELECT 1 FROM draft_versions v
         JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
         LEFT JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
         WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'
-        AND (c.uid IS NOT NULL OR v.uid >= b.uid_next))
-    AND (id NOT IN (SELECT draft FROM agent_drafts)
+        AND (c.uid IS NOT NULL OR (v.uid >= b.uid_next AND NOT (drafts.encrypt = 0 AND v.alone = 1
+            AND (drafts.owed > 0 OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
+                AND o.action = 'draft' AND o.draft = drafts.id))))))
+    AND (encrypt = 1 OR (id NOT IN (SELECT draft FROM draft_blind_saves)
+        AND NOT EXISTS (SELECT 1 FROM draft_versions v
+            JOIN mailboxes b ON b.account_id = v.account_id AND b.role = 'drafts'
+            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id
+            AND v.uid_validity != b.uid_validity)))
+    AND ((encrypt = 1 AND id NOT IN (SELECT draft FROM agent_drafts))
+        OR owed > 0
         OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
-            AND o.action = 'draft' AND o.draft = drafts.id AND o.failed IS NOT NULL)
+            AND o.action = 'draft' AND o.draft = drafts.id)
         OR EXISTS (SELECT 1 FROM draft_versions v
             JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
-            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'))";
+            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'
+            AND v.moved_out = 0))";
 
 /// Leaves out the drafts in Trash with their copy ([`Store::trash_drafts`]).
 pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_drafts WHERE restored = 0)";
@@ -51,6 +63,24 @@ pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_draft
 /// `drafts.owed` of a draft back from Trash whose latest version no save was queued for, until it is
 /// kept again. A draft kept since its last save has 1.
 pub(crate) const OWED_SINCE_TRASH: u8 = 2;
+
+/// `drafts.sending` of a draft handed over to be sent.
+const HELD: u8 = 1;
+/// The sender took it: it is on its way, or was when the sender stopped.
+const TAKEN: u8 = 2;
+/// The sender let it go again ([`Store::leave_waiting`]): it goes once the server is reachable.
+const WAITING: u8 = 3;
+
+/// When a draft handed over to be sent goes ([`Store::scheduled_drafts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Departure {
+    /// At a time the user chose.
+    At(SystemTime),
+    /// It is due, and goes as soon as the server can be reached.
+    WhenOnline,
+    /// The sender has it: it can no longer be taken back.
+    OnItsWay,
+}
 
 impl Store {
     /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
@@ -201,8 +231,8 @@ impl Store {
         self.all_with_images(drafts)
     }
 
-    /// The drafts of `account` being written that only this computer has, as they are to be
-    /// encrypted, newest first, each with when it was saved. Their images are left out.
+    /// The drafts of `account` being written that only this computer has, newest first, each with
+    /// when it was saved. Their images are left out.
     pub fn drafts_kept_here(&self, account: AccountId) -> Result<Vec<(LocalDraft, SystemTime)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {DRAFT_COLUMNS}, saved_at FROM drafts WHERE {KEPT_HERE} ORDER BY saved_at DESC, id DESC"
@@ -244,16 +274,19 @@ impl Store {
         let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
         self.conn.execute(
-            "UPDATE drafts SET sending = 1, send_at = ?2, scheduled = ?3 WHERE id = ?1",
+            &format!("UPDATE drafts SET sending = {HELD}, send_at = ?2, scheduled = ?3 WHERE id = ?1"),
             params![draft, at, scheduled],
         )?;
         Ok(())
     }
 
-    /// Takes `draft` back from being sent, unless the sender took it already. Whether it did.
+    /// Takes `draft` back from being sent, unless the sender has it. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
         let taken_back = self.conn.execute(
-            "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0 WHERE id = ?1 AND sending = 1",
+            &format!(
+                "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0
+                 WHERE id = ?1 AND sending IN ({HELD}, {WAITING})"
+            ),
             [draft],
         )? > 0;
         if taken_back {
@@ -262,18 +295,36 @@ impl Store {
         Ok(taken_back)
     }
 
-    /// The drafts of every account scheduled with [`Store::schedule`] that the sender hasn't
-    /// taken yet, the soonest first, each with when it goes.
-    pub fn scheduled_drafts(&self) -> Result<Vec<(LocalDraft, SystemTime)>> {
+    /// The drafts of every account on their way or waiting for the server, then those scheduled
+    /// with [`Store::schedule`], the soonest first. One waiting out its undo-send window isn't
+    /// among them.
+    pub fn scheduled_drafts(&self) -> Result<Vec<(LocalDraft, Departure)>> {
+        let now = SystemTime::now();
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {DRAFT_COLUMNS}, send_at FROM drafts WHERE sending = 1 AND scheduled = 1
+            "SELECT {DRAFT_COLUMNS}, send_at FROM drafts WHERE sending IN ({TAKEN}, {WAITING})
+             OR (sending = {HELD} AND (scheduled = 1 OR send_at IS NULL OR send_at <= ?1))
              ORDER BY send_at, id"
         ))?;
-        let drafts = stmt.query_map([], |row| {
-            let at: u64 = row.get("send_at")?;
-            Ok((draft(row)?, UNIX_EPOCH + Duration::from_secs(at)))
+        let drafts = stmt.query_map([unix_seconds(now)], |row| {
+            let at: Option<u64> = row.get("send_at")?;
+            let at = at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs));
+            let departure = match (row.get("sending")?, at) {
+                (TAKEN, _) => Departure::OnItsWay,
+                (HELD, Some(at)) if at > now => Departure::At(at),
+                _ => Departure::WhenOnline,
+            };
+            Ok((draft(row)?, departure))
         })?;
         Ok(drafts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether [`Store::take_drafts_due`] would take any draft of `account` at `now`.
+    pub fn any_draft_due(&self, account: AccountId, now: SystemTime) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM drafts WHERE {})", due()),
+            params![account.0, unix_seconds(now)],
+            |row| row.get(0),
+        )?)
     }
 
     /// The drafts of `account` for the sender to send at `now`, oldest first: it takes those
@@ -283,13 +334,12 @@ impl Store {
     pub fn take_drafts_due(&mut self, account: AccountId, now: SystemTime) -> Result<Vec<LocalDraft>> {
         let tx = self.write()?;
         tx.execute(
-            "UPDATE drafts SET sending = 2
-             WHERE account_id = ?1 AND sending = 1 AND (send_at IS NULL OR send_at <= ?2)",
+            &format!("UPDATE drafts SET sending = {TAKEN} WHERE {}", due()),
             params![account.0, unix_seconds(now)],
         )?;
         let due = tx
             .prepare_cached(&format!(
-                "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 2 AND uncertain = 0
+                "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = {TAKEN} AND uncertain = 0
                  ORDER BY saved_at, id"
             ))?
             .query_map([account.0], draft)?
@@ -298,10 +348,33 @@ impl Store {
         self.all_with_images(due)
     }
 
+    /// Lets go of the drafts of `account` the sender took and didn't send, those that may have
+    /// gone out aside: they are due whenever it next looks, and until then can be unsent.
+    pub fn leave_waiting(&mut self, account: AccountId) -> Result<()> {
+        self.conn.execute(
+            &format!(
+                "UPDATE drafts SET sending = {WAITING}
+                 WHERE account_id = ?1 AND sending = {TAKEN} AND uncertain = 0"
+            ),
+            [account.0],
+        )?;
+        Ok(())
+    }
+
+    /// The drafts of `account` the sender took at least once and nobody unsent since, so they
+    /// are as it saw them.
+    pub fn drafts_taken_before(&self, account: AccountId) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id FROM drafts WHERE account_id = ?1 AND sending IN ({TAKEN}, {WAITING})"
+        ))?;
+        let ids = stmt.query_map([account.0], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// When the next draft of `account` held by [`Store::hand_over`] is due.
     pub fn next_send_at(&self, account: AccountId) -> Result<Option<SystemTime>> {
         let at: Option<u64> = self.conn.query_row(
-            "SELECT MIN(send_at) FROM drafts WHERE account_id = ?1 AND sending = 1",
+            &format!("SELECT MIN(send_at) FROM drafts WHERE account_id = ?1 AND sending = {HELD}"),
             [account.0],
             |row| row.get(0),
         )?;
@@ -312,7 +385,7 @@ impl Store {
     /// returns how many there were. Scheduled drafts keep their time.
     pub fn send_held_now(&mut self) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE drafts SET send_at = NULL WHERE sending = 1 AND scheduled = 0",
+            &format!("UPDATE drafts SET send_at = NULL WHERE sending = {HELD} AND scheduled = 0"),
             [],
         )?)
     }
@@ -378,6 +451,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Picks the drafts of account `?1` the sender may take at `?2`.
+fn due() -> String {
+    format!(
+        "account_id = ?1 AND uncertain = 0 AND (sending IN ({TAKEN}, {WAITING})
+         OR (sending = {HELD} AND (send_at IS NULL OR send_at <= ?2)))"
+    )
 }
 
 /// Writes `draft`'s row and images in `tx`, in place of its earlier version.
@@ -596,7 +677,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_draft_to_be_encrypted_is_kept_here_until_it_is_handed_over() {
+    fn every_unfinished_draft_is_kept_here_until_it_is_handed_over() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         for id in [1, 2, 3] {
@@ -619,7 +700,7 @@ pub(crate) mod tests {
         let kept = store.drafts_kept_here(AccountId(1)).unwrap();
         let written = kept_here(&store);
         store.hand_over(1, None).unwrap();
-        assert_eq!((written, kept_here(&store)), (vec![1, 3], vec![3]));
+        assert_eq!((written, kept_here(&store)), (vec![1, 2, 3], vec![2, 3]));
         assert_eq!(kept[0].1, UNIX_EPOCH + Duration::from_secs(4999));
     }
 
@@ -654,6 +735,223 @@ pub(crate) mod tests {
         };
         store.trash_drafts(AccountId(1), &messages, None, None).unwrap();
         assert_eq!((recorded, saved, kept_here(&store)), (vec![4], vec![], vec![]));
+    }
+
+    fn drafts_synced(store: &mut Store, uid_next: u32) {
+        let mailbox = engine::Mailbox {
+            name: "Drafts".into(),
+            delimiter: None,
+            role: Some(engine::MailboxRole::Drafts),
+            spare_role: None,
+            sync: Some(engine::SyncState {
+                uid_validity: UidValidity::new(1).unwrap(),
+                uid_next: Uid::new(uid_next).unwrap(),
+                message_count: 0,
+                highest_modseq: None,
+            }),
+        };
+        store.save_mailbox(AccountId(1), &mailbox).unwrap();
+    }
+
+    fn copy_at(uid: u32) -> SavedDraft {
+        SavedDraft {
+            uid_validity: UidValidity::new(1).unwrap(),
+            uid: Uid::new(uid).unwrap(),
+        }
+    }
+
+    /// Syncs the message `uid` of Drafts in, the first mailbox saved.
+    fn drafts_holds(store: &mut Store, uid: u32) {
+        let mailbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
+        let summary = engine::MessageSummary {
+            uid: copy_at(uid).uid,
+            flags: engine::Flags::default(),
+            envelope: engine::Envelope::default(),
+            modseq: None,
+        };
+        store.add_messages(mailbox, &[summary]).unwrap();
+    }
+
+    fn plain(id: u64) -> LocalDraft {
+        LocalDraft {
+            encrypt: false,
+            ..draft(id, None)
+        }
+    }
+
+    /// Queues a save of draft 1 and returns it as the replay would take it.
+    fn queue_save(store: &mut Store) -> u64 {
+        let save = engine::Action::AppendDraft {
+            draft: 1,
+            message: b"Subject: x\r\n\r\nx".to_vec(),
+            replaces: Vec::new(),
+        };
+        store.queue(AccountId(1), &save).unwrap();
+        store.draft_queued_for_server(&plain(1)).unwrap();
+        store.next_action(AccountId(1)).unwrap().unwrap().id
+    }
+
+    #[test]
+    fn a_plain_draft_is_kept_here_until_the_server_has_it() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 7);
+        store.put_draft(&plain(1)).unwrap();
+        let unqueued = kept_here(&store);
+        let id = queue_save(&mut store);
+        let queued = kept_here(&store);
+        store.give_up(id, "refused").unwrap();
+        let refused = kept_here(&store);
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(7)]).unwrap();
+        drafts_holds(&mut store, 7);
+        drafts_synced(&mut store, 8);
+        assert_eq!(
+            (unqueued, queued, refused, kept_here(&store)),
+            (vec![1], vec![1], vec![1], vec![])
+        );
+    }
+
+    #[test]
+    fn a_newer_version_of_a_copy_in_drafts_is_listed_once() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 6);
+        drafts_holds(&mut store, 5);
+        store.adopt_draft(&plain(1), copy_at(5)).unwrap();
+        store.put_draft(&plain(1)).unwrap();
+        let unqueued = kept_here(&store);
+        let id = queue_save(&mut store);
+        let queued = kept_here(&store);
+        store.give_up(id, "refused").unwrap();
+        let refused = kept_here(&store);
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(6)]).unwrap();
+        let saved_not_synced = kept_here(&store);
+        assert_eq!(
+            (unqueued, queued, refused, saved_not_synced),
+            (vec![], vec![], vec![], vec![])
+        );
+    }
+
+    #[test]
+    fn a_plain_draft_the_server_saved_without_saying_its_uid_is_not_kept_here() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 7);
+        store.put_draft(&plain(1)).unwrap();
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[]).unwrap();
+        let saved = kept_here(&store);
+        store.put_draft(&plain(1)).unwrap();
+        let typed = kept_here(&store);
+        queue_save(&mut store);
+        assert_eq!((saved, typed, kept_here(&store)), (vec![], vec![], vec![]));
+    }
+
+    #[test]
+    fn a_plain_draft_whose_copy_drafts_renumbered_is_not_kept_here() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 6);
+        store.adopt_draft(&plain(1), copy_at(5)).unwrap();
+        let mut drafts = store.mailboxes(AccountId(1)).unwrap()[0].1.clone();
+        drafts.sync = drafts.sync.map(|sync| engine::SyncState {
+            uid_validity: UidValidity::new(2).unwrap(),
+            ..sync
+        });
+        store.save_mailbox(AccountId(1), &drafts).unwrap();
+        store.put_draft(&plain(1)).unwrap();
+        assert_eq!(kept_here(&store), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_first_save_drafts_has_not_synced_is_kept_here_once_typed_on() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 7);
+        store.put_draft(&plain(1)).unwrap();
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(7)]).unwrap();
+        let saved = kept_here(&store);
+        store.put_draft(&plain(1)).unwrap();
+        let typed = kept_here(&store);
+        let id = queue_save(&mut store);
+        store.draft_saved(AccountId(1), id, 1, &[copy_at(8)]).unwrap();
+        store.put_draft(&plain(1)).unwrap();
+        let typed_again = kept_here(&store);
+        drafts_holds(&mut store, 8);
+        drafts_synced(&mut store, 9);
+        assert_eq!(
+            (saved, typed, typed_again, kept_here(&store)),
+            (vec![], vec![1], vec![1], vec![])
+        );
+    }
+
+    #[test]
+    fn a_plain_draft_moved_out_of_drafts_is_not_kept_here() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 6);
+        drafts_holds(&mut store, 5);
+        store.adopt_draft(&plain(1), copy_at(5)).unwrap();
+        let archive = engine::Mailbox {
+            name: "Archive".into(),
+            delimiter: None,
+            role: Some(engine::MailboxRole::Archive),
+            spare_role: None,
+            sync: None,
+        };
+        store.save_mailbox(AccountId(1), &archive).unwrap();
+        let moved = engine::Action::Move {
+            messages: engine::Messages {
+                mailbox: "Drafts".into(),
+                uid_validity: copy_at(5).uid_validity,
+                uids: vec![copy_at(5).uid],
+            },
+            to: "Archive".into(),
+        };
+        let undo = store.queue(AccountId(1), &moved).unwrap();
+        let queued = kept_here(&store);
+        store.undo(&undo).unwrap();
+        let undone = kept_here(&store);
+        store.queue(AccountId(1), &moved).unwrap();
+        let id = store.next_action(AccountId(1)).unwrap().unwrap().id;
+        store.dequeue(id).unwrap();
+        assert_eq!((queued, undone, kept_here(&store)), (vec![], vec![], vec![]));
+    }
+
+    #[test]
+    fn a_plain_draft_brought_back_from_trash_is_listed_once() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        drafts_synced(&mut store, 6);
+        drafts_holds(&mut store, 5);
+        store.adopt_draft(&plain(1), copy_at(5)).unwrap();
+        store.put_draft(&plain(1)).unwrap();
+        queue_save(&mut store);
+        let messages = engine::Messages {
+            mailbox: "Drafts".into(),
+            uid_validity: copy_at(5).uid_validity,
+            uids: vec![copy_at(5).uid],
+        };
+        let trash = engine::Mailbox {
+            name: "Trash".into(),
+            delimiter: None,
+            role: Some(engine::MailboxRole::Trash),
+            spare_role: None,
+            sync: None,
+        };
+        store.save_mailbox(AccountId(1), &trash).unwrap();
+        let undo = store
+            .trash_drafts(AccountId(1), &messages, Some("Trash"), None)
+            .unwrap();
+        let trashed = kept_here(&store);
+        store.undo(&undo).unwrap();
+        let back = kept_here(&store);
+        let drafts = store.mailboxes(AccountId(1)).unwrap()[0].0;
+        let rows = store.message_count(drafts).unwrap();
+        assert_eq!((trashed, back, rows), (vec![], vec![], 1));
     }
 
     #[test]
@@ -1123,20 +1421,69 @@ pub(crate) mod tests {
         assert_eq!((ended, due), (0, vec![]));
     }
 
+    fn departures(store: &Store) -> Vec<(u64, Departure)> {
+        let listed = store.scheduled_drafts().unwrap();
+        listed.into_iter().map(|(draft, goes)| (draft.id, goes)).collect()
+    }
+
     #[test]
-    fn scheduled_drafts_are_listed_soonest_first_with_their_time() {
+    fn waiting_mail_is_listed_before_the_scheduled_as_going_once_online() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
-        scheduled(&mut store, 1, noon() + DAY * 2);
-        scheduled(&mut store, 2, noon() + DAY);
+        let today = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let tomorrow = UNIX_EPOCH + Duration::from_secs(today) + DAY;
+        scheduled(&mut store, 1, tomorrow + DAY);
+        scheduled(&mut store, 2, tomorrow);
         handed_over(&mut store, 3, Some(HOLD));
-        let listed: Vec<(u64, SystemTime)> = store
-            .scheduled_drafts()
-            .unwrap()
-            .into_iter()
-            .map(|(draft, at)| (draft.id, at))
-            .collect();
-        assert_eq!(listed, [(2, noon() + DAY), (1, noon() + DAY * 2)]);
+        scheduled(&mut store, 4, SystemTime::now() - DAY);
+        store.put_draft(&draft(5, None)).unwrap();
+        store.hand_over(5, Some(SystemTime::now() - HOLD)).unwrap();
+        store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap();
+        store.leave_waiting(AccountId(1)).unwrap();
+        handed_over(&mut store, 6, None);
+        assert_eq!(
+            departures(&store),
+            [
+                (6, Departure::WhenOnline),
+                (4, Departure::WhenOnline),
+                (5, Departure::WhenOnline),
+                (2, Departure::At(tomorrow)),
+                (1, Departure::At(tomorrow + DAY)),
+            ]
+        );
+    }
+
+    #[test]
+    fn mail_waiting_for_the_server_can_be_taken_back_and_stays_due() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, None);
+        handed_over(&mut store, 2, None);
+        store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap();
+        store.leave_waiting(AccountId(1)).unwrap();
+        let wakes_at = store.next_send_at(AccountId(1)).unwrap();
+        let unsent = store.unsend(1).unwrap();
+        assert_eq!(
+            (
+                wakes_at,
+                unsent,
+                store.draft_for(AccountId(1), None).unwrap().map(|draft| draft.id),
+                store.any_draft_due(AccountId(1), SystemTime::now()).unwrap(),
+                ids(store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap()),
+            ),
+            (None, true, Some(1), true, vec![2])
+        );
+    }
+
+    #[test]
+    fn mail_that_may_have_gone_out_is_not_left_waiting() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, None);
+        store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap();
+        store.set_uncertain(1, true).unwrap();
+        store.leave_waiting(AccountId(1)).unwrap();
+        assert!(!store.unsend(1).unwrap());
     }
 
     #[test]
@@ -1156,12 +1503,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_scheduled_draft_the_sender_took_is_no_longer_listed() {
+    fn a_draft_the_sender_took_is_listed_as_on_its_way() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         scheduled(&mut store, 1, noon());
         store.take_drafts_due(AccountId(1), noon()).unwrap();
-        assert!(store.scheduled_drafts().unwrap().is_empty());
+        assert_eq!(departures(&store), [(1, Departure::OnItsWay)]);
     }
 
     #[test]

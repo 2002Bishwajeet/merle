@@ -86,6 +86,8 @@ pub(crate) const KEY_CONTEXT: &str = "Reader";
 
 /// The most bytes of a plain-text body laid out as one piece.
 const PIECE: usize = 4096;
+const TRUNCATED_NOTICE: &str =
+    "This message is too long to show in full. Switch to the simplified text (Shift-V) to read all of it.";
 
 /// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
 const OVERSCAN_TILES: u32 = 1;
@@ -2357,7 +2359,8 @@ impl Reader {
                             .id(("truncated-notice", id))
                             .text_role(TextRole::Chrome)
                             .text_color(muted)
-                            .child("This message is too long to show in full. Switch to the simplified text (V) to read all of it.")
+                            .aria_label(TRUNCATED_NOTICE)
+                            .child(TRUNCATED_NOTICE)
                             .test_support(),
                     )
                 })
@@ -2451,7 +2454,7 @@ impl Render for Reader {
             .aria_label(message.subject.clone())
             .when(self.shows_page(), |body| {
                 body.aria_description(
-                    "The message is shown as its sender laid it out. Press V for the simplified text, which a screen reader reads in order.",
+                    "The message is shown as its sender laid it out. Press Shift-V for the simplified text, which a screen reader reads in order.",
                 )
             })
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
@@ -2878,8 +2881,8 @@ mod tests {
     use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext,
-        WindowBounds, WindowOptions, point,
+        AnyWindowHandle, Bounds, Entity, InputEvent as _, KeyContext, OperatingSystem, ScrollDelta,
+        ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point,
     };
 
     use super::*;
@@ -3399,16 +3402,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_truncated_page_shows_a_notice(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+    async fn the_notices_name_the_key_bound_to_simplified_view(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
         let (window, _) =
             open_reader(cx, html(1, r#"<div style="height:300000px"></div>"#, Vec::new())).await;
-        let notice = cx
+        let (key, notice, hint) = cx
             .update_window(window, |_, window, _| {
-                window.try_find(("truncated-notice", 1u64)).is_some()
+                let context = KeyContext::parse(crate::inbox::WINDOW_KEY_CONTEXT).unwrap();
+                let binding = window
+                    .highest_precedence_binding_for_action_in_context(&ToggleSimplified, context)
+                    .expect("Simplified view has a key");
+                (
+                    binding.keystrokes()[0].inner().unparse(OperatingSystem::Linux),
+                    window.find(("truncated-notice", 1u64)).label().map(str::to_owned),
+                    window
+                        .find(("message-body", 1u64))
+                        .description()
+                        .map(str::to_owned),
+                )
             })
             .unwrap();
-        assert!(notice);
+        let (notice, hint) = (notice.unwrap().to_lowercase(), hint.unwrap().to_lowercase());
+        assert!(notice.contains(&format!("({key})")), "{key}: {notice}");
+        assert!(hint.contains(&format!("press {key} ")), "{key}: {hint}");
     }
 
     #[test]

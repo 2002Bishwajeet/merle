@@ -71,6 +71,8 @@ pub enum Report {
     Filtered,
     /// A newer request came in before the download started, so it never did.
     Skipped(MessageId),
+    /// A send round is about to send the drafts it took, which can no longer be taken back.
+    Delivering,
     /// What became of the drafts a send round tried.
     Sending(AccountId, Vec<(u64, Sending)>),
 }

@@ -2,13 +2,14 @@ use std::collections::VecDeque;
 use std::time::SystemTime;
 
 use engine::{Error, Transport};
-use tokio::sync::mpsc::unbounded_channel;
+use mail_store::Departure;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use super::*;
 use crate::outbox::{SEND_TRIES, Sender, not_sent, send_drafts};
-use crate::{Sending, wait_for_rounds};
+use crate::{Report, Sending, wait_for_rounds};
 
 /// Answers each message with the next of its answers, then takes them all, keeping the
 /// messages it was given.
@@ -31,6 +32,11 @@ impl Transport for FakeSmtp {
         }
         answer
     }
+}
+
+/// Reports nobody listens to.
+fn unheard() -> UnboundedSender<Report> {
+    unbounded_channel().0
 }
 
 /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
@@ -70,7 +76,7 @@ fn delivered_by(
             for _ in 0..rounds {
                 let drafts = store.drafts_to_send(submission.account.id).unwrap();
                 let round = sender
-                    .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
+                    .deliver(&mut store, submission, &mut imap, &mut smtp, drafts, &unheard())
                     .await;
                 outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
             }
@@ -196,7 +202,7 @@ fn mail_the_sender_stopped_on_after_its_data_ended_is_reported_and_not_sent_agai
     let outcomes = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
-        .block_on(Sender::default().round(&mut store, &login, &submission));
+        .block_on(Sender::default().round(&mut store, &login, &submission, &unheard()));
     assert_eq!(
         (outcomes, afterwards(&store).0),
         (vec![(41, Sending::Failed(MAYBE_SENT.into()))], Some(false))
@@ -309,7 +315,7 @@ fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggeste
         .enable_all()
         .build()
         .unwrap()
-        .block_on(sender.round(&mut store, &login, &submission));
+        .block_on(sender.round(&mut store, &login, &submission, &unheard()));
     assert_eq!(
         (outcomes, afterwards(&store)),
         (
@@ -320,6 +326,136 @@ fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggeste
             )
         )
     );
+}
+
+/// What a round with the server out of reach makes of the drafts handed over.
+fn offline_round(
+    sender: &mut Sender,
+    store: &mut Store,
+    submission: &Submission,
+    profile: &Profile,
+) -> Vec<(u64, Sending)> {
+    let login = login(&out_of_reach(submission.account.clone()), profile);
+    runtime().block_on(sender.round(store, &login, submission, &unheard()))
+}
+
+/// Delivers the drafts handed over through `smtp`, as a round that reached both servers does.
+fn online_round(sender: &mut Sender, store: &mut Store, submission: &Submission, smtp: &mut FakeSmtp) {
+    let server = FakeServer::new("demo1@example.org", "secret");
+    server.add_mailbox("Sent", Some(MailboxRole::Sent));
+    let drafts = store.drafts_to_send(submission.account.id).unwrap();
+    on_server(&server, async |imap| {
+        sender
+            .deliver(store, submission, imap, smtp, drafts, &unheard())
+            .await
+    });
+}
+
+fn departures(store: &Store) -> Vec<(u64, Departure)> {
+    let listed = store.scheduled_drafts().unwrap();
+    listed.into_iter().map(|(draft, goes)| (draft.id, goes)).collect()
+}
+
+#[test]
+fn mail_sent_out_of_reach_of_the_server_is_listed_until_it_is_sent() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let mut sender = Sender::default();
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    let waiting = departures(&store);
+    online_round(&mut sender, &mut store, &submission, &mut FakeSmtp::default());
+    assert_eq!(
+        (waiting, departures(&store)),
+        (vec![(41, Departure::WhenOnline)], vec![])
+    );
+}
+
+#[test]
+fn waiting_mail_edited_and_sent_again_goes_out_as_edited() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let mut edited = LocalDraft {
+        id: 42,
+        ..store.draft(41).unwrap().unwrap()
+    };
+    let mut sender = Sender::default();
+    let mut smtp = FakeSmtp {
+        answers: [Err(Error::Deferred("451 try again later".into()))].into(),
+        ..FakeSmtp::default()
+    };
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    online_round(&mut sender, &mut store, &submission, &mut smtp);
+    store.put_draft(&edited).unwrap();
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    assert!(store.unsend(42).unwrap());
+    edited.subject = "Better notes".into();
+    edited.sending = false;
+    store.put_draft(&edited).unwrap();
+    store.hand_over(42, None).unwrap();
+    offline_round(&mut sender, &mut store, &submission, &profile);
+    online_round(&mut sender, &mut store, &submission, &mut smtp);
+    let [first, untouched, changed] = smtp.given.as_slice() else {
+        panic!("{} messages went out", smtp.given.len());
+    };
+    assert_eq!(
+        (first == untouched, mail_mime::parse(changed).envelope.subject),
+        (true, Some("Better notes".into()))
+    );
+}
+
+/// Takes each message, noting whether its sending was reported before it came.
+struct Announced {
+    reports: UnboundedReceiver<Report>,
+    announced: Vec<bool>,
+}
+
+impl Transport for Announced {
+    async fn send(
+        &mut self,
+        _: &engine::Outgoing,
+        point_of_no_return: &mut (dyn FnMut() + Send),
+    ) -> engine::Result<()> {
+        let report = self.reports.try_recv();
+        self.announced.push(matches!(report, Ok(Report::Delivering)));
+        point_of_no_return();
+        Ok(())
+    }
+}
+
+#[test]
+fn mail_is_reported_on_its_way_before_the_server_is_given_it() {
+    let (_directory, _profile, mut store, submission) = handed_over();
+    let (reports, heard) = unbounded_channel();
+    let mut smtp = Announced {
+        reports: heard,
+        announced: Vec::new(),
+    };
+    let server = FakeServer::new("demo1@example.org", "secret");
+    let drafts = store.drafts_to_send(submission.account.id).unwrap();
+    on_server(&server, async |imap| {
+        Sender::default()
+            .deliver(&mut store, &submission, imap, &mut smtp, drafts, &reports)
+            .await
+    });
+    assert_eq!(smtp.announced, [true]);
+}
+
+#[test]
+fn mail_can_be_taken_back_while_the_server_does_not_answer() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let account = Account {
+        host: "127.0.0.1".into(),
+        port: silent.local_addr().unwrap().port(),
+        ..submission.account.clone()
+    };
+    let login = login(&account, &profile);
+    let (mut sender, reports) = (Sender::default(), unheard());
+    let over = runtime().block_on(async {
+        let round = sender.round(&mut store, &login, &submission, &reports);
+        tokio::time::timeout(Duration::from_millis(200), round)
+            .await
+            .is_ok()
+    });
+    assert_eq!((over, store.unsend(41).unwrap()), (false, true));
 }
 
 #[test]
