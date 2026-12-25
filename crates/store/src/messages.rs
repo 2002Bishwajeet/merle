@@ -111,7 +111,7 @@ fn save_account_on(tx: &Transaction<'_>, account: &Account) -> Result<()> {
 
 impl Store {
     /// Inserts or replaces the account and its identities. A POP3 account gets its local
-    /// mailboxes. An account new to the store while agent access is on starts hidden from agents.
+    /// mailboxes. An account new to the store starts closed to agents.
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
         save_account_on(&tx, account)?;

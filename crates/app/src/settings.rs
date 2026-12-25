@@ -464,7 +464,7 @@ mod tests {
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
-    use engine::Acceptance;
+    use engine::{Acceptance, AgentAccess};
 
     use super::controls::spaced;
     use super::encryption::key_note;
@@ -695,6 +695,78 @@ mod tests {
                 (Some(false), Some(false)),
                 (Some(true), Some(true)),
                 false,
+                true
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn each_account_has_one_control_with_the_four_agent_levels(cx: &mut TestAppContext) {
+        let mut accounts = Vec::new();
+        let opened = open_settings(cx, |store| {
+            accounts.push(crate::demo::seed(store, 0).unwrap());
+            store
+                .change_settings(|settings| {
+                    settings.agents.enabled = true;
+                    settings.agents.set_access(accounts[0], AgentAccess::Draft);
+                })
+                .unwrap();
+            accounts.push(crate::demo::seed(store, 0).unwrap());
+        })
+        .await;
+        opened.show(Area::Agents, cx);
+        let shown = |cx: &mut TestAppContext| -> Vec<String> {
+            cx.update_window(opened.window, |_, window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .iter()
+                    .filter_map(|element| element.label())
+                    .filter_map(|label| label.strip_prefix("What agents may do: "))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap()
+        };
+        let before = shown(cx);
+        let controls = accounts
+            .iter()
+            .map(|account| format!("agents-access-{}", account.0));
+        let controls: Vec<String> = controls.collect();
+        for control in &controls {
+            let mut focused = false;
+            for _ in 0..60 {
+                focused = opened.find(control, cx).unwrap().focused() == Some(true);
+                if focused {
+                    break;
+                }
+                opened.press("tab", cx);
+            }
+            assert!(focused, "Tab never reached {control}");
+        }
+        opened.click(&controls[1], cx);
+        let offered: Vec<bool> = AgentAccess::ALL
+            .iter()
+            .map(|level| {
+                opened
+                    .find(&format!("{}-{}", controls[1], level.key()), cx)
+                    .is_some()
+            })
+            .collect();
+        opened.click(&format!("{}-send", controls[1]), cx);
+        let stored = opened.stored(cx).agents;
+        assert_eq!(
+            (
+                before,
+                offered,
+                accounts
+                    .iter()
+                    .map(|&account| stored.access(account))
+                    .collect::<Vec<_>>(),
+                opened.find("agents-send", cx).is_none()
+            ),
+            (
+                vec!["Read and draft".to_owned(), "Nothing".to_owned()],
+                vec![true; 4],
+                vec![AgentAccess::Draft, AgentAccess::Send],
                 true
             )
         );
