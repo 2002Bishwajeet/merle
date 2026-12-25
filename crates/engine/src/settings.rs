@@ -180,6 +180,7 @@ keyed!(Category {
     Social => "social",
     Forums => "forums",
 });
+keyed!(AgentAccess { Nothing => "nothing", Read => "read", Draft => "draft", Send => "send" });
 keyed!(AgentTool {
     MarkRead => "mark_read",
     MarkUnread => "mark_unread",
@@ -190,6 +191,20 @@ keyed!(AgentTool {
     RemoveKeyword => "remove_keyword",
     Trash => "trash",
 });
+
+/// How far agents may go with an account, each level with what those below it allow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentAccess {
+    /// They aren't told that the account is there.
+    #[default]
+    Nothing,
+    /// List, search and read its mail.
+    Read,
+    /// Also write, revise and discard drafts to the recipient allowlist.
+    Draft,
+    /// Also ask to send, which the user approves in the app.
+    Send,
+}
 
 /// A tool through which agents change mail, each off until the user switches it on for an
 /// account. Its key is the MCP tool's name.
@@ -462,11 +477,10 @@ impl Categories {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Agents {
     pub enabled: bool,
-    /// Agents may ask to send mail, which the user approves in the app.
-    pub send_with_approval: bool,
     /// Agents may attach programs and scripts.
     pub executable_attachments: bool,
-    pub hidden_accounts: Vec<AccountId>,
+    /// The accounts above [`AgentAccess::Nothing`], where every other one is.
+    pub accounts: Vec<AccountAccess>,
     /// Accounts whose encrypted mail agents may read decrypted.
     pub decrypt_accounts: Vec<AccountId>,
     /// Mailboxes shown or hidden against their default.
@@ -476,6 +490,13 @@ pub struct Agents {
     pub recipients: Vec<String>,
     /// The tools agents may change mail with, per account.
     pub tools: Vec<ToolAccess>,
+}
+
+/// How far agents may go with one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountAccess {
+    pub account: AccountId,
+    pub access: AgentAccess,
 }
 
 /// A tool agents may use on an account's mail.
@@ -494,8 +515,47 @@ pub struct MailboxAccess {
 }
 
 impl Agents {
+    /// The level the user gave `account`, which counts only while agents are on.
+    pub fn access(&self, account: AccountId) -> AgentAccess {
+        self.accounts
+            .iter()
+            .find(|given| given.account == account)
+            .map_or(AgentAccess::Nothing, |given| given.access)
+    }
+
+    /// Whether agents may go as far as `access` with `account` now.
+    pub fn allows(&self, account: AccountId, access: AgentAccess) -> bool {
+        self.enabled && self.access(account) >= access
+    }
+
+    /// The furthest agents may go with any account now.
+    pub fn highest_access(&self) -> AgentAccess {
+        let given = self.accounts.iter().filter(|_| self.enabled);
+        given.map(|given| given.access).max().unwrap_or_default()
+    }
+
+    /// Gives `account` the level `access`. Below Draft its change tools go off, and to or from
+    /// Nothing also its decryption and the mailboxes shown against their default, so that no later
+    /// level brings them back. A mailbox the user hid stays hidden.
+    pub fn set_access(&mut self, account: AccountId, access: AgentAccess) {
+        let before = self.access(account);
+        let closed = before == AgentAccess::Nothing || access == AgentAccess::Nothing;
+        if closed || (access != before && access < AgentAccess::Draft) {
+            self.tools.retain(|kept| kept.account != account);
+        }
+        if closed {
+            self.allow_decryption(account, false);
+            self.mailboxes
+                .retain(|kept| kept.account != account || !kept.visible);
+        }
+        self.accounts.retain(|given| given.account != account);
+        if access > AgentAccess::Nothing {
+            self.accounts.push(AccountAccess { account, access });
+        }
+    }
+
     pub fn sees_account(&self, account: AccountId) -> bool {
-        self.enabled && !self.hidden_accounts.contains(&account)
+        self.allows(account, AgentAccess::Read)
     }
 
     /// Junk and Trash are hidden unless the user shows them: junk is where injected
@@ -514,10 +574,6 @@ impl Agents {
 
     pub fn decrypts(&self, account: AccountId) -> bool {
         self.sees_account(account) && self.decrypt_accounts.contains(&account)
-    }
-
-    pub fn show_account(&mut self, account: AccountId, visible: bool) {
-        set_member(&mut self.hidden_accounts, account, !visible);
     }
 
     pub fn allow_decryption(&mut self, account: AccountId, allowed: bool) {
@@ -561,7 +617,7 @@ impl Agents {
 
     /// Drops what was set for `account`, as when it is removed.
     pub fn forget(&mut self, account: AccountId) {
-        self.hidden_accounts.retain(|&hidden| hidden != account);
+        self.accounts.retain(|given| given.account != account);
         self.decrypt_accounts.retain(|&allowed| allowed != account);
         self.mailboxes.retain(|access| access.account != account);
         self.tools.retain(|access| access.account != account);
@@ -581,11 +637,15 @@ mod tests {
 
     const ADA: AccountId = AccountId(1);
 
+    /// Agents on, with Ada's account and account 2 open to read.
     fn enabled() -> Agents {
-        Agents {
+        let mut agents = Agents {
             enabled: true,
             ..Agents::default()
-        }
+        };
+        agents.set_access(ADA, AgentAccess::Read);
+        agents.set_access(AccountId(2), AgentAccess::Read);
+        agents
     }
 
     #[test]
@@ -643,8 +703,15 @@ mod tests {
 
     #[test]
     fn agents_see_nothing_until_enabled() {
-        let agents = Agents::default();
-        assert!(!agents.sees_mailbox(ADA, "INBOX", Some(MailboxRole::Inbox)));
+        let mut agents = enabled();
+        agents.enabled = false;
+        assert_eq!(
+            (
+                agents.sees_mailbox(ADA, "INBOX", Some(MailboxRole::Inbox)),
+                agents.highest_access()
+            ),
+            (false, AgentAccess::Nothing)
+        );
     }
 
     #[test]
@@ -692,13 +759,103 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_account_hides_its_mailboxes_and_its_decryption() {
-        let mut agents = enabled();
-        agents.allow_decryption(ADA, true);
-        agents.show_account(ADA, false);
+    fn an_account_without_a_level_is_closed() {
+        let agents = Agents {
+            enabled: true,
+            ..Agents::default()
+        };
         assert_eq!(
-            (agents.sees_mailbox(ADA, "INBOX", None), agents.decrypts(ADA)),
-            (false, false)
+            (agents.access(ADA), agents.sees_account(ADA)),
+            (AgentAccess::Nothing, false)
+        );
+    }
+
+    #[test]
+    fn each_level_allows_what_those_below_it_do_on_its_own_account() {
+        for &level in AgentAccess::ALL {
+            let mut agents = enabled();
+            agents.set_access(ADA, level);
+            let allowed = [AgentAccess::Read, AgentAccess::Draft, AgentAccess::Send]
+                .map(|asked| (agents.allows(ADA, asked), agents.allows(AccountId(2), asked)));
+            assert_eq!(
+                allowed,
+                [
+                    (level >= AgentAccess::Read, true),
+                    (level >= AgentAccess::Draft, false),
+                    (level >= AgentAccess::Send, false)
+                ],
+                "{level:?}"
+            );
+            assert_eq!(agents.highest_access(), level.max(AgentAccess::Read));
+        }
+    }
+
+    #[test]
+    fn a_level_below_draft_clears_the_change_tools_and_a_higher_one_brings_none_back() {
+        let mut agents = enabled();
+        agents.set_access(ADA, AgentAccess::Send);
+        agents.allow_tool(ADA, AgentTool::Flag, true);
+        agents.allow_tool(AccountId(2), AgentTool::Flag, true);
+        agents.allow_decryption(ADA, true);
+        agents.set_access(ADA, AgentAccess::Draft);
+        let at_draft = agents.allows_tool(ADA, AgentTool::Flag);
+        agents.set_access(ADA, AgentAccess::Read);
+        agents.set_access(ADA, AgentAccess::Send);
+        assert_eq!(
+            (
+                at_draft,
+                agents.allows_tool(ADA, AgentTool::Flag),
+                agents.allows_tool(AccountId(2), AgentTool::Flag),
+                agents.decrypts(ADA)
+            ),
+            (true, false, true, true)
+        );
+    }
+
+    #[test]
+    fn giving_an_account_the_level_it_has_keeps_its_choices() {
+        let mut agents = enabled();
+        agents.allow_tool(ADA, AgentTool::Flag, true);
+        agents.set_access(ADA, AgentAccess::Read);
+        assert!(agents.allows_tool(ADA, AgentTool::Flag));
+    }
+
+    #[test]
+    fn an_account_closed_and_opened_again_gets_nothing_back() {
+        let mut agents = enabled();
+        let allow_all = |agents: &mut Agents| {
+            agents.allow_tool(ADA, AgentTool::Trash, true);
+            agents.allow_decryption(ADA, true);
+            agents.show_mailbox(ADA, "Junk", true);
+            agents.show_mailbox(ADA, "Trash", true);
+            agents.show_mailbox(ADA, "Private", false);
+        };
+        let allowed = |agents: &Agents| {
+            (
+                agents.allows_tool(ADA, AgentTool::Trash),
+                agents.decrypts(ADA),
+                [
+                    ("INBOX", None),
+                    ("Junk", None),
+                    ("Trash", Some(MailboxRole::Trash)),
+                    ("Private", None),
+                ]
+                .map(|(name, role)| agents.sees_mailbox(ADA, name, role)),
+            )
+        };
+        allow_all(&mut agents);
+        let open = allowed(&agents);
+        agents.set_access(ADA, AgentAccess::Nothing);
+        let closed = allowed(&agents);
+        allow_all(&mut agents);
+        agents.set_access(ADA, AgentAccess::Send);
+        assert_eq!(
+            [open, closed, allowed(&agents)],
+            [
+                (true, true, [true, true, true, false]),
+                (false, false, [false; 4]),
+                (false, false, [true, false, false, false])
+            ]
         );
     }
 
@@ -715,12 +872,13 @@ mod tests {
     #[test]
     fn forgetting_an_account_drops_its_choices() {
         let mut agents = enabled();
-        agents.show_account(ADA, false);
         agents.allow_decryption(ADA, true);
         agents.show_mailbox(ADA, "Spam", true);
         agents.allow_tool(ADA, AgentTool::Trash, true);
         agents.forget(ADA);
-        assert_eq!(agents, enabled());
+        let mut others = enabled();
+        others.set_access(ADA, AgentAccess::Nothing);
+        assert_eq!(agents, others);
     }
 
     #[test]
@@ -771,10 +929,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_account_allows_no_tool() {
+    fn no_tool_is_allowed_while_agents_are_off() {
         let mut agents = enabled();
         agents.allow_tool(ADA, AgentTool::Flag, true);
-        agents.show_account(ADA, false);
+        agents.enabled = false;
         assert!(!agents.allows_tool(ADA, AgentTool::Flag));
     }
 

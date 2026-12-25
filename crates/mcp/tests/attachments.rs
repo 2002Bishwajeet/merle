@@ -121,7 +121,9 @@ fn setup() -> Setup {
     store.save_body(report, &with_report()).unwrap();
     let mut settings = store.settings().unwrap();
     settings.agents.enabled = true;
-    settings.agents.send_with_approval = true;
+    settings
+        .agents
+        .set_access(AccountId(1), engine::AgentAccess::Send);
     settings.agents.allow_recipient("bob@example.com", true);
     store.save_settings(&settings).unwrap();
     let imap = FakeServer::new("ada", "secret");

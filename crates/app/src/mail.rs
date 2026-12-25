@@ -4505,6 +4505,7 @@ pub(crate) mod tests {
             mail.change_settings(
                 |settings| {
                     settings.agents.enabled = true;
+                    settings.agents.set_access(account, engine::AgentAccess::Read);
                     settings.agents.allow_tool(account, Trash, true);
                 },
                 cx,
@@ -4529,7 +4530,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_account_added_while_agent_access_is_on_is_hidden_in_the_settings_at_once(
+    async fn an_account_added_while_agent_access_is_on_is_closed_in_the_settings_at_once(
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
@@ -4537,8 +4538,14 @@ pub(crate) mod tests {
         let added = silent_account(&server);
         let shown = mail.update(cx, |mail, cx| {
             let account = online_account(mail);
-            mail.change_settings(|settings| settings.agents.enabled = true, cx)
-                .unwrap();
+            mail.change_settings(
+                |settings| {
+                    settings.agents.enabled = true;
+                    settings.agents.set_access(account, engine::AgentAccess::Read);
+                },
+                cx,
+            )
+            .unwrap();
             mail.save_account(added.clone(), "secret".into(), cx).unwrap();
             let at_once = [account, added.id].map(|id| mail.settings().agents.sees_account(id));
             mail.change_settings(|settings| settings.density = engine::Density::Compact, cx)
