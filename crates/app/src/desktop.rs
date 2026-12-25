@@ -15,10 +15,10 @@ use macos as platform;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{panel_takes, show_about_panel};
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use engine::{AccountId, Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
+use engine::{Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
     App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Window,
@@ -585,10 +585,9 @@ fn notice(alert: Alert, cx: &App) -> Notice {
 }
 
 fn accounts_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
-    let ids: HashSet<AccountId> = mail.iter().map(|key| key.account).collect();
     let accounts = kept.accounts().iter();
     accounts
-        .filter(|state| ids.contains(&state.account.id))
+        .filter(|state| mail.iter().any(|key| key.account == state.account.id))
         .map(AccountState::label)
         .collect()
 }
@@ -655,7 +654,7 @@ fn unread_label(unread: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use engine::{Address, MailboxRole, NewMail, Uid};
+    use engine::{AccountId, Address, MailboxRole, NewMail, Uid};
 
     use super::*;
 

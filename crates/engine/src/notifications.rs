@@ -203,7 +203,7 @@ impl Notifier {
         if lines.next() != Some(FORMAT) {
             return (notifier, Vec::new());
         }
-        let mut unshown: Vec<Queued> = Vec::new();
+        let mut unshown: Vec<MailKey> = Vec::new();
         for line in lines {
             if let Some(quiet) = line.strip_prefix("quiet ") {
                 notifier.quiet = quiet == "1";
@@ -215,14 +215,14 @@ impl Notifier {
                 if queued.shown || notifier.quiet {
                     notifier.queue.push_back(queued);
                 } else {
-                    unshown.push(queued);
+                    unshown.push(queued.key);
                 }
             }
         }
-        unshown.sort_by_key(|q| q.key.account);
+        unshown.sort_by_key(|key| key.account);
         let alerts = unshown
-            .chunk_by(|a, b| a.key.account == b.key.account)
-            .map(|of_account| notifier.summary(of_account.iter().map(|q| q.key).collect()))
+            .chunk_by(|a, b| a.account == b.account)
+            .map(|of_account| notifier.summary(of_account.to_vec()))
             .collect();
         (notifier, alerts)
     }

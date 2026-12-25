@@ -3617,9 +3617,10 @@ impl Inbox {
         };
         entries.push(Entry::action("Search", FocusSearch));
         entries.push(Entry::action("Check for new mail", CheckForMail));
-        let do_not_disturb = match crate::desktop::notifies(cx) {
-            true => "Turn on do not disturb",
-            false => "Turn off do not disturb",
+        let do_not_disturb = if crate::desktop::notifies(cx) {
+            "Turn on do not disturb"
+        } else {
+            "Turn off do not disturb"
         };
         entries.push(Entry::action(do_not_disturb, ToggleDoNotDisturb));
         entries.push(Entry::action("Add an account", AddAccount));
