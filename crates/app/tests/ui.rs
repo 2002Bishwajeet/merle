@@ -1078,7 +1078,11 @@ async fn open_two_accounts(cx: &mut TestAppContext) -> Opened {
 /// The tree item of `account`'s `mailbox` in the sidebar, and the id of its row, which the sidebar
 /// names after the row's own id and its menu.
 fn sidebar_item(window: &Window, account: &str, mailbox: &str) -> (ElementId, ElementSnapshot) {
-    let own = ElementId::Name(format!("{account}/{mailbox}").into());
+    sidebar_item_named(window, format!("{account}/{mailbox}"))
+}
+
+fn sidebar_item_named(window: &Window, own: String) -> (ElementId, ElementSnapshot) {
+    let own = ElementId::Name(own.into());
     window
         .find_all("sidebar-item")
         .into_iter()
@@ -1315,7 +1319,7 @@ async fn sidebar_rows_are_32_px(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx: &mut TestAppContext) {
+async fn settings_stays_at_the_sidebars_foot_however_many_folders_there_are(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_with(cx, |store| {
         for _account in 0..3 {
             app::demo::seed(store, 0).unwrap();
@@ -1336,15 +1340,31 @@ async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx:
         .unwrap()
     };
     let (last_folder, settings) = at(cx, 1280., 1200.);
-    assert_eq!(settings.top() - last_folder, px(12.));
     assert!(
-        settings.bottom() < px(1188.),
-        "at the window's foot: {settings:?}"
+        settings.top() - last_folder > px(12.),
+        "the folders should leave room here: {settings:?}"
     );
-    for (width, height) in [(1280., 800.), (900., 800.)] {
+    for (width, height) in [(1280., 1200.), (900., 1200.), (1280., 800.), (900., 800.)] {
         let (_, settings) = at(cx, width, height);
-        assert_eq!(settings.bottom(), px(height - 12.), "{width}");
+        assert_eq!(settings.bottom(), px(height - 12.), "{width} x {height}");
     }
+}
+
+#[gpui_kit::test]
+async fn settings_opens_while_a_toast_offers_undo(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "e");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let offered = is_shown(cx, *window, "undo");
+    cx.update_window(*window, |_, window, cx| {
+        let (row, _) = sidebar_item_named(window, "open-settings".into());
+        window.click(row, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let opened = cx.update(|cx| inbox.read(cx).settings().is_some());
+    assert_eq!((offered, opened), (true, true));
 }
 
 #[gpui_kit::test]

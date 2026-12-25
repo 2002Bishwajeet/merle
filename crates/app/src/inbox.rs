@@ -2157,13 +2157,19 @@ impl Inbox {
         window.push_notification(toast.autohide(autohide), cx);
     }
 
-    fn undo_toast(&self, done: impl Into<SharedString>, window: &Window, cx: &Context<Self>) -> Notification {
+    fn undo_toast(
+        &self,
+        done: impl Into<SharedString>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Notification {
         let inbox = cx.weak_entity();
-        undo_toast(window, done, move |window, cx| {
+        let undo = move |window: &mut Window, cx: &mut App| {
             inbox
                 .update(cx, |inbox, cx| inbox.undo_last(&UndoLast, window, cx))
                 .ok();
-        })
+        };
+        undo_toast(window, done, undo, cx)
     }
 
     /// Leaves [`UndoLast`] nothing to take back.
@@ -3978,6 +3984,7 @@ impl Inbox {
             .child(div().flex_shrink_0().px(space.md).pt(space.sm).child(compose))
             .child(
                 v_flex()
+                    .flex_1()
                     .min_h_0()
                     .mt(match compact {
                         true => space.md + space.lg,
@@ -5553,7 +5560,7 @@ const GONE: &str = "This message was moved or deleted";
 const QUEUED: &str = "Queued, will send when online";
 
 fn push_status(window: &mut Window, message: impl Into<SharedString>, cx: &mut App) {
-    let toast = status_toast(window, message);
+    let toast = status_toast(window, message, cx);
     window.push_notification(toast, cx);
 }
 

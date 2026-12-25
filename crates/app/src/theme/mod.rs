@@ -91,7 +91,6 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
     };
     theme.list.active_highlight = false;
     theme.notification.width = toast_width();
-    theme.notification.margins.left = Pixels::ZERO;
 }
 
 /// The opaque fill of a checked row or a chosen option: the `selected` role.
