@@ -4,10 +4,11 @@
 
 mod common;
 
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use common::{
     Home, Ran, Refusal, Running, alice, allowed_core_files, has_systemd_and_sudo, id, random_secret,
@@ -69,6 +70,32 @@ fn an_account_is_saved_only_once_its_password_signs_in() {
 
     let again = add(&home, &ALICE, ALICE.password).failed(1);
     assert!(again.contains("account 1 signs in to"), "{again}");
+}
+
+#[test]
+fn an_account_added_after_its_reader_left_is_logged() {
+    if !fresh_fixture() {
+        return;
+    }
+    let home = Home::new();
+    let mut adding = adding(&home, ALICE.email, "--imap", IMAPS_PORT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let servers = BufReader::new(adding.stdout.take().unwrap()).lines().take(2);
+    assert_eq!(servers.map(Result::unwrap).count(), 2);
+    let mut typing = adding.stdin.take().unwrap();
+    writeln!(typing, "{}", ALICE.password).unwrap();
+    assert_eq!(adding.wait().unwrap().code(), Some(1));
+    let store = home.store();
+    assert_eq!(store.accounts().unwrap(), [alice()]);
+    let log = store.client_log(9).unwrap();
+    let logged: Vec<_> = log
+        .iter()
+        .map(|line| (&*line.action, line.account, &*line.outcome))
+        .collect();
+    assert_eq!(logged, [("account.add", Some(alice().id), "ok")]);
 }
 
 #[test]

@@ -161,15 +161,18 @@ fn server(address: &str) -> Option<Server> {
         .and_then(|host| host.strip_suffix(']'))
         .unwrap_or(host);
     let port = port.parse().ok().filter(|&port| port != 0)?;
-    let tls = match port {
-        110 | 143 | 587 => TlsMode::StartTls,
-        _ => TlsMode::Implicit,
-    };
     (!host.is_empty()).then(|| Server {
         host: host.to_owned(),
         port,
-        tls,
+        tls: usual_tls(port),
     })
+}
+
+fn usual_tls(port: u16) -> TlsMode {
+    match port {
+        110 | 143 | 587 => TlsMode::StartTls,
+        _ => TlsMode::Implicit,
+    }
 }
 
 fn tls_mode(name: &str) -> Option<TlsMode> {

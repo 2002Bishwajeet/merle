@@ -14,7 +14,7 @@ use engine::{
 };
 use jiff::Timestamp;
 use mail_service::autoconfig::HttpNet;
-use mail_service::{Login, answer_within, runtime};
+use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
 use mail_store::{
     Backend, ClientAction, OpenedProfile, PasswordError, Passwords, Store, open_profile, profile_directory,
@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::logger::OneLine;
 use crate::serve::trusted;
+use crate::usual_tls;
 
 /// The wrapper in packaging/linux/ that gives a command the server's root key.
 const WRAPPER: &str = "merle-ctl";
@@ -179,10 +180,7 @@ fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers)
             return Err(Failed::ClearText(address(host, port)));
         }
     }
-    let same = |there: &&Account| {
-        there.host.eq_ignore_ascii_case(&account.host) && there.username == account.username
-    };
-    if let Some(there) = store.accounts()?.iter().find(same) {
+    if let Some(there) = store.accounts()?.iter().find(|there| there.same_login(&account)) {
         let (id, host) = (there.id, there.host.clone());
         return Err(Failed::SameLogin { id, host });
     }
@@ -190,8 +188,7 @@ fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers)
         print(&record(&[name, host, &port.to_string(), tls_name(tls)]))?;
     }
     if forgeable {
-        let named = servers.map(|((name, host, port), _)| format!("--{name} {}", address(host, port)));
-        return Err(Failed::Forgeable(named.join(" ")));
+        return Err(Failed::Forgeable(options_naming(&account)));
     }
 
     let password = read_password(email)?;
@@ -215,12 +212,36 @@ fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers)
             return Err(error.into());
         }
     };
-    print(&record(&["account", &id.0.to_string()]))?;
-    logged(store, "account.add", Some(id), None)
+    let logged = logged(store, "account.add", Some(id), None);
+    let printed = print(&record(&["account", &id.0.to_string()]));
+    logged?;
+    Ok(printed?)
+}
+
+/// The options that name the servers of `account` on the command line.
+fn options_naming(account: &Account) -> String {
+    let servers = [
+        (
+            protocol_name(account.protocol),
+            &account.host,
+            account.port,
+            account.tls,
+        ),
+        ("smtp", &account.smtp.host, account.smtp.port, account.smtp.tls),
+    ];
+    let mut options = servers
+        .map(|(name, host, port, _)| format!("--{name} {}", address(host, port)))
+        .join(" ");
+    let unusual = servers.iter().any(|&(_, _, port, tls)| tls != usual_tls(port));
+    if unusual && account.tls == account.smtp.tls {
+        options += &format!(" --tls {}", tls_name(account.tls));
+    }
+    options
 }
 
 /// The account of `email` with the servers in `named` and, for the others, the ones autoconfig finds
-/// through `net`, and whether someone on the network could have chosen those.
+/// through `net`, and whether someone on the network could have chosen those. When all are named, an answer
+/// that has one of them still tells the user names.
 fn new_account(email: &str, named: NewServers, net: Arc<dyn Net>) -> Result<(Account, bool), Failed> {
     let keep = Protocol::Pop3 {
         delete_after_days: None,
@@ -229,11 +250,17 @@ fn new_account(email: &str, named: NewServers, net: Arc<dyn Net>) -> Result<(Acc
         .imap
         .map(|server| (Protocol::Imap, server))
         .or_else(|| named.pop3.map(|server| (keep, server)));
-    let found = match incoming.is_some() && named.smtp.is_some() {
-        true => None,
-        false => autoconfig::lookup(email, net),
+    let all_named = match (&incoming, &named.smtp) {
+        (Some((_, incoming)), Some(smtp)) => Some((incoming, smtp)),
+        _ => None,
     };
-    let forgeable = found.as_ref().is_some_and(|found| !found.trusted());
+    let found = autoconfig::lookup(email, net).filter(|found| {
+        all_named.is_none_or(|(incoming, smtp)| {
+            incoming.host.eq_ignore_ascii_case(&found.host)
+                || smtp.host.eq_ignore_ascii_case(&found.smtp.host)
+        })
+    });
+    let forgeable = all_named.is_none() && found.as_ref().is_some_and(|found| !found.trusted());
     let username = found.as_ref().map_or(email, |found| &found.username).to_owned();
     let (protocol, server) = match (incoming, &found) {
         (Some(incoming), _) => incoming,
@@ -289,9 +316,8 @@ fn sign_in(account: &Account, password: &Secret) -> Result<(), (String, engine::
     runtime().block_on(async {
         let incoming = |error| (address(&account.host, account.port), error);
         login.check().await.map_err(incoming)?;
-        let smtp = async { submission(&account.smtp, &login.credential)?.sign_in().await };
         let outgoing = |error| (address(&account.smtp.host, account.smtp.port), error);
-        answer_within(imap::CONNECT_TIMEOUT, smtp).await.map_err(outgoing)
+        login.check_smtp(submission).await.map_err(outgoing)
     })
 }
 
@@ -559,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn servers_all_named_on_the_command_line_need_no_lookup() {
+    fn servers_all_named_on_the_command_line_are_used_whatever_autoconfig_finds() {
         let named = NewServers {
             imap: Some(server("imap.example.net", 993)),
             smtp: Some(server("smtp.example.net", 465)),
@@ -571,6 +597,39 @@ mod tests {
             (&*incoming.3, &*smtp.3, forgeable),
             ("ada@example.org", "ada@example.org", false)
         );
+    }
+
+    /// Answers over plain HTTP with an IMAP server that has an unusual port.
+    struct UnusualPort;
+
+    impl Net for UnusualPort {
+        fn get(&self, url: &str) -> Option<String> {
+            let config = CONFIG.replace("993", "1143").replace("SSL", "STARTTLS");
+            url.starts_with("http://autoconfig.example.org/")
+                .then_some(config)
+        }
+
+        fn mx(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn naming_the_servers_as_advised_gives_the_account_that_was_found() {
+        let new = |named| new_account("ada@example.org", named, Arc::new(UnusualPort)).unwrap();
+        let (found, forgeable) = new(NewServers::default());
+        assert!(forgeable);
+        let options = options_naming(&found);
+        assert_eq!(
+            options,
+            "--imap imap.example.org:1143 --smtp out.example.org:587 --tls starttls"
+        );
+        let words: Vec<&str> = ["ada@example.org"]
+            .into_iter()
+            .chain(options.split(' '))
+            .collect();
+        let (_, named) = crate::added(&words).unwrap();
+        assert_eq!(new(named), (found, false));
     }
 
     #[test]

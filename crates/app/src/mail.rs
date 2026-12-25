@@ -21,8 +21,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription
 use mail_mime::Attachment;
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Worker, answer_within, draft_save, kept, put_in_place, runtime,
-    staged, wait_for, wait_for_rounds, write_kept,
+    BATCH_PAUSE, Login, Report, Sending, Worker, draft_save, kept, put_in_place, runtime, staged, wait_for,
+    wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
@@ -1832,7 +1832,7 @@ impl Mail {
             oauth: new.oauth,
         };
         let mut accounts = self.accounts.iter().map(|state| &state.account);
-        if let Some(there) = accounts.find(|there| same_login(there, &account))
+        if let Some(there) = accounts.find(|there| there.same_login(&account))
             && (there.protocol == Protocol::Imap) != (account.protocol == Protocol::Imap)
         {
             let (there, new) = (protocol_name(there), protocol_name(&account));
@@ -1922,7 +1922,7 @@ impl Mail {
         let passwords = self.profile.passwords.clone();
         let moved = previous
             .as_ref()
-            .is_some_and(|previous| !same_login(previous, &account));
+            .is_some_and(|previous| !previous.same_login(&account));
         let checked = account.clone();
         let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
             logging_in.await?;
@@ -1930,7 +1930,7 @@ impl Mail {
             let keep = move || -> Result<Secret, PasswordError> {
                 passwords.set(&login.account.host, &login.account.username, secret.expose())?;
                 match previous {
-                    Some(previous) if !same_login(&previous, &checked) => {
+                    Some(previous) if !previous.same_login(&checked) => {
                         passwords.delete(&previous.host, &previous.username)?;
                     }
                     _ => {}
@@ -2135,8 +2135,8 @@ impl Mail {
             if smtp_anyway {
                 return Ok(());
             }
-            let smtp = async { submission(&account.smtp, &login.credential)?.sign_in().await };
-            answer_within(imap::CONNECT_TIMEOUT, smtp)
+            login
+                .check_smtp(submission)
                 .await
                 .map_err(|error| explain_smtp(&error, account))
         }
@@ -2165,14 +2165,14 @@ impl Mail {
             .or_else(|| {
                 self.accounts
                     .iter()
-                    .position(|state| same_login(&state.account, &account))
+                    .position(|state| state.account.same_login(&account))
             });
         if let Some(index) = existing {
             account.id = self.accounts[index].account.id;
             account.name = self.accounts[index].account.name.clone();
             account.protocol = self.accounts[index].account.protocol;
             let store_mirrors_server = account.protocol == Protocol::Imap;
-            if store_mirrors_server && !same_login(&self.accounts[index].account, &account) {
+            if store_mirrors_server && !self.accounts[index].account.same_login(&account) {
                 self.store
                     .forget_server(account.id)
                     .map_err(|error| error.to_string())?;
@@ -2458,10 +2458,6 @@ fn refusal(action: &Action, error: &Error) -> String {
         Action::DeleteMailbox { name } => format!("delete the folder {name}"),
     };
     format!("The server refused to {asked}: {error}")
-}
-
-fn same_login(one: &Account, other: &Account) -> bool {
-    one.host.eq_ignore_ascii_case(&other.host) && one.username == other.username
 }
 
 fn protocol_name(account: &Account) -> &'static str {
