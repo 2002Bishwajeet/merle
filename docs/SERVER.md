@@ -33,6 +33,8 @@ It asks for a passphrase twice. Six random words are a good one: whoever has the
 ### Restore it on new hardware
 
 1. Install the server, and put the backup of the profile in `/var/lib/merle`, owned by `merle`. Don't start the server yet.
+
+   If its `merle.conf` says `unlock = device-unlock`, don't follow steps 2 to 4, and don't run the import as root: it would leave `mail.keys` owned by root, and the server couldn't read it. Follow steps 3 and 4 of [A passphrase instead of the TPM](#a-passphrase-instead-of-the-tpm), which import as `sudo -u merle`. That import prints no command. The export's passphrase unlocks the server from then on.
 2. In bash, as root:
 
    ```sh
