@@ -64,7 +64,7 @@ pub use sealed::SEAL_COMMAND;
 pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
 pub use search::{Found, Order};
-pub use settings::KeptKey;
+pub use settings::{KeptKey, KeyBackup};
 pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
@@ -186,6 +186,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0045_client_log.sql"),
     include_str!("../migrations/0046_identity_addresses.sql"),
     include_str!("../migrations/0047_sealed_private_keys.sql"),
+    include_str!("../migrations/0048_key_dates.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -757,6 +758,39 @@ mod tests {
                     ("b@example.org".to_owned(), "signature 1".to_owned()),
                     ("ME@example.org".to_owned(), "signature 2".to_owned()),
                 ]
+            )
+        );
+    }
+
+    #[test]
+    fn keys_from_before_dates_were_kept_have_none_and_keep_their_state() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = old_profile(&path, migrations_before("ADD COLUMN backup_at"));
+        conn.execute_batch(
+            "INSERT INTO secret_keys (fingerprint, key) VALUES ('AB12', x'01');
+             INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance, pending_key, pending_at)
+             VALUES ('bob@example.org', x'02', 100, 'autocrypt', 'verified', x'03', 200);",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        assert_eq!(
+            (
+                store.secret_keys().unwrap(),
+                store.key_backup("AB12").unwrap(),
+                store.public_key("bob@example.org").unwrap()
+            ),
+            (
+                vec![vec![1]],
+                None,
+                Some(KeptKey {
+                    key: vec![2],
+                    origin: engine::KeyOrigin::Autocrypt,
+                    acceptance: engine::Acceptance::Verified,
+                    checked_at: None,
+                    pending: Some(vec![3]),
+                })
             )
         );
     }

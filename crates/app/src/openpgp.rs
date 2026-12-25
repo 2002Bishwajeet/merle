@@ -2,6 +2,8 @@
 //! kept in the store, the keys compose and Settings show, and the keys Autocrypt headers offer.
 //! `mail_service` protects outgoing mail. Secret keys never leave the encrypted store (ADR-0003).
 
+use std::io::Write as _;
+use std::path::Path;
 use std::time::SystemTime;
 
 use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
@@ -13,6 +15,7 @@ use mail_pgp::{
 };
 use mail_service::openpgp::{Contact, contact_key, recipient_key};
 pub use mail_service::openpgp::{Keys, outgoing, own_keys};
+use mail_service::{put_in_place, staged};
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
@@ -182,6 +185,8 @@ pub struct ContactKey {
     pub fingerprint: Fingerprint,
     pub origin: KeyOrigin,
     pub acceptance: Acceptance,
+    /// When the user verified it, if they did and the date was kept.
+    pub checked_at: Option<SystemTime>,
     /// The fingerprint of a different key Autocrypt offered since, until the user reviews it.
     pub pending: Option<Fingerprint>,
 }
@@ -198,6 +203,7 @@ pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
                 fingerprint: PublicKey::from_bytes(&kept.key).ok()?.fingerprint(),
                 origin: kept.origin,
                 acceptance: kept.acceptance,
+                checked_at: kept.checked_at,
                 pending: kept
                     .pending
                     .and_then(|pending| Some(PublicKey::from_bytes(&pending).ok()?.fingerprint())),
@@ -274,6 +280,40 @@ pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, Str
         return Ok(note);
     }
     Ok(format!("{note} Kept the other keys of {}.", kept.join(", ")))
+}
+
+/// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
+/// `passphrase`, readable by the user alone, and then records it as the key's last backup.
+/// Protecting it runs the key's S2K: call it off the UI thread.
+pub fn back_up(
+    store: &mut Store,
+    fingerprint: &Fingerprint,
+    passphrase: &str,
+    to: &Path,
+) -> Result<(), String> {
+    let keys = ReadOnlyKeys(store.secret_keys().map_err(|error| error.to_string())?);
+    let armored =
+        mail_pgp::export_secret_key(fingerprint, passphrase, &keys).map_err(|error| error.to_string())?;
+    let mut file = staged(to).map_err(|error| error.to_string())?;
+    file.write_all(armored.as_bytes())
+        .map_err(|error| error.to_string())?;
+    put_in_place(file, to).map_err(|error| error.to_string())?;
+    if let Err(error) = record_backup(store, fingerprint, &keys) {
+        log::warn!("a key's backup was written, but its date wasn't kept: {error}");
+    }
+    Ok(())
+}
+
+fn record_backup(store: &mut Store, fingerprint: &Fingerprint, keys: &ReadOnlyKeys) -> Result<(), String> {
+    let held = mail_pgp::public_keys(keys)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|key| key.fingerprint() == *fingerprint)
+        .ok_or("the key is gone")?;
+    let held = held.to_bytes().map_err(|error| error.to_string())?;
+    store
+        .record_key_backup(&fingerprint.0, &held)
+        .map_err(|error| error.to_string())
 }
 
 /// What compose can do with the keys there are for a draft.
@@ -432,6 +472,7 @@ mod tests {
             fingerprint: key.fingerprint(),
             origin: KeyOrigin::Imported,
             acceptance: Acceptance::Verified,
+            checked_at: None,
             pending: None,
         }
     }
@@ -638,6 +679,49 @@ mod tests {
         let (built, local) = draft(ann(), bob(), false, false);
         let raw = outgoing(&mut store, &built, &local).unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("Autocrypt:"));
+    }
+
+    #[test]
+    fn the_next_message_offers_the_extended_key_in_its_autocrypt_header() {
+        let (_dir, mut store) = store();
+        let key = mail_pgp::testing::TestKey::new(&["ann@example.org"])
+            .certify(1, Some(10))
+            .save(&mut Keys(&mut store));
+        let until = SystemTime::now() + std::time::Duration::from_secs(24 * 60 * 60);
+        let extended = mail_pgp::set_expiry(&key.fingerprint(), Some(until), &mut Keys(&mut store)).unwrap();
+        let (built, local) = draft(ann(), bob(), false, false);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        assert_eq!(mail_pgp::autocrypt_key(&raw, "ann@example.org"), Some(extended));
+    }
+
+    #[test]
+    fn a_backup_is_dated_once_its_file_is_written() {
+        let (dir, mut store, key) = with_key(&ann());
+        let to = dir.path().join("backup.asc");
+
+        back_up(&mut store, &key.fingerprint(), "correct horse", &to).unwrap();
+        let until = SystemTime::now() + std::time::Duration::from_secs(24 * 60 * 60);
+        mail_pgp::set_expiry(&key.fingerprint(), Some(until), &mut Keys(&mut store)).unwrap();
+
+        let armored = std::fs::read_to_string(&to).unwrap();
+        let (_other_dir, mut other) = self::store();
+        let restored = mail_pgp::import_secret_key(&armored, "correct horse", &mut Keys(&mut other)).unwrap();
+        let backup = store.key_backup(&key.fingerprint().0).unwrap().unwrap();
+        assert_eq!(
+            (restored, PublicKey::from_bytes(&backup.held).unwrap()),
+            (key.clone(), key)
+        );
+    }
+
+    #[test]
+    fn a_failed_backup_stores_no_date() {
+        let (dir, mut store, key) = with_key(&ann());
+        let folder = dir.path().join("a folder");
+        std::fs::create_dir(&folder).unwrap();
+        for to in [folder, dir.path().join("nowhere").join("backup.asc")] {
+            back_up(&mut store, &key.fingerprint(), "correct horse", &to).unwrap_err();
+        }
+        assert_eq!(store.key_backup(&key.fingerprint().0).unwrap(), None);
     }
 
     #[test]
