@@ -167,6 +167,38 @@ fn only_keyring_tpm2_and_device_unlock_are_backends() {
 }
 
 #[test]
+fn a_server_uses_the_tpm2_unless_its_configuration_names_device_unlock_alone() {
+    let server = Server::new();
+    fs::create_dir(server.profile()).unwrap();
+    let configured = |text: &str| {
+        fs::write(server.profile().join("merle.conf"), text).unwrap();
+        Backend::of_server(&server.profile()).ok()
+    };
+    assert_eq!(Backend::of_server(&server.profile()), Ok(Backend::Tpm2));
+    assert_eq!(
+        [
+            "",
+            "# unlock = keyring\n",
+            "unlock=tpm2",
+            "\n# locked\n  unlock = device-unlock\n"
+        ]
+        .map(configured),
+        [Backend::Tpm2, Backend::Tpm2, Backend::Tpm2, Backend::DeviceUnlock].map(Some)
+    );
+    for text in [
+        "unlock = keyring",
+        "unlock = passphrase",
+        "unlock =",
+        "unlock",
+        "lock = tpm2",
+        "unlock = device-unlock\nunlock = tpm2",
+        "unlock = device-unlock\npassphrase = correct horse",
+    ] {
+        assert_eq!(configured(text), None, "{text}");
+    }
+}
+
+#[test]
 fn tpm2_without_a_credentials_directory_fails_and_never_touches_the_keyring() {
     let keyring = keyring_core::mock::Store::new().unwrap();
     keyring_core::set_default_store(keyring.clone());

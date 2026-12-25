@@ -23,6 +23,8 @@ pub const DATABASE: &str = "mail.db";
 pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
 /// Where systemd puts a unit's credentials: a path, and never a secret itself.
 const CREDENTIALS_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
+/// The file in a server's profile that says how its root key is unlocked.
+const CONFIG: &str = "merle.conf";
 
 /// The directory the user's profile lives in: `$RUST_MAIL_HOME`, else `rust-mail` in the
 /// platform's data directory.
@@ -127,6 +129,35 @@ impl FromStr for Backend {
 }
 
 impl Backend {
+    /// How the server profile in `directory` is unlocked: as the one line of its `merle.conf` says, such as
+    /// `unlock = device-unlock`, and with the TPM2 when it says nothing.
+    pub fn of_server(directory: &Path) -> Result<Backend> {
+        let path = directory.join(CONFIG);
+        let refused = |why: &str| Error::Config(format!("{}: {why}", path.display()));
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Backend::Tpm2),
+            Err(error) => return Err(refused(&error.to_string())),
+        };
+        let mut lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let Some(line) = lines.next() else {
+            return Ok(Backend::Tpm2);
+        };
+        let unlock = line
+            .split_once('=')
+            .filter(|(name, _)| name.trim() == "unlock" && lines.next().is_none())
+            .and_then(|(_, how)| how.trim().parse().ok());
+        match unlock {
+            Some(how @ (Backend::Tpm2 | Backend::DeviceUnlock)) => Ok(how),
+            _ => Err(refused(
+                "it takes one line, unlock = tpm2 or unlock = device-unlock",
+            )),
+        }
+    }
+
     /// Always refuses, and says how it is done: only root can seal a root key to the TPM2.
     pub fn set_root_key(self, _key: &Key) -> Result<()> {
         Err(Error::RootKeySetOutside)

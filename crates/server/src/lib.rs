@@ -3,6 +3,7 @@
 //! other commands set up its accounts and what agents may see, also while it runs.
 
 mod admin;
+mod keys;
 mod logger;
 mod serve;
 
@@ -32,6 +33,9 @@ Usage: merle-server <command> [--profile <dir>]
   agents hide <id> [<mailbox>]       hide an account, or one of its mailboxes, from agents
   agents show <id> [<mailbox>]       show it to them again
   agents show                        print what agents may see
+  key export                         print the root key, sealed under a passphrase you choose
+  key import <file>                  restore the root key from what `key export` printed
+  key rotate                         put everything under a new root key, with the server stopped
   --help                             print this
 
 `account add` asks for the password, or reads it from standard input when that is no terminal. What a
@@ -39,7 +43,8 @@ command prints is one record on each line, its fields separated by tabs. A comma
 on standard error and exits with 1, or with 2 when it was misspelt.
 
 Only the unit merle-server.service gets the key that opens the mail, so run every command but serve
-with merle-ctl, as root: `merle-ctl account list`.
+with merle-ctl, as root: `merle-ctl account list`. On a server that a passphrase unlocks, run them as its
+user instead. docs/SERVER.md says how to keep, restore and replace the root key.
 ";
 const MISUSED: u8 = 2;
 
@@ -55,6 +60,7 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
         Asked::Help => admin::print(HELP).map_err(|error| error.to_string()),
         Asked::Serve => serve::serve(profile).map_err(|error| error.to_string()),
         Asked::Admin(command) => admin::run(command, profile).map_err(|error| error.to_string()),
+        Asked::Key(command) => keys::run(command, profile).map_err(|error| error.to_string()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -65,7 +71,7 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-/// Panics as a bug would, with a password in the message.
+/// Panics as a bug would, with a secret in the message.
 #[cfg(feature = "testing")]
 fn crash_if_asked(secret: &engine::Secret) {
     if std::env::var_os("MERLE_TEST_CRASH").is_some() {
@@ -78,6 +84,7 @@ enum Asked {
     Help,
     Serve,
     Admin(Command),
+    Key(keys::Command),
 }
 
 /// What the command line asks for and the profile directory it names, if any, or `None` for anything but
@@ -111,6 +118,9 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
             let mailbox = Some(mailbox.to_owned());
             Asked::Admin(Command::ShowAgents(account(id)?, mailbox, shown == "show"))
         }
+        ["key", "export"] => Asked::Key(keys::Command::Export),
+        ["key", "import", file] => Asked::Key(keys::Command::Import(file.into())),
+        ["key", "rotate"] => Asked::Key(keys::Command::Rotate),
         _ => return None,
     };
     Some((asked, profile))
@@ -263,6 +273,9 @@ mod tests {
             "account add ada@example.org --password secret",
             "account remove ada@example.org",
             "agents hide",
+            "key",
+            "key import",
+            "key export backup.txt",
         ] {
             assert_eq!(parsed(line), None, "{line}");
         }

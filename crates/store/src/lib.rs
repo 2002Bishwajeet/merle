@@ -94,6 +94,8 @@ pub enum Error {
     NoSuchSecret(u64),
     #[error("there is no secret backend {0:?}: use keyring, tpm2 or device-unlock")]
     UnknownBackend(String),
+    #[error("the configuration is refused: {0}")]
+    Config(String),
     #[error("the root key is unavailable: {0}")]
     Unavailable(String),
     #[error(
