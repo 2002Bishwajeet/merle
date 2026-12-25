@@ -179,7 +179,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0044_credentials.sql"),
     include_str!("../migrations/0045_client_log.sql"),
     include_str!("../migrations/0046_identity_addresses.sql"),
-    include_str!("../migrations/0047_key_dates.sql"),
+    include_str!("../migrations/0048_key_dates.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
