@@ -1,6 +1,6 @@
 //! Settings (#26, #263): one view per area, shown in the sheet while the sidebar lists the
-//! areas. Each section is a label column beside a panel of controls (docs/DESIGN.md, "Settings").
-//! Every control saves itself and says so. This file has the screen, the areas and saving; each
+//! areas. Each is one column of plain rows (docs/DESIGN.md, "Settings"). Every control saves itself
+//! and says so. This file has the screen, the areas and saving; each
 //! area has a file of its own, and `controls` what they share.
 
 mod about;
@@ -9,7 +9,7 @@ mod agents;
 mod appearance;
 mod compose;
 mod contacts;
-mod controls;
+pub(crate) mod controls;
 mod encryption;
 mod identities;
 mod inbox;
@@ -23,12 +23,11 @@ use engine::{AccountId, Appearance, Category, Density, Settings, UpdateChannel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div,
-    prelude::FluentBuilder as _,
 };
 use mail_pgp::PublicKey;
 use mail_smime::Certificate;
@@ -36,9 +35,11 @@ use mail_smime::Certificate;
 use crate::account_trouble::Fix;
 use crate::mail::Mail;
 use crate::openpgp::ContactKey;
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::theme;
 
 pub(crate) use controls::{fingerprint, segment};
+
+use controls::view_title;
 
 actions!(settings, [CloseSettings]);
 
@@ -102,6 +103,7 @@ pub enum Area {
     #[default]
     Accounts,
     Appearance,
+    Inbox,
     Notifications,
     Compose,
     Encryption,
@@ -110,9 +112,10 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Accounts,
         Self::Appearance,
+        Self::Inbox,
         Self::Notifications,
         Self::Compose,
         Self::Encryption,
@@ -125,6 +128,7 @@ impl Area {
         match self {
             Self::Accounts => "Accounts",
             Self::Appearance => "Appearance",
+            Self::Inbox => "Inbox",
             Self::Notifications => "Notifications",
             Self::Compose => "Compose",
             Self::Encryption => "Encryption",
@@ -137,6 +141,7 @@ impl Area {
         match self {
             Self::Accounts => IconName::CircleUser,
             Self::Appearance => IconName::Palette,
+            Self::Inbox => IconName::Inbox,
             Self::Notifications => IconName::Bell,
             Self::Compose => IconName::SquarePen,
             Self::Encryption => IconName::Lock,
@@ -158,6 +163,10 @@ pub struct SettingsScreen {
     area: Area,
     /// Clears the "Saved" stamp a while after the last control saved.
     saved: Option<Task<()>>,
+    /// The control whose last change wasn't saved, and why.
+    failed: Option<(SharedString, SharedString)>,
+    /// The row that is open.
+    opened: Option<SharedString>,
     checks: HashMap<AccountId, Check>,
     renaming: Option<accounts::Renaming>,
     identity: Option<identities::IdentityForm>,
@@ -204,12 +213,15 @@ impl SettingsScreen {
                     .placeholder(category.label())
                     .default_value(categories.name(category).to_owned())
             });
-            cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
-                if let InputEvent::Change = event {
-                    let name = input.read(cx).value().to_string();
-                    this.save(|settings| settings.categories.rename(category, &name), cx);
-                }
-            })
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    if let InputEvent::Change = event {
+                        this.rename_category(category, input, window, cx);
+                    }
+                },
+            )
             .detach();
             category_names.push((category, input));
         }
@@ -218,6 +230,8 @@ impl SettingsScreen {
             focus,
             area: Area::default(),
             saved: None,
+            failed: None,
+            opened: None,
             checks: HashMap::new(),
             renaming: None,
             identity: None,
@@ -247,22 +261,48 @@ impl SettingsScreen {
     pub fn show(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.area = area;
         self.saved = None;
+        self.failed = None;
+        self.opened = None;
         self.renaming = None;
         self.identity = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
 
-    /// Applies `change` to the settings, keeps it in the store and stamps the view "Saved".
-    pub(crate) fn save(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        match self.mail.update(cx, |mail, cx| mail.change_settings(change, cx)) {
+    /// Applies `change` to the settings, keeps it in the store and stamps the view "Saved", or says
+    /// under the control `id` why it isn't. Whether it was saved.
+    pub(crate) fn save(
+        &mut self,
+        id: impl Into<SharedString>,
+        change: impl FnOnce(&mut Settings),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let saved = self.mail.update(cx, |mail, cx| mail.change_settings(change, cx));
+        self.report(id, saved, cx)
+    }
+
+    /// Stamps a change made with the control `id` "Saved", or says under it why it isn't.
+    fn report(
+        &mut self,
+        id: impl Into<SharedString>,
+        saved: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let done = saved.is_ok();
+        match saved {
             Ok(()) => self.stamp(cx),
-            Err(error) => log::warn!("can't save the settings: {error}"),
+            Err(error) => {
+                self.saved = None;
+                self.failed = Some((id.into(), format!("Not saved: {error}").into()));
+                cx.notify();
+            }
         }
+        done
     }
 
     /// Shows the quiet "Saved" stamp for a while.
     pub(crate) fn stamp(&mut self, cx: &mut Context<Self>) {
+        self.failed = None;
         self.saved = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVED_FOR).await;
             this.update(cx, |this, cx| {
@@ -377,10 +417,10 @@ impl SettingsScreen {
 
 impl Render for SettingsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accounts = (self.area == Area::Accounts).then(|| self.accounts(window, cx));
-        let sections = match self.area {
-            Area::Accounts => Vec::new(),
+        let groups = match self.area {
+            Area::Accounts => self.accounts(window, cx),
             Area::Appearance => self.appearance(cx),
+            Area::Inbox => self.inbox(window, cx),
             Area::Notifications => self.notifications(cx),
             Area::Compose => self.compose(cx),
             Area::Encryption => self.encryption(cx),
@@ -390,7 +430,7 @@ impl Render for SettingsScreen {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let title = self.area.label();
-        let last = sections.len().saturating_sub(1);
+        let (side, top) = theme::settings_inset(theme::one_pane(window));
         v_flex()
             .id(SharedString::from(format!("settings-view/{title}")))
             .test_support()
@@ -399,65 +439,30 @@ impl Render for SettingsScreen {
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
             .size_full()
             .overflow_y_scroll()
-            .map(|view| match self.area {
-                Area::Accounts => {
-                    let (side, top) = theme::accounts::settings_inset();
-                    view.px(side).pt(top).pb(side)
-                }
-                _ => view.p(space.xl),
-            })
+            .px(side)
+            .pt(top)
+            .pb(side)
             .text_color(theme.foreground)
             .child(
                 v_flex()
+                    .id("settings-column")
+                    .test_support()
                     .w_full()
-                    .map(|content| match self.area {
-                        Area::Accounts => content.max_w(theme::accounts::settings_width()),
-                        _ => content
-                            .max_w(theme::settings_label_width() + space.xl + theme::settings_panel_width()),
-                    })
+                    .max_w(theme::settings_width())
                     .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .pb(if accounts.is_some() { space.sm } else { space.xl })
-                            .child(
-                                div()
-                                    .id("settings-title")
-                                    .test_support()
-                                    .aria_label(title)
-                                    .text_role(TextRole::ViewTitle)
-                                    .child(title),
-                            )
-                            .when(self.saved.is_some(), |header| {
-                                header.child(
-                                    div()
-                                        .id("settings-saved")
-                                        .test_support()
-                                        .aria_label("Saved")
-                                        .text_role(TextRole::Chrome)
-                                        .text_color(theme.success)
-                                        .child("Saved"),
-                                )
-                            }),
-                    )
-                    .children(accounts)
-                    .children(sections.into_iter().enumerate().map(|(index, section)| {
                         div()
-                            .w_full()
-                            .when(index > 0, |row| {
-                                row.border_t_1().border_color(theme.border).pt(space.xxl)
-                            })
-                            .when(index < last, |row| row.pb(space.xxl))
-                            .child(section)
-                    })),
+                            .pb(space.xl)
+                            .child(view_title(title, self.saved.is_some(), cx)),
+                    )
+                    .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, WindowOptions};
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
     use engine::Acceptance;
 
@@ -467,22 +472,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn deciding_on_a_contacts_key_shows_saved(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::init(cx);
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let profile = crate::Profile::scratch(directory.path());
-        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, 0).unwrap();
-        drop(store);
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| SettingsScreen::new(mail, window, cx))
-            })
-        });
-        let (_, screen) = opening.await.expect("open the settings window");
+        let Opened { screen, .. } = &open_settings(cx, one_account).await;
         let saved_after =
             |cx: &mut TestAppContext, decide: &dyn Fn(&mut SettingsScreen, &mut Context<SettingsScreen>)| {
                 cx.executor().advance_clock(SAVED_FOR * 2);
@@ -511,8 +501,8 @@ mod tests {
         assert_eq!(spaced("ABCD1234EF"), "ABCD 1234 EF");
     }
 
-    #[gpui_kit::test]
-    async fn junk_filtering_and_trusting_the_server_are_set_per_account(cx: &mut gpui_kit::TestAppContext) {
+    /// The settings on a store with what `prepare` puts there, in a window tall enough for any area.
+    async fn open_settings(cx: &mut TestAppContext, prepare: impl FnOnce(&mut mail_store::Store)) -> Opened {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -520,67 +510,110 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = crate::Profile::scratch(directory.path());
         let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-        let accounts = [(); 2].map(|()| crate::demo::seed(&mut store, 0).unwrap());
+        prepare(&mut store);
         drop(store);
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shown = mail.clone();
         let opening = cx.update(|cx| {
-            let mail = mail.clone();
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(shown, window, cx))
             })
         });
-        let (window, _) = opening.await.expect("open the settings window");
+        let (window, screen) = opening.await.expect("open the settings window");
         let mut tall = crate::theme::window_size();
         tall.height *= 4.;
         cx.simulate_window_resize(window, tall);
-        let second = accounts[1].0;
-        for toggle in ["junk-filter", "junk-trust"] {
-            cx.update_window(window, |_, window, cx| {
+        Opened {
+            _directory: directory,
+            window,
+            mail,
+            screen,
+        }
+    }
+
+    struct Opened {
+        _directory: tempfile::TempDir,
+        window: AnyWindowHandle,
+        mail: Entity<Mail>,
+        screen: Entity<SettingsScreen>,
+    }
+
+    impl Opened {
+        fn show(&self, area: Area, cx: &mut TestAppContext) {
+            self.act(cx, |window, cx| {
+                self.screen.update(cx, |screen, cx| screen.show(area, window, cx));
+            });
+        }
+
+        fn act(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App)) {
+            cx.update_window(self.window, |_, window, cx| {
                 window.render_frame(cx);
-                window.click(SharedString::from(format!("{toggle}-{second}")), cx);
+                act(window, cx);
             })
             .unwrap();
             cx.run_until_parked();
+            cx.update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
         }
-        let kept = cx.update(|cx| mail.read(cx).store().settings().unwrap().junk);
-        assert_eq!(
-            accounts.map(|account| (kept.filters(account), kept.trusts_server(account))),
-            [(true, false), (false, true)]
-        );
+
+        fn click(&self, id: &str, cx: &mut TestAppContext) {
+            let id = SharedString::from(id.to_owned());
+            self.act(cx, |window, cx| window.click(id, cx));
+        }
+
+        fn press(&self, key: &str, cx: &mut TestAppContext) {
+            self.act(cx, |window, cx| window.press(key, cx));
+        }
+
+        fn find(&self, id: &str, cx: &mut TestAppContext) -> Option<ElementSnapshot> {
+            let id = SharedString::from(id.to_owned());
+            cx.update_window(self.window, |_, window, _| window.try_find(id))
+                .unwrap()
+        }
+
+        /// Whether the row's button says the row is open, and whether it has the focus.
+        fn row(&self, id: &str, cx: &mut TestAppContext) -> (Option<bool>, Option<bool>) {
+            let row = self.find(id, cx).expect("the row shows");
+            (row.expanded(), row.focused())
+        }
+
+        fn stored(&self, cx: &mut TestAppContext) -> Settings {
+            cx.update(|cx| self.mail.read(cx).store().settings().unwrap())
+        }
+    }
+
+    fn one_account(store: &mut mail_store::Store) {
+        crate::demo::seed(store, 0).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn junk_filtering_and_trusting_the_server_are_set_per_account(cx: &mut TestAppContext) {
+        let mut accounts = Vec::new();
+        let opened = open_settings(cx, |store| {
+            accounts.extend([(); 2].map(|()| crate::demo::seed(store, 0).unwrap()));
+        })
+        .await;
+        opened.show(Area::Inbox, cx);
+        for toggle in ["junk-filter", "junk-trust"] {
+            opened.click(&format!("{toggle}-{}", accounts[1].0), cx);
+        }
+        let kept = opened.stored(cx).junk;
+        let kept: Vec<_> = accounts
+            .iter()
+            .map(|&account| (kept.filters(account), kept.trusts_server(account)))
+            .collect();
+        assert_eq!(kept, [(true, false), (false, true)]);
     }
 
     #[gpui_kit::test]
     async fn categories_are_renamed_and_turned_off_in_settings(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::init(cx);
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let profile = crate::Profile::scratch(directory.path());
-        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, 0).unwrap();
-        drop(store);
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        let opening = cx.update(|cx| {
-            let mail = mail.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| SettingsScreen::new(mail, window, cx))
-            })
-        });
-        let (window, _) = opening.await.expect("open the settings window");
-        let mut tall = crate::theme::window_size();
-        tall.height *= 4.;
-        cx.simulate_window_resize(window, tall);
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("category-on-social", cx);
-            window.click("category-name-forums", cx);
-            window.render_frame(cx);
-            window.input(" and lists", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        let kept = cx.update(|cx| mail.read(cx).store().settings().unwrap().categories);
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        opened.click("category-on-social", cx);
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input(" and lists", cx));
+        let kept = opened.stored(cx).categories;
         assert_eq!(
             (
                 kept.off.clone(),
@@ -592,42 +625,160 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_junk_settings_say_pop3_accounts_are_not_filtered(cx: &mut gpui_kit::TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::init(cx);
-        });
+    async fn the_junk_settings_say_pop3_accounts_are_not_filtered(cx: &mut TestAppContext) {
         let mut said = Vec::new();
         for pop3 in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
-            let profile = crate::Profile::scratch(directory.path());
-            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-            crate::demo::seed(&mut store, 0).unwrap();
-            if pop3 {
-                let mut account = store.accounts().unwrap().remove(0);
-                account.protocol = engine::Protocol::Pop3 {
-                    delete_after_days: None,
-                };
-                store.save_account(&account).unwrap();
-            }
-            drop(store);
-            let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-            let opening = cx.update(|cx| {
-                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| SettingsScreen::new(mail, window, cx))
-                })
-            });
-            let (window, _) = opening.await.expect("open the settings window");
-            let mut tall = crate::theme::window_size();
-            tall.height *= 4.;
-            cx.simulate_window_resize(window, tall);
-            let found = cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.try_find("junk-pop3").is_some()
-            });
-            said.push(found.unwrap());
+            let opened = open_settings(cx, |store| {
+                one_account(store);
+                if pop3 {
+                    let mut account = store.accounts().unwrap().remove(0);
+                    account.protocol = engine::Protocol::Pop3 {
+                        delete_after_days: None,
+                    };
+                    store.save_account(&account).unwrap();
+                }
+            })
+            .await;
+            opened.show(Area::Inbox, cx);
+            said.push(opened.find("junk-pop3", cx).is_some());
         }
         assert_eq!(said, [false, true]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_largest_message_to_download_is_picked_from_a_menu(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        let ten = 10 * 1024 * 1024;
+        opened.click("max-body", cx);
+        opened.click(&format!("max-body-{ten}"), cx);
+        let button = opened.find("max-body", cx).expect("the menu's button shows");
+        assert_eq!(
+            (opened.stored(cx).max_body, button.label()),
+            (ten, Some("Wait before downloading: Over 10 MB"))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_row_closes_the_one_that_was_open_and_keeps_the_focus(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        opened.click("category-row-forums", cx);
+        let first = opened.row("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.click("category-row-updates", cx);
+        assert_eq!(
+            (
+                first,
+                opened.row("category-row-forums", cx),
+                opened.row("category-row-updates", cx),
+                opened.find("category-name-forums", cx).is_some(),
+                opened.find("category-name-updates", cx).is_some(),
+            ),
+            (
+                (Some(true), Some(true)),
+                (Some(false), Some(false)),
+                (Some(true), Some(true)),
+                false,
+                true
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn space_and_return_open_and_close_a_row(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        for _ in 0..5 {
+            if opened.row("category-row-primary", cx).1 != Some(true) {
+                opened.press("tab", cx);
+            }
+        }
+        let mut states = vec![opened.row("category-row-primary", cx)];
+        for key in ["space", "enter", "enter", "space"] {
+            opened.press(key, cx);
+            states.push(opened.row("category-row-primary", cx));
+        }
+        assert_eq!(
+            states,
+            [false, true, false, true, false].map(|open| (Some(open), Some(true)))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_change_of_any_kind_shows_saved(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        let mut stamped = Vec::new();
+        for (area, clicks) in [
+            (Area::Appearance, &["density-compact"][..]),
+            (Area::Appearance, &["accent", "accent-green"]),
+            (Area::Inbox, &["category-on-social"]),
+            (Area::Inbox, &["junk-filter-1"]),
+            (Area::Notifications, &["notify-new-mail"]),
+            (Area::Compose, &["plain-text-default"]),
+            (Area::Encryption, &["find-keys"]),
+            (Area::Agents, &["agents-enabled"]),
+            (Area::About, &["check-updates"]),
+        ] {
+            opened.show(area, cx);
+            let before = opened.find("settings-saved", cx).is_some();
+            for id in clicks {
+                opened.click(id, cx);
+            }
+            stamped.push((before, opened.find("settings-saved", cx).is_some()));
+        }
+        assert_eq!(stamped, [(false, true); 9]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_save_that_fails_puts_the_control_back_and_says_why_under_it(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        cx.update(|cx| opened.mail.read(cx).store().refuse_writes());
+        let before = opened.stored(cx);
+        let said = |id: &str, control: &str, cx: &mut TestAppContext| {
+            let line = opened
+                .find(&format!("failed/{id}"), cx)
+                .expect("the reason shows");
+            let under = opened.find(control, cx).expect("the control shows").bounds();
+            assert!(line.bounds().bottom() > under.bottom(), "{id}: under its control");
+            assert!(opened.find("settings-saved", cx).is_none(), "{id}: not saved");
+            line.label().unwrap_or_default().to_owned()
+        };
+        let mut reasons = Vec::new();
+
+        opened.show(Area::Inbox, cx);
+        opened.click("category-on-social", cx);
+        reasons.push(said("category-on-social", "category-on-social", cx));
+        let switch = opened.find("category-on-social", cx).unwrap().checked();
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input("x", cx));
+        reasons.push(said("category-name-forums", "category-name-forums", cx));
+        let name = cx.update(|cx| {
+            let names = &opened.screen.read(cx).category_names;
+            let (_, input) = names
+                .iter()
+                .find(|(named, _)| *named == Category::Forums)
+                .unwrap();
+            input.read(cx).value().to_string()
+        });
+        opened.click("max-body", cx);
+        opened.click(&format!("max-body-{}", u64::MAX), cx);
+        reasons.push(said("max-body", "max-body", cx));
+
+        opened.show(Area::Appearance, cx);
+        opened.click("density-compact", cx);
+        reasons.push(said("density", "density-compact", cx));
+        let density = opened.find("density-compact", cx).unwrap().checked();
+
+        assert!(
+            reasons.iter().all(|reason| reason.starts_with("Not saved: ")),
+            "{reasons:?}"
+        );
+        assert_eq!(
+            (switch, name.as_str(), density, opened.stored(cx)),
+            (Some(true), "Forums", Some(false), before)
+        );
     }
 
     #[test]

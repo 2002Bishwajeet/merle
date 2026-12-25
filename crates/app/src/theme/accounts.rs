@@ -131,15 +131,7 @@ pub fn progress_height() -> Pixels {
     px(4.)
 }
 
-/// Settings › Accounts: the inset of its content, and how wide it draws.
-pub fn settings_inset() -> (Rems, Rems) {
-    (rems(56. / REM_SIZE), rems(40. / REM_SIZE))
-}
-
-pub fn settings_width() -> Rems {
-    rems(720. / REM_SIZE)
-}
-
+/// The height of an account's row in Settings › Accounts.
 pub fn settings_row_height() -> Rems {
     rems(72. / REM_SIZE)
 }
@@ -156,23 +148,14 @@ pub fn rename_width() -> Rems {
     rems(260. / REM_SIZE)
 }
 
-/// The control that picks the largest message to download: 300×36.
-pub fn size_picker() -> (Rems, Rems) {
-    (rems(300. / REM_SIZE), rems(36. / REM_SIZE))
-}
-
 /// The widest a settings note runs.
 pub fn settings_note_width() -> Rems {
     rems(560. / REM_SIZE)
 }
 
-/// A column of the junk filter's switches, and the avatar that starts its rows.
-pub fn junk_column() -> (Rems, Rems) {
-    (rems(120. / REM_SIZE), rems(24. / REM_SIZE))
-}
-
-pub fn junk_row_height() -> Rems {
-    rems(36. / REM_SIZE)
+/// A column of the junk filter's switches.
+pub fn junk_column() -> Rems {
+    rems(120. / REM_SIZE)
 }
 
 /// An item of an account's `⋯` menu.

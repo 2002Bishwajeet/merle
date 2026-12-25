@@ -791,7 +791,7 @@ pub fn category_tab_max_width() -> Rems {
 
 /// How wide the field is that renames a category.
 pub fn category_name_width() -> Rems {
-    rems(180. / REM_SIZE)
+    rems(320. / REM_SIZE)
 }
 
 /// The least of the approval card the HTML an agent asks to send gets: past it the card scrolls.
@@ -814,20 +814,32 @@ pub fn signature_height() -> Rems {
     rems(136. / REM_SIZE)
 }
 
-/// The width of a settings section's label column, beside its panel.
-pub fn settings_label_width() -> Pixels {
-    px(320.)
+/// The one column every settings view is.
+pub fn settings_width() -> Rems {
+    rems(720. / REM_SIZE)
 }
 
-/// The widest a settings section's panel draws, so its controls stay next to their labels.
-pub fn settings_panel_width() -> Pixels {
-    px(640.)
+/// How far the settings column stands from the sheet's sides and from its top, less below
+/// [`one_pane_below`].
+pub fn settings_inset(narrow: bool) -> (Rems, Rems) {
+    let (side, top) = if narrow { (28., 32.) } else { (56., 36.) };
+    (rems(side / REM_SIZE), rems(top / REM_SIZE))
+}
+
+/// The least height of a settings row.
+pub fn settings_row_height() -> Rems {
+    rems(56. / REM_SIZE)
+}
+
+/// The height of the picture on a settings tile.
+pub fn settings_tile_height() -> Rems {
+    rems(104. / REM_SIZE)
 }
 
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
-    rems(280. / REM_SIZE)
+    rems(6. * 56. / REM_SIZE)
 }
 
 /// The padding around the Save and Open buttons laid over an image preview.
@@ -1485,8 +1497,8 @@ mod tests {
         assert_eq!(shell, [48., 32., 40., 560., 24., 32.]);
         assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
         assert_eq!(
-            (settings_label_width(), settings_panel_width()),
-            (px(320.), px(640.))
+            (settings_width(), settings_inset(false), settings_inset(true)),
+            (rems(45.), (rems(3.5), rems(2.25)), (rems(1.75), rems(2.)))
         );
     }
 

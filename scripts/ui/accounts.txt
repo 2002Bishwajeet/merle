@@ -52,13 +52,13 @@ expect-gone account-name
 screenshot accounts-05-five-light.png
 appearance dark
 screenshot accounts-05-five-dark.png
-scroll settings-view/Accounts 900
+click settings/Inbox
+scroll settings-view/Inbox 900
 wait 300
 screenshot accounts-06-junk-dark.png
 appearance light
 screenshot accounts-06-junk-light.png
-scroll settings-view/Accounts -900
-wait 300
+click settings/Accounts
 click fix-account-1
 wait-idle
 expect-label page-title Update the password

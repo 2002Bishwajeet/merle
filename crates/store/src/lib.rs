@@ -292,6 +292,14 @@ impl Store {
 
     /// Takes the write lock up front: a deferred transaction that reads first fails with
     /// SQLITE_BUSY, without waiting, when another connection commits before its first write.
+    /// Has every write fail from now on, as on a disk turned read-only, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn refuse_writes(&self) {
+        self.conn
+            .pragma_update(None, "query_only", true)
+            .expect("SQLite knows query_only");
+    }
+
     fn write(&mut self) -> Result<rusqlite::Transaction<'_>> {
         Ok(self
             .conn
