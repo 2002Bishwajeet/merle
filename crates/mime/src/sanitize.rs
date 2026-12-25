@@ -13,7 +13,7 @@ use html5ever::tree_builder::{
 use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
-use crate::colour::{drop_unreadable, page_paint};
+use crate::colour::{drop_unreadable, read_source};
 use crate::unpainted::{drop_tracking_pixels, lift_captions, show_missing_images};
 
 /// HTML that is safe to render (ADR-0004): no scripts, forms, frames, event handlers or
@@ -55,6 +55,13 @@ const ELEMENT_BYTES: usize = 3 * TREE_BYTES_PER_BYTE;
 /// `<tbody>`, so this leaves room for them under [`MAX_DEPTH`].
 const FLAT_DEPTH: usize = MAX_DEPTH / 2;
 
+/// Elements whose content ammonia removes, or writes out unescaped or in another namespace if
+/// it keeps them, so the agent path never does.
+const NEVER_KEPT: &[&str] = &[
+    "iframe", "math", "noembed", "noframes", "noscript", "plaintext", "script", "style", "svg", "template",
+    "title", "xmp",
+];
+
 pub(crate) const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen",
     "link", "meta", "param", "source", "track", "wbr",
@@ -76,12 +83,13 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         inline: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
-    let page = hide_invisible.then(|| page_paint(html));
+    let source = hide_invisible.then(|| read_source(html));
     let shallow_input = shallow(html);
     let mut builder = builder();
-    if hide_invisible {
-        // Unwrapped, they would take their background with them, and white text on it would go.
-        builder.add_tags(&["button", "form", "label", "main", "section"]);
+    if let Some(source) = &source {
+        // Unwrapped, an element takes its background with it, and white text on it would go.
+        let painted = source.painted.iter().map(String::as_str);
+        builder.add_tags(painted.filter(|name| !NEVER_KEPT.contains(name)));
     }
     let html = builder
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
@@ -89,9 +97,9 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         .to_string();
     let html = cut_deep_nesting(&html);
     let mut html = drop_tracking_pixels(&html);
-    if let Some(page) = page {
+    if let Some(source) = &source {
         // Before captions leave their tables, and with them the colours the tables give them.
-        html = Cow::Owned(drop_unreadable(&html, page));
+        html = Cow::Owned(drop_unreadable(&html, source.page));
     }
     let html = show_missing_images(&lift_captions(&html));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
@@ -110,7 +118,7 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
 
 /// What received HTML may keep, shown or sent on: no scripts, styles, titles or frames, and no
 /// event handlers.
-pub(crate) fn builder() -> Builder<'static> {
+pub(crate) fn builder<'a>() -> Builder<'a> {
     let mut builder = Builder::default();
     builder
         .add_tags(&["font", "link", "tfoot", "caption"])
@@ -1248,6 +1256,11 @@ mod tests {
             r#"<p style="color:white;color:var(--ink)">kept</p>"#,
             r#"<p style="color:ffffff">kept</p>"#,
             r#"<main style="background:#000"><p style="color:white">kept</p></main>"#,
+            r#"<address style="background:#000"><p style="color:white">kept</p></address>"#,
+            r#"<fieldset style="background-color:#000"><p style="color:white">kept</p></fieldset>"#,
+            r#"<menu bgcolor="black"><li style="color:white">kept</li></menu>"#,
+            r#"<x-card style="background:#000"><span style="color:white">kept</span></x-card>"#,
+            r#"<o:p style="background:#000"><span style="color:white">kept</span></o:p>"#,
             r#"<p style="color:#cccccc">kept</p>"#,
             r#"<p style="color:#9aa5b1;background:#f4f4f4">kept</p>"#,
             r#"<p style="color:rgba(0,0,0,0.3)">kept</p>"#,
@@ -1256,6 +1269,19 @@ mod tests {
         ] {
             assert_eq!(words(html), "kept", "{html}");
         }
+    }
+
+    #[test]
+    fn visible_text_keeps_a_white_spacer_between_words() {
+        let html = r#"<p>Order<span style="color:#fff">&nbsp;</span>123</p>"#;
+        assert_eq!(words(html), "Order 123");
+    }
+
+    #[test]
+    fn visible_text_ignores_the_style_of_an_element_it_never_keeps() {
+        let html = r#"<script style="x">no</script><style style="x">no</style><title style="x">no</title>
+            <svg style="background:#000"></svg><xmp style="x"></xmp><p>kept</p>"#;
+        assert_eq!(words(html), "kept");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Text a sender set in the colour of its own background, which an agent would read and a person
 //! can't. Only inline colours count. A signal (ADR-0008), never a boundary.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
@@ -266,20 +267,31 @@ fn luminance(rgb: [f64; 3]) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// What the `<html>` and `<body>` of `source` paint, which ammonia drops with them.
-pub(crate) fn page_paint(source: &str) -> Paint {
+/// What a message's source says of its colours that ammonia would drop.
+pub(crate) struct Source {
+    /// What its `<html>` and `<body>` paint.
+    pub(crate) page: Paint,
+    /// The names of its elements that carry a style or a background.
+    pub(crate) painted: BTreeSet<String>,
+}
+
+pub(crate) fn read_source(source: &str) -> Source {
     let tokenizer = Tokenizer::new(Page::default(), TokenizerOpts::default());
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(source));
     while let html5ever::TokenizerResult::Script(_) = tokenizer.feed(&input) {}
     tokenizer.end();
-    tokenizer.sink.paint.get()
+    Source {
+        page: tokenizer.sink.paint.get(),
+        painted: tokenizer.sink.painted.take(),
+    }
 }
 
 struct Page {
     paint: Cell<Paint>,
     /// Whether `<html>` and `<body>` were read: a later one changes nothing.
     read: [Cell<bool>; 2],
+    painted: RefCell<BTreeSet<String>>,
 }
 
 impl Default for Page {
@@ -287,6 +299,7 @@ impl Default for Page {
         Self {
             paint: Cell::new(Paint::PAGE),
             read: Default::default(),
+            painted: RefCell::default(),
         }
     }
 }
@@ -304,6 +317,12 @@ impl TokenSink for Page {
         else {
             return TokenSinkResult::Continue;
         };
+        if attrs
+            .iter()
+            .any(|a| matches!(&*a.name.local, "style" | "bgcolor" | "background"))
+        {
+            self.painted.borrow_mut().insert(name.to_string());
+        }
         // Without a tree builder the tokenizer has to be told what holds no tags.
         let read = match &*name {
             "html" => &self.read[0],
@@ -358,7 +377,7 @@ pub(crate) fn drop_unreadable(html: &str, page: Paint) -> String {
 
 fn push_text(out: &mut String, text: &str, paint: Paint) {
     // Space between elements keeps words apart whatever its colour.
-    if !paint.unreadable() || text.chars().all(char::is_whitespace) {
+    if !paint.unreadable() || unescape(text).chars().all(char::is_whitespace) {
         out.push_str(text);
     }
 }
