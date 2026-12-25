@@ -269,10 +269,12 @@ fn identity_row(
                     destroys,
                 )
             };
-            let edit = item("edit", IconName::Pencil, "Edit", false)
-                .on_click(on_screen(&this, move |this, window, cx| {
-                    this.edit_identity(account, Some(edited.clone()), window, cx)
-                }));
+            let edit = item("edit", IconName::Pencil, "Edit", false).on_click(on_screen(
+                &this,
+                move |this, window, cx| {
+                    this.edit_identity(account, Some(edited.clone()), window, cx);
+                },
+            ));
             let default: PopupMenuItem = item("default", IconName::Check, "Make default", false)
                 .disabled(is_default)
                 .on_click(on_screen(&this, {
@@ -313,7 +315,7 @@ fn identity_row(
                     .h(theme::chip_height())
                     .px(space.sm)
                     .rounded(theme::chip_radius())
-                    .bg(theme.secondary)
+                    .bg(theme.background)
                     .text_role(TextRole::Chip)
                     .child("Default"),
             )

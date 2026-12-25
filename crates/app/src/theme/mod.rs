@@ -804,6 +804,11 @@ pub fn quote_height() -> Rems {
     rems(196. / REM_SIZE)
 }
 
+/// How far inside its field GPUI Kit draws text, for text that lines up with a borderless one.
+pub fn text_inset() -> Rems {
+    rems(10. / REM_SIZE)
+}
+
 /// The height of the field an identity's signature is typed in: six lines.
 pub fn signature_height() -> Rems {
     rems(136. / REM_SIZE)

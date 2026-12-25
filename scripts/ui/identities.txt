@@ -2,7 +2,7 @@
 # account's one address; add another with a signature, which refuses an address already there; look
 # at the menu, make it the default and see it say so, then ask to remove the first. A new message
 # then shows From and the signature under its text; pick the other address with the keyboard, and the
-# signature goes. A reply sums From up in one line. Light and dark at each step, at 1280x800, then
+# signature goes. Collapsed, the header sums From up in one line. Light and dark at each step, at 1280x800, then
 # at 900x700.
 seed 30
 wait-idle
@@ -81,13 +81,22 @@ key enter
 wait 300
 expect compose-signature
 screenshot identities-11-back-dark.png
-resize 900x700
-wait-idle
-screenshot identities-12-900x700-dark.png
-appearance light
-screenshot identities-12-900x700-light.png
 key escape
 wait-idle
+resize 900x700
+wait-idle
+key c
+wait-idle
+key ctrl-shift-f
+wait-idle
+expect compose-from
+appearance light
+screenshot identities-12-900x700-light.png
+appearance dark
+screenshot identities-12-900x700-dark.png
+key escape
+wait-idle
+appearance light
 key ctrl-,
 click settings/Compose
 screenshot identities-13-900x700-settings-light.png

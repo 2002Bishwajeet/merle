@@ -789,7 +789,7 @@ impl Compose {
     }
 
     fn choose_from(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.identities(cx).len() > 1 {
+        if self.picks_from(cx) {
             self.expand(cx);
             self.from.focus(window, cx);
         }
@@ -800,8 +800,16 @@ impl Compose {
         self.mail
             .read(cx)
             .identities(self.draft.account)
-            .map(Identities::all)
-            .unwrap_or_default()
+            .map_or_else(Vec::new, Identities::all)
+    }
+
+    /// Whether there is an identity to send the draft as other than the one it has.
+    fn picks_from(&self, cx: &App) -> bool {
+        let from = &self.draft.from.email;
+        let identities = self.identities(cx);
+        identities
+            .iter()
+            .any(|identity| !identity.email.eq_ignore_ascii_case(from))
     }
 
     /// Sends the draft as `identity`: its address now, its signature and Reply-To as it goes.
@@ -1350,7 +1358,7 @@ impl Compose {
     }
 
     fn render_headers(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picks_from = self.identities(cx).len() > 1;
+        let picks_from = self.picks_from(cx);
         let from = (picks_from || self.mail.read(cx).accounts().len() > 1)
             .then(|| mail_mime::display_address(&self.draft.from));
         let theme = cx.theme();
@@ -1421,7 +1429,7 @@ impl Compose {
             .px(space.xl)
             .when_some(from, |rows, from| {
                 let from = if picks_from {
-                    self.render_from(from, cx).into_any_element()
+                    self.render_from(&from, cx).into_any_element()
                 } else {
                     div().child(from).into_any_element()
                 };
@@ -1451,7 +1459,7 @@ impl Compose {
     }
 
     /// The address the draft is sent from, which opens a menu of the account's identities.
-    fn render_from(&self, from: String, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_from(&self, from: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
         Button::new("compose-from")
             .ghost()
@@ -1459,7 +1467,7 @@ impl Compose {
             .ml(-cx.theme().spacing_tokens().sm)
             .max_w_full()
             .track_focus(&self.from)
-            .label(from.clone())
+            .label(from.to_owned())
             .dropdown_caret(true)
             .accessibility_label(format!("From {from}"))
             .tooltip_with_action("Send from another address", &ChooseFrom, Some(KEY_CONTEXT))
@@ -1504,6 +1512,7 @@ impl Compose {
                 .max_h(theme::quote_height())
                 .overflow_y_scroll()
                 .mx(theme.spacing_tokens().xl)
+                .pl(theme::text_inset())
                 .text_role(TextRole::List)
                 .text_color(theme.muted_foreground)
                 .child(signature),

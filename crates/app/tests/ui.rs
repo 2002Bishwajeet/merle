@@ -327,7 +327,7 @@ async fn from_is_picked_with_the_keyboard_and_swaps_the_signature(cx: &mut TestA
         ["compose-from", "compose-signature"]
             .map(|id| find_in(cx, window, id).and_then(|element| element.label().map(str::to_owned)))
     };
-    let mut pick = |cx: &mut TestAppContext, key: &str| {
+    let pick = |cx: &mut TestAppContext, key: &str| {
         press(cx, window, "ctrl-shift-f");
         settle(cx, window);
         for key in ["enter", key, "enter"] {
@@ -369,6 +369,22 @@ async fn an_account_with_one_address_has_no_from_to_pick(cx: &mut TestAppContext
     assert_eq!(
         ["compose-from", "compose-signature"].map(|id| is_shown(cx, opened.window, id)),
         [false, false]
+    );
+    let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
+    let moved = mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.clone();
+        let identity = Identity {
+            email: "ada@work.example".into(),
+            ..account.identities.default_identity()
+        };
+        mail.save_identity(account.id, Some("demo1@example.org"), identity, cx)
+    });
+    press(cx, opened.window, "ctrl-shift-f");
+    settle(cx, opened.window);
+    assert_eq!(
+        (moved, is_shown(cx, opened.window, "compose-from")),
+        (Ok(()), true),
+        "a draft from an address since given up can move to the one there is"
     );
 }
 
