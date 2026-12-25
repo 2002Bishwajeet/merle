@@ -3378,32 +3378,25 @@ mod tests {
     #[gpui_kit::test]
     async fn the_quoted_text_toggle_leaves_the_remote_content_bar_its_words(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
-        let shown = |uid, quoted: &str| {
-            let raw = format!(
-                "Content-Type: text/html\r\n\r\n<p>Hello</p>\
-                 <img src=\"http://127.0.0.1:9/a.png\" width=\"40\" height=\"40\">{quoted}\r\n"
-            );
-            message(uid, Body::parse(raw.as_bytes()).body)
-        };
-        let (window, reader) = open_reader(cx, shown(1, "")).await;
-        // The reader's width beside the list in a 1280 px window.
-        cx.simulate_window_resize(window, gpui_kit::size(gpui_kit::px(638.), gpui_kit::px(800.)));
-        let bar = |cx: &mut TestAppContext| {
+        let raw = "Content-Type: text/html\r\n\r\n<p>Hello</p>\
+                   <img src=\"http://127.0.0.1:9/a.png\" width=\"40\" height=\"40\">\
+                   <div class=\"gmail_quote\"><div class=\"gmail_attr\">Ada wrote:</div>\
+                   <blockquote>Hi</blockquote></div>\r\n";
+        let reply = message(1, Body::parse(raw.as_bytes()).body);
+        let (window, _reader) = open_reader(cx, reply).await;
+        let words = |cx: &mut TestAppContext, width| {
+            cx.simulate_window_resize(window, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(800.)));
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
-                let toggle = window.try_find("toggle-quoted").is_some();
-                (toggle, window.find("remote-bar-text").bounds().size.width)
+                assert!(window.try_find("toggle-quoted").is_some());
+                window.find("remote-bar-text").bounds().size.width
             })
             .unwrap()
         };
-        let (alone, words) = bar(cx);
-        let reply = shown(
-            2,
-            "<div class=\"gmail_quote\"><div class=\"gmail_attr\">Ada wrote:</div><blockquote>Hi</blockquote></div>",
-        );
-        reader.update(cx, |reader, cx| reader.show(reply, cx));
-        assert_eq!((alone, bar(cx)), (false, (true, words)));
+        let uncut = words(cx, 1000.);
+        // The reader's width beside the list in a 1280 px window.
+        assert_eq!(words(cx, 638.), uncut);
     }
 
     #[gpui_kit::test]

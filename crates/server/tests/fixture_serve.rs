@@ -93,24 +93,24 @@ fn a_synced_message_loads_no_pictures_even_when_the_app_always_does() {
     let html = format!(
         "Content-Type: text/html\r\n\r\n<p>Hello</p><img src=\"{picture}\" width=\"40\" height=\"40\">\r\n"
     );
-    deliver_with(&ALICE, "With a picture", &html);
+    deliver_with(&BOB, "With a picture", &html);
     let home = Home::new();
-    home.save(&alice(), ALICE.password);
+    // Over POP3 the server stores the whole message by itself, over IMAP only its envelope.
+    let whole = Protocol::Pop3 {
+        delete_after_days: None,
+    };
+    let bob = account(1, BOB.email, whole, fixture::POP3S_PORT);
+    home.save(&bob, BOB.password);
     let mut store = home.store();
     store
         .change_settings(|settings| settings.load_pictures = true)
         .unwrap();
     let running = home.start();
     running.wait_for_log(UP_TO_DATE);
-    let synced = || {
-        let messages = stored(&store, alice().id, "INBOX");
-        let sent = messages
-            .iter()
-            .find(|message| message.envelope.subject.as_deref() == Some("With a picture"));
-        sent.is_some_and(|message| store.body(message.id).unwrap().is_some())
-    };
-    wait_until("the message's body", synced, || running.log());
     running.stop("TERM").cleanly();
+    let synced = stored(&store, bob.id, "INBOX").pop().unwrap();
+    let body = store.body(synced.id).unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&body).contains(&picture));
     let asked = host.accept().map(|_| ()).map_err(|error| error.kind());
     assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
 }
