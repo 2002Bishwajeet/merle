@@ -58,10 +58,10 @@ pub use secret::Secret;
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
 pub use settings::{
-    Accent, Acceptance, AgentTool, Agents, Appearance, Categories, ComposeCorner, ComposePlace,
-    DEFAULT_LIST_WIDTH, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess,
-    NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings, TextSize,
-    ToolAccess, UpdateChannel,
+    Accent, Acceptance, AccountAccess, AgentAccess, AgentTool, Agents, Appearance, Categories, ComposeCorner,
+    ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
+    MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings,
+    TextSize, ToolAccess, UpdateChannel,
 };
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
