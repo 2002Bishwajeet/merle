@@ -4062,6 +4062,7 @@ impl Inbox {
                     (None, None) => String::new(),
                 }
             }
+            (0, _) if self.listing == Listing::LocalDrafts => messages(list.len(), "draft", "drafts"),
             (0, _) => messages(list.len(), "message", "messages"),
             (marked, _) => format!("{marked} selected, Esc clears"),
         }
@@ -8501,14 +8502,14 @@ mod tests {
         });
         let listed = cx.update(|cx| {
             let inbox = demo.inbox.read(cx);
-            (inbox.row_count(cx), inbox.local_drafts)
+            (inbox.row_count(cx), inbox.local_drafts, inbox.list_status(cx))
         });
         demo.press(cx, "enter");
         let opened = cx.update(|cx| {
             let compose = demo.inbox.read(cx).compose()?;
             Some(compose.read(cx).draft(cx).id)
         });
-        assert_eq!((listed, opened), ((1, 1), Some(41)));
+        assert_eq!((listed, opened), ((1, 1, "1 draft".to_owned()), Some(41)));
     }
 
     fn in_an_hour() -> SystemTime {
