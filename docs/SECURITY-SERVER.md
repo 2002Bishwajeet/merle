@@ -276,6 +276,8 @@ The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so ou
 | S/MIME messages and certificates. No agent tool opens them | #388 | None yet |
 | API bodies | #388, #389 | None yet |
 
+The two targets of #379 ran for 10 minutes each on 25 December 2026 without a crash (522 975 and 805 400 inputs, at most 527 MB). A decoder that panics refuses the attachment, so `attachments` finds hangs, runaway memory and aborts.
+
 No workflow runs the fuzzer yet. [HARNESS.md](HARNESS.md#fuzzing) says how to schedule it.
 
 ## Review of the existing code
