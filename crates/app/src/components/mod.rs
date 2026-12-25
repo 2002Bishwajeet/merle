@@ -18,6 +18,7 @@ mod undo_toast;
 
 pub(crate) use address::{address_line, address_lines};
 pub use avatar::Avatar;
+pub(crate) use avatar::initial;
 pub use body_notice::BodyNotice;
 pub use empty_state::EmptyState;
 pub use loading::{LoadingRows, loading_bar};

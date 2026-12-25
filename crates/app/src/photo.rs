@@ -1,19 +1,26 @@
-//! An account's photo: a picture the user picks, cropped to a centred square and kept small in the
-//! encrypted store.
+//! An account's photo: a picture placed in a circle, and what of it is kept, small, in the encrypted
+//! store.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Cursor, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui_kit::{App, DevicePixels, RenderImage};
+use gpui_kit::{App, Bounds, DevicePixels, Point, RenderImage, Size, point, size};
 use image::{ImageFormat, ImageReader, RgbaImage, imageops};
 
 use crate::attachments::render_image;
 use crate::thumbnail::thumbnail_within;
 
+pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
 /// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::page_avatars`]) at 2x.
 const SIDE: u32 = 128;
+/// How far a picture can be zoomed in.
+pub(crate) const MAX_ZOOM: f32 = 4.;
+/// The short side a picture is placed at, so that zoomed all the way in the circle still holds [`SIDE`] pixels.
+const PLACED_SIDE: u32 = SIDE * 4;
+/// The longest side a picture is placed at, whatever its shape.
+const PLACED_MAX: u32 = 4096;
 /// The largest file read.
 const MAX_FILE: u64 = 20 << 20;
 /// The longest side decoded.
@@ -21,27 +28,37 @@ const MAX_SIDE: u32 = 16_384;
 /// What decoding may hold at once: a 12-megapixel WebP or progressive JPEG.
 const DECODE_BUDGET: u64 = 100 << 20;
 
-/// The photo as GPUI draws it, at its full side, half and a quarter: the renderer skips pixels when
+/// The photo as GPUI draws it, at its full size, half and a quarter: the renderer skips pixels when
 /// it shrinks an image to less than half.
 #[derive(Clone)]
 pub struct Photo([Arc<RenderImage>; 3]);
 
 impl Photo {
-    /// The photo [`read`] made, from the store.
+    /// The photo [`encode`] made, from the store.
     pub(crate) fn decode(png: &[u8]) -> Option<Self> {
         let image = image::load_from_memory_with_format(png, ImageFormat::Png).ok()?;
-        let full = image.into_rgba8();
-        let shrunk = |by: u32| {
-            let side = (full.width() / by).max(1);
-            render_image(imageops::thumbnail(&full, side, side))
-        };
-        Some(Self([shrunk(4), shrunk(2), render_image(full)]))
+        Some(Self::of(image.into_rgba8()))
     }
 
-    /// The smallest copy that covers `side` device pixels.
+    fn of(full: RgbaImage) -> Self {
+        let shrunk = |by: u32| {
+            let (width, height) = full.dimensions();
+            render_image(imageops::thumbnail(
+                &full,
+                (width / by).max(1),
+                (height / by).max(1),
+            ))
+        };
+        Self([shrunk(4), shrunk(2), render_image(full)])
+    }
+
+    /// The smallest copy whose short side covers `side` device pixels.
     pub(crate) fn covering(&self, side: DevicePixels) -> Arc<RenderImage> {
         let [small, half, full] = &self.0;
-        let covers = |image: &&Arc<RenderImage>| image.size(0).width >= side;
+        let covers = |image: &&Arc<RenderImage>| {
+            let size = image.size(0);
+            size.width.min(size.height) >= side
+        };
         [small, half].into_iter().find(covers).unwrap_or(full).clone()
     }
 
@@ -53,57 +70,166 @@ impl Photo {
     }
 }
 
-/// The picture at `path` as the PNG to keep, or why it can't be a photo. Reads and decodes it: call
-/// it off the UI thread.
-pub(crate) fn read(path: &Path) -> Result<Vec<u8>, String> {
-    let unread = |error: std::io::Error| format!("That file can't be read: {error}");
-    let file = File::open(path).map_err(unread)?;
-    if file.metadata().map_err(unread)?.len() > MAX_FILE {
-        return Err(format!(
-            "That file is over {} MB. Choose a smaller one.",
-            MAX_FILE >> 20
-        ));
+/// A picture to be placed in the circle.
+pub(crate) struct Picture {
+    image: RgbaImage,
+    pub(crate) shown: Photo,
+}
+
+impl Picture {
+    /// The picture at `path`, or why it can't be a photo. Reads and decodes it: call it off the UI
+    /// thread.
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        let unread = |error: std::io::Error| format!("That file can't be read: {error}");
+        let file = fs::metadata(path).map_err(unread)?;
+        if !file.is_file() {
+            return Err(NOT_A_PICTURE.into());
+        }
+        if file.len() > MAX_FILE {
+            return Err(format!(
+                "That file is over {} MB. Choose a smaller one.",
+                MAX_FILE >> 20
+            ));
+        }
+        Self::decode(BufReader::new(File::open(path).map_err(unread)?))
     }
-    let square = square(BufReader::new(file))?;
+
+    /// The picture `source` holds, at most [`PLACED_SIDE`] on its short side.
+    pub(crate) fn decode(mut source: impl BufRead + Seek) -> Result<Self, String> {
+        let reader = ImageReader::new(&mut source)
+            .with_guessed_format()
+            .map_err(|error| error.to_string())?;
+        if !matches!(
+            reader.format(),
+            Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+        ) {
+            return Err(NOT_A_PICTURE.into());
+        }
+        let (width, height) = reader.into_dimensions().map_err(|_| NOT_A_PICTURE)?;
+        let (short, long) = (width.min(height), width.max(height));
+        if long > MAX_SIDE {
+            return Err(format!(
+                "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
+            ));
+        }
+        source
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let fits = (PLACED_SIDE * long).div_ceil(short.max(1)).min(PLACED_MAX);
+        let image = thumbnail_within(DECODE_BUDGET, source, fits)
+            .ok_or("That image is damaged or too large to open. Choose another one.")?;
+        Ok(Self {
+            shown: Photo::of(image.clone()),
+            image,
+        })
+    }
+
+    /// Its middle in the circle, as large as it goes.
+    pub(crate) fn centred(&self) -> Placement {
+        let (width, height) = self.image.dimensions();
+        Placement::centred(width, height)
+    }
+
+    /// The square around the circle at `placement`, at most [`SIDE`] pixels a side.
+    pub(crate) fn square(&self, placement: Placement) -> RgbaImage {
+        let (width, height) = self.image.dimensions();
+        let side = pixels(placement.side()).clamp(1, width.min(height));
+        let corner = placement.corner();
+        let square = imageops::crop_imm(
+            &self.image,
+            pixels(corner.x).min(width - side),
+            pixels(corner.y).min(height - side),
+            side,
+            side,
+        )
+        .to_image();
+        match side > SIDE {
+            true => imageops::thumbnail(&square, SIDE, SIDE),
+            false => square,
+        }
+    }
+}
+
+#[allow(clippy::cast_sign_loss)] // guard: a placement is never negative, and a float cast saturates
+fn pixels(length: f32) -> u32 {
+    length.round() as u32
+}
+
+/// Where the circle is on a picture, which always covers all of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    /// The picture's size and the circle's centre on it, in its pixels.
+    picture: Size<f32>,
+    centre: Point<f32>,
+    zoom: f32,
+}
+
+impl Placement {
+    fn centred(width: u32, height: u32) -> Self {
+        let picture = size(width as f32, height as f32);
+        Self {
+            picture,
+            centre: point(picture.width / 2., picture.height / 2.),
+            zoom: 1.,
+        }
+    }
+
+    pub(crate) fn zoom(self) -> f32 {
+        self.zoom
+    }
+
+    /// The circle's diameter in the picture's pixels.
+    fn side(self) -> f32 {
+        self.picture.width.min(self.picture.height) / self.zoom
+    }
+
+    /// The top left of the square around the circle, in the picture's pixels.
+    fn corner(self) -> Point<f32> {
+        let radius = self.side() / 2.;
+        point(self.centre.x - radius, self.centre.y - radius)
+    }
+
+    /// The placement after the picture is moved by `by` circle diameters.
+    pub(crate) fn moved(self, by: Point<f32>) -> Self {
+        let side = self.side();
+        let centre = point(self.centre.x - by.x * side, self.centre.y - by.y * side);
+        Self { centre, ..self }.covered()
+    }
+
+    /// The placement at `zoom`, 1 to [`MAX_ZOOM`], around the same centre.
+    pub(crate) fn zoomed(self, zoom: f32) -> Self {
+        let zoom = zoom.clamp(1., MAX_ZOOM);
+        Self { zoom, ..self }.covered()
+    }
+
+    /// The nearest placement with the picture under all of the circle.
+    fn covered(mut self) -> Self {
+        let radius = self.side() / 2.;
+        let within = |centre: f32, side: f32| centre.min(side - radius).max(radius);
+        self.centre = point(
+            within(self.centre.x, self.picture.width),
+            within(self.centre.y, self.picture.height),
+        );
+        self
+    }
+
+    /// Where the whole picture lies from the top left of the circle's square, in circle diameters.
+    pub(crate) fn bounds(self) -> Bounds<f32> {
+        let (side, corner) = (self.side(), self.corner());
+        Bounds {
+            origin: point(-corner.x / side, -corner.y / side),
+            size: size(self.picture.width / side, self.picture.height / side),
+        }
+    }
+}
+
+/// `square` as the PNG to keep.
+pub(crate) fn encode(square: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut png = Cursor::new(Vec::new());
     square
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|error| error.to_string())?;
     Ok(png.into_inner())
-}
-
-/// The middle of the image `source` holds, at most [`SIDE`] pixels a side.
-fn square(mut source: impl BufRead + Seek) -> Result<RgbaImage, String> {
-    let not_an_image = "That file isn't a PNG, JPEG or WebP image.";
-    let reader = ImageReader::new(&mut source)
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?;
-    if !matches!(
-        reader.format(),
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
-    ) {
-        return Err(not_an_image.into());
-    }
-    let (width, height) = reader.into_dimensions().map_err(|_| not_an_image)?;
-    let (short, long) = (width.min(height), width.max(height));
-    if long > MAX_SIDE {
-        return Err(format!(
-            "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
-        ));
-    }
-    source
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| error.to_string())?;
-    let fits = (SIDE * long).div_ceil(short.max(1));
-    let mut image = thumbnail_within(DECODE_BUDGET, source, fits)
-        .ok_or("That image is damaged or too large to open. Choose another one.")?;
-    let side = image.width().min(image.height());
-    let (left, top) = ((image.width() - side) / 2, (image.height() - side) / 2);
-    let square = imageops::crop(&mut image, left, top, side, side).to_image();
-    Ok(match side > SIDE {
-        true => imageops::thumbnail(&square, SIDE, SIDE),
-        false => square,
-    })
 }
 
 #[cfg(test)]
@@ -140,8 +266,14 @@ mod tests {
         file
     }
 
-    fn read_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
-        read(file_of(bytes).path())
+    fn open_bytes(bytes: &[u8]) -> Result<Picture, String> {
+        Picture::open(file_of(bytes).path())
+    }
+
+    /// What is kept of the picture `bytes` hold when it is used as it opens.
+    fn kept(bytes: &[u8]) -> Vec<u8> {
+        let picture = open_bytes(bytes).unwrap();
+        encode(&picture.square(picture.centred())).unwrap()
     }
 
     /// Whether `png` is a green square, and its side.
@@ -157,7 +289,7 @@ mod tests {
     fn a_photo_is_the_middle_of_the_picture_at_the_size_kept() {
         for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
             for picture in [wide(900, 300), wide(900, 300).rotate90(), wide(960, 640)] {
-                let kept = read_bytes(&encoded(&picture, format)).unwrap();
+                let kept = kept(&encoded(&picture, format));
                 assert_eq!(
                     green_square(&kept),
                     (SIDE, true),
@@ -170,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_small_picture_is_cropped_and_not_enlarged() {
-        let kept = read_bytes(&encoded(&wide(60, 40), ImageFormat::Png)).unwrap();
+        let kept = kept(&encoded(&wide(60, 40), ImageFormat::Png));
         assert_eq!(green_square(&kept), (40, true));
     }
 
@@ -180,17 +312,17 @@ mod tests {
         huge.as_file().set_len(MAX_FILE + 1).unwrap();
         let picture = encoded(&wide(60, 40), ImageFormat::Png);
         let refused = [
-            read_bytes(b"%PDF-1.7"),
-            read_bytes(&encoded(&wide(60, 40), ImageFormat::Gif)),
-            read_bytes(&picture[..picture.len() / 2]),
-            read_bytes(&encoded(&wide(MAX_SIDE + 1, 1), ImageFormat::Png)),
-            read(huge.path()),
+            open_bytes(b"%PDF-1.7"),
+            open_bytes(&encoded(&wide(60, 40), ImageFormat::Gif)),
+            open_bytes(&picture[..picture.len() / 2]),
+            open_bytes(&encoded(&wide(MAX_SIDE + 1, 1), ImageFormat::Png)),
+            Picture::open(huge.path()),
         ];
         assert_eq!(
-            refused.map(Result::unwrap_err),
+            refused.map(|refused| refused.err().unwrap()),
             [
-                "That file isn't a PNG, JPEG or WebP image.",
-                "That file isn't a PNG, JPEG or WebP image.",
+                NOT_A_PICTURE,
+                NOT_A_PICTURE,
                 "That image is damaged or too large to open. Choose another one.",
                 "That image is over 16384 pixels wide or tall. Choose a smaller one.",
                 "That file is over 20 MB. Choose a smaller one.",
@@ -200,9 +332,67 @@ mod tests {
 
     #[test]
     fn a_photo_is_drawn_from_the_smallest_copy_that_covers_it() {
-        let photo = Photo::decode(&read_bytes(&encoded(&wide(900, 300), ImageFormat::Png)).unwrap()).unwrap();
+        let photo = Photo::decode(&kept(&encoded(&wide(900, 300), ImageFormat::Png))).unwrap();
         let widths =
             [24, 32, 40, 64, 112, 400].map(|side: i32| i32::from(photo.covering(side.into()).size(0).width));
         assert_eq!(widths, [32, 32, 64, 64, 128, 128]);
+    }
+
+    #[test]
+    fn a_folder_is_refused_as_no_picture() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(Picture::open(folder.path()).err().unwrap(), NOT_A_PICTURE);
+    }
+
+    #[test]
+    fn the_circle_is_covered_wherever_the_picture_is_moved_and_zoomed() {
+        for (width, height) in [(900, 300), (300, 900), (401, 399), (1, 1), (4096, 25)] {
+            let mut placement = Placement::centred(width, height);
+            for (x, y, zoom) in [
+                (0., 0., 1.),
+                (9., -9., 1.3),
+                (-40., 40., MAX_ZOOM),
+                (0.4, 0.1, 2.),
+                (99., 99., 1.),
+                (0., 0., 100.),
+                (-0.3, -99., 0.),
+            ] {
+                for next in [placement.moved(point(x, y)), placement.zoomed(zoom)] {
+                    placement = next;
+                    let Bounds { origin, size } = placement.bounds();
+                    let covers = |start: f32, length: f32| start < 1e-3 && start + length > 1. - 1e-3;
+                    assert!(
+                        covers(origin.x, size.width)
+                            && covers(origin.y, size.height)
+                            && (1. ..=MAX_ZOOM).contains(&placement.zoom()),
+                        "{width}x{height}: {placement:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_photo_is_the_part_of_the_picture_in_the_circle() {
+        let picture = open_bytes(&encoded(&wide(900, 300), ImageFormat::Png)).unwrap();
+        let middle = picture.centred();
+        let colour = |placement: Placement| {
+            let square = picture.square(placement);
+            let Rgb(centre) = DynamicImage::from(square.clone())
+                .into_rgb8()
+                .get_pixel(SIDE / 2, SIDE / 2)
+                .to_owned();
+            (square.dimensions(), centre)
+        };
+        assert_eq!(
+            [
+                colour(middle),
+                colour(middle.moved(point(1., 0.))),
+                colour(middle.moved(point(-1., 0.))),
+                colour(middle.zoomed(MAX_ZOOM)),
+                colour(middle.zoomed(MAX_ZOOM).moved(point(3., 0.))),
+            ],
+            [GREEN, RED, RED, GREEN, RED].map(|centre| ((SIDE, SIDE), centre))
+        );
     }
 }

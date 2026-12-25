@@ -38,6 +38,7 @@ use crate::mail::Mail;
 use crate::openpgp::ContactKey;
 use crate::theme::{self, StyledText as _, TextRole};
 
+pub(crate) use accounts::item;
 pub(crate) use controls::{fingerprint, segment};
 
 actions!(settings, [CloseSettings]);
@@ -159,6 +160,8 @@ pub struct SettingsScreen {
     /// Clears the "Saved" stamp a while after the last control saved.
     saved: Option<Task<()>>,
     checks: HashMap<AccountId, Check>,
+    /// The focus of each account's `⋯` button.
+    menus: HashMap<AccountId, FocusHandle>,
     renaming: Option<accounts::Renaming>,
     identity: Option<identities::IdentityForm>,
     keys: Vec<PublicKey>,
@@ -219,6 +222,7 @@ impl SettingsScreen {
             area: Area::default(),
             saved: None,
             checks: HashMap::new(),
+            menus: HashMap::new(),
             renaming: None,
             identity: None,
             keys: Vec::new(),

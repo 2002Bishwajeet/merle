@@ -221,9 +221,8 @@ async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &
     let Opened {
         window, directory, ..
     } = &open_inbox(cx).await;
-    let (picture, text) = (directory.path().join("ada.png"), directory.path().join("ada.txt"));
+    let picture = directory.path().join("ada.png");
     image::RgbaImage::new(300, 200).save(&picture).unwrap();
-    std::fs::write(&text, "Not a picture.").unwrap();
     press(cx, *window, "ctrl-,");
     let photos = |cx: &mut TestAppContext| {
         cx.update_window(*window, |_, window, cx| {
@@ -232,23 +231,23 @@ async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &
         })
         .unwrap()
     };
-    let choose = |cx: &mut TestAppContext, path: &std::path::Path| {
+    let in_dialog = |cx: &mut TestAppContext, step: &dyn Fn(&mut TestAppContext)| {
         click(cx, *window, "account-menu-1");
         click(cx, *window, "photo-account-1");
-        cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
-        settle(cx, *window);
-        (photos(cx), is_shown(cx, *window, "account-check-1"))
+        step(cx);
+        photos(cx)
     };
-    let refused = choose(cx, &text);
-    let chosen = choose(cx, &picture);
-    let kept = choose(cx, &text);
-    click(cx, *window, "account-menu-1");
-    click(cx, *window, "remove-photo-account-1");
-    let removed = (photos(cx), is_shown(cx, *window, "account-check-1"));
+    let chosen = in_dialog(cx, &|cx| {
+        click(cx, *window, "photo-file");
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        settle(cx, *window);
+        click(cx, *window, "photo-save");
+    });
+    let removed = in_dialog(cx, &|cx| click(cx, *window, "photo-remove"));
     assert_eq!(
-        (refused, chosen, kept, removed),
-        ((0, true), (2, false), (2, true), (0, false)),
-        "photos shown (the row's and the top bar's), and whether the row says why not"
+        (chosen, removed),
+        (2, 0),
+        "photos shown: the row's and the top bar's"
     );
 }
 
@@ -1250,7 +1249,7 @@ async fn the_account_menu_names_each_account_offers_the_fix_and_shows_the_inbox_
     let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
     click(cx, *window, "account");
     let items = menu_items(cx, *window);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(cx, *window, "down");
     }
     press(cx, *window, "enter");
@@ -1261,6 +1260,7 @@ async fn the_account_menu_names_each_account_offers_the_fix_and_shows_the_inbox_
         [
             "Ada Lovelace, demo1@example.org, No password saved",
             "Update password",
+            "Your photo…",
             "Ada Lovelace, demo2@example.org, No password saved",
             "Add account",
         ]

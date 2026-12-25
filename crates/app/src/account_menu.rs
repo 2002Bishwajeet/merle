@@ -7,8 +7,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, TestSupportExt as _, WeakEntity, div, prelude::FluentBuilder as _,
+    Anchor, App, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
 
 use crate::account_trouble::Trouble;
@@ -16,6 +16,7 @@ use crate::components::{Avatar, address_line, address_lines};
 use crate::inbox::{AddAccount, Inbox};
 use crate::mail::AccountState;
 use crate::photo::Photo;
+use crate::settings;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// An account as the menu shows it.
@@ -130,10 +131,11 @@ fn menu_row(circle: impl IntoElement, words: impl IntoElement, cx: &App) -> gpui
 }
 
 /// The avatar of `shown`, or of the first account while the window shows several, over the menu.
-/// The dot says that account needs the user.
+/// The dot says that account needs the user. `focus` is the button's own.
 pub(crate) fn account_button(
     accounts: &[AccountState],
     shown: Option<AccountId>,
+    focus: &FocusHandle,
     inbox: WeakEntity<Inbox>,
     cx: &App,
 ) -> impl IntoElement + use<> {
@@ -141,7 +143,10 @@ pub(crate) fn account_button(
     let mut others: Vec<Card> = accounts.iter().map(Card::new).collect();
     let face = others.iter().position(|card| Some(card.id) == shown).unwrap_or(0);
     let head = (face < others.len()).then(|| others.remove(face));
-    let button = Button::new("account").ghost().accessibility_label("Accounts");
+    let button = Button::new("account")
+        .ghost()
+        .track_focus(focus)
+        .accessibility_label("Accounts");
     let button = match &head {
         Some(card) => {
             let urgent = card.trouble.as_ref().filter(|trouble| trouble.urgent);
@@ -210,6 +215,7 @@ pub(crate) fn account_button(
                     Some(trouble) => menu.item(fix_item(id, &trouble, &inbox)),
                     None => menu,
                 }
+                .item(photo_item(id, &inbox))
                 .separator()
             }
             None => menu,
@@ -252,6 +258,21 @@ fn fix_item(account: AccountId, trouble: &Trouble, inbox: &WeakEntity<Inbox>) ->
     .on_click(move |_, window, cx| {
         inbox
             .update(cx, |inbox, cx| inbox.fix_account(account, fix, window, cx))
+            .ok();
+    })
+}
+
+fn photo_item(account: AccountId, inbox: &WeakEntity<Inbox>) -> PopupMenuItem {
+    let inbox = inbox.clone();
+    settings::item(
+        "account-photo".to_owned(),
+        IconName::Image,
+        "Your photo\u{2026}",
+        false,
+    )
+    .on_click(move |_, window, cx| {
+        inbox
+            .update(cx, |inbox, cx| inbox.choose_photo(account, window, cx))
             .ok();
     })
 }

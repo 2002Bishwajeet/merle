@@ -123,6 +123,20 @@ pub fn tick() -> (Pixels, Pixels, Pixels) {
     (px(26.), px(3.), px(4.))
 }
 
+/// "Your photo": how wide the dialog is, and the circle a picture is placed in.
+pub fn photo_dialog_width() -> Pixels {
+    px(480.)
+}
+
+pub fn photo_circle() -> Rems {
+    rems(168. / REM_SIZE)
+}
+
+/// How wide a ring around [`photo_circle`] covers the corners of its square.
+pub fn photo_corners() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
 pub fn port_width() -> Rems {
     rems(64. / REM_SIZE)
 }

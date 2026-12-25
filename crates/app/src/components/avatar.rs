@@ -49,7 +49,7 @@ impl Avatar {
 }
 
 /// The first letter or digit of `name`, capitalised.
-fn initial(name: &str) -> SharedString {
+pub(crate) fn initial(name: &str) -> SharedString {
     name.chars()
         .find(|c| c.is_alphanumeric())
         .map_or_default(|c| c.to_uppercase().collect::<String>().into())

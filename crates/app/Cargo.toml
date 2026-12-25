@@ -52,6 +52,8 @@ png = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Reads the update manifest once its signature checks out (src/update.rs).
 serde_json = "1"
+# The code gravatar.com knows an address by.
+sha2 = "0.10"
 # Private directories for attachments handed to the system's default app.
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "sync", "time"] }

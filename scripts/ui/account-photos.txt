@@ -1,23 +1,54 @@
-# Account photos and since when an account fails, on demo accounts that never sync: a file that isn't
-# a picture is refused in the account's row; then the first account has a photo (an etching from the
-# first launch), beside one whose password was refused three days ago and one out of reach for
-# 45 minutes, in Settings, its row's menu and the account menu; then the photo is removed. The menu of
-# the account in trouble says what in two words, its tooltip since when. Light and dark.
+# Account photos and since when an account fails, on demo accounts that never sync. The first
+# account's menu opens the photo dialog, empty; a file that isn't a picture is refused in it; Gravatar,
+# which this app never reaches, can be tried again; then a picture (an etching from the first launch)
+# is dropped on the circle, moved and zoomed, and saved. The account then has its photo beside one
+# whose password was refused three days ago and one out of reach for 45 minutes, in Settings, its
+# row's menu and the account menu; the dialog opens with the photo and removes it. The menu of the
+# account in trouble says what in two words, its tooltip since when. Light and dark.
 resize 1280x800
 seed 30
 synced
 wait-idle
+click account
+wait 300
+click account-photo
+wait 500
+expect photo-circle
+expect-gone photo-remove
+appearance light
+screenshot account-photos-01-empty-light.png
+appearance dark
+screenshot account-photos-01-empty-dark.png
+photo text
+expect-label photo-problem That file isn't a picture Merle can open.
+expect-gone photo-again
+screenshot account-photos-02-refused-dark.png
+appearance light
+screenshot account-photos-02-refused-light.png
+click photo-gravatar
+wait-idle
+expect photo-again
+screenshot account-photos-03-failed-light.png
+appearance dark
+screenshot account-photos-03-failed-dark.png
+photo etching
+wait-idle
+expect photo-placed
+expect photo-zoom
+expect-gone photo-problem
+key + 6
+key right 3
+key down 2
+screenshot account-photos-04-placed-dark.png
+appearance light
+screenshot account-photos-04-placed-light.png
+click photo-save
+wait 500
+wait-idle
+expect-gone photo-circle
 key ctrl-,
 wait-idle
-photo text
-expect account-check-1
-appearance light
-screenshot account-photos-01-refused-light.png
-appearance dark
-screenshot account-photos-01-refused-dark.png
-photo etching
 expect avatar-photo
-expect-gone account-check-1
 seed 0
 status refused
 failing-for 4320
@@ -25,47 +56,58 @@ seed 0
 status offline
 failing-for 45
 wait-idle
-screenshot account-photos-02-settings-dark.png
-appearance light
-screenshot account-photos-02-settings-light.png
+screenshot account-photos-05-settings-light.png
+appearance dark
+screenshot account-photos-05-settings-dark.png
 click account-menu-1
 wait 300
-expect remove-photo-account-1
-screenshot account-photos-03-row-menu-light.png
+screenshot account-photos-06-row-menu-dark.png
+appearance light
+screenshot account-photos-06-row-menu-light.png
+click photo-account-1
+wait 500
+expect photo-remove
+screenshot account-photos-07-has-photo-light.png
 appearance dark
-screenshot account-photos-03-row-menu-dark.png
+screenshot account-photos-07-has-photo-dark.png
 key escape
+wait 500
+expect-gone photo-circle
 key escape
 wait-idle
 click account
 wait 300
-screenshot account-photos-04-menu-dark.png
+screenshot account-photos-08-menu-dark.png
 appearance light
-screenshot account-photos-04-menu-light.png
+screenshot account-photos-08-menu-light.png
 key escape
 click account
-key down 2
+key down 3
 key enter
 wait-idle
 hover open-settings
 wait 300
 hover account
 wait 1000
-screenshot account-photos-05-tooltip-light.png
+screenshot account-photos-09-tooltip-light.png
 appearance dark
-screenshot account-photos-05-tooltip-dark.png
+screenshot account-photos-09-tooltip-dark.png
 click account
 wait 300
-screenshot account-photos-06-trouble-menu-dark.png
+screenshot account-photos-10-trouble-menu-dark.png
 appearance light
-screenshot account-photos-06-trouble-menu-light.png
+screenshot account-photos-10-trouble-menu-light.png
 key escape
 key ctrl-,
 wait-idle
 click account-menu-1
-click remove-photo-account-1
+click photo-account-1
+wait 500
+click photo-remove
+wait 500
 wait-idle
+expect-gone photo-circle
 expect-gone avatar-photo
-screenshot account-photos-07-removed-light.png
+screenshot account-photos-11-removed-light.png
 appearance dark
-screenshot account-photos-07-removed-dark.png
+screenshot account-photos-11-removed-dark.png

@@ -20,6 +20,7 @@ pub mod driver;
 mod fake_smtp;
 #[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
+mod gravatar;
 mod inbox;
 mod keys;
 mod labels;
@@ -31,6 +32,7 @@ pub mod onboarding;
 pub mod openpgp;
 mod palette;
 mod photo;
+mod photo_dialog;
 pub mod profile;
 mod quiet;
 mod reader;
@@ -76,6 +78,7 @@ pub fn init(cx: &mut App) {
     recipients::init(cx);
     settings::init(cx);
     account_page::init(cx);
+    photo_dialog::init(cx);
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);

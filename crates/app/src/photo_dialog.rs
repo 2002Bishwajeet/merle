@@ -1,0 +1,914 @@
+//! "Your photo" (docs/DESIGN.md, "Photos"): a picture dropped on a circle, chosen from a file or
+//! found on Gravatar is placed in it, then kept as the account's photo.
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use engine::AccountId;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, NoAction, ParentElement as _, PathPromptOptions, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Window, div, img, point, prelude::FluentBuilder as _,
+};
+
+use crate::components::{error_line, initial, muted_line, small_button};
+use crate::gravatar::Missing;
+use crate::mail::{AccountState, Mail};
+use crate::photo::{MAX_ZOOM, Photo, Picture, Placement};
+use crate::theme::{self, StyledText as _, TextRole};
+
+const KEY_CONTEXT: &str = "PhotoDialog";
+const UNFIT: &str = "What gravatar.com sent isn't a picture Merle can open.";
+/// How far an arrow key moves the picture, in circle diameters.
+const NUDGE: f32 = 0.05;
+/// How much the slider's step, and `+` and `-`, zoom.
+const SLIDER_STEP: f32 = 0.05;
+const KEY_ZOOM: f32 = 0.1;
+
+/// Has Enter press the focused button: a dialog takes it to mean yes, on Cancel too. Call once at
+/// startup.
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("enter", NoAction {}, Some(KEY_CONTEXT))]);
+}
+
+/// Opens the dialog for `account`. Closing it gives the focus back to `opener`.
+pub(crate) fn open(
+    mail: Entity<Mail>,
+    account: AccountId,
+    opener: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    opener.focus(window, cx);
+    let view = cx.new(|cx| PhotoDialog::new(mail, account, cx));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog
+            .title("Your photo")
+            .w(theme::accounts::photo_dialog_width())
+            .p(cx.theme().spacing_tokens().xl)
+            .centered()
+            .close_button(false)
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
+}
+
+/// A picture in the circle, before it is the photo.
+struct Placed {
+    picture: Picture,
+    placement: Placement,
+    zoom: Entity<SliderState>,
+    _zooming: Subscription,
+}
+
+/// What went wrong, said under the circle.
+struct Problem {
+    text: SharedString,
+    /// Whether asking Gravatar again may help.
+    again: bool,
+}
+
+impl Problem {
+    fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            again: false,
+        }
+    }
+}
+
+/// The drag that moves the picture in the circle.
+struct Placing;
+
+struct PhotoDialog {
+    mail: Entity<Mail>,
+    account: AccountId,
+    circle: FocusHandle,
+    placed: Option<Placed>,
+    problem: Option<Problem>,
+    /// Gravatar was asked and hasn't answered yet.
+    asking: bool,
+    /// The picture on its way; a newer one takes its place.
+    loading: Option<Task<()>>,
+    /// Where the pointer last held the picture.
+    held: Point<Pixels>,
+    /// The circle and the files being dragged over it.
+    dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+}
+
+impl PhotoDialog {
+    fn new(mail: Entity<Mail>, account: AccountId, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            if let Some(placed) = this.placed.take() {
+                placed.picture.shown.drop_images(cx);
+            }
+        })
+        .detach();
+        Self {
+            mail,
+            account,
+            circle: cx.focus_handle().tab_stop(true),
+            placed: None,
+            problem: None,
+            asking: false,
+            loading: None,
+            held: Point::default(),
+            dragged_in: None,
+        }
+    }
+
+    fn state<'a>(&self, cx: &'a App) -> Option<&'a AccountState> {
+        let accounts = self.mail.read(cx).accounts();
+        accounts.iter().find(|state| state.account.id == self.account)
+    }
+
+    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update_in(cx, |this, window, cx| this.take(paths, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the one file in `paths`.
+    fn take(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        match <[PathBuf; 1]>::try_from(paths) {
+            Ok([path]) => self.load(
+                false,
+                move || Picture::open(&path).map_err(Problem::new),
+                window,
+                cx,
+            ),
+            Err(paths) if paths.is_empty() => {}
+            Err(_) => {
+                self.problem = Some(Problem::new("Drop one picture at a time."));
+                cx.notify();
+            }
+        }
+    }
+
+    fn ask_gravatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = self.state(cx).map(AccountState::email) else {
+            return;
+        };
+        let gravatar = self.mail.read(cx).gravatar();
+        let ask = move || match gravatar.picture(&address) {
+            Ok(bytes) => Picture::decode(Cursor::new(bytes)).map_err(|_| Problem::new(UNFIT)),
+            Err(Missing::TooLarge) => Err(Problem::new(UNFIT)),
+            Err(Missing::None) => Err(Problem::new(format!("There is no Gravatar for {address}."))),
+            Err(Missing::Unreachable) => Err(Problem {
+                text: "gravatar.com couldn't be reached.".into(),
+                again: true,
+            }),
+        };
+        self.load(true, ask, window, cx);
+    }
+
+    /// Runs `read` off the UI thread and places its picture. Until then, and when there is none, the
+    /// circle keeps what it shows.
+    fn load(
+        &mut self,
+        asking: bool,
+        read: impl FnOnce() -> Result<Picture, Problem> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reading = cx.background_spawn(async move { read() });
+        self.asking = asking;
+        self.loading = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                match read {
+                    Ok(picture) => this.place(picture, window, cx),
+                    Err(problem) => this.problem = Some(problem),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn place(&mut self, picture: Picture, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = cx.new(|_| {
+            SliderState::new()
+                .min(1.)
+                .max(MAX_ZOOM)
+                .step(SLIDER_STEP)
+                .default_value(1.)
+        });
+        let zooming = cx.subscribe(&zoom, |this, _, event: &SliderEvent, cx| {
+            if let (SliderEvent::Change(zoom), Some(placed)) = (event, &mut this.placed) {
+                placed.placement = placed.placement.zoomed(zoom.end());
+                cx.notify();
+            }
+        });
+        let placed = Placed {
+            placement: picture.centred(),
+            picture,
+            zoom,
+            _zooming: zooming,
+        };
+        if let Some(before) = self.placed.replace(placed) {
+            before.picture.shown.drop_images(cx);
+        }
+        self.problem = None;
+        self.circle.focus(window, cx);
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        let Some(placed) = &mut self.placed else { return };
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        let at = placed.placement;
+        placed.placement = match event.keystroke.key.as_str() {
+            "left" => at.moved(point(-NUDGE, 0.)),
+            "right" => at.moved(point(NUDGE, 0.)),
+            "up" => at.moved(point(0., -NUDGE)),
+            "down" => at.moved(point(0., NUDGE)),
+            "+" | "=" => at.zoomed(at.zoom() + KEY_ZOOM),
+            "-" => at.zoomed(at.zoom() - KEY_ZOOM),
+            _ => return,
+        };
+        let zoom = placed.placement.zoom();
+        placed
+            .zoom
+            .update(cx, |slider, cx| slider.set_value(zoom, window, cx));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn drag(&mut self, event: &DragMoveEvent<Placing>, window: &mut Window, cx: &mut Context<Self>) {
+        let at = event.event.position;
+        let by = at - std::mem::replace(&mut self.held, at);
+        let diameter = theme::accounts::photo_circle().to_pixels(window.rem_size());
+        if let Some(placed) = &mut self.placed {
+            placed.placement = placed.placement.moved(point(by.x / diameter, by.y / diameter));
+            cx.notify();
+        }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(placed) = &self.placed else { return };
+        let square = placed.picture.square(placed.placement);
+        let saving = self
+            .mail
+            .update(cx, |mail, cx| mail.choose_photo(self.account, square, cx));
+        window
+            .spawn(cx, async move |cx| {
+                if let Err(problem) = saving.await {
+                    cx.update(|window, cx| window.push_notification(problem, cx)).ok();
+                }
+            })
+            .detach();
+        window.close_dialog(cx);
+    }
+
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let removed = self
+            .mail
+            .update(cx, |mail, cx| mail.remove_photo(self.account, cx));
+        match removed {
+            Ok(()) => window.close_dialog(cx),
+            Err(problem) => {
+                self.problem = Some(Problem::new(problem));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The circle files are dropped on, with the picture being placed, the account's photo, or its
+    /// letter.
+    fn render_circle(&self, state: &AccountState, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let diameter = theme::accounts::photo_circle();
+        let over = self.dragged_in.is_some() && cx.has_active_drag();
+        let circle = div()
+            .id("photo-circle")
+            .test_support()
+            .relative()
+            .flex_shrink_0()
+            .size(diameter)
+            .rounded(theme.radius_full())
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.dragged_in = None;
+                this.take(paths.paths().to_vec(), window, cx);
+            }))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.dragged_in = event
+                    .bounds
+                    .contains(&event.event.position)
+                    .then(|| (event.bounds, event.drag(cx).paths().to_vec()));
+                cx.notify();
+            }))
+            // After a key press nothing is hovered, so a drop arrives as a mouse up outside: see
+            // the drop in `Compose`.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if let Some((bounds, paths)) = this.dragged_in.take()
+                        && bounds.contains(&event.position)
+                    {
+                        cx.stop_active_drag(window);
+                        this.take(paths, window, cx);
+                    }
+                }),
+            );
+        let edge = div()
+            .absolute()
+            .inset_0()
+            .rounded(theme.radius_full())
+            .border(theme::accounts::field_ring())
+            .border_color(theme.primary);
+        if let Some(placed) = &self.placed {
+            let focused = self.circle.is_focused(window) && window.last_input_was_keyboard();
+            return circle
+                .role(Role::Image)
+                .aria_label("The new photo. The arrow keys move it, plus and minus zoom it.")
+                .track_focus(&self.circle)
+                .cursor_grab()
+                .on_key_down(cx.listener(Self::on_key))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, _| this.held = event.position),
+                )
+                .on_drag(Placing, |_, _, _, cx| cx.new(|_| Empty))
+                .on_drag_move(cx.listener(Self::drag))
+                .child(placed_picture(placed, window, cx))
+                .when(over, |circle| circle.child(edge))
+                .when(focused, |circle| circle.focus_ring_style(window, cx))
+                .into_any_element();
+        }
+        if let Some(photo) = &state.photo {
+            return circle
+                .role(Role::Image)
+                .aria_label("Your photo now")
+                .child(
+                    img(covering(photo, 1., window))
+                        .size_full()
+                        .rounded(theme.radius_full()),
+                )
+                .when(over, |circle| circle.child(edge))
+                .into_any_element();
+        }
+        circle
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(if over { theme.drop_target } else { theme.muted })
+            .border_1()
+            .border_dashed()
+            .border_color(match over {
+                true => theme.primary,
+                false => theme.muted_foreground,
+            })
+            .child(
+                div()
+                    .text_role(TextRole::Display)
+                    .text_color(theme.primary)
+                    .child(initial(&state.title())),
+            )
+            .child(muted_line("Drop a picture here", cx))
+            .into_any_element()
+    }
+}
+
+/// The copy of `photo` that covers the circle at `zoom`.
+fn covering(photo: &Photo, zoom: f32, window: &Window) -> std::sync::Arc<gpui_kit::RenderImage> {
+    let side = theme::accounts::photo_circle()
+        .to_pixels(window.rem_size())
+        .scale(window.scale_factor() * zoom);
+    photo.covering(side.into())
+}
+
+/// The part of the picture in the circle. GPUI clips to a rectangle, so a ring as wide as the
+/// square's corners, in the dialog's own colour, cuts the circle out.
+fn placed_picture(placed: &Placed, window: &Window, cx: &App) -> Div {
+    let theme = cx.theme();
+    let diameter = theme::accounts::photo_circle();
+    let corners = theme::accounts::photo_corners();
+    let Bounds { origin, size } = placed.placement.bounds();
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            img(covering(&placed.picture.shown, placed.placement.zoom(), window))
+                .object_fit(gpui_kit::ObjectFit::Fill)
+                .id("photo-placed")
+                .test_support()
+                .absolute()
+                .left(diameter * origin.x)
+                .top(diameter * origin.y)
+                .w(diameter * size.width)
+                .h(diameter * size.height),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset(-corners)
+                .rounded(theme.radius_full())
+                .border(corners)
+                .border_color(theme.background),
+        )
+}
+
+impl Render for PhotoDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(state) = self.state(cx) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let slider = self.placed.as_ref().map(|placed| {
+            div()
+                .id("photo-zoom")
+                .test_support()
+                .w(theme::accounts::photo_circle())
+                .child(Slider::new(&placed.zoom).accessibility_label("Zoom"))
+        });
+        let problem = self.problem.as_ref().map(|problem| {
+            let again = problem.again.then(|| {
+                small_button("photo-again", "Try again", cx)
+                    .disabled(self.asking)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_gravatar(window, cx)))
+            });
+            h_flex()
+                .id("photo-problem")
+                .test_support()
+                .role(Role::Alert)
+                .aria_label(problem.text.clone())
+                .max_w_full()
+                .gap(space.md)
+                .child(error_line(problem.text.clone(), cx))
+                .children(again)
+        });
+        let gravatar = small_button(
+            "photo-gravatar",
+            if self.asking {
+                "Looking\u{2026}"
+            } else {
+                "Use my Gravatar"
+            },
+            cx,
+        )
+        .disabled(self.asking)
+        .on_click(cx.listener(|this, _, window, cx| this.ask_gravatar(window, cx)));
+        let file = small_button("photo-file", "Choose a file\u{2026}", cx)
+            .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx)));
+        let note = format!(
+            "Looking for a Gravatar sends a code made from {} to gravatar.com.",
+            state.email()
+        );
+        let quiet = |id: &'static str, label: &'static str| {
+            Button::new(id)
+                .ghost()
+                .h(theme::control_height())
+                .px(space.md)
+                .rounded(theme::accounts::small_radius())
+                .label(label)
+        };
+        let remove = state.photo.is_some().then(|| {
+            quiet("photo-remove", "Remove photo")
+                .ml(-space.md)
+                .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))
+        });
+        let nothing = self.placed.is_none();
+        let save = Button::new("photo-save")
+            .primary()
+            .h(theme::control_height())
+            .px(space.md)
+            .rounded(theme::accounts::small_radius())
+            .label("Use this photo")
+            .disabled(nothing)
+            .when(nothing, |save| {
+                save.bg(theme.muted).text_color(theme.muted_foreground)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
+        v_flex()
+            .key_context(KEY_CONTEXT)
+            .w_full()
+            .items_center()
+            .gap(space.lg)
+            .child(self.render_circle(state, window, cx))
+            .children(slider)
+            .children(problem)
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(space.md)
+                    .child(h_flex().gap(space.sm).child(gravatar).child(file))
+                    .child(muted_line(note, cx).w_full().text_center()),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .mt(space.sm)
+                    .gap(space.sm)
+                    .children(remove)
+                    .child(div().flex_1())
+                    .child(quiet("photo-cancel", "Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(save),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use fixture::HttpServer;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, FileDropEvent, InputEvent as _, TestAppContext, WindowOptions, px};
+    use image::{ImageFormat, Rgb, RgbImage};
+
+    use super::*;
+    use crate::gravatar::{Gravatar, code};
+    use crate::inbox::Inbox;
+    use crate::mail::Status;
+
+    const FIRST: AccountId = AccountId(1);
+    const SECOND: AccountId = AccountId(2);
+    const FIRST_ADDRESS: &str = "demo1@example.org";
+
+    /// A window on the mail of two accounts, with a Gravatar that counts who asks.
+    struct Demo {
+        directory: tempfile::TempDir,
+        mail: Entity<Mail>,
+        window: AnyWindowHandle,
+        gravatar: HttpServer,
+    }
+
+    impl Demo {
+        /// The window, where gravatar.com answers for the first account with `status` and `body`.
+        async fn open(cx: &mut TestAppContext, status: u16, body: Vec<u8>) -> Self {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::init(cx);
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let gravatar = HttpServer::start(vec![(asked(), status, body)]);
+            let mut profile = crate::Profile::scratch(directory.path());
+            profile.gravatar = Gravatar::via(&gravatar.base());
+            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+            for account in [FIRST, SECOND] {
+                assert_eq!(crate::demo::seed(&mut store, 0).unwrap(), account);
+            }
+            drop(store);
+            let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+            mail.update(cx, |mail, cx| {
+                for account in [FIRST, SECOND] {
+                    mail.set_status(account, Status::UpToDate);
+                }
+                mail.reload(cx);
+            });
+            let opening = cx.update(|cx| {
+                let mail = mail.clone();
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| Inbox::new(mail, window, cx))
+                })
+            });
+            let (window, _) = opening.await.expect("open the inbox window");
+            Self {
+                directory,
+                mail,
+                window,
+                gravatar,
+            }
+        }
+
+        /// Runs `step` in the window, then waits for what it started and for the dialog to move.
+        fn run<R>(&self, cx: &mut TestAppContext, step: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+            let result = cx
+                .update_window(self.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    step(window, cx)
+                })
+                .unwrap();
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(Duration::from_millis(500));
+                cx.update_window(self.window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            result
+        }
+
+        fn click(&self, cx: &mut TestAppContext, id: &'static str) {
+            self.run(cx, |window, cx| window.click(id, cx));
+        }
+
+        fn press(&self, cx: &mut TestAppContext, keys: &[&str]) {
+            for key in keys {
+                self.run(cx, |window, cx| window.press(key, cx));
+            }
+        }
+
+        /// Opens the first account's dialog from the account button.
+        fn open_dialog(&self, cx: &mut TestAppContext) {
+            self.click(cx, "account");
+            self.click(cx, "account-photo");
+            assert!(self.shows(cx, "photo-circle"));
+        }
+
+        fn drop_files(&self, cx: &mut TestAppContext, files: &[&Path]) {
+            let paths = ExternalPaths(files.iter().map(|&file| file.to_owned()).collect());
+            self.run(cx, |window, cx| {
+                let position = window.find("photo-circle").bounds().center();
+                window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
+                window.render_frame(cx);
+                window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+            });
+        }
+
+        fn shows(&self, cx: &mut TestAppContext, id: &'static str) -> bool {
+            self.run(cx, |window, _| window.try_find(id).is_some())
+        }
+
+        fn focused(&self, cx: &mut TestAppContext, id: &'static str) -> bool {
+            self.run(cx, |window, _| window.find(id).focused() == Some(true))
+        }
+
+        /// What is said under the circle.
+        fn problem(&self, cx: &mut TestAppContext) -> Option<String> {
+            self.run(cx, |window, _| {
+                window
+                    .try_find("photo-problem")
+                    .and_then(|problem| problem.label().map(str::to_owned))
+            })
+        }
+
+        /// Where the placed picture starts from the circle's top left, and its width.
+        fn placed(&self, cx: &mut TestAppContext) -> [Pixels; 3] {
+            self.run(cx, |window, _| {
+                let circle = window.find("photo-circle").bounds().origin;
+                let picture = window.find("photo-placed").bounds();
+                let from = picture.origin - circle;
+                [from.x, from.y, picture.size.width].map(|length| length.round())
+            })
+        }
+
+        /// The photos the store has, and whether each account shows one.
+        fn photos(&self, cx: &mut TestAppContext) -> [(Option<Vec<u8>>, bool); 2] {
+            cx.update(|cx| {
+                let mail = self.mail.read(cx);
+                [FIRST, SECOND].map(|account| {
+                    let mut states = mail.accounts().iter();
+                    let state = states.find(|state| state.account.id == account).unwrap();
+                    (
+                        mail.store().account_photo(account).unwrap(),
+                        state.photo.is_some(),
+                    )
+                })
+            })
+        }
+
+        /// A file with a picture 400 pixels wide and 200 high.
+        fn picture(&self) -> PathBuf {
+            let path = self.directory.path().join("picture.png");
+            std::fs::write(&path, png()).unwrap();
+            path
+        }
+    }
+
+    /// What is asked of gravatar.com for the first account.
+    fn asked() -> String {
+        format!("/gravatar.com/avatar/{}?s=256&d=404", code(FIRST_ADDRESS))
+    }
+
+    fn png() -> Vec<u8> {
+        let mut png = Cursor::new(Vec::new());
+        RgbImage::from_pixel(400, 200, Rgb([31, 95, 166]))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    }
+
+    #[gpui_kit::test]
+    async fn only_use_my_gravatar_makes_a_request_and_makes_one(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 200, png()).await;
+        demo.open_dialog(cx);
+        demo.click(cx, "photo-file");
+        let picture = demo.picture();
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![picture])
+        });
+        assert!(demo.shows(cx, "photo-placed"));
+        demo.click(cx, "photo-save");
+        assert!(demo.photos(cx)[0].1 && !demo.shows(cx, "photo-circle"));
+        demo.open_dialog(cx);
+        assert_eq!(demo.gravatar.requested(), [""; 0]);
+        demo.click(cx, "photo-gravatar");
+        assert!(demo.shows(cx, "photo-placed"));
+        assert_eq!(demo.gravatar.requested(), [asked()]);
+    }
+
+    #[gpui_kit::test]
+    async fn what_became_of_the_gravatar_is_said_and_only_a_site_out_of_reach_is_tried_again(
+        cx: &mut TestAppContext,
+    ) {
+        let mut said = Vec::new();
+        for (status, body) in [
+            (404, Vec::new()),
+            (500, Vec::new()),
+            (200, b"<html>".to_vec()),
+            (200, vec![0; (1 << 20) + 1]),
+        ] {
+            let demo = Demo::open(cx, status, body).await;
+            demo.open_dialog(cx);
+            demo.click(cx, "photo-gravatar");
+            let again = demo.shows(cx, "photo-again");
+            if again {
+                demo.click(cx, "photo-again");
+            }
+            said.push((demo.problem(cx).unwrap(), again, demo.gravatar.requested().len()));
+        }
+        let none = format!("There is no Gravatar for {FIRST_ADDRESS}.");
+        let unreachable = "gravatar.com couldn't be reached.".to_owned();
+        let unfit = "What gravatar.com sent isn't a picture Merle can open.".to_owned();
+        assert_eq!(
+            said,
+            [
+                (none, false, 1),
+                (unreachable, true, 2),
+                (unfit.clone(), false, 1),
+                (unfit, false, 1),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_picture_is_placed_by_dragging_the_arrow_keys_the_slider_plus_and_minus(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        demo.open_dialog(cx);
+        demo.drop_files(cx, &[&demo.picture()]);
+        let drag = |cx: &mut TestAppContext, by: f32| {
+            demo.run(cx, |window, cx| {
+                let from = window.find("photo-circle").bounds().center();
+                window.drag(from, point(from.x + px(by), from.y), cx);
+            });
+        };
+        let dropped = demo.placed(cx);
+        demo.press(cx, &["right"]);
+        let nudged = demo.placed(cx);
+        demo.press(cx, &["left"]);
+        drag(cx, 20.);
+        let dragged = demo.placed(cx);
+        drag(cx, 500.);
+        let to_its_edge = demo.placed(cx);
+        demo.press(cx, &["+"]);
+        let zoomed = demo.placed(cx);
+        demo.press(cx, &["-", "-"]);
+        let smallest = demo.placed(cx);
+        demo.press(cx, &["tab", "end"]);
+        let largest = demo.placed(cx);
+        assert_eq!(
+            [dropped, nudged, dragged, to_its_edge, zoomed, smallest, largest],
+            [
+                [-84., 0., 336.],
+                [-76., 0., 336.],
+                [-64., 0., 336.],
+                [0., 0., 336.],
+                [-8., -8., 370.],
+                [0., 0., 336.],
+                [-252., -252., 1344.],
+            ]
+            .map(|expected| expected.map(px))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_drop_that_is_not_one_picture_says_so_and_keeps_the_one_before(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        demo.open_dialog(cx);
+        let picture = demo.picture();
+        let text = demo.directory.path().join("notes.png");
+        std::fs::write(&text, "Not a picture.").unwrap();
+        demo.drop_files(cx, &[&picture]);
+        demo.press(cx, &["right"]);
+        let before = demo.placed(cx);
+        assert_eq!(demo.problem(cx), None);
+        let drops: [&[&Path]; 3] = [&[&picture, &text], &[demo.directory.path()], &[&text]];
+        let said = drops.map(|files| {
+            demo.drop_files(cx, files);
+            assert_eq!(demo.placed(cx), before);
+            demo.problem(cx).unwrap()
+        });
+        assert_eq!(
+            said,
+            [
+                "Drop one picture at a time.",
+                crate::photo::NOT_A_PICTURE,
+                crate::photo::NOT_A_PICTURE
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn use_this_photo_saves_for_that_account_only(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        demo.open_dialog(cx);
+        demo.drop_files(cx, &[&demo.picture()]);
+        demo.click(cx, "photo-save");
+        let [(kept, shown), other] = demo.photos(cx);
+        let kept = image::load_from_memory(&kept.unwrap()).unwrap();
+        assert_eq!((kept.width(), kept.height(), shown), (128, 128, true));
+        assert_eq!(other, (None, false));
+        assert!(!demo.shows(cx, "photo-circle"));
+    }
+
+    #[gpui_kit::test]
+    async fn cancel_and_escape_change_nothing(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        let leave: [&dyn Fn(&mut TestAppContext); 3] = [
+            &|cx| demo.click(cx, "photo-cancel"),
+            &|cx| demo.press(cx, &["escape"]),
+            &|cx| {
+                demo.press(cx, &["tab"; 4]);
+                assert!(demo.focused(cx, "photo-cancel"));
+                demo.press(cx, &["enter"]);
+            },
+        ];
+        for leave in leave {
+            demo.open_dialog(cx);
+            demo.drop_files(cx, &[&demo.picture()]);
+            leave(cx);
+            assert!(!demo.shows(cx, "photo-circle"));
+            assert_eq!(demo.photos(cx), [(None, false), (None, false)]);
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_with_a_photo_opens_with_it_and_can_remove_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        demo.open_dialog(cx);
+        assert!(!demo.shows(cx, "photo-remove"));
+        demo.drop_files(cx, &[&demo.picture()]);
+        demo.click(cx, "photo-save");
+        demo.open_dialog(cx);
+        let label = demo.run(cx, |window, _| {
+            window.find("photo-circle").label().map(str::to_owned)
+        });
+        assert_eq!(label.as_deref(), Some("Your photo now"));
+        demo.click(cx, "photo-remove");
+        assert!(!demo.shows(cx, "photo-circle"));
+        assert_eq!(demo.photos(cx), [(None, false), (None, false)]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_photo_is_set_by_keyboard_alone_and_the_focus_returns_to_the_account_button(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 200, png()).await;
+        demo.click(cx, "account");
+        demo.press(cx, &["down", "down", "enter"]);
+        assert!(demo.focused(cx, "photo-gravatar"));
+        demo.press(cx, &["enter"]);
+        assert!(demo.focused(cx, "photo-circle"));
+        demo.press(cx, &["tab"; 5]);
+        assert!(demo.focused(cx, "photo-save"));
+        demo.press(cx, &["enter"]);
+        assert!(demo.photos(cx)[0].1);
+        assert!(demo.focused(cx, "account"));
+    }
+
+    #[gpui_kit::test]
+    async fn closed_the_focus_returns_to_the_accounts_menu_in_settings(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        demo.click(cx, "open-settings");
+        demo.click(cx, "account-menu-2");
+        demo.click(cx, "photo-account-2");
+        assert!(demo.shows(cx, "photo-circle"));
+        demo.press(cx, &["escape"]);
+        assert!(!demo.shows(cx, "photo-circle"));
+        assert!(demo.focused(cx, "account-menu-2"));
+    }
+}

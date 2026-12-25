@@ -1,7 +1,6 @@
 //! Settings › Accounts (docs/DESIGN.md, "Settings"): a row for each account with what is wrong and
 //! its fix, then what is downloaded, the categories of Inbox mail and how junk is told from good mail.
 
-use std::path::PathBuf;
 use std::time::SystemTime;
 
 use engine::AccountId;
@@ -12,8 +11,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Subscription,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 
@@ -23,6 +22,7 @@ use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, muted_line, page_field, small_button};
 use crate::dates;
 use crate::mail::{AccountState, Status};
+use crate::photo_dialog;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// An account's name being typed in its row.
@@ -33,7 +33,12 @@ pub(super) struct Renaming {
 }
 
 impl SettingsScreen {
-    pub(super) fn accounts(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn accounts(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        for state in self.mail.read(cx).accounts() {
+            self.menus
+                .entry(state.account.id)
+                .or_insert_with(|| cx.focus_handle());
+        }
         let space = cx.theme().spacing_tokens();
         let rows: Vec<AnyElement> = self
             .mail
@@ -170,7 +175,7 @@ impl SettingsScreen {
             .into_any_element()
     }
 
-    /// How the connection test went, or why a file can't be the photo.
+    /// How the connection test went.
     fn check_line(&self, account: AccountId, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
         let (line, colour): (SharedString, _) = match self.checks.get(&account)? {
@@ -191,19 +196,19 @@ impl SettingsScreen {
         )
     }
 
-    /// The account's `⋯` menu: test the connection, edit its servers, rename it, choose or
-    /// remove its photo, and last, apart and in `error`, remove it.
+    /// The account's `⋯` menu: test the connection, edit its servers, rename it, give it
+    /// a photo, and last, apart and in `error`, remove it.
     fn account_menu(&self, state: &AccountState, cx: &Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let id = state.account.id;
         let label: SharedString = state.label().into();
-        let has_photo = state.photo.is_some();
         let testing = matches!(self.checks.get(&id), Some(Check::Running));
         Button::new(SharedString::from(format!("account-menu-{}", id.0)))
             .ghost()
             .size(theme::control_height())
             .rounded(theme::accounts::small_radius())
             .icon(Icon::new(IconName::Ellipsis))
+            .when_some(self.menus.get(&id), Button::track_focus)
             .accessibility_label(format!("{label} actions"))
             .tooltip("Account actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -229,23 +234,15 @@ impl SettingsScreen {
                     },
                 )))
                 .item(
-                    item("photo", IconName::Image, "Choose photo\u{2026}").on_click(on_screen(
+                    item("photo", IconName::Image, "Your photo\u{2026}").on_click(on_screen(
                         &this,
-                        move |this, _, cx| {
-                            this.pick_photo(id, cx);
+                        move |this, window, cx| {
+                            if let Some(button) = this.menus.get(&id) {
+                                photo_dialog::open(this.mail.clone(), id, button, window, cx);
+                            }
                         },
                     )),
                 )
-                .when(has_photo, |menu| {
-                    let remove = item("remove-photo", IconName::ImageOff, "Remove photo");
-                    menu.item(remove.on_click(on_screen(&this, move |this, window, cx| {
-                        this.checks.remove(&id);
-                        let removed = this.mail.update(cx, |mail, cx| mail.remove_photo(id, cx));
-                        if let Err(problem) = removed {
-                            window.push_notification(problem, cx);
-                        }
-                    })))
-                })
                 .separator()
                 .item(
                     self::item(
@@ -259,42 +256,6 @@ impl SettingsScreen {
                     })),
                 )
             })
-    }
-
-    fn pick_photo(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                this.update(cx, |this, cx| this.use_photo(account, path, cx)).ok();
-            }
-        })
-        .detach();
-    }
-
-    /// Shows `account` with the picture at `path`, or says in its row why it can't.
-    pub(crate) fn use_photo(&mut self, account: AccountId, path: PathBuf, cx: &mut Context<Self>) {
-        let choosing = self
-            .mail
-            .update(cx, |mail, cx| mail.choose_photo(account, path, cx));
-        cx.spawn(async move |this, cx| {
-            let chosen = choosing.await;
-            this.update(cx, |this, cx| {
-                match chosen {
-                    Ok(()) => this.checks.remove(&account),
-                    Err(problem) => this.checks.insert(account, Check::Failed(problem.into())),
-                };
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Turns the account's name into a field, filled in with it.
@@ -352,7 +313,7 @@ impl SettingsScreen {
 }
 
 /// A menu item found by `id`, in `error` when it destroys something.
-pub(super) fn item(id: String, icon: IconName, label: &'static str, destroys: bool) -> PopupMenuItem {
+pub(crate) fn item(id: String, icon: IconName, label: &'static str, destroys: bool) -> PopupMenuItem {
     let id = SharedString::from(id);
     PopupMenuItem::element(move |_, cx| {
         let theme = cx.theme();
