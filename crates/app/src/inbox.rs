@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, LocalDraft,
-    MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit, ServerSearch,
-    StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, Identities,
+    LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -435,6 +435,8 @@ pub struct Inbox {
 /// reader lays out received mail.
 struct AgentPreview {
     send: u64,
+    /// Those it was built with: a signature changed since is in what goes out.
+    identities: Identities,
     reader: Entity<Reader>,
     /// Its plain-text part is shown instead.
     plain_text: bool,
@@ -4540,8 +4542,13 @@ impl Inbox {
         draft: &LocalDraft,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let files = self.mail.read(cx).pending_agent_files();
-        let approvable = self.agent_body_seen(cx) && files.is_some();
+        let mail = self.mail.read(cx);
+        let files = mail.pending_agent_files();
+        let body = mail
+            .identities(draft.account)
+            .map(|identities| agents::approval_body(draft, identities));
+        let approvable = self.agent_body_seen(cx) && files.is_some() && body.is_some();
+        let body = body.unwrap_or_default();
         let files = files.unwrap_or_default().to_vec();
         let preview = self
             .agent_preview
@@ -4553,7 +4560,6 @@ impl Inbox {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
-        let body = agents::approval_body(draft);
         let background = theme.background;
         v_flex()
             .id("agent-send")
@@ -4724,13 +4730,7 @@ impl Inbox {
         let waiting = mail
             .pending_agent_send()
             .filter(|(_, draft)| !draft.plain)
-            .and_then(|(send, draft)| {
-                let account = mail
-                    .accounts()
-                    .iter()
-                    .find(|state| state.account.id == draft.account)?;
-                Some((send.id, draft.clone(), account.account.identities.clone()))
-            });
+            .and_then(|(send, draft)| Some((send.id, draft, mail.identities(draft.account)?)));
         let Some((send, draft, identities)) = waiting else {
             self.agent_preview = None;
             return;
@@ -4738,17 +4738,20 @@ impl Inbox {
         if self
             .agent_preview
             .as_ref()
-            .is_some_and(|preview| preview.send == send)
+            .is_some_and(|preview| preview.send == send && preview.identities == *identities)
         {
             return;
         }
+        let (draft, identities) = (draft.clone(), identities.clone());
         let reader = cx.new(Reader::preview);
         reader.update(cx, |reader, cx| {
             reader.clear(Placeholder::Notice("Rendering the message\u{2026}".into()), cx);
         });
         let shown = reader.downgrade();
-        let building =
-            cx.background_spawn(async move { agents::approval_preview(send, &draft, &identities) });
+        let building = cx.background_spawn({
+            let identities = identities.clone();
+            async move { agents::approval_preview(send, &draft, &identities) }
+        });
         let building = cx.spawn(async move |_, cx| {
             let message = building.await;
             shown
@@ -4762,6 +4765,7 @@ impl Inbox {
         });
         self.agent_preview = Some(AgentPreview {
             send,
+            identities,
             plain_text: false,
             _building: building,
             _drawing: cx.observe(&reader, |_, _, cx| cx.notify()),

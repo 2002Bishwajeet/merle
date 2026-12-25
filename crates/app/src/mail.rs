@@ -15,7 +15,7 @@ use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, Identities, Identity,
     InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider, Secret,
-    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
+    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use mail_mime::Attachment;
@@ -1524,6 +1524,11 @@ impl Mail {
         cx.emit(MailEvent::Changed);
     }
 
+    /// The identities `account` sends as.
+    pub fn identities(&self, account: AccountId) -> Option<&Identities> {
+        Some(&self.account(account)?.identities)
+    }
+
     fn account(&self, account: AccountId) -> Option<&Account> {
         let state = self.accounts.iter().find(|state| state.account.id == account)?;
         Some(&state.account)
@@ -1880,15 +1885,12 @@ impl Mail {
             }
             Err(error) => return Task::ready(Err(error.to_string().into())),
         };
-        let default = previous.identities.default_identity();
-        let mut identities = Identities::new(Identity {
-            email: edited.email,
-            ..default.clone()
-        });
-        for identity in previous.identities.all() {
-            if identity != default {
-                identities.add(identity);
-            }
+        let mut identities = previous.identities.clone();
+        if !move_default(&mut identities, edited.email) {
+            return Task::ready(Err(AccountError::new(
+                AccountField::Email,
+                "The account already sends from this address. Remove it in Settings \u{203a} Compose first.",
+            )));
         }
         let account = Account {
             id: account,
@@ -1961,17 +1963,99 @@ impl Mail {
         name: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.change_account(
+            account,
+            |account| {
+                account.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                Ok(())
+            },
+            cx,
+        )
+    }
+
+    /// Saves `identity` as one of `account`'s, in the place of the one with the address `replacing`
+    /// when given.
+    pub fn save_identity(
+        &mut self,
+        account: AccountId,
+        replacing: Option<&str>,
+        identity: Identity,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let email = identity.email.clone();
+        if !is_valid_email(&email) {
+            return Err("Enter an email address, such as name@example.org.".into());
+        }
+        self.change_account(
+            account,
+            |account| {
+                let saved = match replacing {
+                    Some(replaced) => account.identities.replace(replaced, identity),
+                    None => account.identities.add(identity),
+                };
+                saved
+                    .then_some(())
+                    .ok_or_else(|| format!("The account already sends from {email}."))
+            },
+            cx,
+        )
+    }
+
+    /// Makes the identity with the address `email` the one `account` starts new messages with.
+    pub fn set_default_identity(
+        &mut self,
+        account: AccountId,
+        email: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.change_account(
+            account,
+            |account| {
+                let set = account.identities.set_default(email);
+                set.then_some(())
+                    .ok_or_else(|| format!("The account no longer sends from {email}."))
+            },
+            cx,
+        )
+    }
+
+    /// Removes `account`'s identity with the address `email`; its last one stays.
+    pub fn remove_identity(
+        &mut self,
+        account: AccountId,
+        email: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.change_account(
+            account,
+            |account| {
+                let removed = account.identities.remove(email);
+                removed
+                    .then_some(())
+                    .ok_or_else(|| "An account needs an address to send from.".into())
+            },
+            cx,
+        )
+    }
+
+    /// Keeps `change` to `account` in the store. Its sync goes on as it was.
+    fn change_account(
+        &mut self,
+        account: AccountId,
+        change: impl FnOnce(&mut Account) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let state = self
             .accounts
             .iter_mut()
             .find(|state| state.account.id == account)
             .ok_or("The account was removed.")?;
-        let mut renamed = state.account.clone();
-        renamed.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+        let mut changed = state.account.clone();
+        change(&mut changed)?;
         self.store
-            .save_account(&renamed)
+            .save_account(&changed)
             .map_err(|error| error.to_string())?;
-        state.account = renamed;
+        state.account = changed;
         cx.emit(MailEvent::Changed);
         cx.notify();
         Ok(())
@@ -2168,6 +2252,11 @@ impl Mail {
                     .position(|state| same_login(&state.account, &account))
             });
         if let Some(index) = existing {
+            if account.id != self.accounts[index].account.id {
+                let email = account.identities.default_identity().email;
+                account.identities = self.accounts[index].account.identities.clone();
+                move_default(&mut account.identities, email);
+            }
             account.id = self.accounts[index].account.id;
             account.name = self.accounts[index].account.name.clone();
             account.protocol = self.accounts[index].account.protocol;
@@ -2458,6 +2547,13 @@ fn refusal(action: &Action, error: &Error) -> String {
         Action::DeleteMailbox { name } => format!("delete the folder {name}"),
     };
     format!("The server refused to {asked}: {error}")
+}
+
+/// Gives the default identity the address `email`: `false`, changing nothing, when another has it.
+fn move_default(identities: &mut Identities, email: String) -> bool {
+    let default = identities.default_identity();
+    let from = default.email.clone();
+    identities.replace(&from, Identity { email, ..default })
 }
 
 fn same_login(one: &Account, other: &Account) -> bool {
@@ -3282,6 +3378,56 @@ pub(crate) mod tests {
         });
         let personal = (Some("Personal".to_owned()), Some("Personal".to_owned()));
         assert_eq!(names, (personal.clone(), personal));
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn adding_an_account_again_keeps_its_identities(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let work = Identity {
+            name: Some("Ada".into()),
+            email: "ada@work.example".into(),
+            reply_to: None,
+            signature: "Ada, at work".into(),
+        };
+        let kept = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "old".into(), cx).unwrap();
+            mail.save_identity(account.id, None, work.clone(), cx).unwrap();
+            let again = Account {
+                id: AccountId(8),
+                ..account.clone()
+            };
+            mail.save_account(again, "new".into(), cx).unwrap();
+            mail.store.identities(account.id).unwrap().all()
+        });
+        assert_eq!(kept, [account.identities.default_identity(), work]);
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn an_accounts_address_cannot_be_changed_to_one_of_its_others(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let work = Identity {
+            email: "ada@work.example".into(),
+            ..account.identities.default_identity()
+        };
+        let editing = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.save_identity(account.id, None, work, cx).unwrap();
+            let edited = NewAccount {
+                email: "Ada@work.example".into(),
+                ..edited(&account, "ada", "secret")
+            };
+            mail.edit_account(account.id, edited, cx)
+        });
+        let refused = editing.await.map_err(|error| error.field);
+        assert_eq!(refused, Err(AccountField::Email));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }

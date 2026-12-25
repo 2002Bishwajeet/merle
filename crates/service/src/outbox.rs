@@ -337,8 +337,10 @@ impl Sender {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
-        let built = build_draft(&submission.account.identities, draft, Some(&*store))
+        let identities = store
+            .identities(submission.account.id)
             .map_err(|error| error.to_string())?;
+        let built = build_draft(&identities, draft, Some(&*store)).map_err(|error| error.to_string())?;
         Ok(Outgoing {
             from: built.from.email.clone(),
             recipients: draft

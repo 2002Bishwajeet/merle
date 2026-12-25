@@ -804,6 +804,11 @@ pub fn quote_height() -> Rems {
     rems(196. / REM_SIZE)
 }
 
+/// The height of the field an identity's signature is typed in: six lines.
+pub fn signature_height() -> Rems {
+    rems(136. / REM_SIZE)
+}
+
 /// The width of a settings section's label column, beside its panel.
 pub fn settings_label_width() -> Pixels {
     px(320.)

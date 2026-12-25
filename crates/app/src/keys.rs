@@ -31,6 +31,7 @@ pub(crate) const SEND_LATER: &str = command!("shift-enter");
 pub(crate) const ATTACH: &str = command!("shift-a");
 pub(crate) const DISCARD: &str = command!("shift-d");
 pub(crate) const EDIT_RECIPIENTS: &str = command!("shift-t");
+pub(crate) const CHOOSE_FROM: &str = command!("shift-f");
 pub(crate) const ENCRYPT: &str = command!("shift-e");
 pub(crate) const SIGN: &str = command!("shift-s");
 pub(crate) const PLAIN_TEXT: &str = command!("shift-p");
@@ -48,7 +49,7 @@ pub(crate) const HIDE: &str = "cmd-h";
 pub(crate) const QUIT: &str = "cmd-q";
 
 #[cfg(test)]
-const TABLE: [&str; 23] = [
+const TABLE: [&str; 24] = [
     PALETTE,
     SERVER_SEARCH,
     COPY,
@@ -64,6 +65,7 @@ const TABLE: [&str; 23] = [
     ATTACH,
     DISCARD,
     EDIT_RECIPIENTS,
+    CHOOSE_FROM,
     ENCRYPT,
     SIGN,
     PLAIN_TEXT,

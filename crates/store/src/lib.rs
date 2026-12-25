@@ -162,6 +162,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_agent_log_append_only.sql"),
     include_str!("../migrations/0043_draft_copies.sql"),
     include_str!("../migrations/0044_credentials.sql"),
+    include_str!("../migrations/0045_identity_addresses.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -589,6 +590,67 @@ mod tests {
         let mut store = Store::open(&path, &test_key()).unwrap();
         let place = store.attachment_place(engine::MessageId(1), 0).unwrap().unwrap();
         assert_eq!(place.charset.as_deref(), Some("windows-1252"));
+    }
+
+    /// Adds an account with an identity for each of `emails`, the one at `default` the default.
+    fn account_with_identities(conn: &Connection, emails: &[&str], default: usize) -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
+            [],
+        )?;
+        for (position, email) in emails.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO identities (account_id, position, email, signature, is_default)
+                 VALUES (1, ?1, ?2, 'signature ' || ?1, ?3)",
+                rusqlite::params![position, email, position == default],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_with_an_address_twice_keeps_the_default_one() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = old_profile(&path, migrations_before("identities_by_address"));
+        let emails = [
+            "me@example.org",
+            "b@example.org",
+            "ME@example.org",
+            "B@example.org",
+        ];
+        account_with_identities(&conn, &emails, 2).unwrap();
+        drop(conn);
+        let identities = Store::open(&path, &test_key())
+            .unwrap()
+            .identities(engine::AccountId(1))
+            .unwrap();
+        let kept: Vec<_> = identities
+            .all()
+            .into_iter()
+            .map(|identity| (identity.email, identity.signature))
+            .collect();
+        assert_eq!(
+            (identities.default_identity().email.as_str(), kept),
+            (
+                "ME@example.org",
+                vec![
+                    ("b@example.org".to_owned(), "signature 1".to_owned()),
+                    ("ME@example.org".to_owned(), "signature 2".to_owned()),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn the_store_refuses_an_address_an_account_already_sends_from() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&create(&dir), &test_key()).unwrap();
+        let twice = account_with_identities(&store.conn, &["me@example.org", "Me@Example.org"], 0);
+        assert_eq!(
+            twice.unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
     }
 
     #[test]

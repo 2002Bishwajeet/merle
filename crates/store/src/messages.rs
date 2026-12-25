@@ -127,11 +127,44 @@ impl Store {
         Ok(())
     }
 
-    pub fn accounts(&self) -> Result<Vec<Account>> {
-        let mut identities = self.conn.prepare(
+    /// The identities `account` sends as.
+    pub fn identities(&self, account: AccountId) -> Result<Identities> {
+        let mut identities = self.conn.prepare_cached(
             "SELECT name, email, reply_to_name, reply_to_email, signature, is_default
              FROM identities WHERE account_id = ?1 ORDER BY position",
         )?;
+        let mut list = identities.query_map([account.0], |row| {
+            let reply_to = match row.get::<_, Option<String>>(3)? {
+                Some(email) => Some(Address {
+                    name: row.get(2)?,
+                    email,
+                }),
+                None => None,
+            };
+            let identity = Identity {
+                name: row.get(0)?,
+                email: row.get(1)?,
+                reply_to,
+                signature: row.get(4)?,
+            };
+            Ok((identity, row.get::<_, bool>(5)?))
+        })?;
+        let Some((first, _)) = list.next().transpose()? else {
+            return Err(Error::Database(format!("account {} has no identity", account.0)));
+        };
+        let mut all = Identities::new(first);
+        for entry in list {
+            let (identity, is_default) = entry?;
+            let email = identity.email.clone();
+            all.add(identity);
+            if is_default {
+                all.set_default(&email);
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut accounts = self.conn.prepare(
             "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username,
              protocol, pop3_delete_after_days, oauth FROM accounts ORDER BY id",
@@ -175,37 +208,6 @@ impl Store {
                         .ok_or_else(|| Error::Database(format!("account {} signs in with {key}", id.0)))?,
                 ),
             };
-            let mut list = identities.query_map([id.0], |row| {
-                let reply_to = match row.get::<_, Option<String>>(3)? {
-                    Some(email) => Some(Address {
-                        name: row.get(2)?,
-                        email,
-                    }),
-                    None => None,
-                };
-                let identity = Identity {
-                    name: row.get(0)?,
-                    email: row.get(1)?,
-                    reply_to,
-                    signature: row.get(4)?,
-                };
-                Ok((identity, row.get::<_, bool>(5)?))
-            })?;
-            let Some((first, _)) = list.next().transpose()? else {
-                return Err(Error::Database(format!("account {} has no identity", id.0)));
-            };
-            let mut all = Identities::new(first);
-            let mut default = None;
-            for entry in list {
-                let (identity, is_default) = entry?;
-                if is_default {
-                    default = Some(identity.email.clone());
-                }
-                all.add(identity);
-            }
-            if let Some(email) = default {
-                all.set_default(&email);
-            }
             result.push(Account {
                 id,
                 name,
@@ -220,7 +222,7 @@ impl Store {
                     tls: parse_tls(&smtp_tls)?,
                     username: smtp_username,
                 },
-                identities: all,
+                identities: self.identities(id)?,
                 oauth,
             });
         }

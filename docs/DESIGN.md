@@ -106,8 +106,8 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 ## Compose
 
 - Opens as a pane over the reader, with the original visible above a reply, never as a separate window.
-- **Fields.** From (when there are several identities, #92), then To, with `Cc Bcc` as text toggles at its right, then Subject. The fields collapse to one line ("To Ada, Bob · Q1 roadmap") until focused.
-- **Body.** Borderless on the sheet, with the caret as the only focus cue: no ring around the whole body.
+- **Fields.** From, then To, with `Cc Bcc` as text toggles at its right, then Subject. The fields collapse to one line ("To Ada, Bob · Q1 roadmap") until focused. From shows once there are several accounts, or several addresses to send from: then it is a ghost button (`Ctrl Shift F`) with a menu of the account's addresses.
+- **Body.** Borderless on the sheet, with the caret as the only focus cue: no ring around the whole body. The signature the message goes out with stands under it in `mute`, read only.
 - **Bottom bar.** `Send` (filled `cta`, `Ctrl-Enter`, with a split arrow for Send later), then attach, formatting, and the encryption toggle with its state in the tooltip. Discard sits at the far right. Close and minimise sit alone at the pane's top right.
 - **Send.** One toast at bottom centre: "Sending in 9 s · Undo  Ctrl Z", which becomes "Sent" or "Queued, will send when online". Never two toasts for one action.
 
@@ -118,6 +118,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Fields.** Labels at 14/500, 8 px above 40 px inputs, 16 px between fields. Choices among 2–4 options use a segmented control, not radios. Toggles are 28×16 with `cta` when on, centred on their title line, 16 px from the panel edge.
 - **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a page with one Save.
 - **Accounts** has no label column: one column of at most 720 px, inset 56 px. Each account is a row of at least 72 px over a 1 px `line` rule: a 40 px avatar, the name and address, and under them when it was last updated, or what stops it and since when ("Can't reach imap.example.net since 07:40", "The server refused the password on Wednesday", a date before that) with its fix as a small outline button on the same row (`Update password`, `Sign in again`, `Try again`). The `⋯` menu tests the connection, opens the account's form, renames it in its row (Return saves, Esc keeps the old name), chooses or removes its photo, and removes it. A file that can't be a photo is refused in the row. `Add account` is the last row. Then Downloads, Inbox categories (a row for each with its name to type over and a switch, then the one that writes them to the server), and Junk mail: two switches, or a table of them once there are several accounts.
+- **Compose** ends with Identities: under each account's name, when there are several, a row for each address it sends from (its name and the start of its signature under it, a `Default` chip, a `⋯` menu to edit it, make it the default or remove it) and `Add identity`. The form takes the row's place and has a Save, since an address counts once it is whole.
 - **Destruction** (Remove account) comes last in the account's `⋯` menu, apart and in `error`. It is confirmed by a dialog that names the object, with a solid `error` button.
 - Fingerprints and keys are in monospace.
 - **macOS app menu.** About Merle opens the system's About panel (icon, name, version, tagline, licence), never Settings. Check for Updates… answers in a system dialog. Both leave the window's screen as it is, so neither skips the onboarding (owner, 24 Dec 2026).

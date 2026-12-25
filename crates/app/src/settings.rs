@@ -5,6 +5,7 @@
 //! notification switches are the tray menu's, kept with the notification queue (#22).
 
 mod accounts;
+mod identities;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -185,6 +186,7 @@ pub struct SettingsScreen {
     saved: Option<Task<()>>,
     checks: HashMap<AccountId, Check>,
     renaming: Option<accounts::Renaming>,
+    identity: Option<identities::IdentityForm>,
     keys: Vec<PublicKey>,
     /// The user's own S/MIME certificates.
     certificates: Vec<Certificate>,
@@ -244,6 +246,7 @@ impl SettingsScreen {
             saved: None,
             checks: HashMap::new(),
             renaming: None,
+            identity: None,
             keys: Vec::new(),
             certificates: Vec::new(),
             contact_certificates: Rc::from([]),
@@ -271,6 +274,7 @@ impl SettingsScreen {
         self.area = area;
         self.saved = None;
         self.renaming = None;
+        self.identity = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -810,6 +814,7 @@ impl SettingsScreen {
                             cx,
                         )),
                 ),
+            self.identities(cx),
         ]
     }
 
