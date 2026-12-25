@@ -6381,21 +6381,24 @@ mod tests {
         );
     }
 
+    /// Draws the approval card until its HTML is built, laid out and painted.
+    fn settle_card(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn agent_send_state(inbox: &Inbox, send: u64, cx: &App) -> Option<mail_store::AgentSendState> {
+        let store = inbox.mail.read(cx).store();
+        store.agent_send(send).unwrap().map(|send| send.state)
+    }
+
     #[gpui_kit::test]
     async fn an_agents_html_cannot_be_approved_before_it_is_shown(cx: &mut TestAppContext) {
         let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
-        let settle = |cx: &mut TestAppContext| {
-            for _ in 0..4 {
-                cx.run_until_parked();
-                cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-        };
-        let state = |inbox: &Inbox, cx: &App| {
-            let store = inbox.mail.read(cx).store();
-            store.agent_send(send).unwrap().map(|send| send.state)
-        };
-        settle(cx);
+        settle_card(cx, window);
         let rendering = cx
             .update_window(window, |_, window, cx| {
                 view.update(cx, |inbox, cx| {
@@ -6411,18 +6414,18 @@ mod tests {
                         inbox.agent_card_laid_out(),
                         notice,
                         window.find("approve-agent-send").disabled(),
-                        state(inbox, cx),
+                        agent_send_state(inbox, send, cx),
                     )
                 })
             })
             .unwrap();
-        settle(cx);
+        settle_card(cx, window);
         let shown = cx
             .update_window(window, |_, window, cx| {
                 let disabled = window.find("approve-agent-send").disabled();
                 view.update(cx, |inbox, cx| {
                     inbox.approve_agent_send(&ApproveAgentSend, window, cx);
-                    (disabled, state(inbox, cx))
+                    (disabled, agent_send_state(inbox, send, cx))
                 })
             })
             .unwrap();
@@ -6436,6 +6439,58 @@ mod tests {
                     Some(mail_store::AgentSendState::Pending)
                 ),
                 (None, Some(mail_store::AgentSendState::Approved))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_signature_changed_under_the_approval_card_is_shown_before_it_can_be_approved(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        settle_card(cx, window);
+        let signed = |inbox: &Inbox, cx: &App| {
+            let preview = inbox.agent_preview.as_ref().unwrap();
+            let html = preview.reader.read(cx).body_html();
+            (
+                preview.identities.default_identity().signature,
+                html.map(|html| html.contains("Sent from the new office")),
+            )
+        };
+        let before = cx.update(|cx| {
+            let inbox = view.read(cx);
+            (inbox.agent_body_seen(cx), signed(inbox, cx))
+        });
+        cx.update(|cx| {
+            let mail = view.read(cx).mail.clone();
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts()[0].account.clone();
+                let mut identity = account.identities.default_identity();
+                let email = identity.email.clone();
+                identity.signature = "Sent from the new office".into();
+                mail.save_identity(account.id, Some(&email), identity, cx)
+            })
+        })
+        .unwrap();
+        let rendering = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+                    agent_send_state(inbox, send, cx)
+                })
+            })
+            .unwrap();
+        settle_card(cx, window);
+        let after = cx.update(|cx| {
+            let inbox = view.read(cx);
+            (inbox.agent_card_settled(cx), signed(inbox, cx))
+        });
+        assert_eq!(
+            (before, rendering, after),
+            (
+                (true, (String::new(), Some(false))),
+                Some(mail_store::AgentSendState::Pending),
+                (true, ("Sent from the new office".to_owned(), Some(true)))
             )
         );
     }
