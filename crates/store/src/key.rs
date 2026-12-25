@@ -47,19 +47,20 @@ pub fn password_login(host: &str, username: &str) -> String {
     format!("{username}@{}", host.to_lowercase())
 }
 
-/// A 256-bit key, wiped when dropped. `Debug` never prints the bytes.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Key(pub(crate) [u8; KEY_LEN]);
+/// A 256-bit key, wiped when dropped. `Debug` never prints the bytes. That of a server's database brings what
+/// the private keys in it are sealed under, so whoever opens the database with it reads and seals them.
+#[derive(Clone)]
+pub struct Key(pub(crate) [u8; KEY_LEN], pub(crate) Option<Arc<KeyFile>>);
 
 impl Key {
     pub fn generate() -> Result<Key> {
-        let mut key = Key([0; KEY_LEN]);
+        let mut key = Key::from_bytes([0; KEY_LEN]);
         getrandom::fill(&mut key.0).map_err(|e| Error::Key(e.to_string()))?;
         Ok(key)
     }
 
     pub const fn from_bytes(bytes: [u8; KEY_LEN]) -> Key {
-        Key(bytes)
+        Key(bytes, None)
     }
 
     /// The bytes themselves, for handing a new root key to what seals it.
@@ -83,6 +84,14 @@ impl Key {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }
 }
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Key) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Key {}
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -563,7 +572,7 @@ fn new_key_in(entry: &keyring::Entry) -> Result<Key> {
 fn kept_key(entry: &keyring::Entry) -> Result<Option<Key>> {
     match entry.get_secret() {
         Ok(secret) => <[u8; KEY_LEN]>::try_from(Zeroizing::new(secret).as_slice())
-            .map(|key| Some(Key(key)))
+            .map(|key| Some(Key::from_bytes(key)))
             .map_err(|_| Error::Key("the keyring entry is not a 32-byte key".into())),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(keyring_error(e)),
@@ -587,7 +596,7 @@ pub struct TestKey;
 #[cfg(any(test, feature = "testing"))]
 impl KeySource for TestKey {
     fn key(&self) -> Result<Key> {
-        Ok(Key([0x5a; KEY_LEN]))
+        Ok(Key::from_bytes([0x5a; KEY_LEN]))
     }
 }
 

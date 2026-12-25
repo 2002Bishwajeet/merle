@@ -54,7 +54,7 @@ systemctl stop merle-server
 merle-ctl key rotate
 ```
 
-This changes nothing yet. It prints the command to run, which puts the store key and every saved password under a new root key and seals that one. Then start the server, and make a new export: the old one no longer opens this profile.
+This changes nothing yet. It prints the command to run, which puts the store key, every saved password and every OpenPGP and S/MIME private key under a new root key and seals that one. Then start the server, and make a new export: the old one no longer opens this profile.
 
 If it is cut short at any point, the credential in `/etc` still opens everything, and running the command again finishes it. The old root key stops working once the server has started with the new one. It still opens a backup made before, together with the export from then, so keep the two together or delete both.
 

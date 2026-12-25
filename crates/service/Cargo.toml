@@ -29,6 +29,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+zeroize = "1"
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }

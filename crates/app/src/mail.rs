@@ -13,9 +13,10 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, Identities, Identity,
-    InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider, Secret,
-    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
+    Identity, InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider,
+    Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
+    is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use mail_mime::Attachment;
@@ -541,7 +542,9 @@ impl Mail {
         if settings.max_body != self.settings.max_body {
             self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
         }
-        if settings.categories != self.settings.categories {
+        if settings.categories != self.settings.categories
+            || settings.icon_number != self.settings.icon_number
+        {
             cx.emit(MailEvent::Changed);
         }
         self.settings = settings;
@@ -838,9 +841,23 @@ impl Mail {
             .map_err(|error| error.to_string())
     }
 
-    /// Unread messages in every account's Inbox, as the tray counts them.
-    pub fn inbox_unread(&self) -> usize {
-        self.accounts
+    /// The number on the app's icon: the unread messages in every account's Inbox, or only those
+    /// listed in Primary, as the user chose. `None` when they want no number.
+    pub fn icon_number(&self) -> Option<usize> {
+        let filed = match self.settings.icon_number {
+            IconNumber::None => return None,
+            IconNumber::All => None,
+            IconNumber::Primary => Some(self.settings.categories.listed_in(Category::Primary)),
+        };
+        let filed_unread = |mailbox, categories: &[Category]| -> usize {
+            let categories = categories.iter();
+            categories
+                .filter_map(|&category| self.store.unread_uids_filed(mailbox, category).ok())
+                .map(|uids| uids.len())
+                .sum()
+        };
+        let unread: usize = self
+            .accounts
             .iter()
             .flat_map(|state| {
                 self.store
@@ -848,8 +865,9 @@ impl Mail {
                     .unwrap_or_default()
             })
             .filter(|(_, mailbox, _)| mailbox.role == Some(MailboxRole::Inbox))
-            .map(|(_, _, unread)| unread)
-            .sum()
+            .map(|(id, _, unread)| filed.as_deref().map_or(unread, |filed| filed_unread(id, filed)))
+            .sum();
+        Some(unread)
     }
 
     /// Whether a sync, a body download, a send or an account's removal is under way.
@@ -4472,10 +4490,10 @@ pub(crate) mod tests {
             };
             mail.store.add_messages(*archive, &[unread]).unwrap();
             mail.reload(cx);
-            mail.inbox_unread()
+            mail.icon_number()
         });
         let newsletters = crate::demo::NEWSLETTERS.len();
-        assert_eq!(unread, newsletters + 1);
+        assert_eq!(unread, Some(newsletters + 1));
     }
 
     #[gpui_kit::test]
