@@ -606,11 +606,9 @@ impl Sealed {
                 may_crash();
             }
         }
+        changes.commit()?;
         if found {
-            changes.commit()?;
             may_crash();
-        } else {
-            drop(changes);
         }
         // At every start, as one that was cut short leaves the log. It gives way to another connection that is
         // busy, and then the next start does it.

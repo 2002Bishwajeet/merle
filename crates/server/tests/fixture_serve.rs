@@ -17,7 +17,7 @@ use common::{
 };
 use engine::{Action, Flags, Messages, Protocol, StoreMode};
 use fixture::{ALICE, BOB, Imap};
-use mail_pgp::{ReadOnlyKeys, testing::secret_parts};
+use mail_pgp::testing::secret_parts;
 use mail_service::openpgp;
 
 fn fresh_fixture() -> bool {
@@ -258,9 +258,8 @@ fn no_secret_is_logged_at_trace_level_by_a_sync_a_refused_sign_in_a_dropped_conn
         ("subject or body", body.as_bytes()),
         ("root key", &home.root),
     ];
-    let key = secret_parts(&key)
-        .into_iter()
-        .map(|part| ("OpenPGP secret key", part));
+    let key = secret_parts(&key);
+    let key = key.iter().map(|part| ("OpenPGP secret key", part.as_slice()));
     let secrets: Vec<_> = secrets.into_iter().chain(key).collect();
     for log in [worked, refused, crashed.log] {
         assert!(log.contains("INFO mail_server::serve: merle-server "), "{log}");

@@ -149,18 +149,25 @@ fn private_key_row(store: &Store, table: &str) -> (Vec<u8>, bool) {
     row.unwrap()
 }
 
-fn private_keys(store: &Store) -> Result<(Vec<Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>)> {
-    Ok((store.secret_keys()?, store.smime_identities()?))
+/// The OpenPGP secret keys, and the S/MIME private keys with their chains.
+type PrivateKeys = (Vec<Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>);
+
+fn private_keys(store: &Store) -> PrivateKeys {
+    (store.secret_keys().unwrap(), store.smime_identities().unwrap())
 }
 
 /// What [`private_keys`] returns of `openpgp` and `smime`.
-fn both(openpgp: &[u8], smime: &[u8]) -> Result<(Vec<Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>)> {
-    Ok((vec![openpgp.to_vec()], vec![(smime.to_vec(), b"chain".to_vec())]))
+fn both(openpgp: &[u8], smime: &[u8]) -> PrivateKeys {
+    (vec![openpgp.to_vec()], vec![(smime.to_vec(), b"chain".to_vec())])
 }
 
 /// Whether any 16 bytes in a row of one of `keys` are in the decrypted database, its unused pages too.
 fn decrypted_holds_any(store: &mut Store, keys: &[&[u8]]) -> bool {
-    let parts: HashSet<&[u8]> = keys.iter().flat_map(|key| key.chunks_exact(16)).collect();
+    let parts: HashSet<&[u8]> = keys
+        .iter()
+        .flat_map(|key| key.as_chunks::<16>().0)
+        .map(<[u8; 16]>::as_slice)
+        .collect();
     let database = store.conn.serialize("main").unwrap();
     database.windows(16).any(|window| parts.contains(window))
 }
@@ -843,7 +850,7 @@ fn no_secret_reaches_the_output_of_a_process_that_logs_everything_fails_and_cras
     ];
     let openpgp = secret_parts(&openpgp);
     assert!(openpgp.len() > 3, "{}", openpgp.len());
-    let openpgp = openpgp.into_iter().map(|part| ("OpenPGP secret key", part));
+    let openpgp = openpgp.iter().map(|part| ("OpenPGP secret key", part.as_slice()));
     for (name, secret) in secrets.into_iter().chain(openpgp) {
         assert!(!fixture::shows(&capture, secret), "the {name} is in the output");
     }
@@ -1348,5 +1355,5 @@ fn a_private_key_saved_by_a_process_that_missed_a_rotation_is_refused() {
         Err(Error::RootKeyReplaced)
     );
     let store = server.open(false).unwrap().0.store;
-    assert_eq!(private_keys(&store), Ok((vec![b"openpgp".to_vec()], vec![])));
+    assert_eq!(private_keys(&store), (vec![b"openpgp".to_vec()], vec![]));
 }
