@@ -1,5 +1,5 @@
 //! Settings › Accounts (docs/DESIGN.md, "Settings"): a row for each account with what is wrong and
-//! its fix, then what is downloaded, the categories of Inbox mail and how junk is told from good mail.
+//! its fix, and a way to add one.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Subscription,
@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 
-use super::controls::on_screen;
+use super::controls::{Group, on_screen, rows};
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, muted_line, page_field, small_button};
@@ -33,26 +33,13 @@ pub(super) struct Renaming {
 }
 
 impl SettingsScreen {
-    pub(super) fn accounts(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let space = cx.theme().spacing_tokens();
-        let rows: Vec<AnyElement> = self
-            .mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|state| self.account_row(state, window, cx))
-            .collect();
-        v_flex()
-            .w_full()
-            .gap(space.xxl + space.sm)
-            .child(v_flex().w_full().children(rows).child(Self::add_row(cx)))
-            .child(self.downloads(cx))
-            .child(self.categories(window, cx))
-            .children(self.junk(cx))
-            .into_any_element()
+    pub(super) fn accounts(&self, window: &Window, cx: &Context<Self>) -> Vec<Group> {
+        let accounts = self.mail.read(cx).accounts();
+        let listed = accounts.iter().map(|state| self.account_row(state, window, cx));
+        vec![Group::default().child(rows(listed.chain([Self::add_row(cx)]), cx))]
     }
 
-    fn add_row(cx: &Context<Self>) -> impl IntoElement {
+    fn add_row(cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let button = Button::new("settings-add-account")
@@ -80,7 +67,7 @@ impl SettingsScreen {
                     .child(div().text_role(TextRole::Label).child("Add account")),
             )
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::AddAccount)));
-        h_flex().child(button)
+        h_flex().child(button).into_any_element()
     }
 
     /// An account: its name and address, when it last synced or what stops it, the fix, and a menu
@@ -139,14 +126,12 @@ impl SettingsScreen {
             (None, None) => None,
         };
         h_flex()
-            .id(SharedString::from(format!("account-{}", id.0)))
+            .id(account_id(id))
             .test_support()
             .w_full()
-            .min_h(theme::accounts::settings_row_height())
+            .min_h(theme::accounts::account_row_height())
             .py(space.sm)
             .gap(space.lg)
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 Avatar::new(&title, &email)
                     .photo(state.photo.clone())
@@ -158,7 +143,8 @@ impl SettingsScreen {
                     .min_w_0()
                     .child(name)
                     .child(line)
-                    .children(self.check_line(id, cx)),
+                    .children(self.check_line(id, cx))
+                    .children(self.failed(&account_id(id), cx)),
             )
             .child(
                 h_flex()
@@ -238,12 +224,10 @@ impl SettingsScreen {
                 )
                 .when(has_photo, |menu| {
                     let remove = item("remove-photo", IconName::ImageOff, "Remove photo");
-                    menu.item(remove.on_click(on_screen(&this, move |this, window, cx| {
+                    menu.item(remove.on_click(on_screen(&this, move |this, _, cx| {
                         this.checks.remove(&id);
                         let removed = this.mail.update(cx, |mail, cx| mail.remove_photo(id, cx));
-                        if let Err(problem) = removed {
-                            window.push_notification(problem, cx);
-                        }
+                        this.report(account_id(id), removed, cx);
                     })))
                 })
                 .separator()
@@ -285,12 +269,15 @@ impl SettingsScreen {
             .update(cx, |mail, cx| mail.choose_photo(account, path, cx));
         cx.spawn(async move |this, cx| {
             let chosen = choosing.await;
-            this.update(cx, |this, cx| {
-                match chosen {
-                    Ok(()) => this.checks.remove(&account),
-                    Err(problem) => this.checks.insert(account, Check::Failed(problem.into())),
-                };
-                cx.notify();
+            this.update(cx, |this, cx| match chosen {
+                Ok(()) => {
+                    this.checks.remove(&account);
+                    this.stamp(cx);
+                }
+                Err(problem) => {
+                    this.checks.insert(account, Check::Failed(problem.into()));
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -344,11 +331,14 @@ impl SettingsScreen {
         let renamed = self
             .mail
             .update(cx, |mail, cx| mail.rename_account(account, &name, cx));
-        if let Err(problem) = renamed {
-            window.push_notification(problem, cx);
-        }
+        self.report(account_id(account), renamed, cx);
         self.stop_renaming(window, cx);
     }
+}
+
+/// The id of an account's row.
+fn account_id(account: AccountId) -> SharedString {
+    format!("account-{}", account.0).into()
 }
 
 /// A menu item found by `id`, in `error` when it destroys something.

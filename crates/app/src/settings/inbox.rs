@@ -1,117 +1,142 @@
-//! Settings › Accounts, for the mail of every account: what is downloaded, the categories of Inbox
-//! mail and how junk is told from good mail.
+//! Settings › Inbox: the categories of Inbox mail, how junk is told from good mail, and what waits
+//! before it is downloaded.
 
 use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, TestSupportExt as _, Window, div,
 };
 
 use super::SettingsScreen;
-use crate::components::{Avatar, choice, choices, muted_line, page_field};
+use super::controls::{Group, Row, labelled, rows};
+use crate::components::{muted_line, page_field};
 use crate::mail::AccountState;
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::theme;
 
 const MIB: u64 = 1024 * 1024;
+/// What a message is waited for over. The last never waits.
+const SIZES: [u64; 4] = [10 * MIB, DEFAULT_MAX_BODY, 200 * MIB, u64::MAX];
 
 impl SettingsScreen {
-    pub(super) fn downloads(&self, cx: &Context<Self>) -> impl IntoElement {
-        let space = cx.theme().spacing_tokens();
-        let chosen = self.mail.read(cx).settings().max_body;
-        let sizes = [
-            (10 * MIB, "10 MB"),
-            (DEFAULT_MAX_BODY, "50 MB"),
-            (200 * MIB, "200 MB"),
-            (u64::MAX, "Any"),
-        ];
-        let (width, height) = theme::accounts::size_picker();
-        let picker = choices(cx)
-            .id("max-body")
-            .flex_shrink_0()
-            .w(width)
-            .h(height)
-            .children(sizes.map(|(bytes, label)| {
-                choice(format!("max-body-{bytes}"), label, bytes == chosen, cx).on_click(
-                    cx.listener(move |this, _, _, cx| this.save(|settings| settings.max_body = bytes, cx)),
-                )
-            }));
-        v_flex()
-            .w_full()
-            .gap(space.md)
-            .child(heading("Downloads"))
-            .child(setting(
-                "Largest message to download",
-                "A bigger one waits in the reader until you ask for it.",
-                picker,
-                cx,
-            ))
+    pub(super) fn inbox(&self, window: &Window, cx: &Context<Self>) -> Vec<Group> {
+        let mut groups = vec![self.categories(window, cx)];
+        groups.extend(self.junk(cx));
+        groups.push(Group::default().child(self.downloads(cx)));
+        groups
     }
 
-    /// The categories of Inbox mail: what each is called and whether it has a tab.
-    pub(super) fn categories(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let space = cx.theme().spacing_tokens();
+    fn downloads(&self, cx: &Context<Self>) -> Row {
+        let limit = self.mail.read(cx).settings().max_body;
+        self.menu_setting(
+            ("max-body", "Wait before downloading"),
+            (limit, over(limit)),
+            &SIZES.map(|bytes| (bytes, bytes.to_string(), over(bytes))),
+            |settings, bytes| settings.max_body = bytes,
+            cx,
+        )
+        .note("A bigger message waits in the reader until you ask for it.")
+    }
+
+    /// The categories of Inbox mail: whether each has a tab, and what it is called.
+    fn categories(&self, window: &Window, cx: &Context<Self>) -> Group {
         let categories = &self.mail.read(cx).settings().categories;
-        let rows = self.category_names.iter().map(|&(category, ref name)| {
+        let listed = self.category_names.iter().map(|&(category, ref name)| {
             let key = category.key();
-            let label = category.label();
-            let field = page_field(name, false, false, window, cx)
-                .rounded(theme::accounts::small_radius())
-                .px(space.sm)
-                .aria_label(format!("Name of {label}"));
-            let shown = self
-                .toggle(
-                    format!("category-on-{key}"),
+            let id = SharedString::from(format!("category-row-{key}"));
+            let open = self.opened.as_ref() == Some(&id);
+            let body = open.then(|| self.category_name(category, name, window, cx));
+            let (this, opening) = (cx.weak_entity(), id.clone());
+            let row = Row::new(categories.name(category).to_owned())
+                .note(takes(category))
+                .opens(id, body, move |open, _, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.opened = open.then(|| opening.clone());
+                        cx.notify();
+                    })
+                    .ok();
+                });
+            if category == Category::Primary {
+                return row;
+            }
+            let switch = SharedString::from(format!("category-on-{key}"));
+            row.failed(self.failed(&switch, cx)).control(
+                self.toggle(
+                    switch,
                     categories.is_on(category),
-                    category != Category::Primary,
+                    true,
                     move |settings, on| settings.categories.turn_on(category, on),
                     cx,
                 )
-                .accessibility_label(format!("Show {label}"));
-            h_flex()
-                .w_full()
-                .gap(space.md)
-                .child(div().flex_1().min_w_0().text_role(TextRole::List).child(label))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("category-name-{key}")))
-                        .test_support()
-                        .w(theme::category_name_width())
-                        .child(gpui_kit::Styled::h(field, theme::control_height())),
-                )
-                .child(shown)
-        });
-        v_flex()
-            .w_full()
-            .gap(space.md)
-            .child(heading("Inbox categories"))
-            .child(
-                muted_line(
-                    "Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category \
-                     you turn off is listed in Primary.",
-                    cx,
-                )
-                .max_w(theme::accounts::settings_note_width()),
+                .accessibility_label(format!("Show {}", category.label())),
             )
-            .child(v_flex().w_full().gap(space.sm).children(rows))
-            .child(setting(
+        });
+        let on_server = self
+            .switch_row(
+                "categories-on-server",
                 "Write categories to the server",
-                "Adds a keyword such as $RM-Promotions to mail it sorts from now on, for your other mail apps.",
-                self.toggle(
-                    "categories-on-server",
-                    categories.on_server,
-                    true,
-                    |settings, on| settings.categories.on_server = on,
-                    cx,
-                )
-                .accessibility_label("Write categories to the server"),
+                categories.on_server,
+                true,
+                |settings, on| settings.categories.on_server = on,
                 cx,
-            ))
+            )
+            .note("Adds a keyword to mail Merle sorts from now on, for your other mail apps.");
+        Group::new("Categories")
+            .note(
+                "Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category you \
+                 turn off is listed in Primary.",
+            )
+            .child(rows(listed.chain([on_server]), cx))
+    }
+
+    /// The field that renames `category`, under its row while that is open.
+    fn category_name(
+        &self,
+        category: Category,
+        name: &Entity<InputState>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = category_name_id(category);
+        let failed = self.failed(&id, cx);
+        let field = page_field(name, false, failed.is_some(), window, cx)
+            .aria_label(format!("Name of {}", category.label()));
+        labelled(
+            "Name",
+            div()
+                .id(id)
+                .test_support()
+                .w(theme::category_name_width())
+                .child(field),
+            cx,
+        )
+        .children(failed)
+    }
+
+    /// Calls `category` what is typed in `input`, which gets its old name back when that isn't saved.
+    pub(super) fn rename_category(
+        &mut self,
+        category: Category,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = input.read(cx).value().to_string();
+        let saved = self.save(
+            category_name_id(category),
+            |settings| settings.categories.rename(category, &name),
+            cx,
+        );
+        if !saved {
+            let settings = self.mail.read(cx).settings();
+            let kept = settings.categories.name(category).to_owned();
+            input.update(cx, |input, cx| input.set_value(kept, window, cx));
+        }
     }
 
     /// How each account tells junk from good mail. A POP3 account has no junk filter, and says so.
-    pub(super) fn junk(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let space = cx.theme().spacing_tokens();
+    fn junk(&self, cx: &Context<Self>) -> Option<Group> {
         let accounts = self.mail.read(cx).accounts();
         if accounts.is_empty() {
             return None;
@@ -119,28 +144,22 @@ impl SettingsScreen {
         let (filtered, unfiltered): (Vec<_>, Vec<_>) = accounts
             .iter()
             .partition(|state| matches!(state.account.protocol, Protocol::Imap));
-        let section = v_flex().w_full().gap(space.md).child(heading("Junk mail"));
         let learns = format!(
             "Merle learns from what you mark, after {LEARN_FROM} messages of each kind. It never moves mail from \
              people you wrote to."
         );
-        let section = match filtered.as_slice() {
-            [] => section,
-            [state] => {
-                let [moves, trusts] = self.junk_switches(state, cx);
-                section
-                    .child(setting("Move junk out of the Inbox", learns, moves, cx))
-                    .child(setting(
-                        "Trust the server's verdict",
-                        "Leave this off unless your mail server filters junk itself: a sender can fake the \
-                         headers.",
-                        trusts,
-                        cx,
-                    ))
-            }
-            several => self.junk_table(section, &learns, several, cx),
+        let group = Group::new("Junk mail");
+        let group = match filtered.as_slice() {
+            [] => group,
+            [state] => group.note(learns).child(self.junk_rows(state, cx)),
+            several => group
+                .note(format!(
+                    "{learns} Trust a server's verdict only if that server filters junk: a sender can fake the \
+                     headers."
+                ))
+                .child(self.junk_table(several, cx)),
         };
-        Some(section.children((!unfiltered.is_empty()).then(|| {
+        Some(group.children((!unfiltered.is_empty()).then(|| {
             let names: Vec<_> = unfiltered.iter().map(|state| state.label()).collect();
             muted_line(
                 format!(
@@ -156,108 +175,98 @@ impl SettingsScreen {
         })))
     }
 
-    fn junk_switches(&self, state: &AccountState, cx: &Context<Self>) -> [impl IntoElement + use<>; 2] {
+    /// The junk switches of the only account that has them.
+    fn junk_rows(&self, state: &AccountState, cx: &Context<Self>) -> Div {
+        let [moves, trusts] = self.junk_switches(state, cx);
+        let row = |name: &'static str, (id, switch): (SharedString, AnyElement)| {
+            Row::new(name).control(switch).failed(self.failed(&id, cx))
+        };
+        rows(
+            [
+                row("Move junk out of the Inbox", moves),
+                row("Trust the server's verdict", trusts)
+                    .note("Only if your mail server filters junk itself: a sender can fake the headers."),
+            ],
+            cx,
+        )
+    }
+
+    /// Whether Merle moves the account's junk, and whether it trusts its server's verdict: each
+    /// switch with its id.
+    fn junk_switches(&self, state: &AccountState, cx: &Context<Self>) -> [(SharedString, AnyElement); 2] {
         let id = state.account.id;
         let junk = &self.mail.read(cx).settings().junk;
-        [
-            self.toggle(
-                format!("junk-filter-{}", id.0),
+        let (moves, trusts) = (
+            SharedString::from(format!("junk-filter-{}", id.0)),
+            SharedString::from(format!("junk-trust-{}", id.0)),
+        );
+        let filter = self
+            .toggle(
+                moves.clone(),
                 junk.filters(id),
                 true,
                 move |settings, on| settings.junk.set_filter(id, on),
                 cx,
             )
-            .accessibility_label(format!("Move junk for {}", state.label())),
-            self.toggle(
-                format!("junk-trust-{}", id.0),
+            .accessibility_label(format!("Move junk for {}", state.label()));
+        let trust = self
+            .toggle(
+                trusts.clone(),
                 junk.trusts_server(id),
                 true,
                 move |settings, on| settings.junk.trust_server(id, on),
                 cx,
             )
-            .accessibility_label(format!("Trust the server for {}", state.label())),
+            .accessibility_label(format!("Trust the server for {}", state.label()));
+        [
+            (moves, filter.into_any_element()),
+            (trusts, trust.into_any_element()),
         ]
     }
 
-    fn junk_table(&self, section: Div, learns: &str, accounts: &[&AccountState], cx: &Context<Self>) -> Div {
+    fn junk_table(&self, accounts: &[&AccountState], cx: &Context<Self>) -> Div {
         let space = cx.theme().spacing_tokens();
-        let (column, avatar) = theme::accounts::junk_column();
-        let cell = |content: AnyElement| h_flex().flex_shrink_0().w(column).justify_end().child(content);
-        let title = |text: &'static str| cell(muted_line(text, cx).into_any_element());
-        let rows = accounts.iter().map(|state| {
-            let [moves, trusts] = self.junk_switches(state, cx);
-            let label = state.label();
-            h_flex()
-                .id(SharedString::from(format!("junk-account-{}", state.account.id.0)))
-                .w_full()
-                .h(theme::accounts::junk_row_height())
-                .gap(space.md)
-                .child(
-                    Avatar::new(&state.title(), &state.email())
-                        .photo(state.photo.clone())
-                        .large(avatar, TextRole::Chip),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_role(TextRole::List)
-                        .child(label),
-                )
-                .child(cell(moves.into_any_element()))
-                .child(cell(trusts.into_any_element()))
+        let cells = |cells: [AnyElement; 2]| {
+            h_flex().gap(space.md).children(cells.map(|cell| {
+                h_flex()
+                    .w(theme::accounts::junk_column())
+                    .justify_end()
+                    .child(cell)
+            }))
+        };
+        let titles = ["Move junk", "Trust the server"].map(|title| muted_line(title, cx).into_any_element());
+        let listed = accounts.iter().map(|state| {
+            let [(moves, filter), (trusts, trust)] = self.junk_switches(state, cx);
+            Row::new(state.label())
+                .control(cells([filter, trust]))
+                .failed(self.failed(&moves, cx).or_else(|| self.failed(&trusts, cx)))
         });
-        section
-            .child(
-                muted_line(
-                    format!(
-                        "{learns} Trust a server's verdict only if that server filters junk: a sender can fake the \
-                         headers."
-                    ),
-                    cx,
-                )
-                .max_w(theme::accounts::settings_note_width()),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap(space.md)
-                            .child(title("Move junk"))
-                            .child(title("Trust the server")),
-                    )
-                    .children(rows),
-            )
+        v_flex()
+            .w_full()
+            .child(h_flex().w_full().justify_end().child(cells(titles)))
+            .child(rows(listed, cx))
     }
 }
 
-fn heading(text: &'static str) -> Div {
-    div().text_role(TextRole::SectionTitle).child(text)
+/// What the size `bytes` is called: over it a message waits.
+fn over(bytes: u64) -> SharedString {
+    match bytes {
+        u64::MAX => "Never".into(),
+        bytes => format!("Over {} MB", bytes / MIB).into(),
+    }
 }
 
-/// A setting on one row: what it is over what it does, and its control at the end.
-fn setting(
-    title: &'static str,
-    note: impl Into<SharedString>,
-    control: impl IntoElement,
-    cx: &App,
-) -> impl IntoElement {
-    let space = cx.theme().spacing_tokens();
-    h_flex()
-        .w_full()
-        .justify_between()
-        .gap(space.xl)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .max_w(theme::accounts::settings_note_width())
-                .child(div().text_role(TextRole::List).child(title))
-                .child(muted_line(note, cx)),
-        )
-        .child(control)
+/// What Merle files under `category`.
+fn takes(category: Category) -> &'static str {
+    match category {
+        Category::Primary => "Everything no other category takes",
+        Category::Updates => "Receipts, bookings, codes and notices",
+        Category::Promotions => "Offers and newsletters",
+        Category::Social => "Mail from social networks",
+        Category::Forums => "Mailing lists you can answer",
+    }
+}
+
+fn category_name_id(category: Category) -> SharedString {
+    format!("category-name-{}", category.key()).into()
 }

@@ -19,7 +19,7 @@ use mail_smime::Certificate;
 
 use super::SettingsScreen;
 use super::contacts::contacts_list;
-use super::controls::{Field, Section, fingerprint, form_buttons, labelled};
+use super::controls::{Group, Row, fingerprint, form_buttons, labelled, rows};
 use crate::attachments::download_dir;
 use crate::openpgp::usable;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -46,7 +46,7 @@ pub(super) struct Pkcs12Import {
 }
 
 impl SettingsScreen {
-    pub(super) fn encryption(&self, cx: &Context<Self>) -> Vec<Section> {
+    pub(super) fn encryption(&self, cx: &Context<Self>) -> Vec<Group> {
         let this = cx.entity().downgrade();
         let owners: Vec<Address> = self
             .mail
@@ -55,8 +55,7 @@ impl SettingsScreen {
             .iter()
             .map(|state| state.account.identities.default_identity().address())
             .collect();
-        let mut keys = Section::new("Your keys")
-            .description("Your secret keys stay in the encrypted mail store on this computer.");
+        let mut listed = Vec::new();
         let now = SystemTime::now();
         let mut in_use = Vec::new();
         for owner in &owners {
@@ -65,7 +64,7 @@ impl SettingsScreen {
             let lacks = match (signs, encrypts) {
                 (Some(_), Some(key)) => {
                     in_use.push(key);
-                    keys = keys.child(key_field(
+                    listed.push(key_row(
                         owner.email.clone(),
                         &owner.email,
                         key,
@@ -82,11 +81,11 @@ impl SettingsScreen {
                 }
                 (None, None) => "No key",
             };
-            keys = keys.child(generate_field(owner.clone(), lacks, &this));
+            listed.push(generate_row(owner.clone(), lacks, &this));
         }
         for key in self.keys.iter().filter(|key| !in_use.contains(key)) {
             let emails = key.emails();
-            keys = keys.child(key_field(
+            listed.push(key_row(
                 emails.join(", "),
                 &key.fingerprint().0,
                 key,
@@ -95,6 +94,9 @@ impl SettingsScreen {
                 cx,
             ));
         }
+        let mut keys = Group::new("Your keys")
+            .note("Your secret keys stay in the encrypted mail store on this computer.")
+            .children((!listed.is_empty()).then(|| rows(listed, cx)));
         if let Some(export) = &self.export {
             keys = keys.child(export_form(export, cx));
         }
@@ -124,24 +126,29 @@ impl SettingsScreen {
                     .child(note),
             );
         }
-        let (certificates, contact_certificates) = self.smime_sections(cx);
+        let (certificates, contact_certificates) = self.smime_groups(cx);
         let settings = self.mail.read(cx).settings();
-        let sending = Section::new("Sending")
-            .description("What Merle does with a message as it goes.")
-            .child(
-                Field::new("Encrypt automatically")
-                    .description("Encrypt and sign a message when every recipient's key is known.")
-                    .control(self.toggle("auto-encrypt", settings.auto_encrypt, true, |settings, on| {
-                        settings.auto_encrypt = on;
-                    }, cx)),
+        let encrypt = self
+            .switch_row(
+                "auto-encrypt",
+                "Encrypt automatically",
+                settings.auto_encrypt,
+                true,
+                |settings, on| settings.auto_encrypt = on,
+                cx,
             )
-            .child(
-                Field::new("Find recipients' keys")
-                    .description("When you add a recipient without a key, look it up on their domain (Web Key Directory), then on keys.openpgp.org, at most once a day. Only that address is sent.")
-                    .control(self.toggle("find-keys", settings.find_keys, true, |settings, on| {
-                        settings.find_keys = on;
-                    }, cx)),
-            );
+            .note("Encrypts and signs a message when every recipient's key is known.");
+        let find = self
+            .switch_row(
+                "find-keys",
+                "Find recipients' keys",
+                settings.find_keys,
+                true,
+                |settings, on| settings.find_keys = on,
+                cx,
+            )
+            .note("Asks their domain, then keys.openpgp.org, at most once a day. Only the address is sent.");
+        let sending = Group::new("Sending").child(rows([encrypt, find], cx));
         vec![
             keys,
             self.contacts(cx),
@@ -151,26 +158,25 @@ impl SettingsScreen {
         ]
     }
 
-    /// The S/MIME sections of the Encryption view: the user's certificates and their import, and
+    /// The S/MIME groups of the Encryption view: the user's certificates and their import, and
     /// correspondents' certificates.
-    fn smime_sections(&self, cx: &Context<Self>) -> (Section, Section) {
+    fn smime_groups(&self, cx: &Context<Self>) -> (Group, Group) {
         let this = cx.entity().downgrade();
-        let mut own = Section::new("S/MIME certificates").description(
+        let own = Group::new("S/MIME certificates").note(
             "Your certificates' private keys stay in the encrypted mail store on this computer. \
              With a certificate and no OpenPGP key for an address, Sign and Encrypt use S/MIME.",
         );
-        for cert in &self.certificates {
-            own = own.child(
-                Field::new(cert.emails().join(", "))
-                    .description(certificate_description(cert))
-                    .control(remove_certificate_button(
-                        cert,
-                        Removed::Own(cert.fingerprint()),
-                        this.clone(),
-                    )),
-            );
-        }
-        own = own.child(match &self.pkcs12 {
+        let listed = self.certificates.iter().map(|cert| {
+            Row::new(cert.emails().join(", "))
+                .note(certificate_description(cert))
+                .control(remove_certificate_button(
+                    cert,
+                    Removed::Own(cert.fingerprint()),
+                    this.clone(),
+                ))
+        });
+        let own = own.children((!self.certificates.is_empty()).then(|| rows(listed, cx)));
+        let own = own.child(match &self.pkcs12 {
             Some(import) => pkcs12_form(import, cx).into_any_element(),
             None => h_flex()
                 .child(
@@ -181,8 +187,8 @@ impl SettingsScreen {
                 )
                 .into_any_element(),
         });
-        let contacts = Section::new("Contacts' certificates")
-            .description(
+        let contacts = Group::new("Contacts' certificates")
+            .note(
                 "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
             )
             .child(contact_certificate_list(
@@ -196,7 +202,10 @@ impl SettingsScreen {
 
     fn generate(&mut self, owner: &Address, cx: &mut Context<Self>) {
         self.keys_note = Some(match self.mail.update(cx, |mail, _| mail.generate_key(owner)) {
-            Ok(_) => (format!("Generated a key for {}.", owner.email).into(), false),
+            Ok(_) => {
+                self.stamp(cx);
+                (format!("Generated a key for {}.", owner.email).into(), false)
+            }
             Err(error) => (error.into(), true),
         });
         self.reload_keys(cx);
@@ -322,6 +331,7 @@ impl SettingsScreen {
                         this.keys_note = Some((note.into(), false));
                         this.import = None;
                         this.focus.focus(window, cx);
+                        this.stamp(cx);
                     }
                     Err(error) => {
                         this.keys_note = Some((error.into(), true));
@@ -390,6 +400,7 @@ impl SettingsScreen {
                         this.keys_note = Some((note.into(), false));
                         this.pkcs12 = None;
                         this.focus.focus(window, cx);
+                        this.stamp(cx);
                     }
                     Err(error) => {
                         this.keys_note = Some((error.into(), true));
@@ -432,7 +443,10 @@ impl SettingsScreen {
             Removed::Contact(email) => mail.remove_smime_certificate(email),
         });
         self.keys_note = Some(match done {
-            Ok(()) => ("Removed the certificate.".into(), false),
+            Ok(()) => {
+                self.stamp(cx);
+                ("Removed the certificate.".into(), false)
+            }
             Err(error) => (error.into(), true),
         });
         self.reload_keys(cx);
@@ -454,10 +468,10 @@ pub(super) fn key_note(key: &PublicKey) -> Option<&'static str> {
 }
 
 /// An address that `lacks` a key to sign or encrypt with, and a way to generate one.
-fn generate_field(owner: Address, lacks: &'static str, this: &WeakEntity<SettingsScreen>) -> Field {
+fn generate_row(owner: Address, lacks: &'static str, this: &WeakEntity<SettingsScreen>) -> Row {
     let this = this.clone();
     let id = SharedString::from(format!("generate-key-{}", owner.email));
-    Field::new(owner.email.clone()).description(lacks).control(
+    Row::new(owner.email.clone()).note(lacks).control(
         Button::new(id)
             .outline()
             .label("Generate key")
@@ -468,18 +482,18 @@ fn generate_field(owner: Address, lacks: &'static str, this: &WeakEntity<Setting
 }
 
 /// A key of the user's, to export or copy, with a `note` on what it can't do. `id` names its buttons.
-fn key_field(
+fn key_row(
     title: String,
     id: &str,
     key: &PublicKey,
     note: Option<&'static str>,
     this: &WeakEntity<SettingsScreen>,
     cx: &App,
-) -> Field {
+) -> Row {
     let key = key.clone();
     let (on_export, on_copy, exported) = (this.clone(), this.clone(), key.clone());
     let description = fingerprint(&key.fingerprint().0, cx).children(note);
-    Field::new(title).description(description).control(
+    Row::new(title).note(description).control(
         h_flex()
             .gap(cx.theme().spacing_tokens().sm)
             .child(

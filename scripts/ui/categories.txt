@@ -70,8 +70,8 @@ wait 500
 expect-gone undo
 key ctrl-,
 wait-idle
-scroll settings-view/Accounts 900
-wait 400
+click settings/Inbox
+click category-row-forums
 click category-name-forums
 key ctrl-a
 type Lists

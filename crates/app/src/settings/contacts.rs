@@ -14,16 +14,20 @@ use gpui_kit::{
 };
 
 use super::SettingsScreen;
-use super::controls::{Section, labelled, mono, segment, spaced};
+use super::controls::{Group, labelled, mono, segment, spaced};
 use crate::openpgp::{ContactKey, origin_label};
 use crate::theme::{self, StyledText as _, TextRole};
 
+/// The id of the list of contacts' keys.
+const CONTACT_KEYS: &str = "contact-keys";
+
 impl SettingsScreen {
-    pub(super) fn contacts(&self, cx: &Context<Self>) -> Section {
+    pub(super) fn contacts(&self, cx: &Context<Self>) -> Group {
         let this = cx.entity().downgrade();
-        Section::new("Contacts' keys")
-            .description("Used to encrypt to people and check their signatures. Imported here, collected from mail that offers one in its Autocrypt header, or found online. A key found online is used once you accept it; verify it when you have compared its fingerprint with its owner.")
+        Group::new("Contacts' keys")
+            .note("Used to encrypt to people and check their signatures. Imported here, collected from mail that offers one in its Autocrypt header, or found online. A key found online is used once you accept it; verify it when you have compared its fingerprint with its owner.")
             .child(contact_list(self.contact_keys.clone(), self.loading_contacts.is_some(), &this, cx))
+            .children(self.failed(CONTACT_KEYS, cx))
             .child(find_form(&self.find, self.finding.is_some(), cx))
     }
 
@@ -72,12 +76,8 @@ impl SettingsScreen {
 
     /// Stamps a decision on a contact's key "Saved", or says why it wasn't.
     fn decided_key(&mut self, decided: Result<(), String>, cx: &mut Context<Self>) {
-        match decided {
-            Ok(()) => self.stamp(cx),
-            Err(error) => self.keys_note = Some((error.into(), true)),
-        }
+        self.report(CONTACT_KEYS, decided, cx);
         self.reload_keys(cx);
-        cx.notify();
     }
 
     fn copy_contact_key(&mut self, email: &str, cx: &mut Context<Self>) {
@@ -95,7 +95,7 @@ fn contact_list(
 ) -> AnyElement {
     let this = this.clone();
     contacts_list(
-        "contact-keys",
+        CONTACT_KEYS,
         keys,
         loading,
         "No contacts' keys yet.",
@@ -193,13 +193,19 @@ pub(super) fn contacts_list<T: 'static>(
     uniform_list(id, items.len(), move |range, _, cx| {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        items[range]
-            .iter()
-            .map(|item| {
-                let (email, description, trailing) = row(item, cx);
+        range
+            .map(|index| {
+                let (email, description, trailing) = row(&items[index], cx);
                 v_flex()
                     .w_full()
-                    .py(space.xs)
+                    .min_h(theme::settings_row_height())
+                    .justify_center()
+                    .py(space.sm)
+                    .border_t_1()
+                    .border_color(match index {
+                        0 => theme.background,
+                        _ => theme.border,
+                    })
                     .child(
                         h_flex()
                             .w_full()
