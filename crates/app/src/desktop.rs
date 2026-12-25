@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use engine::{
-    AccountId, Alert, AlertId, AlertKind, Category, FILING_WAIT, InboxChange, MailKey, MailboxId, NewMail,
-    Notifier, NotifyShows, Settings,
+    AccountId, Alert, AlertId, AlertKind, Category, FILING_WAIT, IconNumber, InboxChange, MailKey, MailboxId,
+    NewMail, Notifier, NotifyShows, Settings,
 };
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
@@ -49,6 +49,8 @@ enum Request {
     Quit,
     SetQuiet(bool),
     SetKeepRunning(bool),
+    /// The system has the user's answer to [`ask_permission`].
+    Answered,
     /// The notification server shows `AlertId` under this id; macOS shows every one under 0.
     Shown(AlertId, u32),
     Closed(AlertId),
@@ -74,6 +76,8 @@ struct Desktop {
     viewing: Vec<MailboxId>,
     /// The number on the icon, or `None` when the user wants none.
     unread: Option<usize>,
+    /// Whether [`ask_permission`] has asked in this run.
+    asked: bool,
     saves: Option<async_channel::Sender<String>>,
     /// Hears how the user's last change of a switch was written, until its write starts.
     changed: Option<async_channel::Sender<Kept>>,
@@ -82,6 +86,9 @@ struct Desktop {
     /// What the platform would have been given to show.
     #[cfg(test)]
     told: Vec<Notice>,
+    /// Each badge the Dock icon would have been given.
+    #[cfg(test)]
+    badges: Vec<Option<String>>,
     #[cfg(target_os = "linux")]
     tray: Option<ksni::Handle<linux::Tray>>,
     #[cfg(windows)]
@@ -167,12 +174,15 @@ pub fn start(cx: &mut App) {
         keep_running,
         viewing: Vec::new(),
         unread: None,
+        asked: false,
         saves: state_file.map(|path| spawn_writer(path, cx)),
         changed: None,
         shown: BTreeMap::new(),
         requests: requests.clone(),
         #[cfg(test)]
         told: Vec::new(),
+        #[cfg(test)]
+        badges: Vec::new(),
         #[cfg(any(target_os = "linux", windows))]
         tray: None,
     });
@@ -360,6 +370,31 @@ pub fn set_unread(count: Option<usize>, cx: &mut App) {
     }
 }
 
+/// Asks the system, once in a run, to allow notifications and the number on the icon, as soon as there
+/// is an account and the user has either on. Only macOS wants to be asked, and only by an app bundle:
+/// elsewhere the answer is there at once.
+pub(crate) fn ask_permission(cx: &mut App) {
+    let due = cx.try_global::<Desktop>().is_some_and(|desktop| !desktop.asked)
+        && crate::kept_mail(cx).is_some_and(|kept| {
+            let kept = kept.read(cx);
+            let numbered = kept.settings().icon_number != IconNumber::None;
+            !kept.accounts().is_empty() && (numbered || notifies(cx))
+        });
+    if !due {
+        return;
+    }
+    let desktop = cx.global_mut::<Desktop>();
+    desktop.asked = true;
+    let requests = desktop.requests.clone();
+    #[cfg(target_os = "macos")]
+    if crate::update::in_app_bundle() {
+        cx.background_spawn(async move { macos::ask_permission(requests) })
+            .detach();
+        return;
+    }
+    let _ = requests.try_send(Request::Answered);
+}
+
 /// Whether new Inbox mail shows a notification, as the tray menu and Settings set it.
 pub fn notifies(cx: &App) -> bool {
     cx.try_global::<Desktop>()
@@ -429,6 +464,17 @@ fn dock_badge(unread: Option<usize>) -> Option<String> {
         .map(|unread| unread.to_string())
 }
 
+/// The log's line when macOS allows Merle no `notifications` or no `number` on its icon.
+#[cfg(any(target_os = "macos", test))]
+fn refusal(notifications: bool, number: bool) -> Option<&'static str> {
+    match (notifications, number) {
+        (true, true) => None,
+        (true, false) => Some("macOS doesn't let Merle show a number on its icon"),
+        (false, true) => Some("macOS doesn't let Merle show notifications"),
+        (false, false) => Some("macOS doesn't let Merle show notifications or a number on its icon"),
+    }
+}
+
 /// What the tray icon shows and its menu's switches.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -479,12 +525,15 @@ impl Desktop {
             keep_running: true,
             viewing: Vec::new(),
             unread: None,
+            asked: false,
             saves: None,
             changed: None,
             shown: BTreeMap::new(),
             requests: async_channel::unbounded().0,
             #[cfg(test)]
             told: Vec::new(),
+            #[cfg(test)]
+            badges: Vec::new(),
             #[cfg(any(target_os = "linux", windows))]
             tray: None,
         }
@@ -573,12 +622,19 @@ fn handle(request: &Request, cx: &mut App) {
             update_tray(cx);
             cx.refresh_windows();
             show(held, cx);
+            ask_permission(cx);
         }
         Request::SetKeepRunning(keep_running) => {
             cx.global_mut::<Desktop>().keep_running = keep_running;
             save(cx);
             update_tray(cx);
             cx.refresh_windows();
+        }
+        Request::Answered => {
+            // The Dock may have dropped the badge set before the answer, and AppKit may skip an equal one.
+            #[cfg(target_os = "macos")]
+            macos::show_badge(None);
+            update_tray(cx);
         }
         Request::Shown(alert, id) => {
             let unwanted = cx.global_mut::<Desktop>().record_shown(alert, id);
@@ -644,6 +700,11 @@ fn close(ids: Vec<u32>, cx: &mut App) {
 }
 
 fn update_tray(cx: &mut App) {
+    #[cfg(test)]
+    {
+        let desktop = cx.global_mut::<Desktop>();
+        desktop.badges.push(dock_badge(desktop.unread));
+    }
     #[cfg(target_os = "macos")]
     macos::show_badge(dock_badge(cx.global::<Desktop>().unread).as_deref());
     #[cfg(target_os = "linux")]
@@ -861,7 +922,7 @@ fn unread_label(unread: Option<usize>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use engine::{Address, IconNumber, MailboxRole, NotifyMail, Uid};
+    use engine::{Address, MailboxRole, NotifyMail, Uid};
 
     use super::*;
 
@@ -925,6 +986,85 @@ mod tests {
             [None, Some(0), Some(1), Some(1200)].map(dock_badge),
             [None, None, Some("1".into()), Some("1200".into())]
         );
+    }
+
+    #[test]
+    fn a_refusal_is_one_line_in_the_log() {
+        let lines = [(true, true), (true, false), (false, true), (false, false)]
+            .map(|(notifications, number)| refusal(notifications, number));
+        assert_eq!(
+            lines,
+            [
+                None,
+                Some("macOS doesn't let Merle show a number on its icon"),
+                Some("macOS doesn't let Merle show notifications"),
+                Some("macOS doesn't let Merle show notifications or a number on its icon"),
+            ]
+        );
+    }
+
+    /// Keeps `profile`'s mail, which has no account yet, and answers with what the desktop hears.
+    fn keep_no_account(
+        profile: crate::Profile,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> async_channel::Receiver<Request> {
+        let (requests, received) = async_channel::unbounded();
+        cx.update(|cx| {
+            cx.set_global(Desktop {
+                requests,
+                ..Desktop::detached()
+            });
+            let mail = Mail::open(profile, cx).unwrap();
+            crate::keep_mail(mail, cx);
+        });
+        received
+    }
+
+    fn add_demo_account(cx: &mut gpui_kit::TestAppContext) {
+        change(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_system_is_asked_once_there_is_an_account_and_something_to_show(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let heard = keep_no_account(crate::Profile::scratch(directory.path()), cx);
+        change(cx, Mail::reload);
+        let without_account = heard.len();
+        add_demo_account(cx);
+        let with_account = heard.len();
+        add_demo_account(cx);
+        choose(cx, |settings| settings.icon_number = IconNumber::Primary);
+        cx.update(|cx| set_notifies(false, cx));
+        assert_eq!((without_account, with_account, heard.len()), (0, 1, 1));
+    }
+
+    #[gpui_kit::test]
+    fn turning_notifications_on_asks_the_system_when_the_icon_has_no_number(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let heard = keep_no_account(crate::Profile::scratch(directory.path()), cx);
+        cx.update(|cx| set_notifies(false, cx));
+        choose(cx, |settings| settings.icon_number = IconNumber::None);
+        add_demo_account(cx);
+        let with_neither = heard.len();
+        cx.update(|cx| set_notifies(true, cx));
+        assert_eq!((with_neither, heard.len()), (0, 1));
+    }
+
+    #[gpui_kit::test]
+    fn the_number_is_set_again_once_the_system_answers(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        keep_demo_mail(crate::Profile::scratch(directory.path()), 0, cx);
+        let badges = cx.update(|cx| {
+            cx.global_mut::<Desktop>().badges.clear();
+            handle(&Request::Answered, cx);
+            std::mem::take(&mut cx.global_mut::<Desktop>().badges)
+        });
+        assert_eq!(badges, [Some(crate::demo::NEWSLETTERS.len().to_string())]);
     }
 
     #[test]

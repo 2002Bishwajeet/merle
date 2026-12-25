@@ -79,6 +79,12 @@ impl Install {
     }
 }
 
+/// Whether this is the Merle in an app bundle, not one run from a build directory.
+#[cfg(target_os = "macos")]
+pub(crate) fn in_app_bundle() -> bool {
+    Install::detect() == Install::App
+}
+
 /// The install `exe` belongs to on `os`. An AppImage sets `APPIMAGE` for what it runs, the .deb
 /// puts Merle under `/usr`, and the NSIS installer leaves `uninstall.exe` beside it.
 fn install_kind(os: &str, exe: &Path, appimage: bool, uninstaller: bool) -> Install {
@@ -1422,6 +1428,12 @@ mod tests {
                 false,
             ),
             install_kind(
+                "macos",
+                Path::new("/Users/ann/merle/target/release/merle"),
+                false,
+                false,
+            ),
+            install_kind(
                 "windows",
                 Path::new(r"C:\src\merle\target\release\merle.exe"),
                 false,
@@ -1437,10 +1449,11 @@ mod tests {
                 Install::Deb,
                 Install::Unpackaged,
                 Install::Unpackaged,
+                Install::Unpackaged,
             ]
         );
         let updating: Vec<bool> = kinds.iter().map(|kind| kind.updates_itself()).collect();
-        assert_eq!(updating, [true, true, true, false, false, false]);
+        assert_eq!(updating, [true, true, true, false, false, false, false]);
     }
 
     #[test]
