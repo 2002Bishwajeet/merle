@@ -1,0 +1,373 @@
+//! What Merle writes down about itself for a bug report. It stays on this machine: a log in the profile's
+//! `logs`, and a file for each panic in its `crashes`.
+
+use std::backtrace::Backtrace;
+use std::env::consts::{ARCH, OS};
+use std::fmt::{self, Write as _};
+use std::fs::{self, File, TryLockError};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use env_logger::{Env, Target};
+use jiff::Timestamp;
+use log::{LevelFilter, Log, Metadata, Record};
+use mail_store::create_private;
+
+/// The workspace's crates, which log no payload at any level: of an error that can quote a mail server,
+/// only its [`kind`](engine::Error::kind).
+const OURS: [&str; 13] = [
+    "app",
+    "engine",
+    "imap",
+    "mail_mcp",
+    "mail_mime",
+    "mail_pgp",
+    "mail_pop3",
+    "mail_render",
+    "mail_server",
+    "mail_service",
+    "mail_smime",
+    "mail_smtp",
+    "mail_store",
+];
+
+/// The log and those before it, newest first. Every program that has the profile open writes to them.
+const LOGS: [&str; 3] = ["merle.log", "merle.1.log", "merle.2.log"];
+/// The size from which a log is put aside for a new one.
+const LOG_LIMIT: u64 = 5_000_000;
+/// How many crash reports are kept, the newest. A parser that panics on some mail writes one too, each time.
+const CRASHES: usize = 10;
+
+/// Logs to stderr, by default from `info` up.
+pub fn log_to_stderr() {
+    log_to(Target::Stderr, "info", String::new);
+}
+
+/// Logs to `profile`, by default from `warn` up, and writes a report there of each panic, which then goes on
+/// as it would have. Neither holds a panic's message, as it could show mail.
+pub fn start(program: &'static str, profile: &Path) {
+    let logs = LogFile {
+        directory: profile.join("logs"),
+        limit: LOG_LIMIT,
+    };
+    log_to(Target::Pipe(Box::new(logs)), "warn", move || {
+        format!("{:.3} {program} ", Timestamp::now())
+    });
+    let crashes = profile.join("crashes");
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let place = panic
+            .location()
+            .map_or_else(|| "an unknown place".to_owned(), ToString::to_string);
+        log::error!("panicked at {place}");
+        if let Err(error) = report_crash(&crashes, program, &place) {
+            log::error!("the crash report wasn't written: {error}");
+        }
+        default(panic);
+    }));
+}
+
+/// Logs to `target` at the levels `RUST_LOG` sets, or else from `default` up: one line for each record,
+/// after `prefix`, and without colour.
+fn log_to(target: Target, default: &str, prefix: impl Fn() -> String + Send + Sync + 'static) {
+    let logger = env_logger::Builder::from_env(Env::default().default_filter_or(default))
+        .format(move |out, record| {
+            let (prefix, level, target) = (prefix(), record.level(), record.target());
+            writeln!(out, "{prefix}{level} {target}: {}", OneLine(record.args()))
+        })
+        .target(target)
+        .build();
+    let level = logger.filter();
+    if log::set_boxed_logger(Box::new(Capped(logger))).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
+/// Writes [`LOGS`] in `directory`. It opens the file for each line, as another program may have put it aside.
+struct LogFile {
+    directory: PathBuf,
+    limit: u64,
+}
+
+impl LogFile {
+    fn is_full(&self) -> bool {
+        fs::metadata(self.directory.join(LOGS[0])).is_ok_and(|log| log.len() >= self.limit)
+    }
+
+    /// Puts a full log aside, unless another program does so now or just did.
+    fn rotate(&self) -> io::Result<()> {
+        let lock = File::create(self.directory.with_extension("lock"))?;
+        if matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) || !self.is_full() {
+            return Ok(());
+        }
+        let [log, older, oldest] = LOGS.map(|name| self.directory.join(name));
+        if older.exists() {
+            fs::rename(&older, oldest)?;
+        }
+        fs::rename(log, older)
+    }
+}
+
+impl Write for LogFile {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        if self.is_full() {
+            self.rotate()?;
+        }
+        open(&self.directory, LOGS[0])?.write(line)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Opens the file `name` to add to it, creating it and `directory` when they don't exist yet.
+fn open(directory: &Path, name: &str) -> io::Result<File> {
+    create_private(directory)?;
+    File::options()
+        .create(true)
+        .append(true)
+        .open(directory.join(name))
+}
+
+fn report_crash(directory: &Path, program: &str, place: &str) -> io::Result<()> {
+    let now = Timestamp::now();
+    let name = now.strftime("%Y-%m-%dT%H-%M-%S%.6fZ.txt").to_string();
+    let mut report = BufWriter::new(open(directory, &name)?);
+    let version = env!("CARGO_PKG_VERSION");
+    writeln!(
+        report,
+        "{program} {version}\n{OS} {ARCH}\n{now}\npanicked at {place}\n"
+    )?;
+    write!(report, "{}", Backtrace::force_capture())?;
+    report.flush()?;
+    drop_old_reports(directory)
+}
+
+fn drop_old_reports(directory: &Path) -> io::Result<()> {
+    let mut reports = fs::read_dir(directory)?
+        .map(|entry| Ok(entry?.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    reports.sort_unstable();
+    let old = reports.len().saturating_sub(CRASHES);
+    reports[..old].iter().try_for_each(fs::remove_file)
+}
+
+/// A logger that hears other libraries from `info` up only, whatever its filter says: below that, some log
+/// the bytes they send and receive, which hold passwords, tokens and mail.
+struct Capped<L>(L);
+
+impl<L: Log> Log for Capped<L> {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        may_log(metadata) && self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &Record) {
+        if may_log(record.metadata()) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+fn may_log(metadata: &Metadata) -> bool {
+    let library = metadata.target().split("::").next().unwrap_or_default();
+    metadata.level() <= LevelFilter::Info || OURS.contains(&library)
+}
+
+/// Escapes control characters, so text from elsewhere can't start a line of its own or steer a terminal.
+struct OneLine<'a>(&'a fmt::Arguments<'a>);
+
+impl fmt::Display for OneLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for letter in self.0.to_string().chars() {
+            match letter.is_control() {
+                true => write!(f, "{}", letter.escape_default())?,
+                false => f.write_char(letter)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Output};
+    use std::sync::{Arc, Mutex};
+
+    use engine::oauth::Grant;
+    use engine::testing::{TokenEndpoint, test_client};
+    use log::Level;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Keeps what it is given, one line for each record.
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<String>>);
+
+    impl Capture {
+        fn text(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Log for Capture {
+        fn enabled(&self, _: &Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &Record) {
+            let (level, target) = (record.level(), record.target());
+            let args = record.args();
+            writeln!(self.0.lock().unwrap(), "{level} {target}: {args}").unwrap();
+        }
+
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn libraries_that_log_payloads_stay_at_info() {
+        let capture = Capture::default();
+        let logger = Capped(capture.clone());
+        for target in [
+            "io_imap::login",
+            "ureq_proto",
+            "rustls::client",
+            "imap",
+            "engine::sync",
+        ] {
+            for level in [Level::Info, Level::Trace] {
+                let metadata = Metadata::builder().level(level).target(target).build();
+                logger.log(&Record::builder().metadata(metadata).build());
+            }
+        }
+        let expected = "INFO io_imap::login: \nINFO ureq_proto: \nINFO rustls::client: \n\
+                        INFO imap: \nTRACE imap: \nINFO engine::sync: \nTRACE engine::sync: \n";
+        assert_eq!(capture.text(), expected);
+    }
+
+    #[test]
+    fn a_token_refresh_logged_at_trace_level_shows_no_token() {
+        let (uncapped, capped) = (Capture::default(), Capture::default());
+        struct Both(Capture, Capped<Capture>);
+        impl Log for Both {
+            fn enabled(&self, _: &Metadata) -> bool {
+                true
+            }
+
+            fn log(&self, record: &Record) {
+                self.0.log(record);
+                self.1.log(record);
+            }
+
+            fn flush(&self) {}
+        }
+        let logger = Both(uncapped.clone(), Capped(capped.clone()));
+        log::set_boxed_logger(Box::new(logger)).unwrap();
+        log::set_max_level(LevelFilter::Trace);
+
+        let [refresh, access, rotated] = ["refresh", "access", "rotated"].map(|name| name.repeat(6));
+        let answer = TokenEndpoint::tokens(&access, Some(&rotated), 3600);
+        let endpoint = TokenEndpoint::start(vec![(200, answer)]);
+        let grant = Grant::new(test_client(&endpoint), refresh.as_str().into());
+        assert_eq!(grant.access_token().unwrap().expose(), access);
+        log::info!("a harmless marker");
+
+        let shown = |capture: &Capture| {
+            let text = capture.text();
+            [&refresh, &access, &rotated].map(|token| fixture::shows(text.as_bytes(), token.as_bytes()))
+        };
+        assert_eq!((shown(&uncapped)[1], shown(&capped)), (true, [false; 3]));
+        assert!(capped.text().contains("a harmless marker"));
+    }
+
+    #[test]
+    fn a_record_with_line_ends_and_escapes_is_one_plain_line() {
+        let shown = OneLine(&format_args!("no\r\nINFO forged \u{1b}[31m, für dich")).to_string();
+        assert_eq!(shown, "no\\r\\nINFO forged \\u{1b}[31m, für dich");
+    }
+
+    #[test]
+    fn a_full_log_is_rotated_and_three_files_are_kept() {
+        let profile = TempDir::new().unwrap();
+        let directory = profile.path().join("logs");
+        let mut log = LogFile {
+            directory: directory.clone(),
+            limit: 8,
+        };
+        for line in [
+            "one\n", "two\n", "three\n", "four\n", "five\n", "six\n", "seven\n", "eight\n",
+        ] {
+            log.write_all(line.as_bytes()).unwrap();
+        }
+        let kept = LOGS.map(|name| fs::read_to_string(directory.join(name)).unwrap());
+        let files = fs::read_dir(&directory).unwrap().count();
+        assert_eq!(
+            (kept.each_ref().map(String::as_str), files),
+            (["seven\neight\n", "five\nsix\n", "three\nfour\n"], 3)
+        );
+    }
+
+    #[test]
+    fn only_the_newest_crash_reports_are_kept() {
+        let profile = TempDir::new().unwrap();
+        let directory = profile.path().join("crashes");
+        for day in 10..=20 {
+            open(&directory, &format!("2026-12-{day}T00-00-00.000000Z.txt")).unwrap();
+        }
+        report_crash(&directory, "merle", "here").unwrap();
+        let mut names: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!((names.len(), &names[0][..10]), (CRASHES, "2026-12-12"));
+    }
+
+    /// The profile of a test that runs itself again as a child process.
+    const CHILD: &str = "MERLE_TEST_CHILD";
+
+    /// The test `name`, run again in a process of its own on `profile`.
+    fn child(name: &str, profile: &Path, levels: Option<&str>) -> Output {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([&format!("diagnostics::tests::{name}"), "--exact"])
+            .env(CHILD, profile)
+            .env_remove("RUST_LOG");
+        if let Some(levels) = levels {
+            child.env("RUST_LOG", levels);
+        }
+        child.output().unwrap()
+    }
+
+    #[test]
+    fn the_log_holds_warnings_unless_rust_log_asks_for_more() {
+        if let Some(profile) = std::env::var_os(CHILD) {
+            start("merle", Path::new(&profile));
+            log::warn!("a warning");
+            log::debug!("a detail");
+            return;
+        }
+        let logged = [None, Some("debug"), Some("error")].map(|levels| {
+            let profile = TempDir::new().unwrap();
+            let output = child(
+                "the_log_holds_warnings_unless_rust_log_asks_for_more",
+                profile.path(),
+                levels,
+            );
+            assert!(output.status.success(), "{output:?}");
+            let log = fs::read_to_string(profile.path().join("logs/merle.log")).unwrap_or_default();
+            [
+                "merle WARN mail_service::diagnostics::tests: a warning",
+                "a detail",
+            ]
+            .map(|line| log.contains(line))
+        });
+        assert_eq!(logged, [[true, false], [true, true], [false, false]]);
+    }
+}

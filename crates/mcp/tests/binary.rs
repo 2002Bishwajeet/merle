@@ -272,6 +272,59 @@ async fn the_binary_agents_run_switches_no_tool() {
     );
 }
 
+#[tokio::test]
+async fn the_binary_prints_its_version() {
+    let data_home = TempDir::new().unwrap();
+    let output = merle_mcp(data_home.path(), &["--version"]).await;
+    assert_eq!(
+        (output.status.success(), String::from_utf8_lossy(&output.stdout)),
+        (
+            true,
+            concat!("merle-mcp ", env!("CARGO_PKG_VERSION"), "\n").into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_crash_of_the_binary_is_logged_and_kept_without_the_mail_it_quotes() {
+    const SUBJECT: &str = "Secret plans";
+    let data_home = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_merle-mcp"))
+        .env("RUST_MAIL_HOME", data_home.path())
+        .env("RUST_MAIL_TEST_CRASH", format!("Subject: {SUBJECT}\n\n{SECRET}"))
+        .env("RUST_LOG", "trace")
+        .output()
+        .await
+        .unwrap();
+    let shows = |text: &str| [SUBJECT, SECRET].map(|mail| fixture::shows(text.as_bytes(), mail.as_bytes()));
+    assert_eq!(shows(&String::from_utf8_lossy(&output.stderr)), [true; 2]);
+
+    let reports: Vec<_> = std::fs::read_dir(data_home.path().join("crashes"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [report] = &reports[..] else {
+        panic!("one report, not {reports:?}");
+    };
+    assert_eq!(report.extension(), Some("txt".as_ref()));
+    let report = std::fs::read_to_string(report).unwrap();
+    for expected in [
+        concat!("merle-mcp ", env!("CARGO_PKG_VERSION"), "\n"),
+        std::env::consts::OS,
+        "panicked at crates/mcp/src/run.rs",
+        "mail_mcp::run::run_default",
+    ] {
+        assert!(report.contains(expected), "no {expected:?} in {report}");
+    }
+    let log = std::fs::read_to_string(data_home.path().join("logs/merle.log")).unwrap();
+    assert!(log.contains("merle-mcp ERROR"), "{log}");
+    assert_eq!(
+        (shows(&report), shows(&log)),
+        ([false; 2], [false; 2]),
+        "{report}{log}"
+    );
+}
+
 /// The most the server's peak resident memory may reach for one send of 20 MB of attachments:
 /// the request's base64 as read and as parsed, and one attachment decoded.
 #[cfg(target_os = "linux")]

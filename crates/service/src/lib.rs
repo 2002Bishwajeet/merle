@@ -3,6 +3,7 @@
 //! sends its mail, each on a connection and a store connection of its own. What becomes of the
 //! work comes back as [`Report`]s.
 
+pub mod diagnostics;
 mod download;
 mod fetch;
 mod inbox;

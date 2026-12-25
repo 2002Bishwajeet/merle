@@ -43,8 +43,8 @@ pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
-    PasswordError, Passwords, WithPasswords, account_credential, open_profile, password_login,
-    profile_directory,
+    PasswordError, Passwords, WithPasswords, account_credential, create_private, open_profile,
+    password_login, profile_directory,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use key::{TestKey, open_server_profile};
