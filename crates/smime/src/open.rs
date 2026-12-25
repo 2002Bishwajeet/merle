@@ -19,7 +19,7 @@ use const_oid::db::rfc5912::{
 };
 use der::asn1::OctetString;
 use der::{Any, Decode, Encode, Reader, SliceReader, Tag, TagNumber, Tagged};
-use mail_mime::{ParsedMessage, SmimePayload, parse, smime_payload};
+use mail_mime::{ParsedMessage, SmimePayload, cms_content_type, parse, smime_payload};
 use rsa::pkcs1::RsaOaepParams;
 use rsa::{Oaep, Pkcs1v15Encrypt};
 use sha2::{Sha256, Sha384, Sha512};
@@ -193,16 +193,7 @@ fn encrypted(content_type: ObjectIdentifier) -> bool {
 /// The content type a CMS object starts with, read from its first bytes, so even from what is
 /// left of a truncated object.
 fn leading_content_type(cms: &[u8]) -> Option<ObjectIdentifier> {
-    let (&0x30, rest) = cms.split_first()? else {
-        return None;
-    };
-    let (&length, rest) = rest.split_first()?;
-    let skipped = match length {
-        0..=0x80 => 0,
-        long => usize::from(long & 0x7f),
-    };
-    let mut reader = SliceReader::new(rest.get(skipped..)?).ok()?;
-    ObjectIdentifier::decode(&mut reader).ok()
+    ObjectIdentifier::from_bytes(cms_content_type(cms)?).ok()
 }
 
 /// Checks the first signature of the signed data in `info` over `detached`, or over the

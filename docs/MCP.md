@@ -146,6 +146,9 @@ Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an a
 on agent access and that account's decryption switch in the app's Settings; the server
 follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
 
+S/MIME encrypted messages are always a placeholder, with `encryption` `not_decrypted`,
+whatever that switch says. Replying to or forwarding one takes none of its text or files.
+
 ## Changing mail
 
 `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword`, `move` and `trash`
