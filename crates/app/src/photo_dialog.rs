@@ -60,6 +60,10 @@ pub(crate) fn open(
             .centered()
             .close_button(false)
             .on_ok(|_, _, _| false)
+            .on_close({
+                let view = view.clone();
+                move |_, _, cx| view.update(cx, |this, _| this.google = None)
+            })
             .child(view.clone())
     });
 }
@@ -102,7 +106,7 @@ struct PhotoDialog {
     /// The picture on its way; a newer one takes its place.
     loading: Option<Task<()>>,
     /// The Google photo on its way, or the browser page that asks for it. Closing the dialog, and choosing or
-    /// removing a photo, gives up on it.
+    /// removing a photo, gives up on it at once: the dialog lives on while it fades out.
     google: Option<Task<()>>,
     /// Where the pointer last held the picture.
     held: Point<Pixels>,
@@ -327,7 +331,6 @@ impl PhotoDialog {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(placed) = &self.placed else { return };
         let square = placed.picture.square(placed.placement);
-        self.google = None;
         let saving = self
             .mail
             .update(cx, |mail, cx| mail.choose_photo(self.account, square, cx));
@@ -338,16 +341,20 @@ impl PhotoDialog {
                 }
             })
             .detach();
+        self.close(window, cx);
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.google = None;
         window.close_dialog(cx);
     }
 
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.google = None;
         let removed = self
             .mail
             .update(cx, |mail, cx| mail.remove_photo(self.account, cx));
         match removed {
-            Ok(()) => window.close_dialog(cx),
+            Ok(()) => self.close(window, cx),
             Err(problem) => {
                 self.problem = Some(Problem::new(problem));
                 cx.notify();
@@ -583,7 +590,7 @@ impl Render for PhotoDialog {
                     .child(
                         sized("photo-cancel", "Cancel")
                             .ghost()
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(save),
             )
@@ -1090,6 +1097,7 @@ mod tests {
     async fn googles_late_answer_changes_nothing_once_the_user_did_something_else(cx: &mut TestAppContext) {
         let chosen = png();
         for (button, kept) in [
+            ("escape", Some(400)),
             ("photo-cancel", Some(400)),
             ("photo-remove", None),
             ("photo-save", Some(128)),
@@ -1113,7 +1121,10 @@ mod tests {
             while google.paths().len() < 2 {
                 assert!(cx.executor().tick(), "{button}: Google was never asked");
             }
-            demo.click(cx, button);
+            match button {
+                "escape" => demo.press(cx, &["escape"]),
+                _ => demo.click(cx, button),
+            }
             assert!(!demo.shows(cx, "photo-circle"), "{button}");
             let (photo, shown) = demo.photos(cx)[0].clone();
             let width = photo.map(|png| image::load_from_memory(&png).unwrap().width());
