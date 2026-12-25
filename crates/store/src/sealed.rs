@@ -481,19 +481,19 @@ impl Sealed {
                 self.keys.root = root;
                 if let Some(passphrase) = &self.keys.passphrase {
                     let wrapped = Some(Wrapped::wrap(&self.keys.root, passphrase)?);
-                    let successor = None;
                     let settled = Keys {
-                        successor,
+                        successor: None,
                         wrapped,
                         ..keys
                     };
                     settled.replace(&path)?;
                 }
             }
-            (None, Some(_)) => {
-                let successor = None;
-                Keys { successor, ..keys }.replace(&path)?;
+            (None, Some(_)) => Keys {
+                successor: None,
+                ..keys
             }
+            .replace(&path)?,
             (None, None) => {}
         }
         Ok(())

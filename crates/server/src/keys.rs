@@ -29,16 +29,19 @@ pub(crate) enum Command {
 
 /// Opens the server profile in `directory` the way it is configured to be unlocked.
 pub(crate) fn open(directory: Option<PathBuf>, create: bool) -> mail_store::Result<WithPasswords> {
-    let directory = directory.ok_or(mail_store::Error::NoProfileDirectory)?;
-    let backend = Backend::of_server(&directory)?;
+    let (directory, backend) = configured(directory)?;
     open_profile_asking(Some(directory), backend, &ask, create)
 }
 
-pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Failed> {
-    let directory = profile
-        .or_else(profile_directory)
-        .ok_or(mail_store::Error::NoProfileDirectory)?;
+/// The server profile in `directory`, and the way it is configured to be unlocked.
+fn configured(directory: Option<PathBuf>) -> mail_store::Result<(PathBuf, Backend)> {
+    let directory = directory.ok_or(mail_store::Error::NoProfileDirectory)?;
     let backend = Backend::of_server(&directory)?;
+    Ok((directory, backend))
+}
+
+pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Failed> {
+    let (directory, backend) = configured(profile.or_else(profile_directory))?;
     match command {
         Command::Export => {
             let export = export_root_key(Some(directory), backend, &ask)?;
