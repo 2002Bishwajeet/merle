@@ -26,6 +26,9 @@ use crate::theme::{self, StyledText as _, TextRole};
 /// What picking the choice at an index does.
 pub(crate) type Choose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
+/// What opening or closing a row does.
+type Toggle = Box<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
+
 impl SettingsScreen {
     /// A 28×16 switch for a setting, `cta` when on, that saves itself.
     pub(super) fn toggle(
@@ -260,7 +263,7 @@ pub(crate) struct Row {
 struct Opens {
     id: SharedString,
     body: Option<AnyElement>,
-    on_toggle: Box<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>,
+    on_toggle: Toggle,
 }
 
 impl Row {
