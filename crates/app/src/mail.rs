@@ -1069,7 +1069,6 @@ impl Mail {
                 .then(|| Store::open(&database, &key))
                 .transpose();
             let save = store.map_err(|error| error.to_string()).and_then(|store| {
-                // Only logged, so without the file's name.
                 draft_save(&account.identities, &draft, store.as_ref())
                     .map_err(|error| format!("one of its files can't be read ({})", error.source))
             });
