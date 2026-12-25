@@ -141,6 +141,8 @@ pub struct AccountState {
     pub failing_since: Option<SystemTime>,
     pub photo: Option<Photo>,
     worker: Option<Worker>,
+    /// Waiting for the keyring to give the password that starts its stopped sync again.
+    restarting: bool,
     /// The mailboxes the worker was asked for in the last [`OPENED_AGAIN`], and when.
     opened: HashMap<String, Instant>,
 }
@@ -858,6 +860,7 @@ impl Mail {
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo: photo.and_then(|png| Photo::decode(&png)),
                 worker: None,
+                restarting: false,
                 opened: HashMap::new(),
             });
             match password {
@@ -872,6 +875,7 @@ impl Mail {
     fn start(&mut self, index: usize, secret: String) {
         let credential = self.saved_credential(&self.accounts[index].account, secret);
         let state = &mut self.accounts[index];
+        state.restarting = false;
         let credential = match credential {
             Ok(credential) => credential,
             Err(error) => {
@@ -1677,6 +1681,9 @@ impl Mail {
             return;
         };
         let state = &self.accounts[index];
+        if state.restarting {
+            return;
+        }
         match (&state.status, &state.worker) {
             (Status::Stopped(_), _) => self.restart(index, cx),
             // Its sync ended, and only a new sign-in starts another.
@@ -1691,10 +1698,11 @@ impl Mail {
     }
 
     /// Starts the stopped account at `index` again once the keyring, read off the UI thread, gives
-    /// its password. Until then it shows as syncing with no worker, so another try does nothing.
+    /// its password. Until then it shows as syncing and another try does nothing; its old worker,
+    /// which still sends and downloads, stays unless the new one replaces it.
     fn restart(&mut self, index: usize, cx: &mut Context<Self>) {
         let state = &mut self.accounts[index];
-        state.worker = None;
+        state.restarting = true;
         let id = state.account.id;
         let (host, username) = (state.account.host.clone(), state.account.username.clone());
         let passwords = self.profile.passwords.clone();
@@ -1703,11 +1711,14 @@ impl Mail {
         cx.spawn(async move |this, cx| {
             let password = reading.await;
             this.update(cx, |this, cx| {
-                let Some(index) = this.accounts.iter().position(|state| {
-                    state.account.id == id && state.status == Status::Syncing && state.worker.is_none()
-                }) else {
+                let Some(index) = this
+                    .accounts
+                    .iter()
+                    .position(|state| state.account.id == id && state.restarting)
+                else {
                     return;
                 };
+                this.accounts[index].restarting = false;
                 match password {
                     Ok(Some(password)) => {
                         let checking = this.accounts[index].checking;
@@ -2000,11 +2011,12 @@ impl Mail {
 
     /// Takes `account`'s worker away, for its caller to wait until it stops.
     fn stop(&mut self, account: AccountId) -> Option<Worker> {
-        self.accounts
+        let state = self
+            .accounts
             .iter_mut()
-            .find(|state| state.account.id == account)?
-            .worker
-            .take()
+            .find(|state| state.account.id == account)?;
+        state.restarting = false;
+        state.worker.take()
     }
 
     /// Logs in to `account`'s servers with its saved password, off the UI thread, and logs out
@@ -2180,6 +2192,7 @@ impl Mail {
                     failing_since: None,
                     photo: None,
                     worker: None,
+                    restarting: false,
                     opened: HashMap::new(),
                 });
                 self.accounts.len() - 1
@@ -3257,20 +3270,24 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     async fn retrying_a_stopped_sync_reads_the_keyring_off_the_ui_thread(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = silent_account(&server);
         let pressed = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-            mail.accounts[0].worker = None;
             mail.set_status(account.id, Status::Stopped("disk full".into()));
             mail.profile.passwords.fail_next(&account.host, &account.username);
+            mail.retry_sync(account.id, cx);
             mail.retry_sync(account.id, cx);
             let state = &mail.accounts()[0];
             (state.status.clone(), state.worker.is_some())
         });
         cx.run_until_parked();
-        let failed = mail.read_with(cx, |mail, _| mail.accounts()[0].status.clone());
+        let failed = mail.read_with(cx, |mail, _| {
+            let state = &mail.accounts()[0];
+            (state.status.clone(), state.worker.is_some())
+        });
         mail.update(cx, |mail, cx| {
             mail.check_mail(cx);
             mail.check_mail(cx);
@@ -3283,8 +3300,11 @@ pub(crate) mod tests {
         assert_eq!(
             (pressed, failed, started),
             (
-                (Status::Syncing, false),
-                Status::Stopped("The keyring didn't read the password: Platform failure: locked".into()),
+                (Status::Syncing, true),
+                (
+                    Status::Stopped("The keyring didn't read the password: Platform failure: locked".into()),
+                    true
+                ),
                 (Some("Checking for new mail…".to_owned()), true)
             )
         );

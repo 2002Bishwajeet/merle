@@ -50,7 +50,9 @@ until then they are refused as `encrypted`. A message in a hidden mailbox is not
 `read_message`.
 
 `create_draft` keeps the draft in the store and queues it for the account's Drafts mailbox, so
-it works offline; the app's outbox saves it on the server once it is online. It takes
+it works offline; the app's outbox saves it on the server once it is online. A draft to be
+encrypted is never queued or saved on the server: it stays on this computer, listed under Drafts,
+and revising a draft to encrypt it deletes its earlier server copies. `create_draft` takes
 Bcc, and a reply (`in_reply_to`) or forward (`forward`) gets "Re:" or "Fwd:" and the original
 quoted below the body. It returns the `draft` and its `message_id`, which `revise_draft` and
 `discard_draft` take: they change only drafts that agent wrote, until the user edits, sends or
@@ -129,8 +131,8 @@ agent supplies no key and no tool imports one: the arguments are closed, so a ke
 refused. A request is refused, before anything is saved, when the user has no key for the
 account, or, for `encrypt`, when a recipient has no usable key (the error names those
 recipients) or the message has Bcc recipients, who could not read it. The approval card shows
-whether the message is signed and encrypted, and the fingerprints used. A draft saved in Drafts
-is not encrypted there; only the message that goes out is.
+whether the message is signed and encrypted, and the fingerprints used. Only the message that
+goes out is encrypted, so a draft to be encrypted is not saved in Drafts on the server.
 
 `read_message` and `read_thread` report, for each message, `encryption` (`none`, `decrypted`,
 `not_decrypted`) and `signature` (`none`, `verified`, `unknown_key`, `bad`, `unchecked` for an
