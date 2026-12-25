@@ -2947,6 +2947,45 @@ async fn identities_are_added_edited_made_default_and_removed_in_settings(cx: &m
 }
 
 #[gpui_kit::test]
+async fn an_address_two_accounts_send_from_is_made_default_only_for_the_one_whose_row_is_used(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        for _ in 0..2 {
+            app::demo::seed(store, 0).unwrap();
+        }
+        for mut account in store.accounts().unwrap() {
+            let shared = Identity {
+                email: "ada@work.example".into(),
+                ..account.identities.default_identity()
+            };
+            assert!(account.identities.add(shared));
+            store.save_account(&account).unwrap();
+        }
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Compose");
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("identities-2")
+            .click("identity-menu-ada@work.example", cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    click(cx, *window, "default-identity-ada@work.example");
+    let defaults = cx.update(|cx| {
+        let accounts = inbox.read(cx).mail().read(cx).store().accounts().unwrap();
+        accounts
+            .iter()
+            .map(|account| account.identities.default_identity().email)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(defaults, ["demo1@example.org", "ada@work.example"]);
+}
+
+#[gpui_kit::test]
 async fn settings_refuses_an_address_the_account_already_sends_from(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");

@@ -43,7 +43,8 @@ impl SettingsScreen {
         })
     }
 
-    /// The identities of one account, under its name when there are `several`.
+    /// The identities of one account, under its name when there are `several`. Its id keeps the rows
+    /// of two accounts that send from one address apart.
     fn account_identities(
         &self,
         state: &AccountState,
@@ -87,6 +88,7 @@ impl SettingsScreen {
                 .into_any_element(),
         };
         v_flex()
+            .id(SharedString::from(format!("identities-{}", account.0)))
             .w_full()
             .gap(space.lg)
             .when(several, |group| group.child(muted_line(state.label(), cx)))
