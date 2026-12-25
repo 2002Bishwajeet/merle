@@ -3,6 +3,7 @@
 //! sends its mail, each on a connection and a store connection of its own. What becomes of the
 //! work comes back as [`Report`]s.
 
+pub mod autoconfig;
 mod download;
 mod fetch;
 mod inbox;
@@ -14,7 +15,7 @@ mod tests;
 mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
-pub use fetch::{NotFetched, answer_within, fetch_missing, stream_part};
+pub use fetch::{NotFetched, fetch_missing, stream_part};
 pub use outbox::{Sending, SmtpLogin, draft_save, wait_for_rounds};
 #[cfg(feature = "testing")]
 pub use worker::next_page;

@@ -166,6 +166,12 @@ impl Login {
         }
     }
 
+    /// Signs in to the account's SMTP server through `smtp` and out again.
+    pub async fn check_smtp(&self, smtp: SmtpLogin) -> engine::Result<()> {
+        let signing_in = async { smtp(&self.account.smtp, &self.credential)?.sign_in().await };
+        answer_within(imap::CONNECT_TIMEOUT, signing_in).await
+    }
+
     /// The next page of `search` on a connection of its own, with the search to go on with.
     pub async fn next_page(&self, search: ServerSearch) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
         Box::pin(next_page(search, self.connect())).await

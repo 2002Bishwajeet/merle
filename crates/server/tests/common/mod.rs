@@ -134,11 +134,17 @@ impl Home {
         store.hand_over(id, None).unwrap();
     }
 
-    /// `merle-server` on this profile, with none of the machine's own settings.
+    /// `merle-server serve` on this profile, with none of the machine's own settings.
     pub fn command(&self) -> Command {
+        self.asked(&["serve"])
+    }
+
+    /// `merle-server` asked for `words` on this profile, with none of the machine's own settings.
+    pub fn asked(&self, words: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_merle-server"));
         command
-            .args(["serve", "--profile"])
+            .args(words)
+            .arg("--profile")
             .arg(&self.profile)
             .current_dir(self.directory())
             .env_remove("RUST_LOG")
@@ -151,6 +157,83 @@ impl Home {
     pub fn start(&self) -> Running {
         Running::new(&mut self.command())
     }
+}
+
+/// What a command printed, logged and exited with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub code: Option<i32>,
+    pub printed: String,
+    pub log: String,
+}
+
+impl Ran {
+    pub fn printed(self) -> String {
+        assert_eq!(self.code, Some(0), "{}", self.log);
+        self.printed
+    }
+
+    /// The log of a command that has to fail with `code`, and print nothing.
+    pub fn failed(self, code: i32) -> String {
+        assert_eq!((self.code, &*self.printed), (Some(code), ""), "{}", self.log);
+        self.log
+    }
+}
+
+/// Runs `command` with `input` piped in.
+pub fn run(command: &mut Command, input: &str) -> Ran {
+    let command = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    // A command that needs no password may be gone before it is written.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{input}\n").as_bytes())
+        .ok();
+    let output = child.wait_with_output().unwrap();
+    Ran {
+        code: output.status.code(),
+        printed: String::from_utf8(output.stdout).unwrap(),
+        log: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// `command` in `directory`, by a shell that lets a crash write a core file, which only the process itself
+/// then prevents.
+pub fn allowed_core_files(command: &Command, directory: &Path) -> Command {
+    let mut shell = Command::new("sh");
+    shell.args(["-c", "ulimit -c unlimited; exec \"$@\"", "sh"]);
+    shell.arg(command.get_program()).args(command.get_args());
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            shell.env(name, value);
+        }
+    }
+    shell.current_dir(directory);
+    shell
+}
+
+/// Whether the machine runs systemd and lets the tests use it, as in CI.
+pub fn has_systemd_and_sudo() -> bool {
+    let sudo_works = Command::new("sudo").args(["-n", "true"]).output();
+    Path::new("/run/systemd/system").is_dir() && sudo_works.is_ok_and(|output| output.status.success())
+}
+
+pub fn sudo(arguments: &[&str]) -> String {
+    let output = Command::new("sudo").arg("-n").args(arguments).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{arguments:?}: {said}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// What `id` says of the user of the tests, such as its name for `-un`.
+pub fn id(what: &str) -> String {
+    let output = Command::new("id").arg(what).output().unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 /// A running server and what it has logged.

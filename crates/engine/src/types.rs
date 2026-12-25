@@ -47,6 +47,13 @@ pub struct Account {
     pub oauth: Option<crate::Provider>,
 }
 
+impl Account {
+    /// Whether both sign in to the same server as the same user, and so share one saved password.
+    pub fn same_login(&self, other: &Account) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host) && self.username == other.username
+    }
+}
+
 /// How an account receives mail.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Protocol {

@@ -430,7 +430,6 @@ dependencies = [
  "engine",
  "fixture",
  "gpui-kit",
- "hickory-resolver",
  "idna",
  "image",
  "imap",
@@ -6302,6 +6301,7 @@ dependencies = [
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "engine",
  "htmd",
  "image",
  "mail-mime",
@@ -6318,17 +6318,22 @@ dependencies = [
  "env_logger",
  "fixture",
  "imap",
+ "jiff 1.1.1",
  "log",
+ "mail-mcp",
  "mail-server",
  "mail-service",
  "mail-smime",
  "mail-smtp",
  "mail-store",
+ "rmcp",
  "rustix",
  "rustls",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -6337,6 +6342,7 @@ version = "0.2.0-alpha.4"
 dependencies = [
  "engine",
  "fixture",
+ "hickory-resolver",
  "imap",
  "log",
  "mail-mime",
@@ -6349,6 +6355,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "ureq",
 ]
 
 [[package]]

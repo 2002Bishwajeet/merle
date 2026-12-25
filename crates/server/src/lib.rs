@@ -1,6 +1,8 @@
 //! `merle-server`: Merle without a window, for a machine that is always on (ADR-0009). `serve` syncs
-//! every account of a profile and sends its mail until it is told to stop. It listens on no port.
+//! every account of a profile and sends its mail until it is told to stop. It listens on no port. The
+//! other commands set up its accounts and what agents may see, also while it runs.
 
+mod admin;
 mod logger;
 mod serve;
 
@@ -8,18 +10,53 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: merle-server serve [--profile <dir>]";
+use engine::{AccountId, TlsMode};
+
+use crate::admin::{Command, NewServers, Server};
+
+const HELP: &str = "\
+Usage: merle-server <command> [--profile <dir>]
+
+  serve                              sync every account and send its mail until told to stop
+  account add <email>                add an account, with the servers autoconfig finds
+      --imap <host:port>             read it from this IMAP server instead
+      --pop3 <host:port>             read it from this POP3 server instead
+      --smtp <host:port>             send its mail through this server instead
+      --tls <implicit|starttls|none> how to encrypt to the servers named here; by default starttls on
+                                     ports 110, 143 and 587 and implicit on any other. none is for
+                                     servers on this machine only
+  account list                       print each account: id, address, protocol, sync status and since when
+  account remove <id>                remove an account, its mail here and its saved password
+  agents on                          let agents use the accounts and mailboxes they may see
+  agents off                         let agents use nothing
+  agents hide <id> [<mailbox>]       hide an account, or one of its mailboxes, from agents
+  agents show <id> [<mailbox>]       show it to them again
+  agents show                        print what agents may see
+  --help                             print this
+
+`account add` asks for the password, or reads it from standard input when that is no terminal. What a
+command prints is one record on each line, its fields separated by tabs. A command that fails says why
+on standard error and exits with 1, or with 2 when it was misspelt.
+
+Only the unit merle-server.service gets the key that opens the mail, so run every command but serve
+with merle-ctl, as root: `merle-ctl account list`.
+";
 const MISUSED: u8 = 2;
 
 /// Does what the command line `arguments` ask, without the program's name.
 pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     logger::start();
     logger::hide_from_crash_dumps();
-    let Some(profile) = parse(arguments) else {
-        log::error!("{USAGE}");
+    let Some((command, profile)) = parse(arguments) else {
+        log::error!("there is no such command: `merle-server --help` lists them");
         return ExitCode::from(MISUSED);
     };
-    match serve::serve(profile) {
+    let done = match command {
+        Asked::Help => admin::print(HELP).map_err(|error| error.to_string()),
+        Asked::Serve => serve::serve(profile).map_err(|error| error.to_string()),
+        Asked::Admin(command) => admin::run(command, profile).map_err(|error| error.to_string()),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             log::error!("{error}");
@@ -28,24 +65,135 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-/// The profile directory `serve` was given, if any, or `None` for anything but [`USAGE`].
-fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<Option<PathBuf>> {
-    let serve = arguments.next()? == "serve";
-    let profile = match arguments.next() {
-        Some(option) if option == "--profile" => Some(PathBuf::from(arguments.next()?)),
-        Some(_) => return None,
-        None => None,
+/// Panics as a bug would, with a password in the message.
+#[cfg(feature = "testing")]
+fn crash_if_asked(secret: &engine::Secret) {
+    if std::env::var_os("MERLE_TEST_CRASH").is_some() {
+        panic!("crashed with {}", secret.expose());
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Help,
+    Serve,
+    Admin(Command),
+}
+
+/// What the command line asks for and the profile directory it names, if any, or `None` for anything but
+/// what [`HELP`] lists.
+fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option<PathBuf>)> {
+    let (mut words, mut profile) = (Vec::new(), None);
+    while let Some(argument) = arguments.next() {
+        if argument != "--profile" {
+            words.push(argument.into_string().ok()?);
+        } else if profile.replace(PathBuf::from(arguments.next()?)).is_some() {
+            return None;
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let asked = match words[..] {
+        ["--help" | "-h" | "help", ..] | [_, "--help" | "-h"] | [_, _, "--help" | "-h"] => Asked::Help,
+        ["serve"] => Asked::Serve,
+        ["account", "add", ref rest @ ..] => {
+            let (email, servers) = added(rest)?;
+            Asked::Admin(Command::Add(email, servers))
+        }
+        ["account", "list"] => Asked::Admin(Command::List),
+        ["account", "remove", id] => Asked::Admin(Command::Remove(account(id)?)),
+        ["agents", "on"] => Asked::Admin(Command::LetAgents(true)),
+        ["agents", "off"] => Asked::Admin(Command::LetAgents(false)),
+        ["agents", "show"] => Asked::Admin(Command::ListAgents),
+        ["agents", shown @ ("show" | "hide"), id] => {
+            Asked::Admin(Command::ShowAgents(account(id)?, None, shown == "show"))
+        }
+        ["agents", shown @ ("show" | "hide"), id, mailbox] => {
+            let mailbox = Some(mailbox.to_owned());
+            Asked::Admin(Command::ShowAgents(account(id)?, mailbox, shown == "show"))
+        }
+        _ => return None,
     };
-    (serve && arguments.next().is_none()).then_some(profile)
+    Some((asked, profile))
+}
+
+fn account(id: &str) -> Option<AccountId> {
+    id.parse().ok().map(AccountId)
+}
+
+/// The address and the servers `account add` was given.
+fn added(words: &[&str]) -> Option<(String, NewServers)> {
+    let (mut email, mut tls, mut servers) = (None, None, NewServers::default());
+    let mut words = words.iter();
+    while let Some(&word) = words.next() {
+        let given_before = match word {
+            "--imap" => servers.imap.replace(server(words.next()?)?).is_some(),
+            "--pop3" => servers.pop3.replace(server(words.next()?)?).is_some(),
+            "--smtp" => servers.smtp.replace(server(words.next()?)?).is_some(),
+            "--tls" => tls.replace(tls_mode(words.next()?)?).is_some(),
+            _ if word.starts_with('-') || !engine::is_valid_email(word) => return None,
+            _ => email.replace(word.to_owned()).is_some(),
+        };
+        if given_before {
+            return None;
+        }
+    }
+    if servers.imap.is_some() && servers.pop3.is_some() {
+        return None;
+    }
+    let mut named: Vec<&mut Server> = [&mut servers.imap, &mut servers.pop3, &mut servers.smtp]
+        .into_iter()
+        .flatten()
+        .collect();
+    if let Some(tls) = tls {
+        if named.is_empty() {
+            return None;
+        }
+        named.iter_mut().for_each(|server| server.tls = tls);
+    }
+    Some((email?, servers))
+}
+
+/// The server at `address`, a host and a port, with the encryption usual on that port.
+fn server(address: &str) -> Option<Server> {
+    let (host, port) = address.rsplit_once(':')?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let port = port.parse().ok().filter(|&port| port != 0)?;
+    (!host.is_empty()).then(|| Server {
+        host: host.to_owned(),
+        port,
+        tls: usual_tls(port),
+    })
+}
+
+fn usual_tls(port: u16) -> TlsMode {
+    match port {
+        110 | 143 | 587 => TlsMode::StartTls,
+        _ => TlsMode::Implicit,
+    }
+}
+
+fn tls_mode(name: &str) -> Option<TlsMode> {
+    match name {
+        "implicit" => Some(TlsMode::Implicit),
+        "starttls" => Some(TlsMode::StartTls),
+        "none" => Some(TlsMode::Plain),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parsed(line: &str) -> Option<(Asked, Option<PathBuf>)> {
+        parse(line.split_whitespace().map(OsString::from))
+    }
+
     #[test]
     fn serve_takes_a_profile_directory_and_nothing_else() {
-        let parsed = |line: &str| parse(line.split_whitespace().map(OsString::from));
         assert_eq!(
             [
                 "serve",
@@ -58,8 +206,8 @@ mod tests {
             ]
             .map(parsed),
             [
-                Some(None),
-                Some(Some(PathBuf::from("/srv/mail"))),
+                Some((Asked::Serve, None)),
+                Some((Asked::Serve, Some(PathBuf::from("/srv/mail")))),
                 None,
                 None,
                 None,
@@ -67,5 +215,56 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    fn servers(line: &str) -> Option<NewServers> {
+        match parsed(line)?.0 {
+            Asked::Admin(Command::Add(_, servers)) => Some(servers),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_server_is_encrypted_as_usual_on_its_port_unless_told() {
+        let modes = |options: &str| {
+            let servers = servers(&format!("account add ada@example.org {options}"))?;
+            let tls = |server: Option<Server>| server.map(|server| server.tls);
+            Some([servers.imap, servers.pop3, servers.smtp].map(tls))
+        };
+        let (implicit, starttls) = (Some(TlsMode::Implicit), Some(TlsMode::StartTls));
+        assert_eq!(
+            [
+                modes(""),
+                modes("--imap mail.example.org:993 --smtp mail.example.org:587"),
+                modes("--pop3 mail.example.org:110"),
+                modes("--imap [::1]:1143 --smtp [::1]:1025 --tls starttls"),
+            ],
+            [
+                Some([None, None, None]),
+                Some([implicit, None, starttls]),
+                Some([None, starttls, None]),
+                Some([starttls, None, starttls]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_account_with_options_that_make_no_sense_is_refused() {
+        for line in [
+            "account add",
+            "account add ada",
+            "account add ada@example.org bob@example.org",
+            "account add ada@example.org --imap mail.example.org",
+            "account add ada@example.org --imap mail.example.org:0",
+            "account add ada@example.org --imap a.example:993 --pop3 a.example:995",
+            "account add ada@example.org --imap a.example:993 --imap b.example:993",
+            "account add ada@example.org --tls implicit",
+            "account add ada@example.org --imap a.example:993 --tls yes",
+            "account add ada@example.org --password secret",
+            "account remove ada@example.org",
+            "agents hide",
+        ] {
+            assert_eq!(parsed(line), None, "{line}");
+        }
     }
 }

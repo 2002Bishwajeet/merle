@@ -57,74 +57,101 @@ pub(crate) const MAILBOX_COLUMNS: &str = "b.id, b.name, b.delimiter, b.role, b.u
 /// What the mailbox `b` holds, as [`Mailbox::purpose`] says it.
 pub(crate) const PURPOSE: &str = "coalesce(b.role, b.spare_role)";
 
+fn save_account_on(tx: &Transaction<'_>, account: &Account) -> Result<()> {
+    let hide_from_agents: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
+         AND EXISTS (SELECT 1 FROM settings WHERE name = ?2 AND value = '1')",
+        params![account.id.0, AGENTS],
+        |row| row.get(0),
+    )?;
+    let (protocol, delete_after_days) = match account.protocol {
+        Protocol::Imap => ("imap", None),
+        Protocol::Pop3 { delete_after_days } => ("pop3", delete_after_days),
+    };
+    tx.execute(
+        "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
+         smtp_username, protocol, pop3_delete_after_days, oauth)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6,
+         smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10, protocol = ?11,
+         pop3_delete_after_days = ?12, oauth = ?13",
+        params![
+            account.id.0,
+            account.host,
+            account.port,
+            tls_name(account.tls),
+            account.username,
+            account.name,
+            account.smtp.host,
+            account.smtp.port,
+            tls_name(account.smtp.tls),
+            account.smtp.username,
+            protocol,
+            delete_after_days,
+            account.oauth.map(Provider::key),
+        ],
+    )?;
+    if hide_from_agents {
+        tx.execute(
+            "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, TRUE, FALSE)",
+            [account.id.0],
+        )?;
+    }
+    if matches!(account.protocol, Protocol::Pop3 { .. }) {
+        pop3::create_local_mailboxes(tx, account.id)?;
+    }
+    tx.execute("DELETE FROM identities WHERE account_id = ?1", [account.id.0])?;
+    let default = account.identities.default_identity();
+    for (position, identity) in account.identities.all().iter().enumerate() {
+        let reply_to = identity.reply_to.as_ref();
+        tx.execute(
+            "INSERT INTO identities (account_id, position, name, email, reply_to_name,
+             reply_to_email, signature, is_default) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                account.id.0,
+                position,
+                identity.name,
+                identity.email,
+                reply_to.and_then(|a| a.name.as_deref()),
+                reply_to.map(|a| &a.email),
+                identity.signature,
+                *identity == default,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Inserts or replaces the account and its identities. A POP3 account gets its local
     /// mailboxes. An account new to the store while agent access is on starts hidden from agents.
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
-        let hide_from_agents: bool = tx.query_row(
-            "SELECT NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
-             AND EXISTS (SELECT 1 FROM settings WHERE name = ?2 AND value = '1')",
-            params![account.id.0, AGENTS],
-            |row| row.get(0),
-        )?;
-        let (protocol, delete_after_days) = match account.protocol {
-            Protocol::Imap => ("imap", None),
-            Protocol::Pop3 { delete_after_days } => ("pop3", delete_after_days),
-        };
-        tx.execute(
-            "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
-             smtp_username, protocol, pop3_delete_after_days, oauth)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6,
-             smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10, protocol = ?11,
-             pop3_delete_after_days = ?12, oauth = ?13",
-            params![
-                account.id.0,
-                account.host,
-                account.port,
-                tls_name(account.tls),
-                account.username,
-                account.name,
-                account.smtp.host,
-                account.smtp.port,
-                tls_name(account.smtp.tls),
-                account.smtp.username,
-                protocol,
-                delete_after_days,
-                account.oauth.map(Provider::key),
-            ],
-        )?;
-        if hide_from_agents {
-            tx.execute(
-                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, TRUE, FALSE)",
-                [account.id.0],
-            )?;
-        }
-        if matches!(account.protocol, Protocol::Pop3 { .. }) {
-            pop3::create_local_mailboxes(&tx, account.id)?;
-        }
-        tx.execute("DELETE FROM identities WHERE account_id = ?1", [account.id.0])?;
-        let default = account.identities.default_identity();
-        for (position, identity) in account.identities.all().iter().enumerate() {
-            let reply_to = identity.reply_to.as_ref();
-            tx.execute(
-                "INSERT INTO identities (account_id, position, name, email, reply_to_name,
-                 reply_to_email, signature, is_default) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    account.id.0,
-                    position,
-                    identity.name,
-                    identity.email,
-                    reply_to.and_then(|a| a.name.as_deref()),
-                    reply_to.map(|a| &a.email),
-                    identity.signature,
-                    *identity == default,
-                ],
-            )?;
-        }
+        save_account_on(&tx, account)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Saves `account` as a new one, under an id past every one stored or in the
+    /// [client log](Self::client_log), and returns it: one that was removed must not stand for another.
+    pub fn add_account(&mut self, account: &Account) -> Result<AccountId> {
+        let tx = self.write()?;
+        let last: u64 = tx.query_row(
+            "SELECT max(coalesce((SELECT max(id) FROM accounts), 0),
+                 coalesce((SELECT max(account_id) FROM client_log), 0))",
+            [],
+            |row| row.get(0),
+        )?;
+        let id = AccountId(last + 1);
+        save_account_on(
+            &tx,
+            &Account {
+                id,
+                ..account.clone()
+            },
+        )?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {

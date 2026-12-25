@@ -66,6 +66,16 @@ pub fn open() -> Fixture {
     }
 }
 
+/// The store's database, as other code with its key opens it.
+pub fn database(fixture: &Fixture) -> rusqlite::Connection {
+    let database = rusqlite::Connection::open(&fixture.path).unwrap();
+    let key = "11".repeat(32);
+    database
+        .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+        .unwrap();
+    database
+}
+
 pub fn address(email: &str) -> Address {
     Address {
         name: None,
