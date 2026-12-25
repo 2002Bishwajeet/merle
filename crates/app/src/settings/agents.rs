@@ -1,7 +1,7 @@
 //! Settings › Agents: what agents connected through MCP may see and do, whom they may write to,
 //! and every call they made (ADR-0008).
 
-use engine::{AccountId, AgentTool, is_valid_email};
+use engine::{AccountId, AgentTool, MailboxRole, is_valid_email};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
@@ -118,7 +118,7 @@ impl SettingsScreen {
                 let (role, purpose) = (mailbox.role, mailbox.purpose());
                 let (name, control) = (mailbox.name, folders.clone());
                 Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
-                    .label(role.map_or_else(|| name.clone(), |role| crate::inbox::role_name(role).to_owned()))
+                    .label(folder_label(role, &name))
                     .checked(agents.sees_mailbox(id, &name, purpose))
                     .disabled(!agents.sees_account(id))
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -238,11 +238,7 @@ impl SettingsScreen {
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, mailbox)| !agreed.sees_mailbox(account, &mailbox.name, mailbox.purpose()))
-            .map(|(_, mailbox)| {
-                mailbox
-                    .role
-                    .map_or(mailbox.name, |role| crate::inbox::role_name(role).to_owned())
-            })
+            .map(|(_, mailbox)| folder_label(mailbox.role, &mailbox.name))
             .collect();
         let folders = match hidden.split_last() {
             None => "in every folder".to_owned(),
@@ -394,6 +390,10 @@ fn checkboxes(name: &'static str, note: impl IntoElement, boxes: Vec<Checkbox>, 
                     .map(|checkbox| div().w_1_3().pr(space.sm).child(checkbox)),
             ),
         )
+}
+
+fn folder_label(role: Option<MailboxRole>, name: &str) -> String {
+    role.map_or(name, |role| crate::inbox::role_name(role)).to_owned()
 }
 
 fn tool_label(tool: AgentTool) -> &'static str {

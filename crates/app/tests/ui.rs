@@ -8,7 +8,7 @@ use engine::{
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta,
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta, SharedString,
     TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use mail_store::{Order, Store, ThreadRow};
@@ -2615,7 +2615,7 @@ async fn moving_past_a_message_leaves_it_unread_and_the_one_stopped_on_is_marked
     assert_eq!(read, [true, false, false]);
 }
 
-fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click(id, cx);
@@ -3878,24 +3878,8 @@ async fn on_the_agents_page(
     })
     .await;
     press(cx, opened.window, "ctrl-,");
-    let settings = cx.update(|cx| opened.inbox.read(cx).settings().cloned()).unwrap();
-    cx.update_window(opened.window, |_, window, cx| {
-        settings.update(cx, |settings, cx| {
-            settings.show(app::settings::Area::Agents, window, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, opened.window);
+    click_area(cx, opened.window, "Agents");
     (opened, added)
-}
-
-fn click_switch(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(ElementId::Name(id.into()), cx);
-    })
-    .unwrap();
-    settle(cx, window);
 }
 
 /// Whether the account's switch is on, and whether agents see it in the store.
@@ -3930,16 +3914,16 @@ async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &m
     let (window, id) = (opened.window, ids[0]);
     let switch = format!("agents-account-{}", id.0);
 
-    click_switch(cx, window, switch.clone());
+    click(cx, window, SharedString::from(switch.clone()));
     let (title, ok) = dialog(cx, window);
     click(cx, window, "cancel");
     let cancelled = shared(cx, &opened, id);
-    click_switch(cx, window, switch.clone());
+    click(cx, window, SharedString::from(switch.clone()));
     let asked_again = dialog(cx, window).0.is_some();
     click(cx, window, "ok");
     let agreed = shared(cx, &opened, id);
-    click_switch(cx, window, switch.clone());
-    click_switch(cx, window, switch);
+    click(cx, window, SharedString::from(switch.clone()));
+    click(cx, window, SharedString::from(switch));
     let again = (dialog(cx, window).0, shared(cx, &opened, id));
 
     let label = cx.update(|cx| opened.inbox.read(cx).mail().read(cx).accounts()[0].label());
@@ -3967,7 +3951,7 @@ async fn turning_agents_on_shows_no_account_the_user_has_not_agreed_to(cx: &mut 
         settings.agents.agree_to_account(ids[0]);
     })
     .await;
-    click_switch(cx, opened.window, "agents-enabled".into());
+    click(cx, opened.window, "agents-enabled");
     let seen: Vec<_> = ids.iter().map(|&id| shared(cx, &opened, id)).collect();
     assert_eq!(
         (dialog(cx, opened.window).0, seen),
