@@ -599,8 +599,8 @@ impl Sealed {
                 found = true;
                 let sealed = self.root().0.seal(&table.row(&id), &key).map_err(Error::Key)?;
                 let update = format!(
-                    "UPDATE {} SET key = ?2, sealed = 1 WHERE fingerprint = ?1",
-                    table.name
+                    "UPDATE {} SET {} = ?2, sealed = 1 WHERE {} = ?1",
+                    table.name, table.secret, table.id
                 );
                 changes.execute(&update, params![id, sealed])?;
                 may_crash();
