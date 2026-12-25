@@ -135,6 +135,9 @@ pub struct AccountState {
     /// The furthest count of each mailbox that had mail left to fetch since the sync last caught up,
     /// and the UIDs it counts.
     furthest: HashMap<MailboxId, (UidValidity, SyncProgress)>,
+    /// The count of a mailbox that still had older mail to fetch when the sync last caught up, as
+    /// after the server turned a batch away: of the last one fetched, if it is short.
+    pub(crate) left: Option<SyncProgress>,
     /// Looking for new mail because the user asked, until the sync catches up or fails.
     checking: bool,
     /// When its sync last caught up with the server, since the app started.
@@ -906,6 +909,7 @@ impl Mail {
                 status: Status::NoPassword,
                 progress: None,
                 furthest: HashMap::new(),
+                left: None,
                 checking: false,
                 synced_at: None,
                 failing_since: self.store.failing_since(id).ok().flatten(),
@@ -2371,6 +2375,7 @@ impl Mail {
                     status: Status::NoPassword,
                     progress: None,
                     furthest: HashMap::new(),
+                    left: None,
                     checking: false,
                     synced_at: None,
                     failing_since: None,
@@ -2433,6 +2438,7 @@ impl Mail {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                         self.save_drafts_back_from_trash(cx);
                     }
+                    let left = caught_up.then(|| self.left(account)).flatten();
                     self.set_status(account, status);
                     if progress.is_some() {
                         self.set_failing_since(account, None);
@@ -2442,8 +2448,9 @@ impl Mail {
                             state.progress = Some(progress);
                         }
                         if caught_up {
-                            let left = |id| matches!(self.store.history_below(id), Ok(Some(_)));
-                            state.furthest.retain(|id, _| left(*id));
+                            let short = |id| matches!(self.store.history_below(id), Ok(Some(_)));
+                            state.furthest.retain(|id, _| short(*id));
+                            state.left = left;
                             state.synced_at = Some(SystemTime::now());
                         }
                     }
@@ -2524,6 +2531,23 @@ impl Mail {
             },
             _ => reported,
         }
+    }
+
+    /// The [`Mail::history`] of the mailbox of `account` fetched last, else of the Inbox, else of any
+    /// that has a count.
+    fn left(&mut self, account: AccountId) -> Option<SyncProgress> {
+        let state = self.accounts.iter().find(|state| state.account.id == account)?;
+        let last = state.progress.as_ref().or(state.left.as_ref());
+        let last = last.map(|progress| progress.mailbox.clone());
+        let mut mailboxes = self.store.mailboxes(account).unwrap_or_default();
+        mailboxes.sort_by_key(|(_, mailbox)| {
+            let fetched_last = last.as_ref() == Some(&mailbox.name);
+            (!fetched_last, mailbox.role != Some(MailboxRole::Inbox))
+        });
+        let mut counts = mailboxes
+            .iter()
+            .filter_map(|(id, mailbox)| self.history(account, *id, mailbox, None));
+        counts.find(|count| count.total > 0)
     }
 
     /// How much of `mailbox` is here while sync has older mail of it left to fetch. A total of 0

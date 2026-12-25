@@ -2027,6 +2027,62 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn first_sync_keeps_its_count_while_it_waits_with_history_left(cx: &mut TestAppContext) {
+        let opened = open_first_sync(cx).await;
+        let set_left = |cx: &mut TestAppContext, names: &[&str]| {
+            opened.mail.update(cx, |mail, _| {
+                let store = mail.store_mut();
+                for (id, mut mailbox) in store.mailboxes(opened.account).unwrap() {
+                    let below = engine::Uid::new(1).filter(|_| names.contains(&mailbox.name.as_str()));
+                    if let Some(sync) = &mut mailbox.sync {
+                        sync.message_count = 5040;
+                    }
+                    store.save_mailbox(opened.account, &mailbox).unwrap();
+                    engine::LocalStore::set_history_below(store, id, below).unwrap();
+                }
+            });
+        };
+        let archive = |done| SyncEvent::Progress {
+            mailbox: "Archive".into(),
+            done,
+            total: 5040,
+        };
+        set_left(cx, &["Archive", "INBOX"]);
+        let events = [
+            progress(2000, 5040),
+            SyncEvent::Watching,
+            SyncEvent::Watching,
+            progress(2200, 5040),
+            archive(200),
+            SyncEvent::Watching,
+        ];
+        let shown = events.map(|event| opened.report(cx, event));
+        set_left(cx, &["INBOX"]);
+        let archive_here = opened.report(cx, SyncEvent::Watching);
+        set_left(cx, &[]);
+        let all_here = opened.report(cx, SyncEvent::Watching);
+        let said = |percent, counts: &str| (percent, Some(format!("{counts} · you can start reading now")));
+        let first = said(39.6, "Inbox · 2,000 of 5,040");
+        let second = said(43.6, "Inbox · 2,200 of 5,040");
+        let other = said(3.9, "Archive · 200 of 5,040");
+        assert_eq!(
+            shown,
+            [
+                first.clone(),
+                first.clone(),
+                first,
+                second.clone(),
+                other.clone(),
+                other
+            ]
+        );
+        assert_eq!(
+            [archive_here, all_here],
+            [second, (100., Some("Up to date".to_owned()))]
+        );
+    }
+
+    #[gpui_kit::test]
     async fn first_sync_looks_for_the_folders_until_the_first_count(cx: &mut TestAppContext) {
         let opened = open_first_sync(cx).await;
         opened

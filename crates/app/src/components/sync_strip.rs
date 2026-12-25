@@ -115,14 +115,21 @@ impl FetchBar {
 }
 
 /// What the page of a new account shows of its first sync: a bar, gone while the sync is stopped,
-/// and the line under it. `counted` puts a count in words, and `done` says that the mail is here.
+/// and the line under it. `counted` puts a count in words, and `done` says that the mail is here,
+/// once no older mail is left to fetch.
 pub(crate) fn first_sync(
     state: &AccountState,
     counted: impl FnOnce(&SyncProgress) -> String,
     done: &str,
 ) -> (Option<FetchBar>, String) {
-    match (&state.status, &state.progress) {
-        (Status::Syncing, Some(progress)) => (Some(FetchBar::At(progress.percent())), counted(progress)),
+    let count = match state.status {
+        Status::UpToDate => &state.left,
+        _ => &state.progress,
+    };
+    match (&state.status, count) {
+        (Status::Syncing | Status::UpToDate, Some(count)) => {
+            (Some(FetchBar::At(count.percent())), counted(count))
+        }
         (Status::Syncing, None) => {
             let sought = match state.account.protocol {
                 Protocol::Imap => "folders",
@@ -134,7 +141,7 @@ pub(crate) fn first_sync(
                 state.sync_line().unwrap_or_else(signed_in),
             )
         }
-        (Status::UpToDate, _) => (Some(FetchBar::At(100.)), done.to_owned()),
+        (Status::UpToDate, None) => (Some(FetchBar::At(100.)), done.to_owned()),
         _ => (None, state.status_line().unwrap_or_default()),
     }
 }
