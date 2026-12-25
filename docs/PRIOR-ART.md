@@ -52,3 +52,38 @@ None of the three is a full model for us. All of them store mail unencrypted, tw
   - sync orchestration in the UI crate;
   - async-std mixed with smol;
   - no CI.
+
+## Photos inside OpenPGP keys (#697)
+
+Tried with rPGP 0.22.1, GnuPG 2.4.9 and the fixture: `crates/pgp/tests/{photo,gnupg,fixture_photo}.rs`.
+
+**rPGP and gpg.** A photo made by rPGP passes `gpg --check-signatures`, and gpg hands the same JPEG to a viewer; a photo gpg added reads back in Merle, from the public and the secret key. Merle's exported key keeps it, and a key with it removed is valid. Removal reaches nobody who already has the key, because gpg merges what it imports.
+
+**Reading others' photos.**
+
+| Photo | What happens to the key |
+| --- | --- |
+| Broken or non-JPEG bytes | Usable; rPGP hands the bytes on unchecked |
+| Unsigned | Usable; the photo is dropped |
+| 5 MB | Usable in rPGP; `gpg` refuses the whole key ("keyblock too large"), and a lookup over 1 MiB finds nothing |
+| Bad signature | **Merle refuses the whole key** |
+| Revoked | Usable, and the photo is still listed: a reader has to check for the revocation |
+
+The bad signature row has a wider cause that predates photos: rPGP's `verify_bindings` checks every certification against the key's own primary key, so Merle also refuses a key that someone else signed, with or without a photo.
+
+**Size.** With Merle's own key the `Autocrypt` header is 597 bytes without a photo. A photo makes it 6,483 bytes at 4 KiB, 12,171 at 8 KiB and 17,863 at 12 KiB; 96 px and 128 px weigh the same for the same bytes. The fixture's server delivered the 12 KiB one.
+
+**How it would travel.**
+
+- **Autocrypt:** [Level 1](https://autocrypt.org/level1.html) says the key data holds exactly five packets, none of them a photo, and that a header over 10 KiB must not be sent and should be treated as invalid. An 8 KiB photo is over that, so a receiver that follows it loses the key as well. Read, not tried against other clients.
+- **keys.openpgp.org:** [strips image attributes](https://keys.openpgp.org/about/privacy) on upload. Read; no test key was uploaded.
+- **WKD:** GnuPG's publishing tools export with a [`keep-uid` filter](https://github.com/gpg/gnupg/blob/master/tools/wks-util.c), which dropped the photo when the same filter was tried with `gpg --export`. A domain that publishes a plain export by hand keeps it, and Merle's lookup reads it up to 1 MiB. The [draft](https://datatracker.ietf.org/doc/draft-koch-openpgp-webkey-service/) asks to remove other user IDs.
+- **A hand-sent file** (`Copy public key`): kept.
+
+**Other programs.**
+
+- **gpg** keeps it (also with `export-clean`, `export-minimal` and `export-dane`) and shows it only with [`show-photos`](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html).
+- **Thunderbird** does not show it: [its key reader](https://github.com/thunderbird/thunderbird-desktop/blob/main/mail/extensions/openpgp/content/modules/RNP.sys.mjs) skips the `(photo)` entry. Its library, RNP, only [recently gained a call to read one](https://github.com/rnpgp/rnp/pull/2430). Read, not installed.
+- **Sequoia** [parses JPEG attributes](https://gitlab.com/sequoia-pgp/sequoia/-/blob/main/openpgp/src/packet/user_attribute.rs), but the source of its command line, [`sq` 1.5.1](https://crates.io/crates/sequoia-sq), has no command that shows or adds one. Read, not installed.
+
+**Advice:** don't build #698. Autocrypt is how Merle's key reaches people and it has no room for a photo, the public directories strip it, and Thunderbird and `sq` would not show it: it would reach only someone who is handed the key file. #699 can still read photos from keys, if it decodes them as untrusted bytes and checks for revocation; `People with your key` leaves DESIGN.md.
