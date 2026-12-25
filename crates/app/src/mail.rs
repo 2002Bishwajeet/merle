@@ -1069,7 +1069,9 @@ impl Mail {
                 .then(|| Store::open(&database, &key))
                 .transpose();
             let save = store.map_err(|error| error.to_string()).and_then(|store| {
-                draft_save(&account.identities, &draft, store.as_ref()).map_err(|error| error.to_string())
+                // Only logged, so without the file's name.
+                draft_save(&account.identities, &draft, store.as_ref())
+                    .map_err(|error| format!("one of its files can't be read ({})", error.source))
             });
             (draft, save)
         });
@@ -4955,6 +4957,32 @@ pub(crate) mod tests {
                     uids: vec![engine::Uid::new(7).unwrap()],
                 }
             })
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_unreadable_attachment_is_logged_without_its_name(cx: &mut TestAppContext) {
+        let profile = tempfile::tempdir().unwrap();
+        mail_service::diagnostics::start("merle", profile.path());
+        let (_directory, mail) = open(cx);
+        mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let gone = engine::AttachedFile {
+                path: profile.path().join("gone").display().to_string(),
+                name: "payslip-ravi.pdf".into(),
+                size: 8,
+                kept: None,
+            };
+            let draft = local_draft(account, "demo1@example.org", vec![gone]);
+            mail.keep_draft(&draft).unwrap();
+            mail.save_draft_to_server(draft, cx);
+        });
+        cx.run_until_parked();
+        let log = std::fs::read_to_string(profile.path().join("logs/merle.log")).unwrap();
+        assert!(
+            log.contains("wasn't saved to the server") && !log.contains("payslip"),
+            "{log}"
         );
     }
 
