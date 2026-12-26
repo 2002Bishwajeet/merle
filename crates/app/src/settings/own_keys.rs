@@ -21,6 +21,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use jiff::{ToSpan as _, ZonedDateTime};
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_smime::Certificate;
 
 use super::SettingsScreen;
 use super::accounts::item;
@@ -32,7 +33,7 @@ use crate::assets::KEY_WAVES_PATH;
 use crate::attachments::download_dir;
 use crate::components::{Avatar, error_line, muted_line, small_button};
 use crate::dates;
-use crate::openpgp::{self, KeyState, KeyStep, OwnKeys};
+use crate::openpgp::{self, Certified, KeyState, KeyStep, OwnKeys};
 use crate::photo::Photo;
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -98,9 +99,8 @@ struct OwnRow<'a> {
     owner: Option<Address>,
     key: Option<&'a PublicKey>,
     state: KeyState,
-    /// Whether each of the user's addresses it is for has a valid S/MIME certificate, which its mail
-    /// uses while no key can be.
-    certificate: bool,
+    /// What S/MIME does for each of the user's addresses it is for, while no key can be used.
+    certificate: Option<Certified>,
 }
 
 impl SettingsScreen {
@@ -132,9 +132,15 @@ impl SettingsScreen {
             now: SystemTime::now(),
         };
         let certified = |email: &str| {
-            self.certificates
-                .iter()
-                .any(|cert| cert.has_email(email) && cert.valid_at(own.now) && cert.signs())
+            let has = |usable: fn(&Certificate) -> bool| {
+                self.certificates
+                    .iter()
+                    .any(|cert| cert.has_email(email) && cert.valid_at(own.now) && usable(cert))
+            };
+            has(Certificate::signs).then(|| match has(Certificate::encrypts) {
+                true => Certified::SignsAndEncrypts,
+                false => Certified::Signs,
+            })
         };
         let mut listed: Vec<OwnRow> = Vec::new();
         for state in accounts {
@@ -169,7 +175,9 @@ impl SettingsScreen {
                 certificate: addresses
                     .iter()
                     .filter(|email| key.has_email(email))
-                    .all(|email| certified(email)),
+                    .map(|email| certified(email))
+                    .min()
+                    .flatten(),
             });
         }
         listed
@@ -361,7 +369,7 @@ impl SettingsScreen {
         let create = own
             .owner
             .clone()
-            .filter(|_| next == Some(KeyStep::Create) || own.state == KeyState::Certificate);
+            .filter(|_| next == Some(KeyStep::Create) || matches!(own.state, KeyState::Certificate(_)));
         let create = create.map(|owner| {
             let id = id.clone();
             button("generate", "Create a key", None, next == Some(KeyStep::Create))
@@ -936,7 +944,8 @@ fn standing(state: KeyState) -> Standing {
     let date = |at| dates::date(at, SystemTime::now(), &TimeZone::system());
     let words = match state {
         KeyState::NoKey => "No key".into(),
-        KeyState::Certificate => "S/MIME certificate".into(),
+        KeyState::Certificate(Certified::SignsAndEncrypts) => "S/MIME certificate".into(),
+        KeyState::Certificate(Certified::Signs) => "S/MIME certificate, signs only".into(),
         KeyState::NotBackedUp => "Not backed up".into(),
         KeyState::BackedUp(at) => format!("Backed up on {}", date(at)),
         KeyState::Expires(at) => format!("Expires on {}", date(at)),
@@ -949,7 +958,9 @@ fn standing(state: KeyState) -> Standing {
     };
     let icon = match state {
         KeyState::NoKey | KeyState::OtherAddress | KeyState::Replaced => None,
-        KeyState::BackedUp(_) | KeyState::Certificate => Some(IconName::CircleCheck),
+        KeyState::BackedUp(_) | KeyState::Certificate(Certified::SignsAndEncrypts) => {
+            Some(IconName::CircleCheck)
+        }
         _ => Some(IconName::TriangleAlert),
     };
     Standing {
@@ -967,7 +978,7 @@ fn in_use(state: KeyState, cx: &App) -> (Option<IconName>, &'static str, Hsla) {
             return (Some(IconName::CircleCheck), "In use", theme.success);
         }
         KeyState::OtherAddress => return (None, "For another address", theme.muted_foreground),
-        KeyState::NoKey | KeyState::Certificate | KeyState::Replaced => {
+        KeyState::NoKey | KeyState::Certificate(_) | KeyState::Replaced => {
             return (None, "Not in use", theme.muted_foreground);
         }
         KeyState::Expired(_) => "Expired",
@@ -991,7 +1002,11 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
             "Your key is for another address, so mail from this one can't use it. With a key of its own, people \
              can send you mail only you can read, and check that yours is from you."
         }
-        KeyState::Certificate => {
+        KeyState::Certificate(Certified::Signs) => {
+            "Mail from this address is signed with your S/MIME certificate, but the certificate can't encrypt. If \
+             you create a key, mail uses the key instead."
+        }
+        KeyState::Certificate(Certified::SignsAndEncrypts) => {
             "Mail from this address is signed and encrypted with your S/MIME certificate. If you create a key, \
              mail uses the key instead."
         }
@@ -1004,7 +1019,11 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         KeyState::Expires(_) => {
             "After that day nobody can encrypt to it. Extended, it is still the same key to everyone who has it."
         }
-        KeyState::Expired(_) if own.certificate => {
+        KeyState::Expired(_) if own.certificate == Some(Certified::Signs) => {
+            "Nobody can encrypt to it any more. Until it is extended, your mail is signed with your S/MIME \
+             certificate but can't be encrypted."
+        }
+        KeyState::Expired(_) if own.certificate.is_some() => {
             "Nobody can encrypt to it any more. Until it is extended, your mail is signed and encrypted with your \
              S/MIME certificate."
         }
@@ -1018,7 +1037,11 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         KeyState::CannotSign => {
             "This key can't sign your mail. Create a new one, and this one stays to open old mail."
         }
-        KeyState::Revoked if own.certificate => {
+        KeyState::Revoked if own.certificate == Some(Certified::Signs) => {
+            "A revoked key can't be used again. Until you create a new one, your mail is signed with your S/MIME \
+             certificate but can't be encrypted."
+        }
+        KeyState::Revoked if own.certificate.is_some() => {
             "A revoked key can't be used again. Until you create a new one, your mail is signed and encrypted with \
              your S/MIME certificate."
         }
@@ -1027,7 +1050,7 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         }
         KeyState::Replaced => "Your mail uses another key. This one stays to open mail encrypted to it.",
     };
-    let explains = own.key.is_none() && own.state != KeyState::Certificate;
+    let explains = own.key.is_none() && !matches!(own.state, KeyState::Certificate(_));
     v_flex()
         .max_w(theme::accounts::settings_note_width())
         .gap(theme.spacing_tokens().sm)

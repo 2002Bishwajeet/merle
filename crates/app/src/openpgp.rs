@@ -320,12 +320,19 @@ fn record_backup(store: &mut Store, fingerprint: &Fingerprint, keys: &ReadOnlyKe
 /// How long before a key expires its owner is asked to extend it.
 const EXPIRES_SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// What the user's S/MIME certificates that are valid now do for the mail of an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Certified {
+    Signs,
+    SignsAndEncrypts,
+}
+
 /// How it stands with the key of one of the user's addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyState {
     NoKey,
-    /// No key, but an S/MIME certificate that signs and encrypts instead.
-    Certificate,
+    /// No key, but an S/MIME certificate instead.
+    Certificate(Certified),
     NotBackedUp,
     /// The last backup was written then.
     BackedUp(SystemTime),
@@ -353,12 +360,15 @@ impl KeyState {
     /// What the key needs, if anything.
     pub fn next(self) -> Option<KeyStep> {
         match self {
-            Self::NoKey | Self::CannotEncrypt | Self::CannotSign | Self::Revoked | Self::OtherAddress => {
-                Some(KeyStep::Create)
-            }
+            Self::NoKey
+            | Self::Certificate(Certified::Signs)
+            | Self::CannotEncrypt
+            | Self::CannotSign
+            | Self::Revoked
+            | Self::OtherAddress => Some(KeyStep::Create),
             Self::NotBackedUp => Some(KeyStep::BackUp),
             Self::Expires(_) | Self::Expired(_) => Some(KeyStep::Extend),
-            Self::BackedUp(_) | Self::Certificate | Self::Replaced => None,
+            Self::BackedUp(_) | Self::Certificate(Certified::SignsAndEncrypts) | Self::Replaced => None,
         }
     }
 }
@@ -375,18 +385,20 @@ pub struct OwnKeys<'k, 'a> {
 
 impl<'k> OwnKeys<'k, '_> {
     /// The key of the user's address `email` and how it stands: the one its mail uses, or else the one
-    /// that could last. `certificate` is whether it has an S/MIME certificate that is valid now.
-    pub fn of(&self, email: &str, certificate: bool) -> (KeyState, Option<&'k PublicKey>) {
+    /// that could last. `certificate` is what its S/MIME certificates do.
+    pub fn of(&self, email: &str, certificate: Option<Certified>) -> (KeyState, Option<&'k PublicKey>) {
         let signs = own_signing_key(self.keys, email, self.now);
         match (signs, own_encryption_key(self.keys, email, self.now)) {
             (Some(_), Some(key)) => (self.in_use(key), Some(key)),
             (Some(key), None) => (KeyState::CannotEncrypt, Some(key)),
             (None, Some(key)) => (KeyState::CannotSign, Some(key)),
-            (None, None) => match self.lapsed(email) {
-                Some((state, key)) => (state, Some(key)),
-                None if certificate => (KeyState::Certificate, None),
-                None if self.keys.iter().any(|key| self.is_foreign(key)) => (KeyState::OtherAddress, None),
-                None => (KeyState::NoKey, None),
+            (None, None) => match (self.lapsed(email), certificate) {
+                (Some((state, key)), _) => (state, Some(key)),
+                (None, Some(does)) => (KeyState::Certificate(does), None),
+                (None, None) if self.keys.iter().any(|key| self.is_foreign(key)) => {
+                    (KeyState::OtherAddress, None)
+                }
+                (None, None) => (KeyState::NoKey, None),
             },
         }
     }
@@ -394,7 +406,7 @@ impl<'k> OwnKeys<'k, '_> {
     /// How it stands with `key`, which [`Self::of`] gives for none of the accounts.
     pub fn spare(&self, key: &PublicKey) -> KeyState {
         let used = self.addresses.iter().find_map(|email| {
-            let (state, theirs) = self.of(email, false);
+            let (state, theirs) = self.of(email, None);
             (theirs == Some(key)).then_some(state)
         });
         match used {
@@ -838,7 +850,7 @@ mod tests {
         let ann = || TestKey::new(&["ann@example.org"]);
         let older = || ann().certify(1, Some(20));
         let now = day(100);
-        let of = |keys: &[TestKey], backed_up: bool, certificate: bool| {
+        let of = |keys: &[TestKey], backed_up: bool, certificate: Option<Certified>| {
             let keys: Vec<_> = keys.iter().map(TestKey::public_key).collect();
             let backups = keys
                 .iter()
@@ -857,44 +869,39 @@ mod tests {
             (state, state.next(), which)
         };
         let table = [
+            (of(&[], false, None), KeyState::NoKey, Some(KeyStep::Create), None),
             (
-                of(&[], false, false),
-                KeyState::NoKey,
-                Some(KeyStep::Create),
-                None,
-            ),
-            (
-                of(&[ann()], false, false),
+                of(&[ann()], false, None),
                 KeyState::NotBackedUp,
                 Some(KeyStep::BackUp),
                 Some(0),
             ),
             (
-                of(&[ann()], true, false),
+                of(&[ann()], true, None),
                 KeyState::BackedUp(day(50)),
                 None,
                 Some(0),
             ),
             (
-                of(&[ann().certify(1, Some(131))], true, false),
+                of(&[ann().certify(1, Some(131))], true, None),
                 KeyState::BackedUp(day(50)),
                 None,
                 Some(0),
             ),
             (
-                of(&[ann().certify(1, Some(130))], true, false),
+                of(&[ann().certify(1, Some(130))], true, None),
                 KeyState::Expires(day(130)),
                 Some(KeyStep::Extend),
                 Some(0),
             ),
             (
-                of(&[older(), ann().certify(1, Some(60))], true, false),
+                of(&[older(), ann().certify(1, Some(60))], true, None),
                 KeyState::Expired(day(60)),
                 Some(KeyStep::Extend),
                 Some(1),
             ),
             (
-                of(&[ann().bind(Subkey::Encryption, 1, Some(10))], false, false),
+                of(&[ann().bind(Subkey::Encryption, 1, Some(10))], false, None),
                 KeyState::CannotEncrypt,
                 Some(KeyStep::Create),
                 Some(0),
@@ -903,33 +910,44 @@ mod tests {
                 of(
                     &[TestKey::with_signing_subkey(&["ann@example.org"]).bind(Subkey::Signing, 1, Some(10))],
                     false,
-                    false,
+                    None,
                 ),
                 KeyState::CannotSign,
                 Some(KeyStep::Create),
                 Some(0),
             ),
             (
-                of(&[ann().revoke(1)], true, false),
+                of(&[ann().revoke(1)], true, None),
                 KeyState::Revoked,
                 Some(KeyStep::Create),
                 Some(0),
             ),
             (
-                of(&[TestKey::new(&["ann@example.net"])], true, false),
+                of(&[TestKey::new(&["ann@example.net"])], true, None),
                 KeyState::OtherAddress,
                 Some(KeyStep::Create),
                 None,
             ),
             (
-                of(&[TestKey::new(&["bob@example.org"])], true, false),
+                of(&[TestKey::new(&["bob@example.org"])], true, None),
                 KeyState::NoKey,
                 Some(KeyStep::Create),
                 None,
             ),
-            (of(&[], false, true), KeyState::Certificate, None, None),
             (
-                of(&[older(), ann()], false, true),
+                of(&[], false, Some(Certified::SignsAndEncrypts)),
+                KeyState::Certificate(Certified::SignsAndEncrypts),
+                None,
+                None,
+            ),
+            (
+                of(&[], false, Some(Certified::Signs)),
+                KeyState::Certificate(Certified::Signs),
+                Some(KeyStep::Create),
+                None,
+            ),
+            (
+                of(&[older(), ann()], false, Some(Certified::SignsAndEncrypts)),
                 KeyState::NotBackedUp,
                 Some(KeyStep::BackUp),
                 Some(1),

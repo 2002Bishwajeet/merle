@@ -503,6 +503,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, Role, TestAppContext, WindowOptions};
 
     use engine::{Acceptance, AgentAccess, AgentTool, Agents};
+    use mail_smime::testing::Ca;
 
     use crate::agents::hidden_at_first;
 
@@ -1572,9 +1573,11 @@ mod tests {
         );
     }
 
-    /// Keeps an S/MIME certificate for [`ADA`].
-    fn certify(store: &mut mail_store::Store) {
-        let identity = mail_smime::testing::Ca::new("Test CA").issue(ADA);
+    type Issue = fn(&Ca, &str) -> mail_smime::Identity;
+
+    /// Keeps the S/MIME certificate that `issue` makes for [`ADA`].
+    fn certify(store: &mut mail_store::Store, issue: Issue) {
+        let identity = issue(&Ca::new("Test CA"), ADA);
         store
             .save_smime_identity(
                 &identity.certificate().fingerprint(),
@@ -1591,15 +1594,23 @@ mod tests {
         use mail_pgp::testing::TestKey;
         let mut advice = Vec::new();
         for (key, certificate) in [
-            (TestKey::new(&[ADA]).certify(1, Some(10)), false),
-            (TestKey::new(&[ADA]).certify(1, Some(10)), true),
-            (TestKey::new(&[ADA]).revoke(1), true),
+            (TestKey::new(&[ADA]).certify(1, Some(10)), None),
+            (
+                TestKey::new(&[ADA]).certify(1, Some(10)),
+                Some(Ca::issue as Issue),
+            ),
+            (
+                TestKey::new(&[ADA]).certify(1, Some(10)),
+                Some(Ca::issue_for_signing),
+            ),
+            (TestKey::new(&[ADA]).revoke(1), Some(Ca::issue)),
+            (TestKey::new(&[ADA]).revoke(1), Some(Ca::issue_for_signing)),
         ] {
             let opened = open_settings(cx, |store| {
                 one_account(store);
                 keep(store, &key, true);
-                if certificate {
-                    certify(store);
+                if let Some(issue) = certificate {
+                    certify(store, issue);
                 }
             })
             .await;
@@ -1612,35 +1623,50 @@ mod tests {
                 "Nobody can encrypt to it any more, and your mail goes out unsigned. Extended, it works again.",
                 "Nobody can encrypt to it any more. Until it is extended, your mail is signed and encrypted with \
                  your S/MIME certificate.",
+                "Nobody can encrypt to it any more. Until it is extended, your mail is signed with your S/MIME \
+                 certificate but can't be encrypted.",
                 "A revoked key can't be used again. Until you create a new one, your mail is signed and encrypted \
                  with your S/MIME certificate.",
+                "A revoked key can't be used again. Until you create a new one, your mail is signed with your \
+                 S/MIME certificate but can't be encrypted.",
             ]
         );
     }
 
     #[gpui_kit::test]
-    async fn an_account_with_a_certificate_and_no_key_says_so(cx: &mut TestAppContext) {
-        let opened = open_settings(cx, |store| {
-            one_account(store);
-            certify(store);
-        })
-        .await;
-        opened.show(Area::Encryption, cx);
-        assert_eq!(
-            (
-                opened.says(&format!("key-row-{ADA}"), cx),
-                opened.says("key-advice", cx),
-                opened.find("key-any-provider", cx).is_some()
-            ),
-            (
-                Some(format!("{ADA}, S/MIME certificate")),
-                Some(
-                    "Mail from this address is signed and encrypted with your S/MIME certificate. If you create a \
-                     key, mail uses the key instead."
-                        .into()
-                ),
-                false
-            )
+    async fn an_account_with_certificates_and_no_key_says_what_they_do(cx: &mut TestAppContext) {
+        let both = (
+            "S/MIME certificate",
+            "Mail from this address is signed and encrypted with your S/MIME certificate. If you create a key, \
+             mail uses the key instead.",
         );
+        let signs = (
+            "S/MIME certificate, signs only",
+            "Mail from this address is signed with your S/MIME certificate, but the certificate can't encrypt. If \
+             you create a key, mail uses the key instead.",
+        );
+        let table: [(&[Issue], _); 3] = [
+            (&[Ca::issue], both),
+            (&[Ca::issue_for_signing], signs),
+            (&[Ca::issue_for_signing, Ca::issue_for_encryption], both),
+        ];
+        for (issued, (state, advice)) in table {
+            let opened = open_settings(cx, |store| {
+                one_account(store);
+                for issue in issued {
+                    certify(store, *issue);
+                }
+            })
+            .await;
+            opened.show(Area::Encryption, cx);
+            assert_eq!(
+                (
+                    opened.says(&format!("key-row-{ADA}"), cx),
+                    opened.says("key-advice", cx),
+                    opened.find("key-any-provider", cx).is_some()
+                ),
+                (Some(format!("{ADA}, {state}")), Some(advice.into()), false)
+            );
+        }
     }
 }
