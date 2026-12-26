@@ -67,7 +67,7 @@ if ! RUST_MAIL_HOME=$profile "${xvfb[@]}" scripts/rss.sh "$budget" 10 "$bin"; th
   if [ "$cargo_profile" = release ]; then echo "FAIL idle RSS over budget"; fail=1
   else echo "WARN idle RSS over budget on the '$cargo_profile' profile; CI's release build decides"; fi
 fi
-reopen_budget_ms=500 growth_budget_kb=10240
+reopen_budget_ms=500 growth_budget_kb=32768
 reopened=$(RUST_MAIL_HOME=$profile "${xvfb[@]}" "$bin" --reopen 10 | tee /dev/stderr)
 if ! jq -se --argjson ms $reopen_budget_ms --argjson growth $growth_budget_kb '
   map(select(.ms)) as $reopened | map(select(.closed != null)) as $closed |

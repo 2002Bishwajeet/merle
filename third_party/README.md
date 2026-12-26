@@ -9,6 +9,7 @@ Published crates that Merle builds from a changed copy, because the fix can't wa
 Why: the published crate keeps the GPU context the windows share until the program ends. A Merle in the tray then holds the graphics driver's code, heap and video memory for a window it doesn't have. The Windows crate already lets go (`detach_gpu`).
 
 - `src/linux/wayland/client.rs`, `src/linux/x11/client.rs`: `drop_window` drops the context with the last window; the next window's renderer makes a new one. `open_window` keeps the hint about the compositor's GPU, which it gave to the first window only, so the new context picks the same GPU.
+- `src/linux/wayland/window.rs`, `src/linux/x11/window.rs`, `src/linux/x11/clipboard.rs`: `// guard:` comments only, which mark published lint exceptions for our gate.
 
 ## gpui-pre-wgpu 0.3.16
 

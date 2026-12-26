@@ -1001,9 +1001,9 @@ impl WaylandConnection {
         let qh = event_queue.handle();
 
         let mut seat: Option<wl_seat::WlSeat> = None;
-        #[allow(clippy::mutable_key_type)]
+        #[allow(clippy::mutable_key_type)] // guard: as published
         let mut in_progress_outputs = FxHashMap::default();
-        #[allow(clippy::mutable_key_type)]
+        #[allow(clippy::mutable_key_type)] // guard: as published
         let mut wl_outputs: FxHashMap<ObjectId, wl_output::WlOutput> = FxHashMap::default();
         let mut output_globals: FxHashMap<u32, ObjectId> = FxHashMap::default();
         globals.contents().with_list(|list| -> anyhow::Result<()> {
@@ -1748,7 +1748,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
         let Some(window) = get_window(&mut state, &surface.id()) else {
             return;
         };
-        #[allow(clippy::mutable_key_type)]
+        #[allow(clippy::mutable_key_type)] // guard: as published
         let outputs = state.outputs.clone();
         drop(state);
 

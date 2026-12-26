@@ -1,3 +1,4 @@
+// Modified by Merle (see third_party/README.md): marks for our gate, no code.
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
@@ -1418,7 +1419,7 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    #[allow(clippy::mutable_key_type)]
+    #[allow(clippy::mutable_key_type)] // guard: as published
     pub fn handle_surface_event(
         &self,
         event: wl_surface::Event,

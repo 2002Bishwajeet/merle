@@ -1,3 +1,4 @@
+// Modified by Merle (see third_party/README.md): marks for our gate, no code.
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0
@@ -1009,7 +1010,7 @@ impl Clipboard {
         }
     }
 
-    #[allow(unused)]
+    #[allow(unused)] // guard: as published
     pub(crate) fn set_image(
         &self,
         image: Image,
