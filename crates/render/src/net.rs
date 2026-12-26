@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, Url};
@@ -45,6 +45,29 @@ pub(crate) struct Fetched {
     requested: Mutex<HashSet<String>>,
     max_requests: usize,
     bytes_left: AtomicU64,
+    pub(crate) signal: Signal,
+}
+
+/// Wakes a render waiting on the network: a fetch finished, or the message was closed.
+#[derive(Default)]
+pub(crate) struct Signal {
+    lock: Mutex<()>,
+    changed: Condvar,
+}
+
+impl Signal {
+    /// Call after changing what a waiter looks at. Taking the lock keeps the wake-up from
+    /// falling between a waiter's look and its sleep.
+    pub(crate) fn notify(&self) {
+        drop(self.lock.lock().unwrap_or_else(PoisonError::into_inner));
+        self.changed.notify_all();
+    }
+
+    /// Blocks until `done`, looked at again at each [`notify`](Self::notify), or for `timeout`.
+    fn wait(&self, timeout: Duration, done: impl Fn() -> bool) {
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.changed.wait_timeout_while(guard, timeout, |()| !done()));
+    }
 }
 
 type Response = Result<Bytes, Failure>;
@@ -109,6 +132,8 @@ struct Queue {
     waiting: VecDeque<Fetch>,
     workers: usize,
     running: usize,
+    /// Fetches that handed their handler a resource or a failure.
+    finished: usize,
     requests: usize,
     failed: FailedRemote,
 }
@@ -136,6 +161,7 @@ impl Fetched {
             requested: Mutex::default(),
             max_requests,
             bytes_left: AtomicU64::new(max_bytes),
+            signal: Signal::default(),
         }
     }
 
@@ -150,6 +176,7 @@ impl Fetched {
             requested: Mutex::new(requested.clone()),
             max_requests: self.max_requests,
             bytes_left: AtomicU64::new(self.bytes_left.load(Ordering::SeqCst)),
+            signal: Signal::default(),
         }
     }
 
@@ -253,6 +280,18 @@ impl RemoteNet {
         queue.waiting.len() + queue.running
     }
 
+    pub(crate) fn finished(&self) -> usize {
+        self.fetcher.queue().finished
+    }
+
+    /// Blocks until a fetch has finished since [`finished`](Self::finished) gave `seen`, none
+    /// is in flight, `closed` says the message was closed, or for `timeout`.
+    pub(crate) fn wait(&self, seen: usize, timeout: Duration, closed: impl Fn() -> bool) {
+        self.fetcher.fetched.signal.wait(timeout, || {
+            closed() || self.finished() != seen || self.in_flight() == 0
+        });
+    }
+
     /// Fetches that failed, with the ones still unfinished counted as timed out.
     pub(crate) fn failed(&self) -> FailedRemote {
         let queue = self.fetcher.queue();
@@ -297,8 +336,16 @@ impl Fetcher {
     fn fail(&self, fetch: Fetch, failure: Failure) {
         fetch.handler.error(fetch.requested, failure.message());
         let mut queue = self.queue();
-        queue.running -= 1;
         queue.count(&fetch.url, failure);
+        self.finish(queue);
+    }
+
+    /// Ends a running fetch whose handler has run, and wakes the render.
+    fn finish(&self, mut queue: MutexGuard<'_, Queue>) {
+        queue.running -= 1;
+        queue.finished += 1;
+        drop(queue);
+        self.fetched.signal.notify();
     }
 
     fn work(&self) {
@@ -318,7 +365,7 @@ impl Fetcher {
                     let styles = self.styles();
                     fetch.handler.bytes(fetch.requested, bytes);
                     drop(styles);
-                    self.queue().running -= 1;
+                    self.finish(self.queue());
                 }
                 Err(failure) => self.fail(fetch, failure),
             }
@@ -1220,6 +1267,81 @@ mod tests {
                 started.elapsed() < Duration::from_secs(3)
             ),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn a_slow_image_server_gets_one_layout_per_arrival_at_most() {
+        let count = 6;
+        let (origin, _) = server(Duration::from_millis(100), |_, path| {
+            let index: u64 = path.rsplit('?').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(100 * index));
+            GREEN_PNG.to_vec()
+        });
+        let session = Session::default();
+        let html = remote_images(count, &format!("{origin}/pixel.png"));
+        let page = paint(&html, 100., Remote::Allowed, &session);
+        let layouts = session.layouts.load(Ordering::SeqCst);
+        assert_eq!(
+            ((3..=count + 2).contains(&layouts), pixel(&page.tiles, 20, 220)),
+            (true, [0, 128, 0]),
+            "{layouts} layouts"
+        );
+    }
+
+    #[test]
+    fn a_stylesheet_that_fails_ends_the_wait() {
+        let html = SanitizedHtml {
+            html: r#"<html><head><link rel="stylesheet" href="remote:0"></head><body></body></html>"#
+                .to_owned(),
+            remote_resources: vec!["http://127.0.0.1:1/a.css".to_owned()],
+            ..SanitizedHtml::default()
+        };
+        let session = Session::default();
+        let started = Instant::now();
+        let page = paint(&html, 100., Remote::Allowed, &session);
+        let layouts = session.layouts.load(Ordering::SeqCst);
+        assert_eq!(
+            (
+                page.failed_remote.unreachable,
+                started.elapsed() < REMOTE_TIMEOUT / 2,
+                (2..=3).contains(&layouts)
+            ),
+            (1, true, true),
+            "{layouts} layouts"
+        );
+    }
+
+    #[test]
+    fn perf_closing_a_message_ends_the_wait_for_an_image_within_50_ms() {
+        // The first render of a process scans the system's fonts.
+        paint(
+            &SanitizedHtml::default(),
+            100.,
+            Remote::Blocked,
+            &Session::default(),
+        );
+        let (url, requests) = image_server(&GREEN_PNG, Duration::from_secs(5));
+        let session = Session::default();
+        let reader = session.clone();
+        let closing = std::thread::spawn(move || {
+            wait_until(|| requests.open.load(Ordering::SeqCst) > 0);
+            std::thread::sleep(Duration::from_millis(300));
+            let closed = Instant::now();
+            reader.cancel();
+            closed
+        });
+        let opened = open(&remote_images(1, &url), &[], 100., 1., Remote::Allowed, &session);
+        let took = closing.join().unwrap().elapsed();
+        let layouts = session.layouts.load(Ordering::SeqCst);
+        assert_eq!(
+            (
+                matches!(opened, Ok(None)),
+                took < Duration::from_millis(50),
+                layouts
+            ),
+            (true, true, 1),
+            "{took:?}, {layouts} layouts"
         );
     }
 
