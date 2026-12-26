@@ -50,7 +50,8 @@ It needs nightly Rust and cargo-fuzz: `rustup toolchain install nightly --profil
 UI changes are verified headlessly:
 - GPUI test contexts for interaction;
 - the app's driver under `xvfb-run` for scripted flows that end in screenshots (`scripts/ui-check.sh`, `scripts/ui/*.txt`);
-- `scripts/ui/memory.sh` for memory, CPU time and wake-ups at rest, which it reads with `scripts/rss.sh` (below).
+- `scripts/ui/memory.sh` for memory, CPU time and wake-ups at rest, which it reads with `scripts/rss.sh` (below);
+- `merle --reopen <times>` (driver builds) for the real window closed and opened again that often: the time each took, what the list then showed, and the memory held with it closed.
 
 On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
