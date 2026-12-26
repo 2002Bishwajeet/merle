@@ -245,8 +245,15 @@ impl SettingsScreen {
             .backups
             .get(&fingerprint)
             .map_or_else(|| "None yet".to_owned(), |at| dates::date(*at, now, &zone));
-        let expires = key
-            .encrypts_until(now)
+        let expires = own
+            .state
+            .ends()
+            .or_else(|| {
+                key.encrypts_until(now)
+                    .into_iter()
+                    .chain(key.signs_until(now))
+                    .min()
+            })
             .map_or_else(|| "Never".to_owned(), |at| dates::full_date(at, &zone));
         let name = own.owner.as_ref().and_then(|owner| owner.name.clone());
         let email = key.emails().join(", ");
@@ -948,8 +955,10 @@ fn standing(state: KeyState) -> Standing {
         KeyState::Certificate(Certified::Signs) => "S/MIME certificate, signs only".into(),
         KeyState::NotBackedUp => "Not backed up".into(),
         KeyState::BackedUp(at) => format!("Backed up on {}", date(at)),
-        KeyState::Expires(at) => format!("Expires on {}", date(at)),
-        KeyState::Expired(at) | KeyState::EncryptionExpired(at) => format!("Expired on {}", date(at)),
+        KeyState::Expires(at) | KeyState::SigningExpires(at) => format!("Expires on {}", date(at)),
+        KeyState::Expired(at) | KeyState::EncryptionExpired(at) | KeyState::SigningExpired(at) => {
+            format!("Expired on {}", date(at))
+        }
         KeyState::CannotEncrypt => "Can't encrypt".into(),
         KeyState::CannotSign => "Can't sign".into(),
         KeyState::Revoked => "Revoked".into(),
@@ -974,7 +983,10 @@ fn standing(state: KeyState) -> Standing {
 fn in_use(state: KeyState, cx: &App) -> (Option<IconName>, &'static str, Hsla) {
     let theme = cx.theme();
     let words = match state {
-        KeyState::NotBackedUp | KeyState::BackedUp(_) | KeyState::Expires(_) => {
+        KeyState::NotBackedUp
+        | KeyState::BackedUp(_)
+        | KeyState::Expires(_)
+        | KeyState::SigningExpires(_) => {
             return (Some(IconName::CircleCheck), "In use", theme.success);
         }
         KeyState::OtherAddress => return (None, "For another address", theme.muted_foreground),
@@ -983,7 +995,7 @@ fn in_use(state: KeyState, cx: &App) -> (Option<IconName>, &'static str, Hsla) {
         }
         KeyState::Expired(_) => "Expired",
         KeyState::EncryptionExpired(_) | KeyState::CannotEncrypt => "Can't encrypt",
-        KeyState::CannotSign => "Can't sign",
+        KeyState::SigningExpired(_) | KeyState::CannotSign => "Can't sign",
         KeyState::Revoked => "Revoked",
     };
     (Some(IconName::TriangleAlert), words, theme.danger)
@@ -1019,6 +1031,9 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         KeyState::Expires(_) => {
             "After that day nobody can encrypt to it. Extended, it is still the same key to everyone who has it."
         }
+        KeyState::SigningExpires(_) => {
+            "After that day it can't sign your mail. Extended, it is still the same key to everyone who has it."
+        }
         KeyState::Expired(_) if own.certificate == Some(Certified::Signs) => {
             "Nobody can encrypt to it any more. Until it is extended, your mail is signed with your S/MIME \
              certificate but can't be encrypted."
@@ -1032,6 +1047,9 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         }
         KeyState::EncryptionExpired(_) => {
             "Nobody can encrypt to it any more, though it still signs your mail. Extended, it works again."
+        }
+        KeyState::SigningExpired(_) => {
+            "It can't sign your mail any more, though people can still encrypt to it. Extended, it works again."
         }
         KeyState::CannotEncrypt => {
             "People can't send you encrypted mail with this key. Create a new one, and this one stays to open old \

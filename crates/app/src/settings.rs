@@ -1803,6 +1803,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_key_whose_signing_subkey_expired_is_extended_not_replaced(cx: &mut TestAppContext) {
+        use mail_pgp::testing::{Subkey, TestKey, day};
+        let (opened, key) = open_with_key(cx, true, |_| {
+            TestKey::with_signing_subkey(&[ADA]).bind(Subkey::Signing, 1, Some(10))
+        })
+        .await;
+        let on = crate::dates::full_date(day(10), &jiff::tz::TimeZone::system());
+        assert_eq!(
+            (
+                opened.says(&format!("key-row-{ADA}"), cx),
+                opened.says("key-expires", cx),
+                opened.says("key-advice", cx),
+                opened.find(&format!("generate-key-{ADA}"), cx).is_some(),
+            ),
+            (
+                Some(format!("{ADA}, Expired on {on}")),
+                Some(format!("Expires: {on}")),
+                Some(
+                    "It can't sign your mail any more, though people can still encrypt to it. Extended, it works \
+                     again."
+                        .to_owned()
+                ),
+                false,
+            )
+        );
+        opened.reach(&format!("extend-key-{ADA}"), "enter", cx);
+        let extended = opened.own_keys(cx);
+        assert_eq!(
+            (
+                extended.len(),
+                extended[0].fingerprint(),
+                extended[0].signs_for(ADA, SystemTime::now()),
+            ),
+            (1, key.fingerprint(), true)
+        );
+    }
+
+    #[gpui_kit::test]
     async fn an_account_with_certificates_and_no_key_says_what_they_do(cx: &mut TestAppContext) {
         let both = (
             "S/MIME certificate",

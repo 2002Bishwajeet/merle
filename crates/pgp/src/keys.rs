@@ -105,9 +105,24 @@ impl PublicKey {
     /// When mail can no longer be encrypted to the key: when it expires, or the last of its encryption
     /// subkeys that aren't revoked does, whichever is first. Read at `at`; `None` for never.
     pub fn encrypts_until(&self, at: SystemTime) -> Option<SystemTime> {
+        self.subkeys_last_until(at, encrypts)
+    }
+
+    /// When the key can no longer sign mail: when it expires, or the last of its signing subkeys that
+    /// aren't revoked does if the primary key may not sign. Read at `at`; `None` for never, and for a
+    /// key without anything to sign with.
+    pub fn signs_until(&self, at: SystemTime) -> Option<SystemTime> {
+        if primary_signs(&self.0.details, at) {
+            return self.expires(at);
+        }
+        self.subkeys_last_until(at, KeyFlags::sign)
+    }
+
+    /// When the key expires, or the last of its `capable` subkeys that aren't revoked does.
+    fn subkeys_last_until(&self, at: SystemTime, capable: impl Fn(&KeyFlags) -> bool) -> Option<SystemTime> {
         let subkeys = self.0.public_subkeys.iter().filter_map(|subkey| {
             let binding = newest(&subkey.signatures, at)
-                .filter(|binding| !revoked(&subkey.signatures) && encrypts(&binding.key_flags()))?;
+                .filter(|binding| !revoked(&subkey.signatures) && capable(&binding.key_flags()))?;
             let lifetime = binding.key_expiration_time();
             Some(lifetime.and_then(|lifetime| ends(subkey.key.created_at(), lifetime)))
         });

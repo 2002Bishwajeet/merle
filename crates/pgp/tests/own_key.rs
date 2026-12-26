@@ -406,6 +406,31 @@ fn a_key_encrypts_until_it_or_its_last_encryption_subkey_expires() {
 }
 
 #[test]
+fn a_key_signs_until_it_or_its_last_signing_subkey_expires() {
+    let subkey = |days| TestKey::with_signing_subkey(&[ANN]).bind(Subkey::Signing, 1, days);
+    let ends = [
+        ann(),
+        ann().certify(1, Some(5)),
+        ann().bind(Subkey::Encryption, 1, Some(10)),
+        subkey(None),
+        subkey(Some(10)),
+        subkey(Some(10)).certify(1, Some(5)),
+        subkey(Some(10)).revoke_subkey(Subkey::Signing, 2),
+    ]
+    .map(|key| key.public_key().signs_until(day(20)));
+    let until = in_two_years();
+    let (_, extended) = extended(&subkey(Some(10)), Some(until));
+    assert_eq!(
+        (ends, extended.signs_until(SystemTime::now()), uses_now(&extended)),
+        (
+            [None, Some(day(5)), None, None, Some(day(10)), Some(day(5)), None],
+            Some(until),
+            (true, true)
+        )
+    );
+}
+
+#[test]
 fn an_expiry_set_twice_in_a_second_is_the_later_one() {
     let (mut store, key) = extended(&ann(), Some(in_two_years()));
     let key = set_expiry(&key.fingerprint(), None, &mut store).unwrap();
