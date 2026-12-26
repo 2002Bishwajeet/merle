@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T09:11:37+05:30	start	new branch from origin/main	no earlier work on the branch	-	-
+2026-12-26T09:11:37+05:30	design	release the context in drop_window through one helper in gpui-pre-wgpu, and copy the compositor GPU hint instead of taking it	both clients own the context for the whole run; a context made again must pick the same GPU	third_party/gpui-pre-wgpu/src/shared_context.rs	-
+2026-12-26T09:11:37+05:30	design	the 0.5 s and growth checks run in the ui job through `merle --reopen 10` (driver builds)	the test job has no display or Vulkan driver, and the workflow is a protected path	scripts/ui-check.sh	-
