@@ -99,22 +99,35 @@ impl SettingsScreen {
         cx: &Context<Self>,
     ) -> Row {
         let id = id.into();
+        let values = options.iter().map(|(value, ..)| *value).collect();
+        let choose = self.choose(id.clone(), values, set, cx);
+        self.menu_row((id, name), (current, shown), options, choose, cx)
+    }
+
+    /// [`Self::menu_setting`] where `choose` decides what a pick does.
+    pub(super) fn menu_row<T: PartialEq>(
+        &self,
+        (id, name): (SharedString, &'static str),
+        (current, shown): (T, SharedString),
+        options: &[(T, String, SharedString)],
+        choose: Choose,
+        cx: &Context<Self>,
+    ) -> Row {
         let choices = options
             .iter()
             .map(|(_, key, name)| (format!("{id}-{key}").into(), name.clone()))
             .collect();
         let chosen = options.iter().position(|(value, ..)| *value == current);
-        let values = options.iter().map(|(value, ..)| *value).collect();
         Row::new(name).failed(self.failed(&id, cx)).control(choice_menu(
-            menu_button(id.clone(), name, shown, cx),
+            menu_button(id, name, shown, cx),
             choices,
             chosen,
-            self.choose(id, values, set, cx),
+            choose,
         ))
     }
 
     /// Saves the one of `values` picked, for the control `id`.
-    fn choose<T: Copy + 'static>(
+    pub(super) fn choose<T: Copy + 'static>(
         &self,
         id: impl Into<SharedString>,
         values: Vec<T>,

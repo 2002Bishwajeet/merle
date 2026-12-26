@@ -132,10 +132,15 @@ impl Store {
             executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
-        let mut accounts =
-            conn.prepare("SELECT account_id, access, decrypt FROM agent_accounts ORDER BY account_id")?;
-        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
-            let (account, access, decrypt): (AccountId, String, bool) = row?;
+        let mut accounts = conn
+            .prepare("SELECT account_id, access, decrypt, agreed FROM agent_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| {
+            Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+        })? {
+            let (account, access, decrypt, agreed): (AccountId, String, bool, bool) = row?;
+            if agreed {
+                agents.agreed_accounts.push(account);
+            }
             let access = AgentAccess::from_key(&access).unwrap_or_default();
             if access > AgentAccess::Nothing {
                 agents.accounts.push(AccountAccess { account, access });
@@ -351,15 +356,17 @@ impl Store {
         tx.execute("DELETE FROM agent_accounts", [])?;
         let mut accounts: Vec<_> = agents.accounts.iter().map(|given| given.account).collect();
         accounts.extend(&agents.decrypt_accounts);
+        accounts.extend(&agents.agreed_accounts);
         accounts.sort();
         accounts.dedup();
         for account in accounts {
             tx.execute(
-                "INSERT INTO agent_accounts (account_id, access, decrypt) VALUES (?1, ?2, ?3)",
+                "INSERT INTO agent_accounts (account_id, access, decrypt, agreed) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     account.0,
                     agents.access(account).key(),
-                    agents.decrypt_accounts.contains(&account)
+                    agents.decrypt_accounts.contains(&account),
+                    agents.agreed_accounts.contains(&account)
                 ],
             )?;
         }

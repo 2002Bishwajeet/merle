@@ -41,7 +41,9 @@ and not a boundary. What you see in the app does not change.
 ## What agents may do
 
 Each account has one of four levels, which you choose in Settings, Agents. An account starts at
-Nothing, also one added while agents are on.
+Nothing, also one added while agents are on. In the app, the first time you give an account a higher
+level it names what agents will be able to see and asks you to confirm; turning agents on asks
+nothing and opens nothing. `merle-server agents show`, below, does not ask.
 
 | Level | In Settings | What agents may do with the account |
 |---|---|---|

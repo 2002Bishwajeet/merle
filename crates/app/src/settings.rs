@@ -729,7 +729,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn each_account_has_one_control_with_the_four_agent_levels(cx: &mut TestAppContext) {
+    async fn each_account_has_one_level_control_that_asks_before_opening_it(cx: &mut TestAppContext) {
         let mut accounts = Vec::new();
         let opened = open_settings(cx, |store| {
             accounts.push(crate::demo::seed(store, 0).unwrap());
@@ -781,12 +781,15 @@ mod tests {
             })
             .collect();
         opened.click(&format!("{}-send", controls[1]), cx);
+        let asked = opened.find("agents-ask-what", cx).is_some();
+        opened.click("ok", cx);
         let stored = opened.stored(cx).agents;
         assert_eq!(
             (
                 before,
                 level_controls,
                 offered,
+                asked,
                 accounts
                     .iter()
                     .map(|&account| stored.access(account))
@@ -799,6 +802,7 @@ mod tests {
                     .to_vec(),
                 2,
                 vec![true; 4],
+                true,
                 vec![AgentAccess::Draft, AgentAccess::Send],
                 true
             )
