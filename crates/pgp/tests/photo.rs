@@ -96,7 +96,6 @@ fn a_photo_with_a_bad_signature_gets_the_whole_key_refused() {
     let (_, mut key) = merle_key();
     add_photo(&mut key, JPEG_96);
     add_photo(&mut key, JPEG_128);
-    // The key's own signature, over the other photo.
     key.details.user_attributes[0].signatures = key.details.user_attributes[1].signatures.clone();
     let bytes = public_bytes(&key);
 

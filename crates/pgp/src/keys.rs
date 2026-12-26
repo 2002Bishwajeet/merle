@@ -215,23 +215,23 @@ pub fn import_secret_key(
 /// photos left without any: nothing here checks or trusts what another key vouches for. One that
 /// names no issuer, or `primary`, stays, to be verified as the key's own.
 fn drop_foreign_certifications(primary: &impl KeyDetails, details: &mut SignedKeyDetails) {
-    let (id, fingerprint) = (primary.legacy_key_id(), primary.fingerprint());
     let own = |sig: &Signature| {
-        let (ids, fingerprints) = (sig.issuer_key_id(), sig.issuer_fingerprint());
-        (ids.is_empty() && fingerprints.is_empty())
-            || ids.contains(&&id)
-            || fingerprints.contains(&&fingerprint)
+        (sig.issuer_key_id().is_empty() && sig.issuer_fingerprint().is_empty()) || names_issuer(sig, primary)
     };
-    for user in &mut details.users {
+    details.users.retain_mut(|user| {
         user.signatures.retain(own);
-    }
-    details.users.retain(|user| !user.signatures.is_empty());
-    for photo in &mut details.user_attributes {
+        !user.signatures.is_empty()
+    });
+    details.user_attributes.retain_mut(|photo| {
         photo.signatures.retain(own);
-    }
-    details
-        .user_attributes
-        .retain(|photo| !photo.signatures.is_empty());
+        !photo.signatures.is_empty()
+    });
+}
+
+/// Whether `signature` names `key` as its issuer, by fingerprint or key ID.
+pub(crate) fn names_issuer(signature: &Signature, key: &impl KeyDetails) -> bool {
+    signature.issuer_fingerprint().contains(&&key.fingerprint())
+        || signature.issuer_key_id().contains(&&key.legacy_key_id())
 }
 
 fn save(key: &SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
