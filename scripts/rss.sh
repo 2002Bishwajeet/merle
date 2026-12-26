@@ -12,6 +12,8 @@
 # too. Memory moved to swap is in none of the rows, so a reading with much of it says little. Reads smaps: VmRSS in
 # /proc/<pid>/status is an estimate that newer kernels let drift by tens of MB.
 #   scripts/rss.sh <pid> <budget-MB> <what is measured>
+#   scripts/rss.sh --gpu <pid>    on a computer with a GPU: no budget, and after the split the GPU memory, the driver
+#                                 files, whether the software renderer draws, and each thread's wake-ups over a minute
 #   scripts/rss.sh growth <file with the reading after a first sync> <the same after a restart> <allowed MB>
 set -uo pipefail
 if [ "$1" = growth ]; then
@@ -23,7 +25,11 @@ if [ "$1" = growth ]; then
   [ "$grown" -le "$4" ]
   exit
 fi
-pid=$1 budget=$2 what=$3
+if [ "$1" = --gpu ]; then
+  gpu=1 pid=$2 budget='' what="of process $2"
+else
+  gpu='' pid=$1 budget=$2 what=$3
+fi
 root=${RSS_ROOT:-} # scripts/rss-test.sh reads a made-up /proc and /sys
 graphics='/(libLLVM|libgallium|libvulkan|libnvidia-|lib(EGL|GLX)_(mesa|nvidia)|libGLdispatch|libdrm|libgbm)[^/]*$'
 
@@ -46,8 +52,9 @@ split_kb() {
     $1 == "AnonHugePages:" { print row, "huge", $2 }
     $1 == "SwapPss:" { print row, "swap", $2 }' "$root/proc/$1/smaps"
 }
-[ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure $what"; exit 2; }
-for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
+[ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure${budget:+ $what}"; exit 2; }
+pids="$pid $(pgrep -P "$pid")"
+for p in $pids; do split_kb "$p" 2>/dev/null; done |
   awk -v budget="$budget" -v what="$what" -v thp="$(cat "$root/sys/kernel/mm/transparent_hugepage/enabled" 2>/dev/null)" \
     -v renderer="$([ -r "${RENDERER_HEAP:-}" ] && od -An -t d8 -N16 "$RENDERER_HEAP")" '
     { kb[$1, $2] += $3; all[$2] += $3 }
@@ -56,7 +63,9 @@ for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
       printf "  %-40s %5d %8d %8d %5d\n", name, mb(kb[row, "pss"]), mb(kb[row, "private"]), mb(kb[row, "written"]), mb(kb[row, "rss"])
     }
     END {
-      printf "memory %s: %d MB PSS, %d MB private (budget %d MB PSS)\n", what, mb(all["pss"]), mb(all["private"]), budget
+      printf "memory %s: %d MB PSS, %d MB private", what, mb(all["pss"]), mb(all["private"])
+      if (budget != "") printf " (budget %d MB PSS)", budget
+      print ""
       printf "  %-40s %5s %8s %8s %5s\n", "MB", "PSS", "private", "written", "RSS"
       line("heap", "heap")
       if (split(renderer, used, " ") == 2) {
@@ -70,5 +79,74 @@ for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
       printf "  %-40s %5d\n", "in huge pages, of the total", mb(all["huge"])
       printf "  %-40s %5d\n", "moved to swap, not in the total", mb(all["swap"])
       printf "  transparent huge pages on this system: %s\n", thp == "" ? "none" : thp
-      exit mb(all["pss"]) > budget
+      if (all["swap"] > 5 * 1024)
+        printf "warning: %d MB of the process is swapped out, so the other numbers are too low\n", mb(all["swap"])
+      exit budget != "" && mb(all["pss"]) > budget
     }'
+code=$?
+[ -n "$gpu" ] || exit $code
+
+# Every open file's fdinfo, each starting with "pos:". Several descriptors share one GPU client, counted once. Its
+# drm-memory-* lines are read; Intel's drivers have none, only drm-resident-*. A number without a unit is in bytes.
+gpu_memory() {
+  for p in $pids; do cat "$root/proc/$p/fdinfo/"* 2>/dev/null; done |
+    awk '
+      function client(   r) {
+        if (id != "" && !seen[driver, pdev, id]++) {
+          if (old) for (r in memory) sum[r] += memory[r]
+          else for (r in resident) sum[r] += resident[r]
+        }
+        id = driver = pdev = ""; old = 0; split("", memory); split("", resident)
+      }
+      function kib() { return $3 == "KiB" ? $2 : $3 == "MiB" ? $2 * 1024 : $2 / 1024 }
+      $1 == "pos:" { client() }
+      $1 == "drm-client-id:" { id = $2 }
+      $1 == "drm-driver:" { driver = $2 }
+      $1 == "drm-pdev:" { pdev = $2 }
+      /^drm-memory-/ { r = substr($1, 12, length($1) - 12); memory[r] = kib(); old = 1 }
+      /^drm-resident-/ { r = substr($1, 14, length($1) - 14); resident[r] = kib() }
+      END { client(); for (r in sum) printf "%s %d\n", r, sum[r] }' | sort -r
+}
+memory=$(gpu_memory)
+if [ -z "$memory" ]; then echo "GPU memory: none reported by the driver"; else
+  echo "GPU memory, MB, not in the total above"
+  awk '{ printf "  %-40s %5d\n", $1, $2 / 1024 + 0.5; all += $2 }
+    END { printf "  %-40s %5d\n", "all", all / 1024 + 0.5 }' <<<"$memory"
+fi
+
+files=$(for p in $pids; do cat "$root/proc/$p/smaps" 2>/dev/null; done |
+  awk -v graphics="$graphics" '/^[0-9a-f]+-[0-9a-f]+ / && $0 ~ graphics { sub(/.*\//, ""); print }' | sort -u | xargs)
+echo "graphics driver files: ${files:-none}"
+# Lavapipe can stay loaded next to a real driver, so what the process holds of a GPU decides: a DRM client, which must
+# have memory when lavapipe is loaded, or a device of NVIDIA's own driver, which reports nothing.
+held=$(for p in $pids; do
+  cat "$root/proc/$p/fdinfo/"* 2>/dev/null | grep '^drm-client-id:'
+  for f in "$root/proc/$p/fd/"*; do readlink "$f"; done | grep '^/dev/nvidia[0-9]'
+done)
+if [[ $held = */dev/nvidia* ]] || [[ $memory =~ \ [1-9] ]] || { [ -n "$held" ] && [[ $files != *libvulkan_lvp* ]]; }; then
+  echo "software renderer: not in use"
+else
+  echo "software renderer: in use (no GPU is held by the process)"
+fi
+
+# A thread wakes each time after it has gone to sleep by itself. Lines of "<tid> <times> <name>".
+switches() {
+  for p in $pids; do
+    for t in "$root/proc/$p/task/"*; do
+      count=$(awk '$1 == "voluntary_ctxt_switches:" { print $2 }' "$t/status" 2>/dev/null)
+      [ -z "$count" ] || echo "${t##*/} $count $(cat "$t/comm" 2>/dev/null)"
+    done
+  done
+}
+before=$(switches)
+"${RSS_SLEEP:-sleep}" 60
+after=$(switches)
+[ -n "$after" ] || { echo "memory: process $pid ended during the minute"; exit 2; }
+echo "wake-ups a second, over 60 seconds"
+awk 'NR == FNR { before[$1] = $2; next }
+  !($1 in before) { other++; next }
+  { tid = $1; rate = ($2 - before[tid]) / 60; delete before[tid]; sub(/^[0-9]+ [0-9]+ /, "")
+    printf "  %8.2f %s (%s)\n", rate, $0, tid | "sort -rn" }
+  END { close("sort -rn"); for (t in before) other++
+    if (other) printf "  %d threads started or ended meanwhile and are not listed\n", other }' \
+  <(echo "$before") <(echo "$after")
