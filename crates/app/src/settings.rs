@@ -998,9 +998,10 @@ mod tests {
     async fn the_wordmark_and_the_tagline_are_readable_on_the_print(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::About, cx);
+        let height = crate::theme::window_size().height;
         for appearance in [Appearance::Light, Appearance::Dark, Appearance::Dusk] {
             for width in [620., 760., 1038., 1500., 2300.] {
-                cx.simulate_window_resize(opened.window, size(px(width), px(900.)));
+                cx.simulate_window_resize(opened.window, size(px(width), height));
                 let image = opened.print(appearance, cx);
                 let ink = cx.update(|cx| cx.theme().foreground);
                 let [print, wordmark, tagline] = ["about-print", "about-wordmark", "about-tagline"]
