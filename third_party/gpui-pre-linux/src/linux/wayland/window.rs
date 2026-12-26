@@ -1418,7 +1418,7 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    #[allow(clippy::mutable_key_type)]
+    #[allow(clippy::mutable_key_type)] // guard: as published
     pub fn handle_surface_event(
         &self,
         event: wl_surface::Event,

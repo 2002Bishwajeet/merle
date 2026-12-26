@@ -735,7 +735,7 @@ impl Platform for LinuxPlatform {
             "$app_path" "$@"
             "#;
 
-        #[allow(
+        #[allow( // guard: as published
             clippy::disallowed_methods,
             reason = "We are restarting ourselves, using std command thus is fine"
         )]
@@ -961,7 +961,7 @@ impl Platform for LinuxPlatform {
                 if let Some(environment) = environment {
                     environment.apply_to(&mut command);
                 }
-                #[allow(
+                #[allow( // guard: as published
                     clippy::disallowed_methods,
                     reason = "running on a background thread, so blocking is fine"
                 )]
@@ -2195,7 +2195,7 @@ mod display_mode_tests {
             .split_once("::")
             .map_or(module_path!(), |(_, module)| module);
         let test_name = format!("{module}::{name}");
-        #[allow(
+        #[allow( // guard: as published
             clippy::disallowed_methods,
             reason = "the test thread has nothing else to do while the child runs"
         )]
