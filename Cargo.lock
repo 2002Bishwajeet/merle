@@ -6278,7 +6278,6 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
  "ureq",
- "zeroize",
  "zip",
 ]
 

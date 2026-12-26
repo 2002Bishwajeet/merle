@@ -4,11 +4,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use engine::Secret;
+use mail_store::new_secret;
 use ring::digest::{Digest, SHA256, digest};
-use zeroize::Zeroizing;
 
 const MINUTE: Duration = Duration::from_secs(60);
 const PER_MINUTE: usize = 10;
@@ -77,10 +75,8 @@ impl<T> Once<T> {
     }
 
     /// A new value that stands for `what`, in place of the oldest of `source` if it has too many.
-    pub(super) fn give(&mut self, source: &str, what: T, now: Instant) -> Result<Secret, getrandom::Error> {
-        let mut random = Zeroizing::new([0; 32]);
-        getrandom::fill(&mut *random)?;
-        let value = Secret::from(BASE64_URL_SAFE_NO_PAD.encode(*random));
+    pub(super) fn give(&mut self, source: &str, what: T, now: Instant) -> mail_store::Result<Secret> {
+        let value = new_secret("")?;
         self.forget_old(now);
         let of_source = |given: &Given<T>| given.source == source;
         if self.given.iter().filter(|given| of_source(given)).count() >= OPEN_PER_SOURCE

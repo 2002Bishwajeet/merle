@@ -50,7 +50,6 @@ unicode-normalization = "0.1"
 # Reads the documents that remote agents describe themselves with (#380).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
-zeroize = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

@@ -290,7 +290,7 @@ impl Authorization {
 
     fn challenge(&self, source: &str) -> Result<String, Refused> {
         let given = lock(&self.challenges).give(source, (), Instant::now());
-        given.map(|value| value.expose().to_owned()).map_err(no_random)
+        Ok(given?.expose().to_owned())
     }
 
     /// The passkey that signed one of the open challenges.
@@ -364,9 +364,7 @@ impl Authorization {
             })
             .collect();
         let scopes = asked.scopes.clone();
-        let ticket = lock(&self.consents)
-            .give(source, asked, signed_in_at)
-            .map_err(no_random)?;
+        let ticket = lock(&self.consents).give(source, asked, signed_in_at)?;
         Ok(json(
             StatusCode::OK,
             &json!({
@@ -599,12 +597,6 @@ fn invalid_grant() -> Refused {
         "invalid_grant",
         &"It is wrong, used, expired or another client's.",
     ))
-}
-
-#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
-fn no_random(error: getrandom::Error) -> Refused {
-    log::error!("no random numbers for a sign-in: {error}");
-    Refused::Stranger(says(StatusCode::INTERNAL_SERVER_ERROR, "Try again."))
 }
 
 fn from_page<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Refused> {

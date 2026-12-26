@@ -58,7 +58,7 @@ impl TokenKey {
 }
 
 /// A new secret of 256 random bits, after `prefix`.
-pub(crate) fn new_secret(prefix: &str) -> Result<Secret> {
+pub fn new_secret(prefix: &str) -> Result<Secret> {
     let mut random = Zeroizing::new([0; KEY_LEN]);
     getrandom::fill(&mut *random).map_err(|error| Error::Key(error.to_string()))?;
     let secret = Zeroizing::new(BASE64_URL_SAFE_NO_PAD.encode(*random));
