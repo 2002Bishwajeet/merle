@@ -15,7 +15,7 @@ use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
     open, protect, set_expiry,
 };
-use photo::{JPEG_96, photos, public_with_photo};
+use photo::{JPEG_96, merle_key, photos, public_bytes, public_with_photo};
 
 const ALICE_PASSPHRASE: &str = "alice-passphrase";
 
