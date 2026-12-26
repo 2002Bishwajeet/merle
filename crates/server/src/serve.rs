@@ -10,8 +10,8 @@ use mail_service::{
 };
 use mail_smtp::Smtp;
 use mail_store::{
-    Holder, Key, OpenedProfile, PasswordError, Passwords, Store, SyncLock, account_credential,
-    profile_directory,
+    AgentSendState, Holder, Key, OpenedProfile, PasswordError, Passwords, QueuedSend, Store, SyncLock,
+    account_credential, profile_directory,
 };
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
@@ -26,11 +26,13 @@ use crate::{keys, oauth};
 const FINISH: Duration = Duration::from_secs(5);
 /// How long the accounts then have to stop, and after them what else still runs.
 const STOP: Duration = Duration::from_secs(2);
+/// Who did what no command line and no request did, in the client log.
+const SOURCE: &str = "server";
 /// How long between two looks for snoozed mail that is due, when none is known to be.
 const LOOK: Duration = Duration::from_secs(60);
 const SHORTEST_LOOK: Duration = Duration::from_secs(1);
 /// How often the server looks for what the command line (`admin.rs`) or agents did: accounts added or removed,
-/// tokens made or revoked, and mail changed.
+/// tokens made or revoked, mail changed, and what the owner did on Merle's page: sends approved.
 const LOOK_FOR_ACCOUNTS: Duration = Duration::from_secs(10);
 /// How often the logs let go of what they need not keep.
 const CLEAN_UP: Duration = Duration::from_secs(24 * 60 * 60);
@@ -79,6 +81,7 @@ pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
         doors: doors.collect(),
         mail_server: None,
         agent_log_end: 0,
+        approved: Vec::new(),
     };
     server.store.forget_trashed_drafts()?;
     server.agent_log_end = server.store.agent_log_end()?;
@@ -151,6 +154,8 @@ struct Server<'a> {
     mail_server: Option<MailServer<KeyringConnect>>,
     /// The newest agent's call whose changes the accounts were woken for.
     agent_log_end: u64,
+    /// The approved sends of agents that their accounts were told of and that didn't leave yet.
+    approved: Vec<(u64, AccountId)>,
 }
 
 /// An endpoint for agents that the configuration names, open while somebody can use it.
@@ -282,13 +287,35 @@ impl Server<'_> {
         } else {
             let (database, store_key) = &self.opened_from;
             let store = Store::open(database, store_key)?;
-            let server = mcp::mail_server(store, self.passwords.clone(), self.tls.clone());
+            let mut server = mcp::mail_server(store, self.passwords.clone(), self.tls.clone());
+            if let Some(public) = self.doors.iter().find_map(|door| door.place.public()) {
+                server = server.approving_at(public);
+            }
             self.mail_server.insert(server).clone()
         };
         Endpoint::start(server, key, place)
     }
 
-    /// Has the accounts carry out what agents did since the last look.
+    /// Drops what agents asked to send and the owner didn't answer in time, which counts as rejected.
+    fn look_for_expired_sends(&mut self) -> Result<(), mail_store::Error> {
+        for send in self.store.expire_sends(SystemTime::now())? {
+            let id = send.id;
+            log::info!("send {id} of the grant {} expired unanswered", send.grant.id);
+            self.log_send("send.expire", &send, "ok");
+        }
+        Ok(())
+    }
+
+    /// Logs what became of a send that the grant of an agent asked for (LOG-2).
+    fn log_send(&mut self, action: &str, send: &QueuedSend, outcome: &str) {
+        let line = send.client_action(action, outcome, SOURCE);
+        let logged = self.store.log_client_action(&line);
+        if let Err(error) = logged {
+            log::error!("{action} of send {} is not in the client log: {error}", send.id);
+        }
+    }
+
+    /// Has the accounts carry out what agents did since the last look, and send what the owner approved.
     fn look_for_changes(&mut self) -> Result<(), mail_store::Error> {
         let end = self.store.agent_log_end()?;
         if std::mem::replace(&mut self.agent_log_end, end) != end {
@@ -298,6 +325,15 @@ impl Server<'_> {
                 }
             }
         }
+        // Each once: a send that waits for its mail server is tried again only so often.
+        let approved = self.store.approved_sends()?;
+        for (_, account) in approved.iter().filter(|send| !self.approved.contains(send)) {
+            let syncing = self.accounts.get(account);
+            if let Some(worker) = syncing.and_then(|syncing| syncing.worker.as_ref()) {
+                worker.send_due();
+            }
+        }
+        self.approved = approved;
         Ok(())
     }
 
@@ -313,7 +349,11 @@ impl Server<'_> {
                     if let Err(error) = self.look_for_accounts().await {
                         log::warn!("the accounts weren't read: {error}");
                     }
-                    if let Err(error) = self.look_for_grants().and_then(|()| self.look_for_changes()) {
+                    let looked = self
+                        .look_for_grants()
+                        .and_then(|()| self.look_for_expired_sends())
+                        .and_then(|()| self.look_for_changes());
+                    if let Err(error) = looked {
                         log::warn!("what agents may do and did wasn't read: {error}");
                     }
                 }
@@ -465,12 +505,28 @@ impl Server<'_> {
                     log::warn!("the saves of draft {draft} weren't deleted: {error}");
                 }
                 self.wake(account);
+                self.settle_send(draft, "ok");
             }
             Sending::Waiting => log::info!("account {id}: draft {draft} waits to be sent"),
             Sending::Failed(_) => {
                 log::warn!("account {id} didn't send draft {draft}, which is back in its drafts");
+                self.settle_send(draft, "failed");
                 self.save_owed_drafts();
             }
+        }
+    }
+
+    /// Logs that the send of `draft` is over, if an agent's grant asked for it.
+    fn settle_send(&mut self, draft: u64, outcome: &str) {
+        match self.store.send_of_draft(draft) {
+            Ok(Some(send)) => {
+                let is_unsure = send.state == AgentSendState::Unconfirmed;
+                let outcome = if is_unsure { "unconfirmed" } else { outcome };
+                log::info!("send {} of the grant {}: {outcome}", send.id, send.grant.id);
+                self.log_send("send", &send, outcome);
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("whether an agent asked to send draft {draft} wasn't read: {error}"),
         }
     }
 

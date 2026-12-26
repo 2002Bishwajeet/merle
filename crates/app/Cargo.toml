@@ -31,8 +31,6 @@ gpui-kit = "=0.13.0"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
 # these formats.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-# Punycode for the domains in the approval card.
-idna = "1"
 imap = { path = "../imap" }
 # Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
 jpeg-decoder = { version = "0.3", default-features = false }

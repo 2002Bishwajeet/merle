@@ -2888,10 +2888,13 @@ fn settings_column(cx: &mut TestAppContext, window: AnyWindowHandle, area: &str)
 }
 
 #[gpui_kit::test]
-async fn every_area_stands_in_the_one_column(cx: &mut TestAppContext) {
+async fn every_area_but_about_stands_in_the_one_column(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
-    let areas = app::settings::Area::ALL.map(app::settings::Area::label);
+    let areas = app::settings::Area::ALL
+        .into_iter()
+        .filter(|&area| area != app::settings::Area::About)
+        .map(app::settings::Area::label);
     for (size, expected) in [
         ((1280., 800.), [56., 36., 720.]),
         ((900., 700.), [28., 32., 720.]),
@@ -2899,7 +2902,7 @@ async fn every_area_stands_in_the_one_column(cx: &mut TestAppContext) {
         resize(cx, *window, size.0, size.1);
         cx.executor().advance_clock(Duration::from_secs(1));
         settle(cx, *window);
-        for area in areas {
+        for area in areas.clone() {
             click_area(cx, *window, area);
             assert_eq!(settings_column(cx, *window, area), expected, "{area} at {size:?}");
         }

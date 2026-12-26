@@ -1,25 +1,13 @@
-import { Problem, ask, at, bytes, run, show, text } from "./page.js";
+import { Problem, ask, at, passkeyFor, run, show } from "./page.js";
 
-const { challenge, party } = document.querySelector("main").dataset;
 let ticket;
 
 const chosen = (name) => [...document.querySelectorAll(`input[name=${name}]:checked`)].map((box) => box.value);
 
 at("use-passkey").addEventListener("click", () =>
   run(async () => {
-    if (!window.PublicKeyCredential) throw new Problem("This browser has no passkeys. Open the page in another one.");
-    const passkey = await navigator.credentials.get({
-      publicKey: { challenge: bytes(challenge), rpId: party, userVerification: "required" },
-    });
-    const asked = await ask("/authorize/sign-in", {
-      request: location.search.slice(1),
-      passkey: {
-        id: passkey.id,
-        client: text(passkey.response.clientDataJSON),
-        authenticator: text(passkey.response.authenticatorData),
-        signature: text(passkey.response.signature),
-      },
-    });
+    const passkey = await passkeyFor(document.querySelector("main").dataset);
+    const asked = await ask("/authorize/sign-in", { request: location.search.slice(1), passkey });
     ticket = asked.ticket;
     showConsent(asked);
   }),
@@ -32,8 +20,8 @@ function showConsent(asked) {
   at("is-local").hidden = !asked.is_local;
   at("label").value = asked.client;
   for (const box of document.querySelectorAll("input[name=scope]")) {
-    box.checked = asked.scopes.includes(box.value);
-    box.parentElement.hidden = !box.checked;
+    box.parentElement.hidden = !asked.scopes.includes(box.value);
+    box.checked = !box.parentElement.hidden && box.value !== "send";
   }
   for (const { id, address } of asked.accounts) {
     const box = Object.assign(document.createElement("input"), { type: "checkbox", name: "account", value: id });

@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use engine::{AccountId, TlsMode};
+use engine::{AccountId, AgentAccess, TlsMode};
 use mail_mcp::DEFAULT_SCOPE;
 
 use crate::admin::{Command, NewServers, Server, SignInWith};
@@ -37,21 +37,28 @@ Usage: merle-server <command> [--profile <dir>]
   account remove <id>                remove an account, its mail here and its saved password
   agents on                          let agents use the accounts and mailboxes they may see
   agents off                         let agents use nothing
-  agents show <id>                   let agents read an account, which starts closed to them. One where
-                                     the app lets them do more stays as it is; only the app can do that
+  agents show <id>                   let agents read an account, which starts closed to them. One where they
+                                     may do more stays as it is
+  agents allow <id> <read|draft|send>
+                                     how far they may go with it: also write drafts, and also ask to send,
+                                     which you approve on Merle's page, https://<public-host>/approve
   agents hide <id>                   close it to them again
   agents hide <id> <mailbox>         hide one of its mailboxes from them
   agents show <id> <mailbox>         show it to them again
   agents show                        print what agents may do with each account (nothing, read, draft or
                                      send) and which mailboxes they may see
+  agents recipient add <address>     let agents write to an address. They may write to no other
+  agents recipient remove <address>  let them write to it no more
+  agents recipient list              print the addresses they may write to
   token create <label>               make a token for an agent on this machine, and print it this once
-      --scopes <scope,...>           what it is for: read (the default), draft, and each tool that changes
-                                     mail by its name: mark_read, mark_unread, flag, unflag, add_keyword,
-                                     remove_keyword, move, trash, undo_action
+      --scopes <scope,...>           what it is for: read (the default), draft, send (to ask to send), and
+                                     each tool that changes mail by its name: mark_read, mark_unread, flag,
+                                     unflag, add_keyword, remove_keyword, move, trash, undo_action
   token list                         print each token's id, label, scopes, when it was made and last used
   token revoke <id|all>              end a token, or all of them, and what their agents have open
   passkey add                        print a link that adds the passkey you sign in with when an agent
-                                     elsewhere asks for your mail. It works once, for 10 minutes
+                                     elsewhere asks for your mail, and approve sends with. It works once,
+                                     for 10 minutes
   passkey list                       print each passkey's id, when it was added and last used
   passkey remove <id>                let a passkey sign in no more
   grant list                         print what you gave each agent elsewhere: id, label, scopes, accounts,
@@ -138,6 +145,14 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
         ["agents", "on"] => Asked::Admin(Command::LetAgents(true)),
         ["agents", "off"] => Asked::Admin(Command::LetAgents(false)),
         ["agents", "show"] => Asked::Admin(Command::ListAgents),
+        ["agents", "allow", id, access] => {
+            Asked::Admin(Command::AllowAgents(account(id)?, access_named(access)?))
+        }
+        ["agents", "recipient", "list"] => Asked::Admin(Command::ListRecipients),
+        ["agents", "recipient", asked @ ("add" | "remove"), email] => {
+            let email = Some(email).filter(|email| engine::is_valid_email(email))?;
+            Asked::Admin(Command::AllowRecipient(email.to_owned(), asked == "add"))
+        }
         ["agents", shown @ ("show" | "hide"), id] => {
             Asked::Admin(Command::ShowAgents(account(id)?, None, shown == "show"))
         }
@@ -175,6 +190,10 @@ fn label_of(label: &str) -> Option<String> {
     let fits = (1..=LONGEST_LABEL).contains(&label.chars().count());
     let plain = !label.starts_with('-') && !label.contains(char::is_control);
     (fits && plain && !label.trim().is_empty()).then(|| label.to_owned())
+}
+
+fn access_named(name: &str) -> Option<AgentAccess> {
+    AgentAccess::from_key(name).filter(|access| *access != AgentAccess::Nothing)
 }
 
 fn account(id: &str) -> Option<AccountId> {
@@ -350,6 +369,11 @@ mod tests {
             "account add --oauth ada@example.org --pop3 a.example:995",
             "account remove ada@example.org",
             "agents hide",
+            "agents allow 1",
+            "agents allow 1 nothing",
+            "agents allow 1 mark_read",
+            "agents recipient add",
+            "agents recipient add ada",
             "token create",
             "token create --scopes read",
             "token create notes read",
