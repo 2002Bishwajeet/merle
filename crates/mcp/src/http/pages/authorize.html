@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connect an agent · Merle</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/page.css">
+<script type="module" src="/authorize.js"></script>
+</head>
+<body>
+<div class="brand"><img src="/icon.svg" alt="">Merle</div>
+<main data-challenge="{challenge}" data-party="{party}">
+  <section id="sign-in">
+    <div class="words">
+      <h1 tabindex="-1">An agent asks for your mail</h1>
+      <p>Sign in to see which agent it is and what it wants. Nothing is shared until you allow it.</p>
+    </div>
+    <div class="actions"><button class="cta" id="use-passkey">Sign in with a passkey</button></div>
+  </section>
+  <section id="consent" hidden>
+    <form id="decision">
+      <div class="words">
+        <h1 tabindex="-1">Let <span class="client"></span> use your mail?</h1>
+        <p>The name <b class="client"></b> comes from <b id="client-host"></b>. Access goes to <b id="redirect-host"></b>.</p>
+      </div>
+      <p class="note" id="is-local" hidden>This agent runs on your computer, where any program could ask under this name. Allow it only if you started this yourself just now.</p>
+      <p class="note" id="no-account" hidden>No account is open to agents yet. Open one on the server with <code>merle-ctl agents show &lt;id&gt;</code>, then connect again from your agent.</p>
+      <fieldset id="accounts"><legend>Accounts it may use</legend></fieldset>
+      <fieldset id="scopes">
+        <legend>What it may do</legend>
+        <label class="choice" hidden><input type="checkbox" name="scope" value="read">Search and read mail</label>
+        <label class="choice" hidden><input type="checkbox" name="scope" value="draft">Write drafts<span class="hint">You send them yourself. No agent can send mail from here.</span></label>
+      </fieldset>
+      <label class="field"><span class="label">Its name in your lists and logs</span><input id="label" maxlength="64" required autocomplete="off"></label>
+      <div class="actions">
+        <button class="cta" id="allow">Allow</button>
+        <button type="button" id="refuse">Don't allow</button>
+      </div>
+      <p>Access ends after 30 days without use, after 90 days at the latest, or when you run <code>merle-ctl grant revoke</code>.</p>
+    </form>
+  </section>
+  <section id="back" hidden>
+    <div class="words">
+      <h1 tabindex="-1">Back to your agent</h1>
+      <p>If nothing opens, you can close this page.</p>
+    </div>
+  </section>
+  <p class="problem" id="problem" role="alert"></p>
+</main>
+</body>
+</html>

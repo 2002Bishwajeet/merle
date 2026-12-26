@@ -57,6 +57,8 @@ const WHOLE_MESSAGE_MAX: u64 = 8 * 1024 * 1024;
 /// The most recipients of one send, Bcc included (mcp-gateway `docs/MAIL.md`, Security).
 const SEND_RECIPIENTS_MAX: usize = 20;
 const IMAP_SESSIONS: usize = 2;
+/// The most requests over HTTP of more than 1 MiB in memory at a time.
+const LARGE_REQUESTS: usize = 2;
 const IMAP_WAIT: Duration = Duration::from_secs(30);
 const IMAP_WORK: Duration = Duration::from_secs(60);
 /// How long one read_attachment call may fetch and read attachments; those left are refused.
@@ -117,6 +119,8 @@ tokio::task_local! {
 #[derive(Debug)]
 struct Call {
     agent: Agent,
+    /// The accounts its grant is for, unless it is for every one.
+    accounts: Option<Vec<AccountId>>,
     touched: Touched,
 }
 
@@ -153,6 +157,8 @@ pub struct MailServer<C> {
     /// Whether every agent needs a grant, which says what it may do: over HTTP, on a server.
     needs_grant: bool,
     imap_sessions: Arc<Semaphore>,
+    /// The places for long requests over HTTP, whichever endpoint they come to.
+    large_requests: Arc<Semaphore>,
     /// The calls running now, by grant: they count toward the per-minute caps before they are logged. Held
     /// while a call is logged, so none counts twice or not at all.
     running: Arc<Mutex<Running>>,
@@ -533,6 +539,7 @@ impl<C: Connect> MailServer<C> {
             follow_settings: true,
             needs_grant: false,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
+            large_requests: Arc::new(Semaphore::new(LARGE_REQUESTS)),
             running: Arc::default(),
             tool_router: Self::tool_router() + Self::change_router(),
         }
@@ -554,6 +561,10 @@ impl<C: Connect> MailServer<C> {
 
     pub(crate) fn shared(&self) -> Shared {
         self.store.clone()
+    }
+
+    pub(crate) fn large_requests(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.large_requests)
     }
 
     /// Lets a test look at the store, or change it, while the server runs.
@@ -607,7 +618,8 @@ impl<C: Connect> MailServer<C> {
         if !self.follow_settings {
             return Ok(None);
         }
-        let agents = store.settings().map_err(store_failed)?.agents;
+        let accounts = CALL.try_with(|call| call.borrow().accounts.clone());
+        let agents = agents(store, accounts.ok().flatten().as_deref()).map_err(store_failed)?;
         if agents.enabled {
             Ok(Some(agents))
         } else {
@@ -615,15 +627,14 @@ impl<C: Connect> MailServer<C> {
         }
     }
 
-    /// The furthest agents may go with any account. While the settings are not followed, and where
-    /// agents need a grant, sending stays off.
-    fn highest_access(&self, store: &Store) -> AgentAccess {
+    /// The furthest the agent with `grant` may go with any of its accounts. While the settings are not followed,
+    /// and where agents need a grant, sending stays off.
+    fn highest_access(&self, store: &Store, grant: Option<&AgentGrant>) -> AgentAccess {
         if !self.follow_settings {
             return AgentAccess::Draft;
         }
-        let highest = store
-            .settings()
-            .map_or(AgentAccess::Nothing, |settings| settings.agents.highest_access());
+        let accounts = grant.and_then(|grant| grant.accounts.as_deref());
+        let highest = agents(store, accounts).map_or(AgentAccess::Nothing, |agents| agents.highest_access());
         if self.needs_grant {
             highest.min(AgentAccess::Draft)
         } else {
@@ -1644,14 +1655,14 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         let grant = self.grant(&context)?;
         let (access, changes) = {
             let store = self.store();
-            (self.highest_access(&store), self.change_tools_on(&store))
+            (self.highest_access(&store, grant), self.change_tools_on(&store))
         };
         Ok(ListToolsResult {
             tools: self
                 .tool_router
                 .list_all()
                 .into_iter()
-                .filter(|tool| grant.is_none_or(|grant| scope::opens(&grant.scopes, &tool.name)))
+                .filter(|tool| grant.is_none_or(|grant| scope::opens(grant, &tool.name)))
                 .filter(|tool| match tool.name.as_ref() {
                     "undo_action" => !changes.is_empty(),
                     name => AgentTool::from_key(name)
@@ -1683,13 +1694,16 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 Err(error) => Some(store_failed(error)),
                 Ok(_)
                     if grant.as_ref().is_some_and(|grant| {
-                        self.tool_router.has_route(&tool) && !scope::opens(&grant.scopes, &tool)
+                        self.tool_router.has_route(&tool) && !scope::opens(grant, &tool)
                     }) =>
                 {
                     Some(NOT_IN_SCOPE.to_owned())
                 }
                 Ok(Some(why)) => Some(why.to_owned()),
-                Ok(None) if tool == "send_email" && self.highest_access(&store) < AgentAccess::Send => {
+                Ok(None)
+                    if tool == "send_email"
+                        && self.highest_access(&store, grant.as_ref()) < AgentAccess::Send =>
+                {
                     Some(SEND_OFF.to_owned())
                 }
                 Ok(None) => None,
@@ -1713,6 +1727,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 client: client.clone().unwrap_or_default(),
                 grant: grant.as_ref().map(|grant| grant.id),
             },
+            accounts: grant.as_ref().and_then(|grant| grant.accounts.clone()),
             touched: Touched::default(),
         };
         let (response, touched) = match refused {
@@ -1779,6 +1794,15 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             (_, response) => response,
         }
     }
+}
+
+/// What the settings let agents do, with `accounts` alone if they are named.
+fn agents(store: &Store, accounts: Option<&[AccountId]>) -> mail_store::Result<Agents> {
+    let mut agents = store.settings()?.agents;
+    if let Some(accounts) = accounts {
+        agents.accounts.retain(|given| accounts.contains(&given.account));
+    }
+    Ok(agents)
 }
 
 /// The level an account needs for `tool`, one that reads mail or is in [`WRITE_TOOLS`].

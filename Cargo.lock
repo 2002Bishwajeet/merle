@@ -6221,6 +6221,7 @@ dependencies = [
  "engine",
  "fixture",
  "flate2",
+ "form_urlencoded",
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
@@ -6237,6 +6238,7 @@ dependencies = [
  "mail-service",
  "mail-store",
  "quick-xml",
+ "ring",
  "rmcp",
  "rusqlite",
  "rustls",
@@ -6248,6 +6250,8 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "unicode-properties",
+ "ureq",
+ "zeroize",
  "zip",
 ]
 
