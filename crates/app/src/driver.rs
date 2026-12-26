@@ -29,7 +29,8 @@
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
-//! appearance dark     switch the theme to light or dark
+//! appearance dark     switch the theme to light, dark or dusk
+//! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
@@ -52,22 +53,26 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
-use engine::{MailKey, MailboxRole, SyncEvent, Uid};
+use engine::{Appearance, MailKey, MailboxRole, Settings, SyncEvent, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::Theme;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
     InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, Window, point, px, size,
 };
+use mail_pgp::testing::{Subkey, TestKey, day};
+use mail_smime::testing::Ca;
+use mail_store::Store;
 use tempfile::TempDir;
 
 use crate::assets::Print;
 use crate::gallery::Gallery;
-use crate::mail::Status;
+use crate::mail::{AccountState, Status};
+use crate::openpgp::Keys;
 use crate::profile::{HOME_VARIABLE, Profile};
-use crate::{Body, Inbox, Mail, demo};
+use crate::{Body, Inbox, Mail, demo, theme};
 
 /// Set to `stdin` to run the driver instead of the app.
 pub const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
@@ -270,7 +275,8 @@ enum Command {
     },
     Wait(Duration),
     WaitIdle(Duration),
-    Appearance(ThemeMode),
+    Appearance(Appearance),
+    OwnKey(OwnKey),
     Status(Status),
     FailingFor(Duration),
     Photo(&'static [u8]),
@@ -278,6 +284,50 @@ enum Command {
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
+}
+
+/// What the `own-key` command gives an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnKey {
+    NotBackedUp,
+    BackedUp,
+    Expires,
+    Expired,
+    CannotEncrypt,
+    OtherAddress,
+    Certificate,
+}
+
+/// Keeps what `own` says for `email` in `store`, with the dates it takes for that to be so today.
+fn keep_own_key(own: OwnKey, email: &str, store: &mut Store) -> Result<(), String> {
+    let today = SystemTime::now()
+        .duration_since(day(0))
+        .ok()
+        .and_then(|since| u32::try_from(since.as_secs() / (24 * 60 * 60)).ok())
+        .ok_or("own-key: today is out of range")?;
+    let key = TestKey::new(&[email]);
+    let key = match own {
+        OwnKey::NotBackedUp | OwnKey::BackedUp => key,
+        OwnKey::Expires => key.certify(1, Some(today + 20)),
+        OwnKey::Expired => key.certify(1, Some(today - 25)),
+        OwnKey::CannotEncrypt => key.bind(Subkey::Encryption, 1, Some(10)),
+        OwnKey::OtherAddress => TestKey::new(&["ada@example.net"]),
+        OwnKey::Certificate => {
+            let identity = Ca::new("Example CA").issue(email);
+            let chain = identity.chain_der().map_err(|error| error.to_string())?;
+            return store
+                .save_smime_identity(&identity.certificate().fingerprint(), identity.key_der(), &chain)
+                .map_err(|error| error.to_string());
+        }
+    };
+    let key = key.save(&mut Keys(store));
+    if own == OwnKey::BackedUp {
+        let held = key.to_bytes().map_err(|error| error.to_string())?;
+        store
+            .record_key_backup(&key.fingerprint().0, &held)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// `None` for blank lines and `#` comments.
@@ -394,9 +444,14 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         "wait-idle" if argument.is_empty() => Command::WaitIdle(IDLE_TIMEOUT),
         "wait-idle" => Command::WaitIdle(milliseconds("wait-idle")?),
         "appearance" => match argument {
-            "light" => Command::Appearance(ThemeMode::Light),
-            "dark" => Command::Appearance(ThemeMode::Dark),
-            _ => return Err(format!("appearance: expected light or dark, got {argument:?}")),
+            "light" => Command::Appearance(Appearance::Light),
+            "dark" => Command::Appearance(Appearance::Dark),
+            "dusk" => Command::Appearance(Appearance::Dusk),
+            _ => {
+                return Err(format!(
+                    "appearance: expected light, dark or dusk, got {argument:?}"
+                ));
+            }
         },
         "status" => Command::Status(match argument {
             "syncing" => Status::Syncing,
@@ -425,6 +480,16 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "etching" => Some(Print::PontAuChange.jpeg(false)),
             "none" => None,
             _ => return Err(format!("google: expected etching or none, got {argument:?}")),
+        }),
+        "own-key" => Command::OwnKey(match argument {
+            "not-backed-up" => OwnKey::NotBackedUp,
+            "backed-up" => OwnKey::BackedUp,
+            "expires" => OwnKey::Expires,
+            "expired" => OwnKey::Expired,
+            "cant-encrypt" => OwnKey::CannotEncrypt,
+            "other-address" => OwnKey::OtherAddress,
+            "certificate" => OwnKey::Certificate,
+            _ => return Err(format!("own-key: no such state {argument:?}")),
         }),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
@@ -985,8 +1050,29 @@ impl Driver {
                 })?;
                 Ok(format!(",\"uid\":{uid}"))
             }
-            Command::Appearance(mode) => {
-                self.cx.update(|cx| Theme::change(mode, None, cx));
+            Command::Appearance(appearance) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    let settings = Settings {
+                        appearance,
+                        ..mail.read(cx).settings().clone()
+                    };
+                    theme::apply(&settings, cx);
+                });
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::OwnKey(own) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let email = mail.accounts().last().map(AccountState::email);
+                        let email = email.ok_or("own-key: seed a demo account first")?;
+                        keep_own_key(own, &email, mail.store_mut())?;
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
@@ -1437,10 +1523,10 @@ mod tests {
     }
 
     #[test]
-    fn appearance_accepts_light_and_dark_only() {
+    fn appearance_accepts_light_dark_and_dusk_only() {
         assert_eq!(
-            parse("appearance dark"),
-            Ok(Some(Command::Appearance(ThemeMode::Dark)))
+            parse("appearance dusk"),
+            Ok(Some(Command::Appearance(Appearance::Dusk)))
         );
         assert!(parse("appearance sepia").is_err());
     }

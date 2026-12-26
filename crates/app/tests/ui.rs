@@ -2668,7 +2668,7 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(cx: &mut TestAppContext) {
+async fn settings_extends_an_expired_key_and_exports_it(cx: &mut TestAppContext) {
     let mut expired = None;
     let Opened { window, inbox, .. } = &open_with(cx, |store| {
         app::demo::seed(store, 0).unwrap();
@@ -2687,8 +2687,7 @@ async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(
     click_area(cx, *window, "Encryption");
     let named = |name: String| ElementId::Name(name.into());
     let buttons = [
-        named(format!("generate-key-{email}")),
-        named(format!("export-key-{fingerprint}")),
+        named(format!("extend-key-{email}")),
         named(format!("export-key-{email}")),
     ];
     let shown = |cx: &mut TestAppContext| {
@@ -2703,19 +2702,20 @@ async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(
         .unwrap();
     settle(cx, *window);
     let after = shown(cx);
-    let keys = cx.update(|cx| {
-        inbox
-            .read(cx)
-            .mail()
-            .read(cx)
-            .store()
-            .secret_keys()
-            .unwrap()
-            .len()
-    });
+    let mail = cx.update(|cx| inbox.read(cx).mail().clone());
+    let usable: Vec<_> = mail
+        .update(cx, |mail, _| mail.public_keys())
+        .unwrap()
+        .iter()
+        .map(|key| {
+            let now = SystemTime::now();
+            let usable = key.signs_for(&email, now) && key.encrypts_for(&email, now);
+            (key.fingerprint(), usable)
+        })
+        .collect();
     assert_eq!(
-        (before, after, keys),
-        ([true, true, false], [false, true, true], 2)
+        (before, after, usable),
+        ([true, true], [false, true], vec![(fingerprint, true)])
     );
 }
 
@@ -2745,6 +2745,8 @@ async fn a_cancelled_export_stores_no_backup_date(cx: &mut TestAppContext) {
     })
     .unwrap();
     settle(cx, *window);
+    type_text(cx, *window, "correct horse");
+    press(cx, *window, "tab");
     type_text(cx, *window, "correct horse");
     let mut export_to = |to: Option<std::path::PathBuf>| {
         click(cx, *window, "finish-export");
@@ -2795,6 +2797,7 @@ async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut 
     .await;
     press(cx, *window, "ctrl-,");
     click_area(cx, *window, "Encryption");
+    click(cx, *window, "key-row-demo1@example.org");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     cx.update_window(*window, |_, window, cx| {
         window.render_frame(cx);

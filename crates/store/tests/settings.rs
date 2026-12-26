@@ -330,6 +330,21 @@ fn secret_keys_are_kept_once_per_fingerprint() {
     );
 }
 
+#[test]
+fn a_secret_key_put_first_stays_first() {
+    let mut fixture = open();
+    for (fingerprint, key) in [("AB12", b"one"), ("CD34", b"two"), ("EF56", b"six")] {
+        fixture.store.save_secret_key(fingerprint, key).unwrap();
+    }
+    fixture.store.put_secret_key_first("EF56").unwrap();
+    fixture.store.put_secret_key_first("CD34").unwrap();
+    fixture.store.save_secret_key("AB12", b"new").unwrap();
+    assert_eq!(
+        fixture.store.secret_keys().unwrap(),
+        [b"two", b"six", b"new"].map(|key| key.to_vec())
+    );
+}
+
 fn kept(key: &[u8], origin: KeyOrigin, acceptance: Acceptance) -> KeptKey {
     KeptKey {
         key: key.to_vec(),

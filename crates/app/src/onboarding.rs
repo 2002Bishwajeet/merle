@@ -892,10 +892,7 @@ impl Onboarding {
                                 .aria_label(sent.clone())
                                 .child(muted_line(sent, cx)),
                         )
-                        .child(muted_line(
-                            "Back it up any time from Settings › Encryption › Export secret key.",
-                            cx,
-                        )),
+                        .child(muted_line("Back it up any time from Settings › Encryption.", cx)),
                 )
                 .child(
                     step_button("seal-continue", "Continue")

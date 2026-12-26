@@ -19,7 +19,7 @@ use crate::openpgp::{ContactKey, origin_label};
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The id of the list of contacts' keys.
-const CONTACT_KEYS: &str = "contact-keys";
+pub(super) const CONTACT_KEYS: &str = "contact-keys";
 
 impl SettingsScreen {
     pub(super) fn contacts(&self, cx: &Context<Self>) -> Group {
@@ -29,6 +29,8 @@ impl SettingsScreen {
             .child(contact_list(self.contact_keys.clone(), self.loading_contacts.is_some(), &this, cx))
             .children(self.failed(CONTACT_KEYS, cx))
             .child(find_form(&self.find, self.finding.is_some(), cx))
+            .child(self.contact_key_import(cx))
+            .children(self.said(CONTACT_KEYS, cx))
     }
 
     /// Looks up online the key of the address typed in Find key.
@@ -38,18 +40,18 @@ impl SettingsScreen {
         }
         let email = self.find.read(cx).value().trim().to_owned();
         if !is_valid_email(&email) {
-            self.keys_note = Some(("Type the email address to find a key for.".into(), true));
-            cx.notify();
+            self.note(
+                CONTACT_KEYS,
+                Err("Type the email address to find a key for.".into()),
+                cx,
+            );
             return;
         }
         let finding = self.mail.read(cx).find_key(email, cx);
         self.finding = Some(cx.spawn(async move |this, cx| {
             let found = finding.await;
             this.update(cx, |this, cx| {
-                this.keys_note = Some(match found {
-                    Ok(note) => (note.into(), false),
-                    Err(error) => (error.into(), true),
-                });
+                this.note(CONTACT_KEYS, found, cx);
                 this.finding = None;
                 this.reload_keys(cx);
                 cx.notify();
@@ -82,7 +84,7 @@ impl SettingsScreen {
 
     fn copy_contact_key(&mut self, email: &str, cx: &mut Context<Self>) {
         let armored = self.mail.read(cx).armored_contact_key(email);
-        self.copy(armored, cx);
+        self.copy(CONTACT_KEYS, armored, cx);
     }
 }
 

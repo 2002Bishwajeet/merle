@@ -786,6 +786,39 @@ impl Mail {
         decided.map_err(|error| error.to_string())
     }
 
+    /// When the last backup of the secret key with `fingerprint` was written.
+    pub fn key_backup(&self, fingerprint: &Fingerprint) -> Option<SystemTime> {
+        let backup = self
+            .store
+            .key_backup(&fingerprint.0)
+            .inspect_err(|error| log::warn!("a key's backup date can't be read: {error}"));
+        Some(backup.ok()??.at)
+    }
+
+    /// Makes the user's key with `fingerprint` expire at `until`, or never. It signs itself again, so
+    /// off the UI thread on a store connection of its own.
+    pub fn set_key_expiry(
+        &self,
+        fingerprint: Fingerprint,
+        until: Option<SystemTime>,
+        cx: &App,
+    ) -> Task<Result<(), String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            mail_pgp::set_expiry(&fingerprint, until, &mut Keys(&mut store))
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    /// Has mail use the user's key with `fingerprint` before the others for the same address.
+    pub fn put_key_first(&mut self, fingerprint: &Fingerprint) -> Result<(), String> {
+        self.store
+            .put_secret_key_first(&fingerprint.0)
+            .map_err(|error| error.to_string())
+    }
+
     /// [`openpgp::back_up`], off the UI thread on a store connection of its own.
     pub fn export_secret_key(
         &self,
