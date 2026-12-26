@@ -1,10 +1,12 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
+// Modified by Merle (see third_party/README.md): the buffer_pool module.
 //! Shared Apple rendering, task dispatch, and system services for GPUI.
 //!
 //! This crate renders GPUI scenes directly with Metal on Apple platforms. It
 //! owns GPU resources, text rendering, Keychain access, and thermal notifications
 //! while leaving application lifecycle, windowing, and input to each platform backend.
 
+mod buffer_pool;
 mod dispatcher;
 pub mod display_link;
 pub mod keychain;

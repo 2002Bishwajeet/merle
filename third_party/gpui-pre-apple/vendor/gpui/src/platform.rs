@@ -1,3 +1,4 @@
+// Modified by Merle (see third_party/README.md): `guard:` comments on published lint exceptions.
 mod app_menu;
 mod keyboard;
 mod keystroke;
@@ -1710,7 +1711,7 @@ pub struct NoopTextSystem;
 
 #[expect(missing_docs)]
 impl NoopTextSystem {
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     pub fn new() -> Self {
         Self
     }
@@ -1839,7 +1840,7 @@ impl PlatformTextSystem for NoopTextSystem {
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 /// Compute gamma correction ratios for subpixel text rendering.
-#[allow(dead_code)]
+#[allow(dead_code)] // guard: as published
 pub fn get_gamma_correction_ratios(gamma: f32) -> [f32; 4] {
     const GAMMA_INCORRECT_TARGET_RATIOS: [[f32; 4]; 13] = [
         [0.0000 / 4.0, 0.0000 / 4.0, 0.0000 / 4.0, 0.0000 / 4.0], // gamma = 1.0
@@ -2134,13 +2135,13 @@ impl<T> ops::Index<usize> for AtlasTextureList<T> {
 }
 
 impl<T> AtlasTextureList<T> {
-    #[allow(unused)]
+    #[allow(unused)] // guard: as published
     pub fn drain(&mut self) -> std::vec::Drain<'_, Option<T>> {
         self.free_list.clear();
         self.textures.drain(..)
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
         self.textures.iter_mut().flatten()
     }
@@ -2334,7 +2335,7 @@ impl PlatformInputHandler {
             .unwrap_or_default()
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     pub fn apple_press_and_hold_enabled(&mut self) -> bool {
         self.handler.apple_press_and_hold_enabled()
     }
@@ -2400,7 +2401,7 @@ impl PlatformInputHandler {
         })
     }
 
-    #[allow(unused)]
+    #[allow(unused)] // guard: as published
     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
         self.cx
             .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
@@ -2434,12 +2435,12 @@ impl PlatformInputHandler {
             .flatten()
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     pub fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
         self.handler.accepts_text_input(window, cx)
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     pub fn query_accepts_text_input(&mut self) -> bool {
         self.cx
             .update(|window, cx| self.handler.accepts_text_input(window, cx))
@@ -2655,7 +2656,7 @@ pub trait InputHandler: 'static {
     /// sending these to the platform.
     /// TODO: Ideally we should be able to set ApplePressAndHoldEnabled in NSUserDefaults
     /// (which is how iTerm does it) but it doesn't seem to work for me.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     fn apple_press_and_hold_enabled(&mut self) -> bool {
         true
     }
@@ -3162,7 +3163,7 @@ impl PromptButton {
     }
 
     /// Returns true if this button is a cancel button.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // guard: as published
     pub fn is_cancel(&self) -> bool {
         matches!(self, PromptButton::Cancel(_))
     }

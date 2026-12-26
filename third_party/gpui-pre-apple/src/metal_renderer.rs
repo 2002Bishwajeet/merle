@@ -1,3 +1,5 @@
+// Modified by Merle (see third_party/README.md): the instance buffers are let go when a window closes.
+use crate::buffer_pool::BufferPool;
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
@@ -57,40 +59,24 @@ pub fn new_renderer(
     MetalRenderer::new(context, transparent, use_display_p3)
 }
 
-pub struct InstanceBufferPool {
-    buffer_size: usize,
-    buffers: Vec<InstanceBuffer>,
-}
+pub type InstanceBufferPool = BufferPool<InstanceBuffer>;
 
-impl Default for InstanceBufferPool {
-    fn default() -> Self {
-        Self {
-            buffer_size: 2 * 1024 * 1024,
-            buffers: Vec::new(),
-        }
-    }
-}
-
-struct InstanceBuffer {
+pub struct InstanceBuffer {
     metal_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     size: usize,
+    generation: usize,
 }
 
 // SAFETY: Each buffer has one CPU writer and returns to the mutex-protected pool only after GPU completion.
 unsafe impl Send for InstanceBuffer {}
 
 impl InstanceBufferPool {
-    pub(crate) fn reset(&mut self, buffer_size: usize) {
-        self.buffer_size = buffer_size;
-        self.buffers.clear();
-    }
-
     fn acquire(
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
         unified_memory: bool,
     ) -> Result<InstanceBuffer> {
-        if let Some(buffer) = self.buffers.pop() {
+        if let Some(buffer) = self.take() {
             return Ok(buffer);
         }
         let options = if unified_memory {
@@ -107,13 +93,8 @@ impl InstanceBufferPool {
         Ok(InstanceBuffer {
             metal_buffer: buffer,
             size: self.buffer_size,
+            generation: self.generation,
         })
-    }
-
-    fn release(&mut self, buffer: InstanceBuffer) {
-        if buffer.size == self.buffer_size {
-            self.buffers.push(buffer)
-        }
     }
 }
 
@@ -455,7 +436,7 @@ impl MetalRenderer {
     }
 
     pub fn destroy(&self) {
-        // nothing to do
+        self.instance_buffer_pool.lock().window_closed();
     }
 
     pub fn draw(&mut self, scene: &Scene) {
@@ -549,7 +530,10 @@ impl MetalRenderer {
                     frame_resources.take()
                 {
                     drop(atlas_frame);
-                    instance_buffer_pool.lock().release(instance_buffer);
+                    let generation = instance_buffer.generation;
+                    instance_buffer_pool
+                        .lock()
+                        .release(instance_buffer, generation);
                 }
             },
         );

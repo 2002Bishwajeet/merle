@@ -1,3 +1,4 @@
+// Modified by Merle (see third_party/README.md): `guard:` comments on published lint exceptions.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -158,7 +159,7 @@ pub(crate) struct WindowInvalidator {
 }
 
 impl WindowInvalidator {
-    pub fn new(#[allow(unused_variables)] window_id: WindowId) -> Self {
+    pub fn new(#[allow(unused_variables)] window_id: WindowId) -> Self { // guard: as published
         WindowInvalidator {
             inner: Rc::new(RefCell::new(WindowInvalidatorInner {
                 #[cfg(feature = "profiler")]

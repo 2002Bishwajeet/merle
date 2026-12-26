@@ -1,5 +1,6 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): the gpui sources it reads are vendored under `vendor/gpui`.
-#![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
+// Modified by Merle (see third_party/README.md): a `guard:` comment on the published lint exception.
+#![allow(clippy::disallowed_methods, reason = "build scripts are exempt")] // guard: as published
 
 fn main() {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
