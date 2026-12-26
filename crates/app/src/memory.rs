@@ -263,14 +263,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn code_is_handed_back_once_for_each_closing(cx: &mut TestAppContext) {
+    fn memory_and_code_are_given_back_once_for_each_closing(cx: &mut TestAppContext) {
         let (_directory, mail, account) = in_tray(cx);
         cx.update(give_back_soon);
+        let before = given_back();
         let after = |cx: &mut TestAppContext| {
             given_back_after(cx, QUIET);
             code_given_back()
         };
         let closed = after(cx);
+        assert_eq!([before, given_back()], [0, 1]);
         mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
         let synced = after(cx);
         cx.update(give_back_soon);
@@ -337,15 +339,5 @@ mod tests {
         let dropped = give_code_back();
         assert!(dropped > 0);
         assert_eq!(std::hint::black_box(&NAMES).join(" "), "code data");
-    }
-
-    #[gpui_kit::test]
-    fn a_window_closed_to_the_tray_gives_memory_back(cx: &mut TestAppContext) {
-        let (_directory, mail, _account) = open(cx);
-        cx.update(|cx| {
-            crate::keep_mail(mail, cx);
-            give_back_soon(cx);
-        });
-        assert_eq!([given_back(), given_back_after(cx, QUIET)], [0, 1]);
     }
 }

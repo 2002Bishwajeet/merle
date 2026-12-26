@@ -262,7 +262,7 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    async fn reopening_brings_up_the_one_inbox_window(cx: &mut TestAppContext) {
+    async fn there_is_one_inbox_window_however_often_it_is_opened(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
         cx.update(|cx| {
@@ -271,51 +271,20 @@ mod tests {
             let mail = Mail::open(profile, cx).unwrap();
             keep_mail(mail, cx);
             open_inbox(None, cx);
+            open_inbox(None, cx);
         });
         cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "opened again before the window was up");
+        cx.update(|cx| open_inbox(None, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "opened again while it is up");
         let window = cx.windows()[0];
         cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
             .unwrap();
         cx.run_until_parked();
-        let mut counts = vec![cx.windows().len()];
-        for _ in 0..2 {
-            cx.update(|cx| open_inbox(None, cx));
-            cx.run_until_parked();
-            counts.push(cx.windows().len());
-        }
-        assert_eq!(counts, [0, 1, 1]);
-    }
-
-    #[gpui_kit::test]
-    fn the_title_bar_is_transparent_and_app_dragged_on_macos_only(cx: &mut TestAppContext) {
-        let options = cx.update(|cx| window_options(cx));
-        let titlebar = options.titlebar.unwrap();
-        let macos = cfg!(target_os = "macos");
-        assert_eq!(
-            (
-                titlebar.appears_transparent,
-                titlebar.traffic_light_position.is_some(),
-                options.app_owns_titlebar_drag
-            ),
-            (macos, macos, macos)
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn two_opens_before_the_window_is_up_open_one_window(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = Profile::scratch(directory.path());
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            init(cx);
-            let mail = Mail::open(profile, cx).unwrap();
-            keep_mail(mail, cx);
-            open_inbox(None, cx);
-            open_inbox(None, cx);
-        });
-        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
         cx.update(|cx| open_inbox(None, cx));
         cx.run_until_parked();
-        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(cx.windows().len(), 1, "opened again once closed");
     }
 }

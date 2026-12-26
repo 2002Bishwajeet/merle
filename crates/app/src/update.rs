@@ -952,17 +952,20 @@ mod tests {
     #[test]
     fn alpha_is_offered_the_newest_of_alpha_beta_and_stable() {
         for (alpha, beta, stable, expected) in [
-            ("0.2.0-alpha.9", Some("0.2.0-beta.1"), None, "0.2.0-beta.1"),
-            ("0.3.0-alpha.1", Some("0.2.0-beta.1"), None, "0.3.0-alpha.1"),
-            ("0.2.0-alpha.9", Some("0.2.0-beta.1"), Some("0.2.0"), "0.2.0"),
+            ("0.2.0-alpha.9", Some("0.2.0-beta.1"), None, Some("0.2.0-beta.1")),
+            ("0.3.0-alpha.1", Some("0.2.0-beta.1"), None, Some("0.3.0-alpha.1")),
+            (
+                "0.2.0-alpha.9",
+                Some("0.2.0-beta.1"),
+                Some("0.2.0"),
+                Some("0.2.0"),
+            ),
+            ("0.2.0-alpha.9", None, None, Some("0.2.0-alpha.9")),
+            ("0.2.0-alpha.8", None, Some("0.1.9"), None),
         ] {
             let server = all_channels(Some(alpha), beta, stable);
             let offered = offered("0.2.0-alpha.8", UpdateChannel::Alpha, &server).unwrap();
-            assert_eq!(
-                offered.as_deref(),
-                Some(expected),
-                "{alpha}, {beta:?}, {stable:?}"
-            );
+            assert_eq!(offered.as_deref(), expected, "{alpha}, {beta:?}, {stable:?}");
         }
     }
 
@@ -988,6 +991,7 @@ mod tests {
             (UpdateChannel::Beta, Some("0.3.0-alpha.1"), None),
             (UpdateChannel::Beta, Some("0.3.0-rc.1"), None),
             (UpdateChannel::Stable, None, Some("0.3.0-beta.1")),
+            (UpdateChannel::Stable, None, Some("0.3.0-alpha.1")),
         ] {
             let offered = offered("0.2.0", channel, &all_channels(None, beta, stable));
             assert!(
@@ -1052,20 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn an_alpha_is_offered_the_newer_of_the_next_alpha_and_the_stable_release() {
-        for (alpha, stable, expected) in [
-            ("0.2.0-alpha.3", Some("0.2.0"), Some("0.2.0")),
-            ("0.2.0-alpha.4", None, Some("0.2.0-alpha.4")),
-            ("0.3.0-alpha.1", Some("0.2.0"), Some("0.3.0-alpha.1")),
-            ("0.2.0-alpha.3", Some("0.1.9"), None),
-        ] {
-            let server = channels(Some(alpha), stable);
-            let offered = offered("0.2.0-alpha.3", UpdateChannel::Alpha, &server).unwrap();
-            assert_eq!(offered.as_deref(), expected, "{alpha}, {stable:?}");
-        }
-    }
-
-    #[test]
     fn an_alpha_switched_to_stable_waits_for_a_newer_stable_release() {
         for (stable, expected) in [("0.2.0", None), ("0.3.0", Some("0.3.0"))] {
             let server = channels(Some("0.3.0-alpha.2"), Some(stable));
@@ -1074,13 +1064,6 @@ mod tests {
             let asked = server.paths();
             assert!(!asked.iter().any(|path| path.contains("alpha")), "{asked:?}");
         }
-    }
-
-    #[test]
-    fn stable_refuses_a_signed_alpha_in_place_of_the_stable_manifest() {
-        let server = channels(None, Some("0.3.0-alpha.1"));
-        let offered = offered("0.2.0", UpdateChannel::Stable, &server);
-        assert!(matches!(offered, Err(Error::Network(_))), "{offered:?}");
     }
 
     #[test]
@@ -1146,15 +1129,19 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_update_is_downloaded_and_verified() {
+    fn a_signed_update_is_verified_and_kept_in_the_downloads_directory() {
         let signer = Signer::new();
         let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
-        let ready = fetch(&server, &signer).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let downloads = directory.path().join("merle").join("updates");
+        let update = find(&version("0.1.0"), server.config(&signer.public_key())).unwrap();
+        let ready = download(update.expect("an update"), &downloads).unwrap();
         let kept = std::fs::read(ready.package.path()).unwrap();
         assert_eq!(
             (ready.update.version.as_str(), kept.as_slice()),
             ("0.4.0", PACKAGE)
         );
+        assert_eq!(ready.package.path().parent(), Some(downloads.as_path()));
     }
 
     #[test]
@@ -1284,17 +1271,6 @@ mod tests {
         std::fs::write(ready.package.path(), b"Merle 0.4.0, swapped on disk").unwrap();
         let installed = install(&ready);
         assert!(matches!(installed, Err(Error::Minisign(_))), "{installed:?}");
-    }
-
-    #[test]
-    fn the_package_downloads_into_the_cache_directory() {
-        let signer = Signer::new();
-        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
-        let downloads = tempfile::tempdir().unwrap();
-        let kept = downloads.path().join("merle").join("updates");
-        let update = find(&version("0.1.0"), server.config(&signer.public_key())).unwrap();
-        let ready = download(update.expect("an update"), &kept).unwrap();
-        assert_eq!(ready.package.path().parent(), Some(kept.as_path()));
     }
 
     #[test]
