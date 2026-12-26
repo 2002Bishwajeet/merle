@@ -2,3 +2,9 @@ ts	phase	decision	why	evidence	result
 2026-12-26T11:26:01+05:30	start	new branch from origin/main	no earlier work on the branch	e49cea5f	ok
 2026-12-26T11:26:01+05:30	plan	A row for each account, then one for each key no account uses now	Old keys still open old mail and must stay possible to back up; an own key matching no account is the 'belongs to another address' state	crates/app/tests/ui.rs settings_offers_a_new_key_beside_an_expired_one	assumption for the PR
 2026-12-26T11:26:01+05:30	plan	Importing a contact's public key moves to Contacts' keys	Use my own key takes only the user's secret key, and a contact's key would have lost its way in	crates/app/src/settings/contacts.rs	assumption for the PR
+2026-12-26T12:15:45+05:30	implement	Expiry comes before a missing backup as the next step	An expired key stops mail now; the card still says Backup: None yet	openpgp.rs each_state_of_a_key_has_its_next_step	assumption for the PR
+2026-12-26T12:15:45+05:30	implement	A key brought along for an account goes before its other keys	Mail uses the first key that signs and encrypts, so Use another key would change nothing otherwise	store put_secret_key_first and its test	mail-store settings tests: 55 passed
+2026-12-26T12:15:45+05:30	implement	Largest text tested as 1.25 times the usual rem	The text size setting is not built yet (#672)	theme::show_largest_text	assumption for the PR
+2026-12-26T12:15:45+05:30	implement	The driver takes own-key STATE and appearance dusk	Every state has to be shown in three themes at two sizes	scripts/ui/keys.txt	keys, settings and encrypted-draft flows exit 0
+2026-12-26T12:15:45+05:30	check	Every screenshot of keys.txt opened	blank icons and an outlined Create a key were found and fixed	evidence/690	ok
+2026-12-26T12:15:45+05:30	check	clippy app with and without the driver, mail-store		exit 0	ok; app tests are left to CI
