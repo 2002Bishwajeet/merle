@@ -63,6 +63,7 @@ measure() {
 # rest <CPU budget> <wake-ups budget> <when>: watches the app at rest, then has a message arrive, which shows within
 # seconds only when the account was connected and in IDLE: without it, sync looks for mail every 5 minutes.
 rest() {
+  scripts/rss.sh --idle "$pid"; scripts/rss.sh --idle "$pid"
   scripts/rss.sh --idle "$pid" "$1" "$2" "$3" || { echo "FAIL busy at rest $3"; fail=1; }
   scripts/fixture/fill.sh 1 >/dev/null || stop "the fixture took no message"
   messages=$((messages + 1))
