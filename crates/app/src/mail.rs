@@ -1389,7 +1389,6 @@ impl Mail {
 
     /// Has the agent watcher check at once, rather than when it next would.
     pub(crate) fn look_for_agents(&self) {
-        // A full channel means a look is already asked for.
         let _ = self.look_for_agents.try_send(());
     }
 
@@ -2918,26 +2917,24 @@ fn watch_agents(
             };
             let mut seen = (0, None);
             let mut active_at = None;
-            // The first look takes in what was logged before the app started: not activity,
-            // unless a send is waiting.
-            let mut starting = true;
+            let mut only_history = true;
             loop {
                 #[cfg(test)]
                 tests::AGENT_CHECKS.with(|checks| checks.set(checks.get() + 1));
                 if let Some(activity) = agent_activity(&store, seen) {
                     seen = (activity.end, activity.waiting);
-                    if !starting || activity.waiting.is_some() {
+                    if !only_history || activity.waiting.is_some() {
                         active_at = Some(timers.now());
                     }
                     if found.send(activity).await.is_err() {
                         return;
                     }
                 }
-                starting = false;
+                only_history = false;
                 let awake = active_at.is_some_and(|at| timers.now().duration_since(at) < AGENT_AWAKE);
                 let wait = if awake { AGENT_CHECK } else { AGENT_IDLE_CHECK };
-                // An error from the channel means `Mail` is gone; a timeout means it is time.
-                if let Ok(Err(_)) = asked_to_look.recv().with_timeout(wait, &timers).await {
+                let asked = asked_to_look.recv().with_timeout(wait, &timers).await;
+                if let Ok(Err(async_channel::RecvError)) = asked {
                     return;
                 }
             }
@@ -3213,22 +3210,24 @@ pub(crate) mod tests {
         AGENT_CHECKS.get() - before
     }
 
+    fn search_call() -> mail_store::AgentCall {
+        mail_store::AgentCall {
+            at: SystemTime::now(),
+            client: Some("claude-code".into()),
+            tool: "search".into(),
+            arguments: r#"{"query":"notes"}"#.into(),
+            outcome: "ok".into(),
+            account: None,
+            draft: None,
+            message_id: None,
+            send: None,
+            uid: None,
+        }
+    }
+
     fn log_call(mail: &Entity<Mail>, cx: &mut TestAppContext) -> u64 {
         mail.update(cx, |mail, _| {
-            mail.store_mut()
-                .log_agent_call(&mail_store::AgentCall {
-                    at: SystemTime::now(),
-                    client: Some("claude-code".into()),
-                    tool: "search".into(),
-                    arguments: r#"{"query":"notes"}"#.into(),
-                    outcome: "ok".into(),
-                    account: None,
-                    draft: None,
-                    message_id: None,
-                    send: None,
-                    uid: None,
-                })
-                .unwrap();
+            mail.store_mut().log_agent_call(&search_call()).unwrap();
             mail.store().agent_log_end().unwrap()
         })
     }
@@ -3467,20 +3466,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let (listed, reading) = mail.update(cx, |mail, cx| {
             let end = mail.agent_log_end;
-            mail.store_mut()
-                .log_agent_call(&mail_store::AgentCall {
-                    at: SystemTime::now(),
-                    client: Some("claude-code".into()),
-                    tool: "search".into(),
-                    arguments: r#"{"query":"notes"}"#.into(),
-                    outcome: "ok".into(),
-                    account: None,
-                    draft: None,
-                    message_id: None,
-                    send: None,
-                    uid: None,
-                })
-                .unwrap();
+            mail.store_mut().log_agent_call(&search_call()).unwrap();
             mail.check_agents(cx);
             assert_ne!(mail.agent_log_end, end);
             let files = mail.pending_agent_files().unwrap_or_default();
