@@ -2280,7 +2280,6 @@ async fn settings_lists_keys_and_certificates_and_removes_your_own_only_once_you
     // Tall enough for every row to be on screen.
     resize(cx, *window, 1280., 3000.);
     click_area(cx, *window, "Encryption");
-    click(cx, *window, "key-row-demo1@example.org");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     for (row, what) in [
         (
