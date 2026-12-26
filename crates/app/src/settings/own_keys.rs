@@ -9,7 +9,7 @@ use engine::Address;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{IndentInline, Input, InputState, OutdentInline, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
@@ -454,6 +454,15 @@ impl SettingsScreen {
                             .test_support()
                             .w_full()
                             .h(theme::quote_height())
+                            // The field would take Tab as an indent, which keeps the keyboard in it.
+                            .capture_action(|_: &IndentInline, window, cx| {
+                                cx.stop_propagation();
+                                window.focus_next(cx);
+                            })
+                            .capture_action(|_: &OutdentInline, window, cx| {
+                                cx.stop_propagation();
+                                window.focus_prev(cx);
+                            })
                             .child(Textarea::new(key).h_full()),
                         cx,
                     ))

@@ -1054,17 +1054,23 @@ mod tests {
         let brought = open_settings(cx, one_account).await;
         brought.show(Area::Encryption, cx);
         brought.reach(&format!("bring-key-{ADA}"), "enter", cx);
+        brought.press("shift-tab", cx);
+        brought.press("tab", cx);
         brought.input(&own.to_armored(), cx);
         brought.reach("finish-import", "enter", cx);
         assert_eq!(
-            (created, brought.own_keys(cx), brought.says("keys-note", cx)),
+            (
+                created,
+                brought.own_keys(cx).iter().map(PublicKey::fingerprint).collect(),
+                brought.says("keys-note", cx)
+            ),
             (
                 (
                     1,
                     Some(format!("Mail from {ADA} now uses your new key.")),
                     Some("In use".into())
                 ),
-                vec![own.public_key()],
+                vec![own.public_key().fingerprint()],
                 Some(format!("Mail from {ADA} now uses this key."))
             )
         );
