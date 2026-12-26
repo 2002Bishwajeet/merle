@@ -6,6 +6,7 @@
 mod common;
 
 use std::fs;
+use std::net::TcpListener;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,9 +30,14 @@ fn fresh_fixture() -> bool {
 }
 
 fn deliver(to: &fixture::Account, subject: &str) {
+    deliver_with(to, subject, "\r\nHello\r\n");
+}
+
+/// As [`deliver`], with `rest` the last of its header, the empty line and the body.
+fn deliver_with(to: &fixture::Account, subject: &str, rest: &str) {
     let message = format!(
         "From: Dan <dan@rust-mail.test>\r\nTo: {}\r\nSubject: {subject}\r\n\
-         Message-ID: <{}@rust-mail.test>\r\n\r\nHello\r\n",
+         Message-ID: <{}@rust-mail.test>\r\n{rest}",
         to.email,
         random_secret()
     );
@@ -74,6 +80,39 @@ fn mail_delivered_while_the_server_idles_is_stored_and_a_queued_draft_is_sent() 
     wait_until("new mail", arrived, || running.log());
     wait_until("sent mail", || received() == 1, || running.log());
     running.stop("TERM").cleanly();
+}
+
+#[test]
+fn a_synced_message_loads_no_pictures_even_when_the_app_always_does() {
+    if !fresh_fixture() {
+        return;
+    }
+    let host = TcpListener::bind((fixture::HOST, 0)).unwrap();
+    host.set_nonblocking(true).unwrap();
+    let picture = format!("http://{}/a.png", host.local_addr().unwrap());
+    let html = format!(
+        "Content-Type: text/html\r\n\r\n<p>Hello</p><img src=\"{picture}\" width=\"40\" height=\"40\">\r\n"
+    );
+    deliver_with(&BOB, "With a picture", &html);
+    let home = Home::new();
+    // Over POP3 the server stores the whole message by itself, over IMAP only its envelope.
+    let whole = Protocol::Pop3 {
+        delete_after_days: None,
+    };
+    let bob = account(1, BOB.email, whole, fixture::POP3S_PORT);
+    home.save(&bob, BOB.password);
+    let mut store = home.store();
+    store
+        .change_settings(|settings| settings.load_pictures = true)
+        .unwrap();
+    let running = home.start();
+    running.wait_for_log(UP_TO_DATE);
+    running.stop("TERM").cleanly();
+    let synced = stored(&store, bob.id, "INBOX").pop().unwrap();
+    let body = store.body(synced.id).unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&body).contains(&picture));
+    let asked = host.accept().map(|_| ()).map_err(|error| error.kind());
+    assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
 }
 
 #[test]

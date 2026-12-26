@@ -559,6 +559,7 @@ impl Mail {
         }
         if settings.categories != self.settings.categories
             || settings.icon_number != self.settings.icon_number
+            || settings.load_pictures != self.settings.load_pictures
         {
             cx.emit(MailEvent::Changed);
         }

@@ -1248,6 +1248,7 @@ impl Inbox {
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
+            load_pictures: self.mail.read(cx).settings().load_pictures,
             junk,
             draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
@@ -1855,6 +1856,7 @@ impl Inbox {
                 }
             }
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
+            ReaderEvent::PicturesSetting => self.show_settings_at(Area::Inbox, window, cx),
         }
     }
 
@@ -9298,6 +9300,105 @@ mod tests {
                 true
             )
         );
+    }
+
+    /// A window whose Inbox has a message with a picture from each of `senders`, and their keys.
+    async fn pictures_from<const N: usize>(
+        cx: &mut TestAppContext,
+        senders: [&str; N],
+    ) -> (Demo, [MailKey; N]) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            for sender in senders {
+                let raw = format!(
+                    "From: {sender}\r\nTo: demo@example.org\r\nSubject: From {sender}\r\n\
+                     Content-Type: text/html\r\n\r\n\
+                     <p>Hello</p><img src=\"http://127.0.0.1:9/a.png\" width=\"40\" height=\"40\">\r\n"
+                );
+                crate::demo::deliver(store, raw.as_bytes()).unwrap();
+            }
+        })
+        .await;
+        let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
+        let keys = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let account = mail.accounts()[0].account.id;
+            let uids = mail.store().uids(mailbox).unwrap();
+            let delivered: [Uid; N] = *uids.last_chunk().unwrap();
+            delivered.map(|uid| MailKey {
+                account,
+                mailbox,
+                uid,
+            })
+        });
+        (demo, keys)
+    }
+
+    /// Whether the message at `key` loads its pictures by itself when it is opened.
+    fn loads_when_opened(demo: &Demo, cx: &mut TestAppContext, key: MailKey) -> bool {
+        demo.run(cx, &move |inbox, window, cx| inbox.open_message(key, window, cx));
+        loads_pictures(demo, cx, key)
+    }
+
+    fn loads_pictures(demo: &Demo, cx: &mut TestAppContext, key: MailKey) -> bool {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let reader = demo.inbox.read(cx).reader().read(cx);
+            assert_eq!(reader.key(), Some(key));
+            reader.remote() == mail_render::Remote::Allowed
+        })
+    }
+
+    fn always_load_pictures(demo: &Demo, cx: &mut TestAppContext, load: bool) {
+        demo.mail
+            .update(cx, |mail, cx| {
+                mail.change_settings(|settings| settings.load_pictures = load, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn senders_allowed_before_keep_loading_once_merle_asks_again(cx: &mut TestAppContext) {
+        let (demo, keys) = pictures_from(cx, ["news@lists.example", "ada@example.org"]).await;
+        demo.mail
+            .update(cx, |mail, _| {
+                mail.set_loads_remote_content("news@lists.example", true)
+            })
+            .unwrap();
+        let opened = |cx: &mut TestAppContext| keys.map(|key| loads_when_opened(&demo, cx, key));
+        let asking = opened(cx);
+        always_load_pictures(&demo, cx, true);
+        let always = opened(cx);
+        always_load_pictures(&demo, cx, false);
+        assert_eq!(
+            [asking, always, opened(cx)],
+            [[true, false], [true, true], [true, false]]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn changing_pictures_in_mail_applies_to_the_open_message(cx: &mut TestAppContext) {
+        let (demo, [key]) = pictures_from(cx, ["ada@example.org"]).await;
+        let mut loads = vec![loads_when_opened(&demo, cx, key)];
+        for load in [true, false] {
+            always_load_pictures(&demo, cx, load);
+            loads.push(loads_pictures(&demo, cx, key));
+        }
+        assert_eq!(loads, [false, true, false]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_remote_content_bar_leads_to_pictures_in_mail(cx: &mut TestAppContext) {
+        let (demo, [key]) = pictures_from(cx, ["ada@example.org"]).await;
+        loads_when_opened(&demo, cx, key);
+        click(&demo, cx, "pictures-setting");
+        click(&demo, cx, "pictures-always");
+        let area = cx.update(|cx| {
+            let settings = demo.inbox.read(cx).settings();
+            settings.map(|settings| settings.read(cx).area())
+        });
+        assert_eq!((area, loads_pictures(&demo, cx, key)), (Some(Area::Inbox), true));
     }
 
     /// A window over two demo accounts, with a message to an alias of the second newer than any
