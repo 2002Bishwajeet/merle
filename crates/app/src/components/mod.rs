@@ -4,6 +4,7 @@
 mod address;
 mod avatar;
 mod body_notice;
+mod brand;
 mod empty_state;
 mod file_drop;
 mod hint;
@@ -22,6 +23,7 @@ pub(crate) use address::{address_line, address_lines};
 pub use avatar::Avatar;
 pub(crate) use avatar::initial;
 pub use body_notice::BodyNotice;
+pub(crate) use brand::{mark, wordmark};
 pub use empty_state::EmptyState;
 pub(crate) use file_drop::{DraggedIn, TakesFiles, on_files};
 pub(crate) use hint::{Hint, Hinted};

@@ -14,6 +14,7 @@
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! update-ready 0.4.0  show that version as downloaded and ready to install on restart
+//! update-checked      show a check for updates that just found none (or that `failed`)
 //! progress INBOX 3120 5040  report the newest account's sync that far through that mailbox
 //! synced              report the newest account's sync done
 //! key j 10            press a key, optionally repeated before the next frame
@@ -241,6 +242,9 @@ enum Command {
     Categorise,
     AgentSend,
     UpdateReady(String),
+    UpdateChecked {
+        failed: bool,
+    },
     Progress {
         mailbox: String,
         done: usize,
@@ -324,6 +328,13 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         "agent-send" => Command::AgentSend,
         "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
         "update-ready" => return Err("update-ready: missing version".into()),
+        "update-checked" => Command::UpdateChecked {
+            failed: match argument {
+                "" => false,
+                "failed" => true,
+                other => return Err(format!("update-checked: unknown end {other:?}")),
+            },
+        },
         "progress" => match argument.split_whitespace().collect::<Vec<_>>()[..] {
             [mailbox, done, total] => match (done.parse(), total.parse()) {
                 (Ok(done), Ok(total)) => Command::Progress {
@@ -896,6 +907,11 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"body\":\"{waiting:?}\""))
+            }
+            Command::UpdateChecked { failed } => {
+                self.cx.update(|cx| crate::update::pretend_checked(failed, cx));
+                self.cx.run_until_parked();
+                Ok(String::new())
             }
             Command::UpdateReady(version) => {
                 self.cx

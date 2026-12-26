@@ -1,6 +1,7 @@
 //! The quiet moments (docs/DESIGN.md, "States"): what a folder with no mail says, with one of
 //! Meryon's etchings beside it, and a search that finds nothing.
 
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use engine::MailboxRole;
@@ -228,19 +229,21 @@ pub(crate) fn printed(
 ) -> Option<Arc<RenderImage>> {
     let id = SharedString::from(format!("etching/{etching:?}"));
     let art = window.use_keyed_state(id, cx, |_, cx| Art::new(cx));
-    art.update(cx, |art, cx| art.draw(etching, print, cx));
-    art.read(cx).shown.as_ref().map(|(_, image)| image.clone())
+    art.update(cx, |art, cx| {
+        art.draw((etching, print), |(etching, print)| decode(etching, print), cx);
+        art.image()
+    })
 }
 
-/// The one etching on screen, decoded as its print while it is drawn and dropped with the element.
-struct Art {
-    shown: Option<(Print, Arc<RenderImage>)>,
-    loading: Option<(Print, Task<()>)>,
+/// A picture on screen, decoded as `P` says while it is drawn and dropped with this.
+pub(crate) struct Art<P> {
+    shown: Option<(P, Arc<RenderImage>)>,
+    loading: Option<(P, Task<()>)>,
     _release: Subscription,
 }
 
-impl Art {
-    fn new(cx: &mut Context<Self>) -> Self {
+impl<P: Copy + PartialEq + Debug + Send + 'static> Art<P> {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             shown: None,
             loading: None,
@@ -252,20 +255,33 @@ impl Art {
         }
     }
 
-    /// Decodes `etching` as `print` unless it is here or on its way. The one in the last theme's
-    /// tint stays up until then.
-    fn draw(&mut self, etching: Etching, print: Print, cx: &mut Context<Self>) {
+    pub(crate) fn image(&self) -> Option<Arc<RenderImage>> {
+        self.shown.as_ref().map(|(_, image)| image.clone())
+    }
+
+    pub(crate) fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Decodes the picture as `print` unless it is here or on its way. The one in the last theme's
+    /// colours stays up until then.
+    pub(crate) fn draw(
+        &mut self,
+        print: P,
+        decode: impl FnOnce(P) -> Option<Arc<RenderImage>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let latest = self.loading.as_ref().map(|(print, _)| *print);
         if latest.or(self.shown.as_ref().map(|(print, _)| *print)) == Some(print) {
             return;
         }
-        let decoding = cx.background_spawn(async move { decode(etching, print) });
+        let decoding = cx.background_spawn(async move { decode(print) });
         let task = cx.spawn(async move |this, cx| {
             let image = decoding.await;
             this.update(cx, |this, cx| {
                 this.loading = None;
                 let Some(image) = image else {
-                    log::warn!("the etching {etching:?} doesn't decode");
+                    log::warn!("the picture {print:?} doesn't decode");
                     return;
                 };
                 if let Some((_, old)) = this.shown.replace((print, image)) {
