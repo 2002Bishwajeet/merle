@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T11:26:01+05:30	start	new branch from origin/main	no earlier work on the branch	e49cea5f	ok
+2026-12-26T11:26:01+05:30	plan	A row for each account, then one for each key no account uses now	Old keys still open old mail and must stay possible to back up; an own key matching no account is the 'belongs to another address' state	crates/app/tests/ui.rs settings_offers_a_new_key_beside_an_expired_one	assumption for the PR
+2026-12-26T11:26:01+05:30	plan	Importing a contact's public key moves to Contacts' keys	Use my own key takes only the user's secret key, and a contact's key would have lost its way in	crates/app/src/settings/contacts.rs	assumption for the PR
