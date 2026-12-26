@@ -1,11 +1,18 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): adapt device queues and sRGB detection to wgpu 30.0.1.
+// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window.
 #[cfg(not(target_family = "wasm"))]
-use crate::{WgpuRenderer, WgpuSurfaceConfig};
+use crate::{
+    CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig,
+    adapter_choice::{Attempt, SoftwareAdapters, attempts, priority},
+    wgpu_renderer::create_surface,
+};
 #[cfg(not(target_family = "wasm"))]
 use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
 use parking_lot::Mutex;
+#[cfg(not(target_family = "wasm"))]
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
@@ -123,13 +130,42 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct CompositorGpuHint {
-    pub vendor_id: u32,
-    pub device_id: u32,
-}
-
 impl WgpuContext {
+    /// Finds an adapter that can draw to the window, and returns its context with the window's
+    /// surface. Each attempt needs a surface of its own, because a surface belongs to its instance.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn for_window<W>(
+        window: &W,
+        config: &WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+        reject_software: bool,
+    ) -> anyhow::Result<(Self, wgpu::Surface<'static>)>
+    where
+        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+    {
+        let window_handle = window
+            .window_handle()
+            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?
+            .as_raw();
+        let try_backends = |attempt: Attempt| {
+            let instance = Self::instance_with(attempt.backends, Some(Box::new(window.clone())));
+            let surface = create_surface(&instance, window_handle)?;
+            let context = Self::new_with_options(
+                instance,
+                &surface,
+                config,
+                compositor_gpu,
+                attempt.software,
+            )?;
+            Ok((context, surface))
+        };
+        let [vulkan, vulkan_and_opengl] = attempts(reject_software);
+        try_backends(vulkan).or_else(|error: anyhow::Error| {
+            log::info!("No Vulkan GPU for this window, starting OpenGL too: {error:#}");
+            try_backends(vulkan_and_opengl)
+        })
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
         instance: wgpu::Instance,
@@ -137,7 +173,13 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+        Self::new_with_options(
+            instance,
+            surface,
+            config,
+            compositor_gpu,
+            SoftwareAdapters::Test,
+        )
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -147,7 +189,13 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
+        Self::new_with_options(
+            instance,
+            surface,
+            config,
+            compositor_gpu,
+            SoftwareAdapters::Skip,
+        )
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -156,7 +204,7 @@ impl WgpuContext {
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
-        reject_software: bool,
+        software: SoftwareAdapters,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
 
@@ -169,7 +217,7 @@ impl WgpuContext {
                 surface,
                 config,
                 compositor_gpu.as_ref(),
-                reject_software,
+                software,
             ))?;
 
         Ok(Self::from_native_adapter_and_device(
@@ -360,7 +408,7 @@ impl WgpuContext {
     }
 
     #[cfg(target_family = "wasm")]
-    #[allow(clippy::arc_with_non_send_sync)]
+    #[allow(clippy::arc_with_non_send_sync)] // guard: as published
     async fn new_web_with_backend(
         canvas: &web_sys::HtmlCanvasElement,
         preference: WebBackendPreference,
@@ -490,8 +538,16 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+        Self::instance_with(wgpu::Backends::VULKAN | wgpu::Backends::GL, display)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn instance_with(
+        backends: wgpu::Backends,
+        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+    ) -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
@@ -526,7 +582,7 @@ impl WgpuContext {
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<&CompositorGpuHint>,
-        reject_software: bool,
+        software: SoftwareAdapters,
     ) -> anyhow::Result<(
         wgpu::Adapter,
         wgpu::Device,
@@ -561,17 +617,8 @@ impl WgpuContext {
         }
 
         // Test each adapter by creating a device and configuring the surface
-        for adapter in adapters {
+        for adapter in software.adapters_to_test(adapters, wgpu::Adapter::get_info) {
             let info = adapter.get_info();
-
-            if reject_software && info.device_type == wgpu::DeviceType::Cpu {
-                log::info!(
-                    "Skipping software renderer: {} ({:?})",
-                    info.name,
-                    info.backend
-                );
-                continue;
-            }
 
             log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
 
@@ -604,57 +651,14 @@ impl WgpuContext {
         anyhow::bail!("No GPU adapter found that can configure the display surface")
     }
 
-    /// Sort adapters into a single priority order. Tiers (from highest to lowest):
-    ///
-    /// 1. ZED_DEVICE_ID match — explicit user override
-    /// 2. Compositor GPU match — the GPU the display server is rendering on
-    /// 3. Device type (Discrete > Integrated > Other > Virtual > Cpu).
-    ///    "Other" ranks above "Virtual" because OpenGL seems to count as "Other".
-    /// 4. Backend — prefer Vulkan/Metal/Dx12 over GL/etc.
     #[cfg(not(target_family = "wasm"))]
     fn sort_adapters(
         adapters: &mut [wgpu::Adapter],
         device_id_filter: Option<u32>,
         compositor_gpu: Option<&CompositorGpuHint>,
     ) {
-        adapters.sort_by_key(|adapter| {
-            let info = adapter.get_info();
-            // Backends like OpenGL report device=0 for all adapters, so
-            // device-based matching is only meaningful when non-zero.
-            let device_known = info.device != 0;
-            let user_override: u8 = match device_id_filter {
-                Some(id) if device_known && info.device == id => 0,
-                _ => 1,
-            };
-            let compositor_match: u8 = match compositor_gpu {
-                Some(hint)
-                    if device_known
-                        && info.vendor == hint.vendor_id
-                        && info.device == hint.device_id =>
-                {
-                    0
-                }
-                _ => 1,
-            };
-            let type_priority: u8 = match info.device_type {
-                wgpu::DeviceType::DiscreteGpu => 0,
-                wgpu::DeviceType::IntegratedGpu => 1,
-                wgpu::DeviceType::Other => 2,
-                wgpu::DeviceType::VirtualGpu => 3,
-                wgpu::DeviceType::Cpu => 4,
-            };
-            let backend_priority: u8 = match info.backend {
-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-                _ => 1,
-            };
-
-            (
-                user_override,
-                compositor_match,
-                type_priority,
-                backend_priority,
-            )
-        });
+        adapters
+            .sort_by_key(|adapter| priority(&adapter.get_info(), device_id_filter, compositor_gpu));
     }
 
     /// Try to use an adapter with a surface by creating a device and testing configuration.
