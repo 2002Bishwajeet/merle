@@ -16,12 +16,14 @@ done
 
 # "Opening and closing a window ten times doesn't grow memory (the PR gives the numbers)."
 # "The window opens again within 0.5 s on CI, and shows the same mail and scroll position as today."
-# CI's ui job opens the real window ten more times under Xvfb and fails over either budget; this job has no display.
+# CI's ui job opens the real window ten more times under Xvfb. It fails over either budget, and when a window shows other
+# mail, another selection or another scroll position than the first. This job has no display.
 grep -q -- '--reopen 10' scripts/ui-check.sh
-grep -q 'reopen_budget_ms=500' scripts/ui-check.sh
+grep -q 'reopen_budget_ms=500 growth_budget_kb=12288$' scripts/ui-check.sh
+grep -q 'map({rows, first, selected, scroll}) | unique | length) == 1' scripts/ui-check.sh
 grep -q 'fail=1' <(sed -n '/--reopen 10/,$p' scripts/ui-check.sh)
 bash -n scripts/ui-check.sh
-cargo nextest run --locked -p app -E 'test(reopening_brings_up_the_one_inbox_window)'
+cargo nextest run --locked -p app -E 'test(reopening_brings_up_the_one_inbox_window) | test(a_reopened_window_lists_the_same_mail_from_the_top) | test(a_window_that_never_opens_ends_the_wait)'
 
 # "The PR gives PSS and private memory with the window closed, before and after, measured the same way."
 # The numbers are in the PR body; `merle --reopen <times>` prints both, the same way each time.

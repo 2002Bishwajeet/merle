@@ -1,6 +1,6 @@
 # #737
 
-Done: the GPU context goes with the last window on Wayland and X11; the reopen check in scripts/ui-check.sh; README, notices, HARNESS.md. Next: CI's result, above all the ui job's 500 ms and growth budgets, which have only run on a laptop.
+Done: the GPU context goes with the last window on Wayland and X11; the reopen check in scripts/ui-check.sh; README, notices, HARNESS.md. Checks round 1 fixed. Next: CI's result.
 
 ## Numbers for the PR
 
@@ -19,6 +19,12 @@ Private memory still rises 3 to 4 MB over the first ten openings (before: 9 to 1
 Reopening, until the first frame was handed to the display, forty times on a quiet machine: 114-217 ms before, 125-216 ms after. With other builds running it went over 500 ms at times, before and after. Software rendering (lavapipe, Xvfb, as CI): first close PSS 163 / 181 before, 119 / 124 after; reopening mostly 240-350 ms.
 
 X11 was measured with lavapipe only, Wayland with AMD (and NVIDIA in an earlier round, first close PSS 95 before, 33 after).
+
+CI (Ubuntu 24.04, lavapipe, release build), run 51903715082: reopening 183-202 ms; closed PSS 92.5 MB first, 100.0 MB after ten more; private dirty 27.6 and 35.1 MB.
+
+Ubuntu's lavapipe stays loaded after the device and instance are gone: its unique symbols make glibc pin it (LD_DEBUG: "marking libvulkan_lvp.so as NODELETE due to unique symbol"; a small C program that only makes and destroys an instance shows the same). LLVM stays too. In the same container Ubuntu's AMD driver does unload, LLVM doesn't. So the check now looks for the Vulkan loader (libvulkan.so), which goes with the last instance: false with the release, true without it.
+
+Growth over the last five of ten openings, lavapipe on a busy laptop, nine runs, private dirty plus swap: -18 to +8.7 MB, no trend. Budget 12 MB.
 
 ## For the reviewer
 
