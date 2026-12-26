@@ -1,12 +1,15 @@
-//! What agents do over MCP, as the app shows it (ADR-0006, SPEC §3.7): the approval card of a
-//! send an agent asked for, and the activity log with each call's draft or send.
+//! What agents may do and do over MCP, as the app shows it (ADR-0006, SPEC §3.7): the settings in
+//! words, the approval card of a send an agent asked for, and the activity log with each call's
+//! draft or send.
 
 use std::io::{BufReader, Cursor};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use engine::{
-    Address, Identities, InlineImage, LocalDraft, MailKey, MailboxId, MessageId, Uid, is_format_char,
+    AccountId, Address, AgentAccess, AgentTool, Agents, Identities, InlineImage, LocalDraft, MailKey,
+    Mailbox, MailboxId, MessageId, Uid, is_format_char,
 };
 use gpui_kit::RenderImage;
 use mail_mime::{Draft, build_message, display_address, image_texts, shown_address, shown_images};
@@ -18,6 +21,203 @@ use crate::reader::{Body, OpenMessage};
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
+
+/// A sentence, and the parts of it that stand out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sentence {
+    pub text: String,
+    pub strong: Vec<Range<usize>>,
+}
+
+impl Sentence {
+    /// `marked` with what is between `**` standing out.
+    fn new(marked: &str) -> Self {
+        let mut sentence = Self::default();
+        for (at, part) in marked.split("**").enumerate() {
+            let start = sentence.text.len();
+            sentence.text.push_str(part);
+            if at % 2 == 1 {
+                sentence.strong.push(start..sentence.text.len());
+            }
+        }
+        sentence
+    }
+}
+
+const WRITES_TO_NOBODY: &str = "can't write to anyone until you add people below.";
+const ATTACHES_PROGRAMS: &str = "attach programs or scripts";
+
+/// What agents can do now with `accounts`, all there are, from the settings the MCP server follows.
+/// What only one account allows counts as well: [`account_words`] says which.
+pub(crate) fn what_agents_can_do(agents: &Agents, accounts: &[AccountId]) -> Sentence {
+    if !agents.enabled {
+        return Sentence::new("Agents can't see your mail.");
+    }
+    let seen = accounts.iter().filter(|&&id| agents.sees_account(id)).count();
+    let read = match (seen, accounts.len()) {
+        (0, _) => return Sentence::new("Agents can't see any of your accounts."),
+        (1, 1) => "your account".to_owned(),
+        (2, 2) => "both accounts".to_owned(),
+        (seen, all) if seen == all => format!("all {all} accounts"),
+        (seen, all) => format!("{seen} of {all} accounts"),
+    };
+    let any = |allowed: &dyn Fn(AccountId) -> bool| accounts.iter().any(|&id| allowed(id));
+    let changes = AgentTool::ALL
+        .iter()
+        .filter(|&&tool| any(&|id| agents.allows_tool(id, tool)))
+        .count();
+    let drafts = any(&|id| agents.allows(id, AgentAccess::Draft));
+    let people = agents.recipients.len();
+    let mut can = vec![format!("read **{read}**")];
+    if any(&|id| agents.decrypts(id)) {
+        can.push("open encrypted mail".to_owned());
+    }
+    if changes > 0 {
+        can.push(format!("make **{}**", kinds_of_change(changes)));
+    }
+    if drafts && people > 0 {
+        can.push(format!("write drafts to **{}**", people_named(people)));
+        if agents.executable_attachments {
+            can.push(ATTACHES_PROGRAMS.to_owned());
+        }
+        if any(&|id| agents.allows(id, AgentAccess::Send)) {
+            can.push("ask you to send".to_owned());
+        }
+    }
+    let nobody = match drafts && people == 0 {
+        true => format!(" They {WRITES_TO_NOBODY}"),
+        false => String::new(),
+    };
+    Sentence::new(&format!(
+        "Agents can {}.{nobody} **Nothing is sent without you.**",
+        in_a_row(&can)
+    ))
+}
+
+/// What agents may do with `account` in a few words, its folders in `shown` among them; while
+/// agents are off, what they may once they are on again.
+pub(crate) fn account_words(agents: &Agents, account: AccountId, shown: &[String]) -> String {
+    let access = agents.access(account);
+    let mut words = vec![level_name(agents, account, access).to_owned()];
+    if access > AgentAccess::Nothing {
+        let changes = changes(agents, account);
+        words.extend((changes > 0).then(|| kinds_of_change(changes)));
+        words.extend(
+            agents
+                .decrypt_accounts
+                .contains(&account)
+                .then(|| "encrypted mail".to_owned()),
+        );
+        words.extend_from_slice(shown);
+    }
+    let words = words.join(", ");
+    match agents.enabled || access == AgentAccess::Nothing {
+        true => words,
+        false => format!("Paused: {words}"),
+    }
+}
+
+pub(crate) fn level_name(agents: &Agents, account: AccountId, level: AgentAccess) -> &'static str {
+    match level {
+        AgentAccess::Nothing => "Nothing",
+        AgentAccess::Read if changes(agents, account) > 0 => "Read",
+        AgentAccess::Read => "Read only",
+        AgentAccess::Draft => "Read and draft",
+        AgentAccess::Send => "Ask before sending",
+    }
+}
+
+/// What choosing `level` for `account` means, and that it takes back the changes allowed there.
+pub(crate) fn level_line(
+    agents: &Agents,
+    account: AccountId,
+    level: AgentAccess,
+    shown: &[String],
+) -> String {
+    let line = match level {
+        AgentAccess::Nothing => "Agents don't know this account is here.".to_owned(),
+        AgentAccess::Read if shown.is_empty() => "Search and read, without Junk and Trash.".to_owned(),
+        AgentAccess::Read => format!("Search and read, {} too.", in_a_row(shown)),
+        AgentAccess::Draft => "Also write drafts, only to the people you list below.".to_owned(),
+        AgentAccess::Send => "Also ask to send. You read and approve each message first.".to_owned(),
+    };
+    let takes_back = level < AgentAccess::Draft && level < agents.access(account);
+    match takes_back && changes(agents, account) > 0 {
+        true => format!("{line} The changes you allowed go off."),
+        false => line,
+    }
+}
+
+/// What agents could do as well if an account went from the level `from` up to `to`.
+pub(crate) fn widening(agents: &Agents, from: AgentAccess, to: AgentAccess) -> String {
+    let people = agents.recipients.len();
+    let adds = |level| from < level && level <= to;
+    let with_people = |what: &str| match people {
+        0 => what.to_owned(),
+        people => format!("{what} to {}", people_named(people)),
+    };
+    let mut can = Vec::new();
+    if adds(AgentAccess::Read) {
+        can.push("search and read this account".to_owned());
+    }
+    if adds(AgentAccess::Draft) {
+        can.push(with_people("write drafts"));
+        if agents.executable_attachments && people > 0 {
+            can.push(ATTACHES_PROGRAMS.to_owned());
+        }
+    }
+    if adds(AgentAccess::Send) {
+        can.push(match adds(AgentAccess::Draft) {
+            true => "ask you to send".to_owned(),
+            false => with_people("ask you to send"),
+        });
+    }
+    let also = if from > AgentAccess::Nothing { "also " } else { "" };
+    let nobody = match to >= AgentAccess::Draft && people == 0 {
+        true => format!(" Agents {WRITES_TO_NOBODY}"),
+        false => String::new(),
+    };
+    format!("Agents will {also}be able to {}.{nobody}", in_a_row(&can))
+}
+
+/// Whether agents see `mailbox` only once the user shows it to them.
+pub(crate) fn hidden_at_first(mailbox: &Mailbox) -> bool {
+    !Agents::default().shows_mailbox(AccountId(0), &mailbox.name, mailbox.purpose())
+}
+
+/// What Settings calls `mailbox`.
+pub(crate) fn folder_label(mailbox: &Mailbox) -> String {
+    let role = mailbox.role.map(crate::inbox::role_name);
+    role.unwrap_or(&mailbox.name).to_owned()
+}
+
+/// `items` as a sentence lists them: "a, b and c".
+pub(crate) fn in_a_row(items: &[String]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// How many kinds of change the user allowed in `account`.
+fn changes(agents: &Agents, account: AccountId) -> usize {
+    agents.tools.iter().filter(|tool| tool.account == account).count()
+}
+
+fn kinds_of_change(count: usize) -> String {
+    match count {
+        1 => "1 kind of change".to_owned(),
+        count => format!("{count} kinds of change"),
+    }
+}
+
+fn people_named(count: usize) -> String {
+    match count {
+        1 => "1 person".to_owned(),
+        count => format!("{count} people"),
+    }
+}
 
 /// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too, and
 /// the text of each image in its HTML, which goes out unseen behind the image.
@@ -356,9 +556,270 @@ pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use engine::AccountId;
+    use engine::MailboxRole;
 
     use super::*;
+
+    const ADA: AccountId = AccountId(1);
+    const STUDIO: AccountId = AccountId(2);
+    const CHOIR: AccountId = AccountId(3);
+
+    /// Agents on, with these levels, and `people` they may write to.
+    fn agents(levels: &[(AccountId, AgentAccess)], people: usize) -> Agents {
+        let mut agents = Agents {
+            enabled: true,
+            ..Agents::default()
+        };
+        for &(account, level) in levels {
+            agents.set_access(account, level);
+        }
+        for person in 0..people {
+            agents.allow_recipient(&format!("person{person}@example.org"), true);
+        }
+        agents
+    }
+
+    #[test]
+    fn the_sentence_says_what_agents_can_do_now() {
+        use AgentAccess::{Draft, Read, Send};
+        let (one, both, three) = (&[ADA][..], &[ADA, STUDIO][..], &[ADA, STUDIO, CHOIR][..]);
+        let changed = |mut agents: Agents, change: &dyn Fn(&mut Agents)| {
+            change(&mut agents);
+            agents
+        };
+        let off = changed(agents(&[(ADA, Send)], 4), &|agents| agents.enabled = false);
+        let extras = changed(agents(&[(ADA, Send), (STUDIO, Read)], 1), &|agents| {
+            agents.allow_decryption(STUDIO, true);
+            agents.allow_tool(ADA, AgentTool::Flag, true);
+            agents.allow_tool(STUDIO, AgentTool::Flag, true);
+            agents.allow_tool(STUDIO, AgentTool::Trash, true);
+            agents.executable_attachments = true;
+        });
+        for (agents, accounts, said) in [
+            (off, one, "Agents can't see your mail."),
+            (agents(&[], 4), both, "Agents can't see any of your accounts."),
+            (agents(&[], 0), &[][..], "Agents can't see any of your accounts."),
+            (
+                agents(&[(ADA, Read)], 4),
+                one,
+                "Agents can read **your account**. **Nothing is sent without you.**",
+            ),
+            (
+                agents(&[(ADA, Draft), (STUDIO, Read)], 4),
+                both,
+                "Agents can read **both accounts** and write drafts to **4 people**. \
+                 **Nothing is sent without you.**",
+            ),
+            (
+                agents(&[(ADA, Send), (CHOIR, Read)], 1),
+                three,
+                "Agents can read **2 of 3 accounts**, write drafts to **1 person** and ask you to send. \
+                 **Nothing is sent without you.**",
+            ),
+            (
+                agents(&[(ADA, Send), (STUDIO, Draft), (CHOIR, Read)], 0),
+                three,
+                "Agents can read **all 3 accounts**. They can't write to anyone until you add people below. \
+                 **Nothing is sent without you.**",
+            ),
+            (
+                extras,
+                both,
+                "Agents can read **both accounts**, open encrypted mail, make **2 kinds of change**, write \
+                 drafts to **1 person**, attach programs or scripts and ask you to send. \
+                 **Nothing is sent without you.**",
+            ),
+        ] {
+            assert_eq!(what_agents_can_do(&agents, accounts), Sentence::new(said));
+        }
+    }
+
+    #[test]
+    fn the_strong_parts_of_a_sentence_are_the_words_between_the_marks() {
+        let sentence = Sentence::new("Read **both accounts**. **Nothing.**");
+        let strong: Vec<_> = sentence
+            .strong
+            .iter()
+            .map(|part| &sentence.text[part.clone()])
+            .collect();
+        assert_eq!(
+            (sentence.text.as_str(), strong),
+            ("Read both accounts. Nothing.", vec!["both accounts", "Nothing."])
+        );
+    }
+
+    #[test]
+    fn nothing_agents_can_do_goes_unsaid() {
+        let folder = |name: &str, role| Mailbox {
+            name: name.to_owned(),
+            delimiter: None,
+            role: Some(role),
+            spare_role: None,
+            sync: None,
+        };
+        let folders = [
+            folder("INBOX", MailboxRole::Inbox),
+            folder("Spam", MailboxRole::Junk),
+            folder("Bin", MailboxRole::Trash),
+        ];
+        type Extra = Box<dyn Fn(&mut Agents)>;
+        let mut extras: Vec<Extra> = vec![
+            Box::new(|_| {}),
+            Box::new(|agents| agents.allow_decryption(ADA, true)),
+            Box::new(|agents| agents.show_mailbox(ADA, "Spam", true)),
+            Box::new(|agents| agents.show_mailbox(ADA, "Bin", true)),
+            Box::new(|agents| agents.executable_attachments = true),
+        ];
+        extras.extend(
+            AgentTool::ALL.iter().map(|&tool| {
+                Box::new(move |agents: &mut Agents| agents.allow_tool(ADA, tool, true)) as Box<_>
+            }),
+        );
+        for &level in AgentAccess::ALL {
+            for extra in &extras {
+                let mut agents = agents(&[(ADA, level)], 2);
+                extra(&mut agents);
+                let shown: Vec<_> = folders
+                    .iter()
+                    .filter(|folder| hidden_at_first(folder))
+                    .filter(|folder| agents.sees_mailbox(ADA, &folder.name, folder.purpose()))
+                    .map(folder_label)
+                    .collect();
+                let said = format!(
+                    "{} {}",
+                    what_agents_can_do(&agents, &[ADA]).text,
+                    account_words(&agents, ADA, &shown)
+                );
+                let writes = agents.allows(ADA, AgentAccess::Draft);
+                for (can, words) in [
+                    (agents.sees_account(ADA), "read your account"),
+                    (writes, "write drafts to 2 people"),
+                    (agents.allows(ADA, AgentAccess::Send), "ask you to send"),
+                    (agents.decrypts(ADA), "encrypted mail"),
+                    (agents.sees_mailbox(ADA, "Spam", Some(MailboxRole::Junk)), "Junk"),
+                    (agents.sees_mailbox(ADA, "Bin", Some(MailboxRole::Trash)), "Trash"),
+                    (
+                        AgentTool::ALL.iter().any(|&tool| agents.allows_tool(ADA, tool)),
+                        "1 kind of change",
+                    ),
+                    (writes && agents.executable_attachments, "programs or scripts"),
+                ] {
+                    assert_eq!(said.contains(words), can, "{level:?}, {words:?}: {said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_strip_says_what_a_higher_level_adds() {
+        use AgentAccess::{Draft, Nothing, Read, Send};
+        for (from, to, people, said) in [
+            (
+                Read,
+                Send,
+                4,
+                "Agents will also be able to write drafts to 4 people and ask you to send.",
+            ),
+            (
+                Draft,
+                Send,
+                1,
+                "Agents will also be able to ask you to send to 1 person.",
+            ),
+            (
+                Nothing,
+                Read,
+                0,
+                "Agents will be able to search and read this account.",
+            ),
+            (
+                Nothing,
+                Send,
+                2,
+                "Agents will be able to search and read this account, write drafts to 2 people and ask you \
+                 to send.",
+            ),
+            (
+                Read,
+                Draft,
+                0,
+                "Agents will also be able to write drafts. Agents can't write to anyone until you add people \
+                 below.",
+            ),
+        ] {
+            assert_eq!(widening(&agents(&[], people), from, to), said);
+        }
+    }
+
+    #[test]
+    fn the_strip_names_programs_and_scripts_only_when_drafts_to_someone_are_new() {
+        use AgentAccess::{Draft, Read, Send};
+        for (from, to, people, said) in [
+            (
+                Read,
+                Draft,
+                4,
+                "Agents will also be able to write drafts to 4 people and attach programs or scripts.",
+            ),
+            (
+                Read,
+                Send,
+                1,
+                "Agents will also be able to write drafts to 1 person, attach programs or scripts and ask \
+                 you to send.",
+            ),
+            (
+                Draft,
+                Send,
+                4,
+                "Agents will also be able to ask you to send to 4 people.",
+            ),
+            (
+                Read,
+                Draft,
+                0,
+                "Agents will also be able to write drafts. Agents can't write to anyone until you add people \
+                 below.",
+            ),
+        ] {
+            let mut agents = agents(&[], people);
+            agents.executable_attachments = true;
+            assert_eq!(widening(&agents, from, to), said);
+        }
+    }
+
+    #[test]
+    fn an_accounts_words_say_what_is_paused_and_what_a_lower_level_takes_back() {
+        let mut agents = agents(&[(ADA, AgentAccess::Draft)], 0);
+        agents.allow_tool(ADA, AgentTool::Flag, true);
+        let on = account_words(&agents, ADA, &[]);
+        let lines: Vec<_> = AgentAccess::ALL
+            .iter()
+            .map(|&level| level_line(&agents, ADA, level, &["Junk".to_owned(), "Trash".to_owned()]))
+            .collect();
+        agents.enabled = false;
+        assert_eq!(
+            (
+                on.as_str(),
+                account_words(&agents, ADA, &[]).as_str(),
+                account_words(&agents, STUDIO, &[]).as_str()
+            ),
+            (
+                "Read and draft, 1 kind of change",
+                "Paused: Read and draft, 1 kind of change",
+                "Nothing"
+            )
+        );
+        assert_eq!(
+            lines,
+            [
+                "Agents don't know this account is here. The changes you allowed go off.",
+                "Search and read, Junk and Trash too. The changes you allowed go off.",
+                "Also write drafts, only to the people you list below.",
+                "Also ask to send. You read and approve each message first.",
+            ]
+        );
+    }
 
     fn store() -> (tempfile::TempDir, Store, AccountId) {
         let directory = tempfile::tempdir().unwrap();

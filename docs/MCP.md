@@ -42,14 +42,15 @@ and not a boundary. What you see in the app does not change.
 ## What agents may do
 
 Each account has one of four levels, which you choose in Settings, Agents. An account starts at
-Nothing, also one added while agents are on. In the app, the first time you give an account a higher
-level it names what agents will be able to see and asks you to confirm; turning agents on asks
-nothing and opens nothing. `merle-server agents show`, below, does not ask.
+Nothing, also one added while agents are on. A lower level counts at once; a higher one says what it
+adds and counts only once you press Allow. The first time an account leaves Nothing, the app also
+names what agents will be able to see and asks you to confirm. Turning agents on asks nothing and
+opens nothing. `merle-server agents show`, below, does not ask.
 
 | Level | In Settings | What agents may do with the account |
 |---|---|---|
 | Nothing | Nothing | Nothing. No answer, count or error names the account. |
-| Read | Read only | List, search and read its mail, in the mailboxes shown to them. |
+| Read | Read only, or Read once a change tool is on | List, search and read its mail, in the mailboxes shown to them. |
 | Draft | Read and draft | Also create, revise and discard drafts, to addresses on the allowlist. |
 | Send | Ask before sending | Also ask to send, which you approve each time: in the app, or on a server on Merle's own page. |
 
@@ -123,12 +124,13 @@ approved one that is undone or not sent, is given back). Agents may make 60 call
 them drafts or sends; calls still running count too. On a server `send_email` doesn't wait
 ([Sending from a server](#sending-from-a-server)).
 
-Drafts and sends go only to addresses on the recipient allowlist (ADR-0008) in Settings,
-Agents. It starts empty, so agents can write to no one until you add an address there. Only
-you edit it, in the app or with `merle-ctl agents recipient add <address>` on a server: no tool reads or changes it, and a contact or known sender is never
-added for you. `create_draft`, `revise_draft` and `send_email` refuse a To, Cc or Bcc address
-that is not on it (case is ignored) before anything is saved or queued for the server, and
-the error names the address.
+Drafts and sends go only to addresses on the recipient allowlist (ADR-0008), "People agents may
+write to" in Settings, Agents. It starts empty, so agents can write to no one until you add an
+address there. Only you edit it, in the app or with `merle-ctl agents recipient add <address>` on
+a server: no tool reads or changes it, and a contact or known sender is never added for you.
+`create_draft`, `revise_draft` and `send_email` refuse a To, Cc or Bcc address that is not on it
+(case is ignored) before anything is saved or queued for the server, and the error names the
+address.
 
 `create_draft`, `revise_draft` and `send_email` take `attachments`, each either
 `{filename, content_type, data_base64}` or `{from_message, index}`: attachment `index` (from 0,

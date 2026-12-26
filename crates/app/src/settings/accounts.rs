@@ -19,7 +19,7 @@ use jiff::tz::TimeZone;
 use super::controls::{Group, on_screen, rows};
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
-use crate::components::{Avatar, address_line, muted_line, page_field, small_button};
+use crate::components::{Avatar, Hint, Hinted as _, address_line, muted_line, page_field, small_button};
 use crate::dates;
 use crate::mail::{AccountState, Status};
 use crate::photo_dialog;
@@ -196,7 +196,7 @@ impl SettingsScreen {
             .icon(Icon::new(IconName::Ellipsis))
             .when_some(self.menus.get(&id), Button::track_focus)
             .accessibility_label(format!("{label} actions"))
-            .tooltip("Account actions")
+            .hint(Hint::new("Account actions"), cx)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let label = label.clone();
                 let item = |action, icon, text| item(format!("{action}-account-{}", id.0), icon, text, false);

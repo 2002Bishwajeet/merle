@@ -50,6 +50,7 @@ check manifest-test scripts/release/manifest-test.sh
 check alpha-channel-test scripts/release/alpha-channel-test.sh
 check channels-test scripts/release/channels-test.sh
 check patches scripts/harness/patches.sh
+check patches-test scripts/harness/patches-test.sh
 check fmt cargo fmt --all -- --check
 if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   check clippy cargo clippy "${scope[@]}" --all-targets --locked -- -D warnings

@@ -27,6 +27,13 @@ env:
     ~/.cargo/registry/cache
     ~/.cargo/git/db
     target
+  # Part of the gate and test caches' keys. Raise it when something else than the hashed files changes what is built.
+  CARGO_CACHE_VERSION: 2
+  # The libraries are built once and cached, so optimising them costs nothing per run, and the app's tests take less
+  # than half the time. CI only: on a developer's machine the first build would take twice as long.
+  OPTIMISED_LIBRARIES: |
+    [profile.dev.package."*"]
+    opt-level = 1
 
 jobs:
   # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, pinned actions, main sync,
@@ -66,23 +73,27 @@ jobs:
       - name: Make mold the default linker
         run: sudo ln -sf /usr/bin/mold "$(realpath /usr/bin/ld)"
       - run: rustup show active-toolchain || rustup toolchain install
+      - name: Optimise the libraries
+        run: printf '%s' "$OPTIMISED_LIBRARIES" >> ~/.cargo/config.toml
       # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
       # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
       # clippy's artifacts stale. The key is the test job's. Read-only, and skipped on main, where red/green never runs.
-      - if: github.event_name != 'push'
+      - id: test-cache
+        if: github.event_name != 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CARGO_CACHE_PATHS }}
-          key: cargo-test-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-keys: cargo-test-${{ runner.os }}-
+          key: cargo-test-${{ env.CARGO_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'third_party/**') }}
+          restore-keys: cargo-test-${{ env.CARGO_CACHE_VERSION }}-${{ runner.os }}-
       - if: github.event_name != 'push'
         run: if [ -d target ]; then mv target target-redgreen; fi
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CARGO_CACHE_PATHS }}
-          key: cargo-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-keys: cargo-lint-${{ runner.os }}-
+          key: cargo-lint-${{ env.CARGO_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'third_party/**') }}
+          restore-keys: cargo-lint-${{ env.CARGO_CACHE_VERSION }}-${{ runner.os }}-
+      - run: scripts/ci-old-dates.sh ${{ steps.cache.outputs.cache-hit == 'true' && (github.event_name == 'push' || steps.test-cache.outputs.cache-hit == 'true') && '--vendored' || '' }}
       - run: scripts/ci-tools.sh cargo-deny cargo-nextest
       # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
       # affect (scripts/affected.sh); main gets the full gate after each merge.
@@ -115,12 +126,15 @@ jobs:
       - name: Make mold the default linker
         run: sudo ln -sf /usr/bin/mold "$(realpath /usr/bin/ld)"
       - run: rustup show active-toolchain || rustup toolchain install
+      - name: Optimise the libraries
+        run: printf '%s' "$OPTIMISED_LIBRARIES" >> ~/.cargo/config.toml
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CARGO_CACHE_PATHS }}
-          key: cargo-test-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-keys: cargo-test-${{ runner.os }}-
+          key: cargo-test-${{ env.CARGO_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'third_party/**') }}
+          restore-keys: cargo-test-${{ env.CARGO_CACHE_VERSION }}-${{ runner.os }}-
+      - run: scripts/ci-old-dates.sh ${{ steps.cache.outputs.cache-hit == 'true' && '--vendored' || '' }}
       - run: scripts/ci-tools.sh cargo-nextest
       - run: GATE_PART=test scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
