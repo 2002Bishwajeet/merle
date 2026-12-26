@@ -1,31 +1,27 @@
 #!/usr/bin/env bash
-# Appends generated messages to bob's Inbox: fill.sh <count>. They are unread, in threads of twenty, with the long
-# header lines and recipient lists of a busy mailing list; a first sync doesn't read their bodies, so those are short.
-# seed.sh removes them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server
-# refuses thousands of APPENDs a minute, and one of over 50 MB.
+# Appends generated messages to bob's Inbox: fill.sh <count>. They are unread, in threads of four, with the recipient
+# lists of group mail and a vocabulary as wide as real mail's, since the store indexes both; a first sync doesn't read
+# bodies, so those are one line. seed.sh removes them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+
+# (RFC 7888) literals, since the server refuses thousands of APPENDs a minute, and one of over 50 MB.
 source "$(dirname "$0")/lib.sh"
 
 # messages <first> <last> <count>: the command that appends those of the <count> messages.
 messages() {
   awk -v first="$1" -v last="$2" -v count="$3" -v now="$(date +%s)" -v domain="$DOMAIN" '
-    function person(n) {
-      return given[n % givens + 1] " " family[n % families + 1] " <" tolower(given[n % givens + 1]) "." n % 400 "@mail.example.org>"
-    }
+    function word(n) { n = n * 7919 % 32749; return part[n % 32 + 1] part[int(n / 32) % 32 + 1] part[int(n / 1024) + 1] }
+    function person(n) { n = n * 31 % 4999; return word(n) " " word(n + 5000) " <" word(n) "." n "@" word(n % 500) ".example.org>" }
     function id(n) { return "<" n * 7919 "." n "." n * 104729 ".fill@outbound.mail.example.org>" }
     BEGIN {
-      givens = split("Ada Grace Alan Katherine Margaret Dennis Barbara Ken Frances Donald Radia Edsger", given, " ")
-      families = split("Lovelace Hopper Turing Johnson Hamilton Ritchie Liskov Thompson Allen Knuth Perlman", family, " ")
-      words = split("the plan for a train to Bergen on Tuesday was moved because our slides need one more review " \
-        "before the invoice goes out and nobody has booked rooms or answered the question about lunch yet", word, " ")
+      split("ba ce di fo gu ha je ki lo mu na pe qui ro su ta ve wi xo yu za bre cli dra fle gro pla ske sto tru vle zwi", part, " ")
       printf "b APPEND INBOX"
       for (n = first; n <= last; n++) {
-        start = n - n % 20
-        subject = start
-        for (w = 0; w < 8 + start / 20 % 12; w++) subject = subject " " word[(start + w * 11) % words + 1]
-        cc = person(n + 3)
+        start = n - n % 4
+        subject = ""
+        for (w = 0; w < 5 + start / 4 % 9; w++) subject = subject word(start * 13 + w) " "
+        cc = person(n + 1)
         for (c = 1; c < n % 15; c++) cc = cc ",\r\n " person(n + c * 37)
-        message = "From: " person(n) "\r\nTo: Bob <bob@" domain ">\r\nCc: " cc "\r\n" \
-          "Subject: " (n > start ? "Re: " : "") subject "\r\nMessage-ID: " id(n) "\r\n" \
+        message = "From: " person(start + n % 3) "\r\nTo: Bob <bob@" domain ">\r\nCc: " cc "\r\n" \
+          "Subject: " (n > start ? "Re: " : "") subject start "\r\nMessage-ID: " id(n) "\r\n" \
           "Date: " strftime("%a, %d %b %Y %H:%M:%S +0000", now - (count - n) * 1800, 1) "\r\n"
         if (n > start) {
           message = message "In-Reply-To: " id(n - 1) "\r\nReferences:"
