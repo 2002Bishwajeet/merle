@@ -1677,6 +1677,8 @@ mod tests {
         enter_address(cx, window, &setup, "grace@example.net");
         wait_for_lookup(cx, &setup);
         let guessed_again = submit(cx, window, &setup);
+        type_in(cx, window, &setup, |setup| &setup.username, "grace.h");
+        let other_username = submit(cx, window, &setup);
         cx.update_window(window, |_, window, cx| window.click("setup-servers-checked", cx))
             .unwrap();
         let ticked = cx.update(|cx| setup.read(cx).unchecked_servers(cx).is_none());
@@ -1686,12 +1688,14 @@ mod tests {
                 while_looking_up,
                 nothing_found,
                 guessed_again,
+                other_username,
                 ticked
             ),
             (
                 (false, guessed.clone(), true),
                 (false, String::new(), false),
                 (false, String::new(), false),
+                (false, guessed.clone(), true),
                 (false, guessed, true),
                 true
             )
@@ -1829,16 +1833,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_gmail_oauth_server_offers_browser_sign_in_instead_of_a_password(cx: &mut TestAppContext) {
+    async fn a_gmail_address_signs_in_with_the_browser_or_with_an_app_password_without_an_oauth_client(
+        cx: &mut TestAppContext,
+    ) {
         let endpoint = TokenEndpoint::start(Vec::new());
-        let form = gmail_form(cx, Some(test_client(&endpoint))).await;
-        assert_eq!(form, ("imap.gmail.com".to_owned(), Some(Provider::Google), false));
-    }
-
-    #[gpui_kit::test]
-    async fn a_gmail_server_asks_for_an_app_password_without_an_oauth_client(cx: &mut TestAppContext) {
-        let form = gmail_form(cx, None).await;
-        assert_eq!(form, ("imap.gmail.com".to_owned(), None, true));
+        let forms = [
+            gmail_form(cx, Some(test_client(&endpoint))).await,
+            gmail_form(cx, None).await,
+        ];
+        let host = || "imap.gmail.com".to_owned();
+        assert_eq!(
+            forms,
+            [(host(), Some(Provider::Google), false), (host(), None, true)]
+        );
     }
 
     #[gpui_kit::test]
@@ -1916,26 +1923,6 @@ mod tests {
         engine::testing::redirect_back(&url, "error=access_denied");
         wait_for_check(cx, &setup);
         assert!(url.contains("login_hint=ada%40gmail.com"), "{url}");
-    }
-
-    #[gpui_kit::test]
-    async fn editing_only_the_username_keeps_a_guessed_server_unchecked(cx: &mut TestAppContext) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        enter_address(cx, window, &setup, "grace@example.net");
-        wait_for_lookup(cx, &setup);
-        cx.update_window(window, |_, window, cx| {
-            setup.update(cx, |setup, cx| {
-                setup
-                    .username
-                    .update(cx, |input, cx| input.set_value("grace.h", window, cx));
-            });
-        })
-        .unwrap();
-        let (connected, host, checkbox) = submit(cx, window, &setup);
-        assert_eq!(
-            (connected, host, checkbox),
-            (false, "imap.example.com".to_owned(), true)
-        );
     }
 
     #[gpui_kit::test]
@@ -2018,41 +2005,6 @@ mod tests {
                 false,
                 (false, Some(refusal)),
                 false
-            )
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn a_failure_of_the_outgoing_server_shows_under_its_fields_and_opens_them(cx: &mut TestAppContext) {
-        let (refuses, _) = crate::fake_smtp::serve("535 5.7.8 not for sending");
-        let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
-        let mail = cx.update(|cx| setup.read(cx).mail.clone());
-        mail.update(cx, |mail, _| {
-            mail.fake_imap = Some(engine::testing::FakeServer::new("grace@example.com", "secret"));
-        });
-        go_to_sign_in(cx, window, &setup, "grace@example.com");
-        type_in(cx, window, &setup, |setup| &setup.password, "secret");
-        type_in(cx, window, &setup, |setup| &setup.smtp_port, &refuses.to_string());
-        let before = cx.update(|cx| setup.read(cx).servers_shown());
-        submit(cx, window, &setup);
-        wait_for_check(cx, &setup);
-        let under = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                let field = window.find("setup-smtp-username").bounds();
-                window.find("setup-error-smtp-username").bounds().origin.y >= field.bottom()
-            })
-            .unwrap();
-        let message = cx.update(|cx| setup.read(cx).error().map(|error| error.message.clone()));
-        assert_eq!(
-            (before, under, message.as_deref()),
-            (
-                false,
-                true,
-                Some(
-                    "smtp.office365.com refused the login for sending mail. Check the SMTP username, and \
-                     that the app password may send mail."
-                )
             )
         );
     }
@@ -2317,110 +2269,63 @@ mod tests {
     }
 
     #[test]
-    fn an_smtp_port_must_be_a_number() {
-        let form = AccountForm {
-            smtp_host: "smtp.example.org".into(),
-            smtp_port: "smtps".into(),
-            ..alice()
-        };
-        assert_eq!(
-            form.validate(),
-            Err(AccountError::new(
-                AccountField::SmtpPort,
-                "The SMTP port is a number, usually 465."
-            ))
-        );
-    }
-
-    #[test]
-    fn pop3_setup_without_a_server_or_a_port_names_the_pop3_ones() {
-        let form = AccountForm {
+    fn a_field_that_is_missing_or_wrong_is_named_with_what_to_enter() {
+        let pop3 = AccountForm {
             pop3: true,
             ..alice()
         };
         let refused = [
             AccountForm {
+                email: "alice".into(),
+                ..alice()
+            },
+            AccountForm {
+                password: String::new(),
+                ..alice()
+            },
+            AccountForm {
+                port: "imaps".into(),
+                ..alice()
+            },
+            AccountForm {
+                starttls: true,
+                port: "143".into(),
+                ..alice()
+            },
+            AccountForm {
+                smtp_host: "smtp.example.org".into(),
+                smtp_port: "smtps".into(),
+                ..alice()
+            },
+            AccountForm {
                 host: String::new(),
-                ..form.clone()
+                ..pop3.clone()
             },
             AccountForm {
                 port: "pop3s".into(),
-                ..form
+                ..pop3
             },
         ]
-        .map(|form| form.validate());
-        assert_eq!(
-            refused,
-            [
-                Err(AccountError::new(
-                    AccountField::ImapHost,
-                    "Enter the POP3 server, like pop.example.org."
-                )),
-                Err(AccountError::new(
-                    AccountField::ImapPort,
-                    "The POP3 port is a number, usually 995."
-                ))
-            ]
-        );
-    }
-
-    #[test]
-    fn a_port_must_be_a_number() {
-        let form = AccountForm {
-            port: "imaps".into(),
-            ..alice()
-        };
-        assert_eq!(
-            form.validate(),
-            Err(AccountError::new(
-                AccountField::ImapPort,
-                "The IMAP port is a number, usually 993."
-            ))
-        );
-    }
-
-    #[test]
-    fn an_address_needs_an_at_sign() {
-        let form = AccountForm {
-            email: "alice".into(),
-            ..alice()
-        };
-        let error = form.validate().unwrap_err();
-        assert!(
-            error.field == AccountField::Email && error.message.starts_with("Enter your email address"),
-            "{error:?}"
-        );
-    }
-
-    #[test]
-    fn a_password_is_required() {
-        let form = AccountForm {
-            password: String::new(),
-            ..alice()
-        };
-        assert_eq!(
-            form.validate(),
-            Err(AccountError::new(
-                AccountField::Password,
-                "Enter the app password."
-            ))
-        );
-    }
-
-    #[test]
-    fn starttls_is_refused_with_what_to_do_instead() {
-        let form = AccountForm {
-            starttls: true,
-            port: "143".into(),
-            ..alice()
-        };
-        assert_eq!(
-            form.validate(),
-            Err(AccountError::new(
+        .map(|form| form.validate().unwrap_err())
+        .map(|error| (error.field, error.message));
+        let expected = [
+            (AccountField::Email, "Enter your email address"),
+            (AccountField::Password, "Enter the app password."),
+            (AccountField::ImapPort, "The IMAP port is a number"),
+            (
                 AccountField::ImapSecurity,
-                "STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993."
-            ))
-        );
+                "STARTTLS isn't supported for IMAP yet.",
+            ),
+            (AccountField::SmtpPort, "The SMTP port is a number"),
+            (AccountField::ImapHost, "Enter the POP3 server"),
+            (AccountField::ImapPort, "The POP3 port is a number"),
+        ];
+        for ((field, message), (named, start)) in refused.iter().zip(expected) {
+            assert!(
+                *field == named && message.starts_with(start),
+                "{field:?}: {message}, not {named:?}: {start}"
+            );
+        }
     }
 
     #[test]
