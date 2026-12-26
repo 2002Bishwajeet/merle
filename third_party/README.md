@@ -14,9 +14,27 @@ Why: the published crate starts Vulkan and OpenGL together and draws with one. S
 - `src/gpui_wgpu.rs`: the new module. `// guard:` comments mark published lint exceptions for our gate.
 - `Cargo.toml`: a test target for `adapter_choice.rs`. The crate's own unit tests are off: they need fonts it doesn't ship.
 
+**Give the memory of large textures back** (#717).
+
+Why: textures share blocks of memory, and the published crate's setting lets those grow to 64 MB. A block stays until the last texture in it goes, so the prints of the first launch left 12 MB behind for as long as Merle ran. With blocks of 4 MB, the smallest wgpu takes, a larger texture gets memory of its own, which goes back to the system with it.
+
+- `src/wgpu_context.rs`: `MEMORY_BLOCK`, in the memory hints of the device. `scripts/ui/memory.sh` checks it.
+
+## gpui-pre-apple 0.3.16
+
+**Let go of the graphics buffers when a window closes** (#743).
+
+Why: the buffers that carry a frame's data to the GPU, 2 MB or more each, are in a pool that lives as long as the app. The published crate keeps them after the last window closed, so a Merle in the menu bar holds on to them. We drop them, also those a frame still uses at that moment, and the next window makes new ones.
+
+- `src/buffer_pool.rs` (new): the pool (moved out of `metal_renderer.rs`), what closing a window does to it, and the tests.
+- `src/metal_renderer.rs`: `destroy`, which a closing window calls, tells the pool. Each buffer knows whether it may come back.
+- `src/gpui_apple.rs`: the new module.
+- `build.rs`, `vendor/gpui/src/platform.rs` and `window.rs`: `// guard:` comments only, as above.
+- `Cargo.toml`: a test target for `buffer_pool.rs`. The rest of the crate is empty on Linux, where our tests run; the macOS job builds it.
+
 ## Moving to a new engine version
 
-A GPUI Kit upgrade that needs another version leaves the patch unused, and the gate fails (`scripts/harness/patches.sh`). Then:
+A GPUI Kit upgrade that needs another version leaves a patch unused, and the gate fails (`scripts/harness/patches.sh`). Then, for each copy (`gpui-pre-wgpu` here):
 
 1. Check whether the new release makes the change unnecessary. If so, delete the copy and its `[patch.crates-io]` line.
 2. Unpack the old and the new version's `.crate` files from crates.io into `old/` and `new/`, and save our change: `diff -ruN old/gpui-pre-wgpu-<version> third_party/gpui-pre-wgpu > ours.patch`. Both paths need two parts, for the `-p2` below.

@@ -1,4 +1,4 @@
-//! Gives memory the app freed back to the system, which glibc and SQLite otherwise keep for later.
+//! Gives memory the app freed back to the system, which the allocator and SQLite otherwise keep for later.
 
 use std::time::Duration;
 
@@ -79,8 +79,8 @@ pub fn give_back_soon(cx: &mut App) {
     }
 }
 
-/// Gives freed memory back to the system, where the allocator keeps it: glibc. It walks the whole
-/// heap, so call it off the UI thread.
+/// Gives freed memory back to the system, where the allocator keeps it: glibc and macOS. It walks
+/// the whole heap, so call it off the UI thread.
 pub(crate) fn give_back() {
     #[cfg(test)]
     GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -90,6 +90,19 @@ pub(crate) fn give_back() {
         // SAFETY: `malloc_trim` may be called at any time, from any thread; it touches free memory only.
         unsafe {
             libc::malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    {
+        // From <malloc/malloc.h>; the `libc` crate doesn't have it.
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: it may be called at any time, from any thread, and touches free memory only. No zone
+        // means all of them, and a goal of 0 as much as there is.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
         }
     }
 }
