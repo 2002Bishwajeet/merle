@@ -55,19 +55,19 @@ On Linux, a Merle that closed to the tray tells the kernel it doesn't need the p
 
 ### Memory
 
-`scripts/ui-check.sh` ends with the real window's memory, read three times by `scripts/ui/memory.sh`. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a budget of its own in PSS:
+`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it three times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:
 
-| Reading | What its budget catches |
+| Reading | What its budget is for |
 |---|---|
-| after a first sync of 10,000 messages from the fixture | memory a sync leaves behind, and growth of the open window |
-| the same process, its window closed to the tray | memory that should go with the window |
-| after a restart on the synced profile | growth of what a start loads and the open window keeps |
+| after a first sync | what the onboarding and the sync leave behind, and growth of the open window |
+| the same process, its window closed to the tray | what has to go with the window |
+| after a restart, with the same mail | what a start loads and an open window keeps |
 
-The check also fails when private memory after the first sync is more than 25 MB above private memory after the restart: both show the same mail, so the difference is what the sync didn't give back.
+The check also fails when the first sync leaves over 25 MB more written private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back. It compares the written part because the rest is code read from disk, which the kernel drops by itself.
 
-CI draws in software, so these budgets catch regressions and say nothing about what users see: the software renderer alone holds more heap than Merle does (its part has a line of its own), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU; run `scripts/rss.sh <pid> <budget-MB> <what>` against an installed Merle there.
+CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle.
 
-A budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason for the growth. When a change brings a reading down, lower its budget in the same PR.
+Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
 

@@ -66,8 +66,8 @@ check budget "fails over the budget" 1 \
 check budget "fails when the process is gone" 2 \
   "memory: no process 99999998 to measure after a restart" -- 99999998 500 "after a restart"
 check growth "allows a first sync to leave 25 MB" 0 \
-  "memory: a first sync left 25 MB of private memory more than a restart holds (at most 25 MB allowed)" -- growth 125 100 25
+  "memory: a first sync left 25 MB of written private memory more than a restart holds (at most 25 MB allowed)" -- growth 125 100 25
 check growth "fails when a first sync leaves more" 1 \
-  "memory: a first sync left 26 MB of private memory more than a restart holds (at most 25 MB allowed)" -- growth 126 100 25
+  "memory: a first sync left 26 MB of written private memory more than a restart holds (at most 25 MB allowed)" -- growth 126 100 25
 [ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
 exit $fail

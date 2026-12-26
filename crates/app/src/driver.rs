@@ -1196,6 +1196,15 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_own_window_closes_on_command_and_refuses_what_needs_the_driver() {
+        let (mut driver, _scratch) = demo_driver();
+        let refused = driver.on_window(|window, cx| act(window, &Command::SendNow, cx));
+        assert!(refused.is_err_and(|error| error.contains("key, type, click, expect and close")));
+        play(&mut driver, "expect open-settings\nclose");
+        assert!(driver.cx.update(|cx| cx.windows().is_empty()));
+    }
+
+    #[test]
     fn blank_lines_and_comments_are_skipped() {
         assert_eq!(parse("  # scroll down"), Ok(None));
         assert_eq!(parse(""), Ok(None));

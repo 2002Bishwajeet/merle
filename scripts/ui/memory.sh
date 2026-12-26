@@ -8,7 +8,7 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
-synced_budget=300 closed_budget=300 restart_budget=300
+synced_budget=235 closed_budget=150 restart_budget=207
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
@@ -51,13 +51,13 @@ settle() {
   done
   echo "memory: idle after $((SECONDS - started)) s, $1"
 }
-# measure <budget> <when>: prints the reading and sets `private`.
+# measure <budget> <when>: prints the reading and sets `written`, the private memory only this process can free.
 measure() {
   local reading
   settle "$2"
   reading=$(scripts/rss.sh "$pid" "$1" "$2") || { echo "FAIL memory over budget $2"; fail=1; }
   echo "$reading"
-  private=$(sed -n 's/^memory .* MB PSS, \([0-9]*\) MB private.*/\1/p' <<<"$reading")
+  written=$(awk '$1 == "total" { print $4 }' <<<"$reading")
 }
 # The tray icon's title, which counts the unread mail.
 title() {
@@ -86,12 +86,12 @@ click first-sync-continue
 expect bob@rust-mail.test/Inbox
 COMMANDS
 measure $synced_budget "after a first sync"
-synced=$private
+synced=$written
 [[ $(title) = *"($messages unread)"* ]] || stop "the sync didn't bring all $messages messages: $(title)"
 app close
 measure $closed_budget "with the window closed"
 kill "$pid"; wait "$pid"
 launch
 measure $restart_budget "after a restart"
-scripts/rss.sh growth "$synced" "$private" 25 || { echo "FAIL memory left over from a first sync"; fail=1; }
+scripts/rss.sh growth "$synced" "$written" 25 || { echo "FAIL memory left over from a first sync"; fail=1; }
 exit $fail

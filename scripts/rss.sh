@@ -12,11 +12,11 @@
 # too. Memory moved to swap is in none of the rows, so a reading with much of it says little. Reads smaps: VmRSS in
 # /proc/<pid>/status is an estimate that newer kernels let drift by tens of MB.
 #   scripts/rss.sh <pid> <budget-MB> <what is measured>
-#   scripts/rss.sh growth <private MB after a first sync> <private MB after a restart> <allowed MB>
+#   scripts/rss.sh growth <written private MB after a first sync> <the same after a restart> <allowed MB>
 set -uo pipefail
 if [ "$1" = growth ]; then
   grown=$(($2 - $3))
-  echo "memory: a first sync left $grown MB of private memory more than a restart holds (at most $4 MB allowed)"
+  echo "memory: a first sync left $grown MB of written private memory more than a restart holds (at most $4 MB allowed)"
   [ "$grown" -le "$4" ]
   exit
 fi
