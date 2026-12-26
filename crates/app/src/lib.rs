@@ -39,7 +39,7 @@ pub mod profile;
 mod quiet;
 mod reader;
 mod recipients;
-#[cfg(feature = "driver")]
+#[cfg(any(test, feature = "driver"))]
 pub mod reopen;
 pub mod settings;
 pub mod setup;
@@ -260,6 +260,7 @@ fn bring_up(show: Option<Show>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
 
     use super::*;
 
@@ -286,6 +287,59 @@ mod tests {
             counts.push(cx.windows().len());
         }
         assert_eq!(counts, [0, 1, 1]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_reopened_window_lists_the_same_mail_from_the_top(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            mail.update(cx, |mail, cx| {
+                demo::seed(mail.store_mut(), 200).unwrap();
+                mail.reload(cx);
+            });
+            keep_mail(mail, cx);
+            open_inbox(None, cx);
+        });
+        let shown = |cx: &mut TestAppContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                let window = cx.windows()[0];
+                cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.update(|cx| {
+                let list = reopen::shown(cx).unwrap();
+                let Some(MainWindow::Open { inbox, .. }) = cx.try_global::<MainWindow>() else {
+                    panic!("no Inbox window");
+                };
+                let inbox = inbox.upgrade().unwrap();
+                let messages: Vec<_> = (0..list.rows)
+                    .map(|row| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)))
+                    .collect();
+                (list, messages)
+            })
+        };
+        let first = shown(cx);
+        let window = cx.windows()[0];
+        for _ in 0..30 {
+            cx.update_window(window, |_, window, cx| window.press("j", cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        let (moved, _) = shown(cx);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        cx.update(|cx| open_inbox(None, cx));
+        assert_eq!((first.0.selected, first.0.scroll), (Some(0), 0.));
+        assert!(moved.selected > Some(0) && moved.scroll < 0., "{moved:?}");
+        assert!(first.1.len() > 100 && first.1.iter().all(Option::is_some));
+        assert_eq!(shown(cx), first);
     }
 
     #[gpui_kit::test]

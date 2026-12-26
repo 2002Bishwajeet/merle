@@ -13,7 +13,8 @@
 # when it is installed, so local and CI numbers compare. The budget is about 15% over the baseline
 # in docs/spikes/gpui-kit.md, so it catches regressions; it is not the SPEC's 100 MB, which the app
 # doesn't meet yet (#107). Then it closes that window and opens it again ten times (#737): each opening
-# must take under 0.5 s, and closing must unload the graphics driver and not grow the app's memory.
+# must take under 0.5 s and show the same mail at the same place, and closing must let go of Vulkan and not
+# grow the app's memory.
 # Exits non-zero on any failure.
 #   scripts/ui-check.sh
 #   EVIDENCE_DIR=evidence/13 RSS_BUDGET_MB=320 scripts/ui-check.sh
@@ -67,13 +68,25 @@ if ! RUST_MAIL_HOME=$profile "${xvfb[@]}" scripts/rss.sh "$budget" 10 "$bin"; th
   if [ "$cargo_profile" = release ]; then echo "FAIL idle RSS over budget"; fail=1
   else echo "WARN idle RSS over budget on the '$cargo_profile' profile; CI's release build decides"; fi
 fi
-reopen_budget_ms=500 growth_budget_kb=32768
-reopened=$(RUST_MAIL_HOME=$profile "${xvfb[@]}" "$bin" --reopen 10 | tee /dev/stderr)
-if ! jq -se --argjson ms $reopen_budget_ms --argjson growth $growth_budget_kb '
-  map(select(.ms)) as $reopened | map(select(.closed != null)) as $closed |
-  ($reopened | length == 10 and all(.ms <= $ms)) and
-  ($closed | length == 2 and all(.driver | not) and .[1].private_dirty_kb - .[0].private_dirty_kb <= $growth)
-' <<<"$reopened" >/dev/null; then
-  echo "FAIL reopening the window: over $reopen_budget_ms ms, a graphics driver still loaded with it closed, or memory grew by over $growth_budget_kb kB"; fail=1
+# Memory is private dirty plus swapped, and its growth is read over the last five openings: the first ones
+# fill caches. On lavapipe that was -18 to +8.7 MB in nine runs on a busy laptop, without a trend, so the
+# budget sees a leak of about 2.5 MB an opening. CI's first run grew 7.4 MB over all ten.
+reopen_budget_ms=500 growth_budget_kb=12288
+# Ubuntu's xvfb-run sends stderr to stdout, so only the lines that are numbers are kept.
+reopened=$(RUST_MAIL_HOME=$profile "${xvfb[@]}" "$bin" --reopen 10 | tee /dev/stderr | grep '^{')
+problems=$(jq -rs --argjson ms $reopen_budget_ms --argjson growth $growth_budget_kb '
+  map(select(.opened != null)) as $opened | map(select(.closed != null)) as $closed |
+  (.[] | .error // empty),
+  (if ($opened | length) != 11 or ($closed | length) != 3 then "it did not open 11 times" else
+    (if all($opened[1:][]; .ms <= $ms) then empty else "an opening took over \($ms) ms" end),
+    (if ($opened | map({rows, first, selected, scroll}) | unique | length) == 1 and $opened[0].rows > 0 then empty
+      else "it did not show the same mail, selection and scroll position each time" end),
+    (if any($closed[]; .vulkan) then "Vulkan is still loaded with it closed" else empty end),
+    (($closed | map(.private_dirty_kb + .swap_kb)) as $held |
+      if $held[2] - $held[1] <= $growth then empty else "memory grew by over \($growth) kB in five openings" end)
+  end)
+' <<<"$reopened") || problems=${problems:-its output is not JSON}
+if [ -n "$problems" ]; then
+  while read -r problem; do echo "FAIL reopening the window: $problem"; done <<<"$problems"; fail=1
 fi
 exit $fail
