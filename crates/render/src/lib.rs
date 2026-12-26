@@ -203,6 +203,9 @@ pub struct Rect {
 pub struct Session {
     cancelled: Arc<AtomicBool>,
     fetched: Arc<net::Fetched>,
+    /// Times its renders styled and laid out their page.
+    #[cfg(test)]
+    layouts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Session {
@@ -235,10 +238,16 @@ impl Session {
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        self.fetched.signal.notify();
     }
 
     fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn count_layout(&self) {
+        #[cfg(test)]
+        self.layouts.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -286,18 +295,32 @@ fn lay_out(
         let _styles = net.as_deref().map(net::RemoteNet::styles);
         document(&content.html.html, width_px, scale, paper, net.clone())
     };
+    session.count_layout();
     if let Some(net) = &net {
+        let lay_out_again = |doc: &mut HtmlDocument| {
+            let _styles = net.styles();
+            doc.resolve_at_time_origin();
+            session.count_layout();
+        };
         let started = Instant::now();
-        while (net.in_flight() > 0 || doc.has_pending_critical_resources())
+        // Fetches finished before the last layout, so one that finishes during it isn't missed.
+        let mut seen = 0;
+        while (net.in_flight() > 0 || net.finished() != seen || doc.has_pending_critical_resources())
             && started.elapsed() < REMOTE_TIMEOUT
             && !session.cancelled()
         {
-            std::thread::sleep(Duration::from_millis(10));
-            let _styles = net.styles();
-            doc.resolve_at_time_origin();
+            let left = REMOTE_TIMEOUT.saturating_sub(started.elapsed());
+            net.wait(seen, left, || session.cancelled());
+            if session.cancelled() {
+                break;
+            }
+            seen = net.finished();
+            lay_out_again(&mut doc);
         }
-        let _styles = net.styles();
-        doc.resolve_at_time_origin();
+        if session.cancelled() {
+            return None;
+        }
+        lay_out_again(&mut doc);
     }
     if session.cancelled() {
         return None;
