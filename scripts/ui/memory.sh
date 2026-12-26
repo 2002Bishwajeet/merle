@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Measures the real window's memory (scripts/rss.sh) at three points and fails when one is over its budget or a first
-# sync leaves too much behind. Runs under Xvfb with a session bus of its own (scripts/ui-check.sh); needs podman's mail
-# fixture up, and starts from an empty profile.
+# sync leaves too much behind. Runs under Xvfb with a session bus of its own (scripts/ui-check.sh). It resets the mail
+# fixture, which has to be up, and uses a profile of its own.
 #   scripts/ui/memory.sh <app>
 # The budgets, in MB of PSS, are about 10% over what CI's release build measures. docs/HARNESS.md says what each is for.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 app=$1 messages=10000
-synced_budget=300 closed_budget=300 restart_budget=300 kept_mb=25
+synced_budget=300 closed_budget=300 restart_budget=300
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
@@ -60,5 +60,5 @@ measure $closed_budget "with the window closed"
 kill "$pid"; wait "$pid"
 launch
 measure $restart_budget "after a restart"
-scripts/rss.sh growth "$synced" "$private" $kept_mb || { echo "FAIL memory left over from a first sync"; fail=1; }
+scripts/rss.sh growth "$synced" "$private" 25 || { echo "FAIL memory left over from a first sync"; fail=1; }
 exit $fail
