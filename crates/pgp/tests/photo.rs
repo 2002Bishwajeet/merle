@@ -87,15 +87,27 @@ fn an_unsigned_photo_is_dropped_and_the_key_stays_usable() {
 fn a_photo_with_a_bad_signature_gets_the_whole_key_refused() {
     let (_, mut key) = merle_key();
     add_photo(&mut key, JPEG_96);
-    let (_, mut other) = merle_key();
-    add_photo(&mut other, JPEG_128);
-    key.details.user_attributes[0].signatures = other.details.user_attributes[0].signatures.clone();
+    add_photo(&mut key, JPEG_128);
+    key.details.user_attributes[0].signatures = key.details.user_attributes[1].signatures.clone();
     let bytes = public_bytes(&key);
 
     // Not what "the photo is ignored" asks for: the finding, recorded in docs/PRIOR-ART.md.
     let refused = matches!(PublicKey::from_bytes(&bytes), Err(Error::Pgp(_)));
     let parsed = SignedPublicKey::from_bytes(bytes.as_slice()).unwrap();
-    assert_eq!((refused, parsed.details.user_attributes.len()), (true, 1));
+    assert_eq!((refused, parsed.details.user_attributes.len()), (true, 2));
+}
+
+#[test]
+fn a_photo_only_another_key_signed_is_dropped() {
+    let (_, mut key) = merle_key();
+    add_photo(&mut key, JPEG_96);
+    let (_, mut other) = merle_key();
+    add_photo(&mut other, JPEG_96);
+    key.details.user_attributes[0].signatures = other.details.user_attributes[0].signatures.clone();
+
+    let read = PublicKey::from_bytes(&public_bytes(&key)).unwrap();
+
+    assert_eq!((usable(&read), photos(&read)), (true, Vec::<Vec<u8>>::new()));
 }
 
 #[test]

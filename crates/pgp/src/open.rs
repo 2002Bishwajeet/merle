@@ -5,7 +5,7 @@ use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, M
 use pgp::packet::Signature;
 use pgp::types::{KeyDetails, Password};
 
-use crate::keys::secret_keys;
+use crate::keys::{names_issuer, secret_keys};
 use crate::{Error, Fingerprint, PublicKey, Result, SecretKeyStore};
 
 /// A received message with its OpenPGP protection removed and checked.
@@ -232,17 +232,13 @@ fn read_message(data: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) 
 
 /// Checks `signature` over `data` against the key in `keyring` that its issuer names.
 fn verify(signature: &Signature, data: &[u8], keyring: &[PublicKey]) -> SignatureCheck {
-    let names = |key: &dyn KeyDetails| {
-        signature.issuer_fingerprint().contains(&&key.fingerprint())
-            || signature.issuer_key_id().contains(&&key.legacy_key_id())
-    };
     for PublicKey(key) in keyring {
-        let valid = if names(&key.primary_key) {
+        let valid = if names_issuer(signature, &key.primary_key) {
             Some(signature.verify(&key.primary_key, data).is_ok())
         } else {
             key.public_subkeys
                 .iter()
-                .find(|subkey| names(&subkey.key))
+                .find(|subkey| names_issuer(signature, &subkey.key))
                 .map(|subkey| signature.verify(&subkey.key, data).is_ok())
         };
         if let Some(valid) = valid {

@@ -538,19 +538,30 @@ fn gpg_checks_and_shows_the_photo_in_our_key() {
 }
 
 #[test]
-fn a_key_someone_else_certified_is_refused() {
+fn a_certification_by_someone_else_is_dropped_with_or_without_a_photo() {
     let Some(gpg) = GnuPg::with_alice("certified") else {
         return;
     };
     let made = gpg.run(&["--quick-generate-key", "Dan <dan@example.org>", "ed25519", "cert"]);
     assert!(made.status.success(), "{made:?}");
-    gpg.import("carol.asc", &armored(&public_with_photo(JPEG_96)));
-    PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
+    let read_after_dan_signs = |name: &str, key: &[u8]| {
+        gpg.import(name, &armored(key));
+        PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
+        gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
+        let export = gpg.export("carol@example.org");
+        let delete = gpg.run(&["--delete-keys", "carol@example.org"]);
+        assert!(delete.status.success(), "{delete:?}");
+        let read = PublicKey::from_armored(&export).unwrap();
+        read.encrypts_for("carol@example.org", SystemTime::now())
+    };
+    let (_, bare) = merle_key();
 
-    gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
+    let usable = (
+        read_after_dan_signs("bare.asc", &public_bytes(&bare)),
+        read_after_dan_signs("photo.asc", &public_with_photo(JPEG_96)),
+    );
 
-    // rPGP's limit rather than a wish: docs/PRIOR-ART.md.
-    assert!(PublicKey::from_armored(&gpg.export("carol@example.org")).is_err());
+    assert_eq!(usable, (true, true));
 }
 
 #[test]

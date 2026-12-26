@@ -66,10 +66,11 @@ Tried with rPGP 0.22.1, GnuPG 2.4.9 and the fixture: `crates/pgp/tests/{photo,gn
 | Broken or non-JPEG bytes | Usable; rPGP hands the bytes on unchecked |
 | Unsigned | Usable; the photo is dropped |
 | 5 MB | Usable in rPGP; `gpg` refuses the whole key ("keyblock too large"), and a lookup over 1 MiB finds nothing |
-| Bad signature | **Merle refuses the whole key** |
+| Bad signature by the key itself | **Merle refuses the whole key** |
+| Signed only by another key | Usable; the photo is dropped |
 | Revoked | Usable, and the photo is still listed: a reader has to check for the revocation |
 
-The bad signature row has a wider cause that predates photos: rPGP's `verify_bindings` checks every certification against the key's own primary key, so Merle also refuses a key that someone else signed, with or without a photo.
+rPGP's `verify_bindings` checks every certification against the key's own primary key, so Merle first drops those that name another issuer (#752): a key someone else signed is read as the key without that signature.
 
 **Size.** With Merle's own key the `Autocrypt` header is 597 bytes without a photo. A photo makes it 6,483 bytes at 4 KiB, 12,171 at 8 KiB and 17,863 at 12 KiB; 96 px and 128 px weigh the same for the same bytes. The fixture's server delivered the 12 KiB one.
 

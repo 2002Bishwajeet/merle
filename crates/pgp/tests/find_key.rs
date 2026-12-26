@@ -3,6 +3,7 @@
 
 use engine::KeyOrigin;
 use fixture::HttpServer;
+use mail_pgp::testing::TestKey;
 use mail_pgp::{HttpsKeys, PublicKey, find_key};
 
 const BOB: &str = include_str!("fixtures/bob.pub.asc");
@@ -38,6 +39,13 @@ fn the_advanced_wkd_method_is_asked_first() {
         (found, server.requested()),
         (Some(KeyOrigin::Wkd), vec![ADVANCED.to_owned()])
     );
+}
+
+#[test]
+fn a_key_someone_else_certified_is_found() {
+    let certified = TestKey::new(&["bob@example.org"]).certified_by(&TestKey::new(&["dan@example.org"]), 1);
+    let (_server, client) = serve(&[(ADVANCED, 200, certified.public_key().to_bytes().unwrap())]);
+    assert_eq!(origin(find_key("bob@example.org", &client)), Some(KeyOrigin::Wkd));
 }
 
 #[test]
