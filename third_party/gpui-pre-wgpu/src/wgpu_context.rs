@@ -1,5 +1,6 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): adapt device queues and sRGB detection to wgpu 30.0.1.
-// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window.
+// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window, and
+// give the memory of large textures back.
 #[cfg(not(target_family = "wasm"))]
 use crate::{
     CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig,
@@ -16,6 +17,10 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
+
+/// The size of the blocks that textures and buffers share, the smallest wgpu takes. A larger one gets
+/// memory of its own, which goes back to the system with it; a block goes only with the last thing in it.
+const MEMORY_BLOCK: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct WgpuContext {
@@ -521,7 +526,9 @@ impl WgpuContext {
                 label: Some("gpui_device"),
                 required_features,
                 required_limits,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                memory_hints: wgpu::MemoryHints::Manual {
+                    suballocated_device_memory_block_size: MEMORY_BLOCK..MEMORY_BLOCK,
+                },
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
             })

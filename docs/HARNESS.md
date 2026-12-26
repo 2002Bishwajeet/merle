@@ -4,6 +4,7 @@
 
 `scripts/gate.sh` is the definition of done. It runs:
 - migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `ergane ci-gate` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
+- the memory report (`scripts/rss-test.sh`): `scripts/rss.sh` against a made-up `/proc`;
 - patched copies (`scripts/harness/patches.sh`): Cargo uses every crate in `third_party/`, and no published version of one next to it, so an upgrade can't drop our fix. `scripts/harness/patches-test.sh` checks it against made-up lockfiles;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
@@ -49,9 +50,25 @@ It needs nightly Rust and cargo-fuzz: `rustup toolchain install nightly --profil
 UI changes are verified headlessly:
 - GPUI test contexts for interaction;
 - the app's driver under `xvfb-run` for scripted flows that end in screenshots (`scripts/ui-check.sh`, `scripts/ui/*.txt`);
-- `scripts/rss.sh` for memory.
+- `scripts/ui/memory.sh` for memory, which reads it with `scripts/rss.sh` (below).
 
-On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (`Private_Dirty` in `/proc/<pid>/smaps_rollup`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
+On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
+
+### Memory
+
+`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it three times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:
+
+| Reading | What its budget is for |
+|---|---|
+| after a first sync | what the onboarding and the sync leave behind, and growth of the open window |
+| the same process, its window closed to the tray | what has to go with the window |
+| after a restart, with the same mail | what a start loads and an open window keeps |
+
+The check also fails when the first sync leaves over 25 MB more private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back.
+
+CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle.
+
+Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
 

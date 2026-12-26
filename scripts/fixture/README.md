@@ -2,12 +2,13 @@
 
 A local [Stalwart](https://stalw.art) server (IMAP with IDLE, CONDSTORE and QRESYNC; POP3; SMTP) in rootless podman, so e2e tests never touch a real mailbox (ADR-0007).
 
-Needs `podman` and `curl`. `python3` is only needed to regenerate the corpus.
+Needs `podman` and `curl`, and `openssl` for `fill.sh`. `python3` is only needed to regenerate the corpus.
 
 ```sh
 scripts/fixture/up.sh     # start (pulls the image the first time; ~40 s cold, instant when running)
 scripts/fixture/seed.sh   # reset accounts and load the corpus (~1 s)
 scripts/fixture/account.sh carol <password>   # add an account until the next reset
+scripts/fixture/fill.sh 10000   # append that many generated messages to bob's Inbox until the next reset (~10 s)
 scripts/fixture/stop.sh   # stop but keep the data, as an outage would (up.sh resumes, ~2 s)
 scripts/fixture/down.sh   # stop and delete all data
 ```
