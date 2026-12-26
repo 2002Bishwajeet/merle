@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use engine::oauth::Grant;
 use engine::{AccountId, Credential, Error, Provider};
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 
 use super::{Mail, login_hint};
 use crate::google::{Google, Missing, PERSONAL_INFO, Person};
@@ -47,7 +47,7 @@ impl Mail {
             })
             .collect();
         for account in due {
-            self.ask_google(account, Ask::Again, cx).detach();
+            self.ask_google(account, Ask::Again, cx);
         }
     }
 
@@ -62,27 +62,32 @@ impl Mail {
 
     /// Shows `account` with its Google photo in place of what the user chose. Google's sign-in page opens
     /// first unless the account's sign-in gives the permission already. Whatever fails leaves the
-    /// account as it was.
-    pub(crate) fn use_google_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Task<()> {
-        let may_ask = self.store.may_ask_google(account).unwrap_or(false);
-        let asking = may_ask.then(|| self.ask_google(account, Ask::Instead, cx));
-        cx.spawn(async move |this, cx| {
-            if let Some(asking) = asking
-                && asking.await
-            {
-                return;
-            }
-            let Ok(signing_in) = this.update(cx, |mail, cx| mail.sign_in_again(account, cx)) else {
-                return;
-            };
-            if signing_in.await.is_err() {
-                log::warn!("the permission to ask Google for a photo wasn't given");
-                return;
-            }
-            if let Ok(asking) = this.update(cx, |mail, cx| mail.ask_google(account, Ask::Instead, cx)) {
-                asking.await;
-            }
-        })
+    /// account as it was. Dropping the task that awaits this gives up on the answer at once, even one that
+    /// is already there: a task of its own in here would still take it.
+    pub(crate) async fn use_google_photo(this: WeakEntity<Self>, account: AccountId, cx: &mut AsyncApp) {
+        let may_ask = this.update(cx, |mail, _| mail.store.may_ask_google(account).unwrap_or(false));
+        if may_ask.unwrap_or(false) && Self::photo_instead(&this, account, cx).await {
+            return;
+        }
+        let Ok(signing_in) = this.update(cx, |mail, cx| mail.sign_in_again(account, cx)) else {
+            return;
+        };
+        if signing_in.await.is_err() {
+            log::warn!("the permission to ask Google for a photo wasn't given");
+            return;
+        }
+        Self::photo_instead(&this, account, cx).await;
+    }
+
+    /// Whether the account's sign-in gives the permission to ask for the photo that then replaces its own.
+    async fn photo_instead(this: &WeakEntity<Self>, account: AccountId, cx: &mut AsyncApp) -> bool {
+        let why = Ask::Instead;
+        let Ok(Some(asking)) = this.update(cx, |mail, cx| mail.googles_answer(account, why, cx)) else {
+            return false;
+        };
+        let answer = asking.await;
+        this.update(cx, |mail, cx| mail.google_answered(account, why, answer, cx))
+            .unwrap_or(false)
     }
 
     /// Signs `account` in at Google in the browser and saves the new sign-in once its mail server takes it.
@@ -113,17 +118,31 @@ impl Mail {
         })
     }
 
-    /// Asks Google, off the UI thread, for `account`'s photo and name, and shows what it gives. Whether the
-    /// account's sign-in gives the permission. A failure only goes to the log. Dropping the task gives up on
-    /// the answer: nothing of it is kept.
-    pub(super) fn ask_google(&mut self, account: AccountId, why: Ask, cx: &mut Context<Self>) -> Task<bool> {
-        let Some(grant) = self.google_grant(account) else {
-            return Task::ready(false);
+    /// Asks Google for `account`'s photo and name, and shows what it gives. A failure only goes to the log.
+    pub(super) fn ask_google(&mut self, account: AccountId, why: Ask, cx: &mut Context<Self>) {
+        let Some(asking) = self.googles_answer(account, why, cx) else {
+            return;
         };
+        cx.spawn(async move |this, cx| {
+            let answer = asking.await;
+            this.update(cx, |mail, cx| mail.google_answered(account, why, answer, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Asks Google off the UI thread, if `account` signs in there.
+    fn googles_answer(
+        &mut self,
+        account: AccountId,
+        why: Ask,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Answer>> {
+        let grant = self.google_grant(account)?;
         self.record_google_asked(account, Some(SystemTime::now()));
         let with_photo = why == Ask::Instead || !self.photo_is_chosen(account);
         let google = self.profile.google.clone();
-        let asking = cx.background_spawn(async move {
+        Some(cx.background_spawn(async move {
             let Person { name, picture } = person(&google, &grant)?;
             let picture = picture.filter(|_| with_photo);
             let photo = picture.and_then(|at| {
@@ -131,14 +150,10 @@ impl Mail {
                 Photo::decode(&png).map(|photo| (png, photo))
             });
             Ok((name, photo))
-        });
-        cx.spawn(async move |this, cx| {
-            let answer = asking.await;
-            this.update(cx, |mail, cx| mail.google_answered(account, why, answer, cx))
-                .unwrap_or(false)
-        })
+        }))
     }
 
+    /// Shows and keeps what `answer` gives. Whether the account's sign-in gives the permission to ask.
     fn google_answered(
         &mut self,
         account: AccountId,

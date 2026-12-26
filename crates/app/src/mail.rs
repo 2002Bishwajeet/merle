@@ -2036,7 +2036,7 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 let account = mail.save_account(account, password, cx)?;
                 if signed_in {
-                    mail.ask_google(account, Ask::SignedIn, cx).detach();
+                    mail.ask_google(account, Ask::SignedIn, cx);
                 }
                 Ok(())
             })

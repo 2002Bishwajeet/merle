@@ -195,11 +195,9 @@ impl PhotoDialog {
     /// Has the account show its Google photo, which the circle then has too. When none comes, all stays as
     /// it was.
     fn use_google(&mut self, cx: &mut Context<Self>) {
-        let using = self
-            .mail
-            .update(cx, |mail, cx| mail.use_google_photo(self.account, cx));
+        let (mail, account) = (self.mail.downgrade(), self.account);
         self.google = Some(cx.spawn(async move |this, cx| {
-            using.await;
+            Mail::use_google_photo(mail, account, cx).await;
             this.update(cx, |this, cx| {
                 this.google = None;
                 if this.state(cx).is_some_and(|state| state.photo_from_google) {
