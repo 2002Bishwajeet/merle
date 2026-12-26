@@ -104,30 +104,46 @@ const MINUTES_BETWEEN_MESSAGES: u64 = 37;
 /// Every tenth generated message answers the one before it, so some threads hold two.
 const REPLY_EVERY: usize = 10;
 
-/// Saves the demo account with its mailboxes, and `count` generated messages plus the five
-/// newsletters in its Inbox, every third generated one unread, and one message in Junk. Returns the
-/// account.
-pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
+/// The id for one more account in `store`.
+pub fn next_account(store: &Store) -> mail_store::Result<AccountId> {
     let last = store.accounts()?.iter().map(|account| account.id.0).max();
-    let id = AccountId(last.unwrap_or(0) + 1);
-    let email = format!("demo{}@example.org", id.0);
-    store.save_account(&Account {
+    Ok(AccountId(last.unwrap_or(0) + 1))
+}
+
+/// An IMAP account of `person` on `host`.
+pub fn account(id: AccountId, person: Option<&str>, host: &str, port: u16, email: &str) -> Account {
+    Account {
         id,
         name: None,
         protocol: engine::Protocol::Imap,
-        host: "imap.example.org".into(),
-        port: 993,
+        host: host.into(),
+        port,
         tls: TlsMode::Implicit,
-        username: email.clone(),
-        smtp: engine::SmtpServer::named_like("imap.example.org", &email),
+        username: email.into(),
+        smtp: engine::SmtpServer::named_like(host, email),
         identities: Identities::new(Identity {
-            name: Some("Ada Lovelace".into()),
-            email: email.clone(),
+            name: person.map(Into::into),
+            email: email.into(),
             reply_to: None,
             signature: String::new(),
         }),
         oauth: None,
-    })?;
+    }
+}
+
+/// Saves the demo account with its mailboxes, and `count` generated messages plus the five
+/// newsletters in its Inbox, every third generated one unread, and one message in Junk. Returns the
+/// account.
+pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
+    let id = next_account(store)?;
+    let email = format!("demo{}@example.org", id.0);
+    store.save_account(&account(
+        id,
+        Some("Ada Lovelace"),
+        "imap.example.org",
+        993,
+        &email,
+    ))?;
     let total = count + NEWSLETTERS.len();
     let (mut inbox, mut junk) = (None, None);
     for (name, role) in MAILBOXES {

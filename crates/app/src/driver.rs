@@ -9,6 +9,7 @@
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
 //! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
+//! account bob         keep the fixture's bob (or alice) as an account; the next launch syncs its mail for the first time
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
@@ -231,6 +232,7 @@ enum Command {
     Open(View),
     Resize(Size<Pixels>),
     Seed(usize),
+    Account(&'static str),
     Deliver(&'static [u8]),
     Announce(&'static [u8]),
     Categorise,
@@ -314,6 +316,11 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .parse()
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
+        "account" => Command::Account(match argument {
+            "alice" => fixture::ALICE.email,
+            "bob" => fixture::BOB.email,
+            _ => return Err(format!("account: expected alice or bob, got {argument:?}")),
+        }),
         "categorise" => Command::Categorise,
         "agent-send" => Command::AgentSend,
         "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
@@ -688,6 +695,25 @@ impl Driver {
                     ",\"seeded\":{count},\"ms\":{}",
                     started.elapsed().as_millis()
                 ))
+            }
+            Command::Account(email) => {
+                let mail = self.mail.clone();
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, _| {
+                            let store = mail.store_mut();
+                            let id = demo::next_account(store)?;
+                            store.save_account(&demo::account(
+                                id,
+                                None,
+                                fixture::HOST,
+                                fixture::IMAPS_PORT,
+                                email,
+                            ))
+                        })
+                    })
+                    .map_err(|error| error.to_string())?;
+                Ok(format!(",\"account\":{email:?}"))
             }
             Command::Deliver(raw) | Command::Announce(raw) => {
                 let put = match command {
@@ -1136,6 +1162,28 @@ mod tests {
         for refused in ["google", "google ada@gmail.com"] {
             assert!(parse(refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn account_keeps_a_fixture_account_for_the_next_launch_to_sync() {
+        let (mut driver, _scratch) = demo_driver();
+        play(&mut driver, "account bob");
+        let mail = driver.mail.clone();
+        let (kept, open) = driver.cx.update(|cx| {
+            let mail = mail.read(cx);
+            (mail.store().accounts().unwrap(), mail.accounts().len())
+        });
+        let bob = kept.last().unwrap();
+        assert_eq!(
+            (bob.username.as_str(), bob.host.as_str(), bob.port),
+            (fixture::BOB.email, fixture::HOST, fixture::IMAPS_PORT)
+        );
+        assert_eq!(
+            (kept.len(), open),
+            (2, 1),
+            "this launch leaves the new account alone"
+        );
+        assert!(parse("account carol").is_err());
     }
 
     #[test]

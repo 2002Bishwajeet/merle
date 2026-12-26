@@ -1,29 +1,64 @@
 #!/usr/bin/env bash
-# Starts a command, waits for it to settle, prints its resident memory, and fails over a budget.
-# Reads RSS from smaps_rollup: VmRSS in /proc/<pid>/status is an estimate from per-CPU counters
-# that newer kernels let drift by tens of MB. Of that RSS it also prints the graphics driver's
-# code, which depends on the machine, not the app (docs/spikes/gpui-kit.md); it counts all the same.
-#   scripts/rss.sh <budget-MB> <settle-seconds> <command...>
+# Prints the memory a running process (with its children) holds, and fails when its PSS is over a budget. PSS, the
+# headline, divides memory shared with other programs between them; private memory is what ending the process frees, and
+# the written part of it what the kernel can't drop and read again from disk. The rows split that by who holds it:
+#   heap                  unnamed memory a program writes to, which is almost all malloc's. With RENDERER_HEAP naming the
+#                         file scripts/ui/renderer-heap.c counts in, the graphics driver's part of it, in use, too
+#   Merle's own binary    the program's file, whatever it is called
+#   graphics driver code  the driver's libraries, which depend on the machine and not on the app
+#   everything else       other libraries and files, stacks, buffers shared with the display
+# Huge pages are a part of the rows above. Whether the system hands them out changes every number, so its setting is
+# printed too. Reads smaps: VmRSS in /proc/<pid>/status is an estimate that newer kernels let drift by tens of MB.
+#   scripts/rss.sh <pid> <budget-MB> <what is measured>
+#   scripts/rss.sh growth <private MB after a first sync> <private MB after a restart> <allowed MB>
 set -uo pipefail
-budget=$1 settle=$2; shift 2
-graphics='/(libLLVM|libgallium|libvulkan_|libnvidia-|lib(EGL|GLX)_(mesa|nvidia)|libGLdispatch|libdrm|libgbm)[^/]*$'
-"$@" & pid=$!
-sleep "$settle"
-kill -0 $pid 2>/dev/null || { echo "rss: process exited early"; exit 2; }
-rss_kb() { awk '$1 == "Rss:" {print $2}' "/proc/$1/smaps_rollup" 2>/dev/null || echo 0; }
-driver_kb() {
-  awk -v graphics="$graphics" '
-    /^[0-9a-f]+-[0-9a-f]+ / { driver = $6 ~ graphics }
-    driver && $1 == "Rss:" { kb += $2 }
-    driver && $1 == "Anonymous:" { kb -= $2 }
-    END { print kb + 0 }' "/proc/$1/smaps" 2>/dev/null || echo 0
+if [ "$1" = growth ]; then
+  grown=$(($2 - $3))
+  echo "memory: a first sync left $grown MB of private memory more than a restart holds (at most $4 MB allowed)"
+  [ "$grown" -le "$4" ]
+  exit
+fi
+pid=$1 budget=$2 what=$3
+root=${RSS_ROOT:-} # scripts/rss-test.sh reads a made-up /proc and /sys
+graphics='/(libLLVM|libgallium|libvulkan|libnvidia-|lib(EGL|GLX)_(mesa|nvidia)|libGLdispatch|libdrm|libgbm)[^/]*$'
+
+# Lines of "<row> <field> <kB>" for one process.
+split_kb() {
+  awk -v binary="$(readlink "$root/proc/$1/exe")" -v graphics="$graphics" '
+    /^[0-9a-f]+-[0-9a-f]+ / {
+      file = $6
+      for (i = 7; i <= NF; i++) file = file " " $i
+      if (file == binary) row = "binary"
+      else if (file ~ graphics) row = "graphics"
+      else if (file == "[heap]" || (NF == 5 && $2 ~ /^rw/)) row = "heap"
+      else row = "other"
+      next
+    }
+    $1 == "Pss:" { print row, "pss", $2 }
+    $1 == "Rss:" { print row, "rss", $2 }
+    $1 == "Private_Clean:" || $1 == "Private_Dirty:" { print row, "private", $2 }
+    $1 == "Private_Dirty:" { print row, "written", $2 }
+    $1 == "AnonHugePages:" { print row, "huge", $2 }' "$root/proc/$1/smaps"
 }
-rss=0 driver=0
-for p in $pid $(pgrep -P $pid); do
-  rss=$((rss + $(rss_kb "$p")))
-  driver=$((driver + $(driver_kb "$p")))
-done
-kill $pid 2>/dev/null; wait $pid 2>/dev/null
-mb=$((rss / 1024))
-echo "rss: ${mb} MB (budget ${budget} MB), of which $((driver / 1024)) MB graphics driver code"
-[ "$mb" -le "$budget" ]
+[ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure $what"; exit 2; }
+for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
+  awk -v budget="$budget" -v what="$what" -v thp="$(cat "$root/sys/kernel/mm/transparent_hugepage/enabled" 2>/dev/null)" \
+    -v renderer="$([ -r "${RENDERER_HEAP:-}" ] && od -An -t d8 -N8 "$RENDERER_HEAP")" '
+    { kb[$1, $2] += $3; all[$2] += $3 }
+    function mb(kb) { return int(kb / 1024 + 0.5) }
+    function line(name, row) {
+      printf "  %-40s %5d %8d %8d %5d\n", name, mb(kb[row, "pss"]), mb(kb[row, "private"]), mb(kb[row, "written"]), mb(kb[row, "rss"])
+    }
+    END {
+      printf "memory %s: %d MB PSS, %d MB private (budget %d MB PSS)\n", what, mb(all["pss"]), mb(all["private"]), budget
+      printf "  %-40s %5s %8s %8s %5s\n", "MB", "PSS", "private", "written", "RSS"
+      line("heap", "heap")
+      if (renderer != "") printf "  %-40s %5d\n", "  of it in use by the software renderer", mb(renderer / 1024)
+      line("Merle\047s own binary", "binary")
+      line("graphics driver code", "graphics")
+      line("everything else", "other")
+      printf "  %-40s %5d %8d %8d %5d\n", "total", mb(all["pss"]), mb(all["private"]), mb(all["written"]), mb(all["rss"])
+      printf "  %-40s %5d\n", "in huge pages, of the total", mb(all["huge"])
+      printf "  transparent huge pages on this system: %s\n", thp == "" ? "none" : thp
+      exit mb(all["pss"]) > budget
+    }'

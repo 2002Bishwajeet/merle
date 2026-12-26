@@ -8,6 +8,7 @@ Needs `podman` and `curl`. `python3` is only needed to regenerate the corpus.
 scripts/fixture/up.sh     # start (pulls the image the first time; ~40 s cold, instant when running)
 scripts/fixture/seed.sh   # reset accounts and load the corpus (~1 s)
 scripts/fixture/account.sh carol <password>   # add an account until the next reset
+scripts/fixture/fill.sh 10000   # append that many generated messages to bob's Inbox until the next reset
 scripts/fixture/stop.sh   # stop but keep the data, as an outage would (up.sh resumes, ~2 s)
 scripts/fixture/down.sh   # stop and delete all data
 ```
