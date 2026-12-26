@@ -10,8 +10,9 @@ use std::time::Duration;
 use common::{call, connect, connect_as, failed, over_http, sending_is_off, text, unfenced, writing_tools};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Address, AgentAccess, Connect, Envelope, Flags, Identities, Identity, ImapSession,
-    LocalDraft, Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
+    Account, AccountId, Address, AgentAccess, CategoryStore as _, Connect, Envelope, Flags, Identities,
+    Identity, ImapSession, LocalDraft, Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode,
+    Uid,
 };
 use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
@@ -380,6 +381,50 @@ async fn list_mailboxes_is_fenced_because_server_names_are_untrusted() {
         "{}",
         text(&result)
     );
+}
+
+/// What an agent is told of the mail and the mailboxes, and of the server itself.
+async fn told(setup: &Setup) -> Vec<Value> {
+    let client = connect(setup.server()).await;
+    let mut told = vec![
+        json!(client.list_all_tools().await.unwrap()),
+        json!(client.peer_info().unwrap().instructions),
+    ];
+    for (tool, arguments) in [
+        ("list_mailboxes", json!({})),
+        ("search", json!({"query": "practice"})),
+        ("read_message", json!({"id": 4})),
+        ("read_thread", json!({"id": 4})),
+    ] {
+        told.push(unfenced(&call(&client, tool, arguments).await));
+    }
+    told
+}
+
+#[tokio::test]
+async fn own_tabs_and_their_rules_show_in_no_answer() {
+    let setup = setup();
+    let mut practice = message(4, "Practice", "p1@example.com", None);
+    practice.envelope.list_id = Some("singers.lists.example".into());
+    let practice = setup.add(&[practice])[0];
+    let before = told(&setup).await;
+
+    let mut store = setup.store();
+    let choir = store.add_tab("Kammerchor").unwrap();
+    let rules = [
+        engine::TabRule::List("singers.lists.example".into()),
+        engine::TabRule::From("tenor@voices.example".into()),
+    ];
+    store.set_tab_rules(choir, &rules).unwrap();
+    store.file(practice, None).unwrap();
+    assert_eq!(store.category(practice).unwrap(), Some(choir));
+
+    let after = told(&setup).await;
+    assert_eq!(before, after);
+    let after = json!(after).to_string();
+    for secret in ["Kammerchor", "singers.lists.example", "voices.example"] {
+        assert!(!after.contains(secret), "{secret}");
+    }
 }
 
 #[tokio::test]

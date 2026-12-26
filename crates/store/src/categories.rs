@@ -1,36 +1,45 @@
 //! The category each message in an Inbox is filed under (#175), and what the user moved where.
 
+use std::collections::HashMap;
 use std::iter::{once, repeat};
 
 use engine::{
-    AccountId, Category, CategoryStore, Filed, HeaderMarks, Lacking, MessageId, StoreMode, category_by_model,
-    category_by_rules, category_model_is_ready, category_tokens, fallback_category, header_fields,
+    AccountId, Category, CategoryStore, Envelope, Filed, HeaderMarks, Lacking, MessageId, StoreMode, TabRule,
+    category_by_model, category_by_rules, category_model_is_ready, category_tokens, fallback_category,
+    header_fields, list_id,
 };
 use rusqlite::types::Null;
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params, params_from_iter};
 
-use crate::junk::{Lessons, MESSAGES, readable, wrote_to_sender};
+use crate::junk::{Counter, Lessons, MESSAGES, readable, wrote_to_sender};
 use crate::messages::{inflated_body, load, mark_bits};
 use crate::outbox::keywords;
 use crate::settings::CATEGORIES_ON_SERVER;
 use crate::snooze::{copies, tell_server};
+use crate::tabs::{self, Tabs};
 use crate::{Result, Store};
 
 const LESSONS: Lessons = Lessons {
     marks: "category_marks",
-    column: |mark| Category::from_key(mark).map(column),
+    counter: |mark| Category::from_key(mark).map(counter),
+    learns: |conn, mark| Ok(tabs::learns(conn, mark)?.unwrap_or(false)),
     tokens: category_tokens,
 };
 
-fn column(category: Category) -> &'static str {
-    match category {
+fn counter(category: Category) -> Counter {
+    Counter::Column(match category {
         Category::Primary => "in_primary",
         Category::Updates => "in_updates",
         Category::Promotions => "in_promotions",
         Category::Social => "in_social",
         Category::Forums => "in_forums",
-    }
+        Category::Own(tab) => return Counter::Tab(tab),
+    })
 }
+
+/// Holds for the messages `m` the user moved to a category.
+const MOVED: &str =
+    "EXISTS (SELECT 1 FROM category_marks k WHERE k.message_id = m.id AND k.marked IS NOT NULL)";
 
 /// Where a message the user moved was, for [`Store::undo_category_move`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +52,45 @@ pub struct FormerCategory {
     pub due: Option<bool>,
 }
 
+/// What the header of a message says that filing it asks for.
+#[derive(Debug, Clone, Default)]
+struct Header {
+    marks: HeaderMarks,
+    list_id: Option<String>,
+}
+
+impl Header {
+    fn of(raw: &[u8]) -> Header {
+        let fields = header_fields(raw);
+        Header {
+            marks: HeaderMarks::of(&fields),
+            list_id: list_id(&fields),
+        }
+    }
+}
+
+impl From<Envelope> for Header {
+    fn from(envelope: Envelope) -> Header {
+        Header {
+            marks: envelope.marks,
+            list_id: envelope.list_id,
+        }
+    }
+}
+
 /// What a message is to be filed under, or what it lacks for that.
 enum Judged {
-    Is(Category, Option<HeaderMarks>),
+    Is(Verdict),
     Lacks(Lacking),
+}
+
+struct Verdict {
+    message: MessageId,
+    category: Category,
+    /// What its header says, when the store had yet to keep that.
+    header: Option<Header>,
+    /// The rule of a tab of the user's own that took it.
+    rule: Option<TabRule>,
 }
 
 impl CategoryStore for Store {
@@ -54,10 +98,11 @@ impl CategoryStore for Store {
         Ok(file_due(self, account, limit)?)
     }
 
-    fn file(&mut self, message: MessageId, marks: Option<HeaderMarks>) -> engine::Result<()> {
-        let judged = judge(&self.conn, message, Some(marks.unwrap_or_default()))?;
-        if let Some(Judged::Is(category, marks)) = judged {
-            file(self, &[(message, category, marks)])?;
+    fn file(&mut self, message: MessageId, header: Option<Envelope>) -> engine::Result<()> {
+        let header = header.map_or_default(Header::from);
+        let judged = Tabs::of(&self.conn).and_then(|tabs| judge(&self.conn, &tabs, message, Some(header)))?;
+        if let Some(Judged::Is(verdict)) = judged {
+            file(self, &[verdict])?;
         }
         Ok(())
     }
@@ -72,6 +117,7 @@ impl Store {
         category: Category,
     ) -> Result<Vec<FormerCategory>> {
         let tx = self.write()?;
+        tabs::check_exists(&tx, category)?;
         let mut former = Vec::with_capacity(messages.len());
         for &message in messages {
             let moved_to = moved_to(&tx, message)?;
@@ -92,14 +138,18 @@ impl Store {
     }
 
     /// Takes back the move that returned `former`, and what the model learned from it. Mail that had
-    /// yet to be filed is due again.
+    /// yet to be filed is due again, and so is mail whose tab was deleted since.
     pub fn undo_category_move(&mut self, former: &[FormerCategory]) -> Result<()> {
         let tx = self.write()?;
         let mut moved = Vec::with_capacity(former.len());
         for former in former {
             if category_of(&tx, former.message)?.is_some() {
-                put(&tx, former.message, former.category, former.moved_to, former.due)?;
-                moved.push((former.message, former.category));
+                let (category, moved_to, due) = match tabs::exists(&tx, former.category)? {
+                    true => (former.category, former.moved_to, former.due),
+                    false => (Category::Primary, None, Some(true)),
+                };
+                put(&tx, former.message, category, moved_to, due)?;
+                moved.push((former.message, category));
             }
         }
         keep_on_server(&tx, &moved)?;
@@ -114,11 +164,14 @@ impl Store {
         let tx = self.write()?;
         let before = always(&tx, &email)?;
         match category {
-            Some(category) => tx.execute(
-                "INSERT INTO category_senders (address, category) VALUES (?1, ?2)
-                 ON CONFLICT (address) DO UPDATE SET category = ?2",
-                params![email, category.key()],
-            )?,
+            Some(category) => {
+                tabs::check_exists(&tx, category)?;
+                tx.execute(
+                    "INSERT INTO category_senders (address, category) VALUES (?1, ?2)
+                     ON CONFLICT (address) DO UPDATE SET category = ?2",
+                    params![email, category.key()],
+                )?
+            }
             None => tx.execute("DELETE FROM category_senders WHERE address = ?1", [&email])?,
         };
         tx.commit()?;
@@ -136,6 +189,18 @@ impl Store {
             Some(false) => self.category(message),
             _ => Ok(None),
         }
+    }
+
+    /// The tab of the user's own that takes `message` by its rules, as they are now, and the first
+    /// rule that does. `None` when the user moved the message, always files its sender's mail
+    /// somewhere, or an upper tab takes it.
+    pub fn caught_by(&self, message: MessageId) -> Result<Option<(Category, TabRule)>> {
+        let tabs = Tabs::of(&self.conn)?;
+        let judged = judge(&self.conn, &tabs, message, Some(Header::default()))?;
+        Ok(match judged {
+            Some(Judged::Is(verdict)) => verdict.rule.map(|rule| (verdict.category, rule)),
+            _ => None,
+        })
     }
 }
 
@@ -176,7 +241,7 @@ fn put(
 ) -> Result<()> {
     tx.prepare_cached("UPDATE messages SET category = ?2, category_due = ?3 WHERE id = ?1")?
         .execute(params![message.0, category.key(), due])?;
-    LESSONS.note(tx, message.0, moved_to.map(Category::key))
+    LESSONS.note(tx, message.0, moved_to.map(Category::key).as_deref())
 }
 
 fn file_due(store: &mut Store, account: AccountId, limit: usize) -> Result<Filed> {
@@ -188,37 +253,54 @@ fn file_due(store: &mut Store, account: AccountId, limit: usize) -> Result<Filed
         )?
         .query_map(params![account.0, limit], |row| Ok(MessageId(row.get(0)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let (mut found, mut lacking) = (Vec::new(), Vec::new());
-    for message in due {
-        match judge(&store.conn, message, None)? {
-            Some(Judged::Is(category, marks)) => found.push((message, category, marks)),
-            Some(Judged::Lacks(what)) => lacking.push(what),
-            None => {}
-        }
+    if due.is_empty() {
+        return file_again(store, account, limit);
     }
-    file(store, &found)?;
+    let tabs = Tabs::of(&store.conn)?;
+    let (verdicts, lacking) = judge_each(&store.conn, &tabs, &due)?;
+    file(store, &verdicts)?;
     Ok(Filed {
-        filed: found.len(),
+        filed: verdicts.len(),
         lacking,
     })
 }
 
-/// Files each message that is still due. Judging it held no lock, so the user may have moved it.
-fn file(store: &mut Store, found: &[(MessageId, Category, Option<HeaderMarks>)]) -> Result<()> {
-    if found.is_empty() {
+fn judge_each(
+    conn: &Connection,
+    tabs: &Tabs,
+    messages: &[MessageId],
+) -> Result<(Vec<Verdict>, Vec<Lacking>)> {
+    let (mut verdicts, mut lacking) = (Vec::new(), Vec::new());
+    for &message in messages {
+        match judge(conn, tabs, message, None)? {
+            Some(Judged::Is(verdict)) => verdicts.push(verdict),
+            Some(Judged::Lacks(what)) => lacking.push(what),
+            None => {}
+        }
+    }
+    Ok((verdicts, lacking))
+}
+
+/// Files each message that is still due. Judging it held no lock, so the user may have moved it, or
+/// deleted the tab it was to go to.
+fn file(store: &mut Store, verdicts: &[Verdict]) -> Result<()> {
+    if verdicts.is_empty() {
         return Ok(());
     }
     let tx = store.write()?;
-    let mut filed = Vec::with_capacity(found.len());
-    for &(message, category, marks) in found {
+    let mut filed = Vec::with_capacity(verdicts.len());
+    for verdict in verdicts {
+        keep_header(&tx, verdict)?;
+        if !tabs::exists(&tx, verdict.category)? {
+            continue;
+        }
         let changed = tx
             .prepare_cached(
-                "UPDATE messages SET category = ?2, category_due = 0,
-                 header_marks = coalesce(header_marks, ?3) WHERE id = ?1 AND category_due",
+                "UPDATE messages SET category = ?2, category_due = 0 WHERE id = ?1 AND category_due",
             )?
-            .execute(params![message.0, category.key(), marks.map(mark_bits)])?;
+            .execute(params![verdict.message.0, verdict.category.key()])?;
         if changed > 0 {
-            filed.push((message, category));
+            filed.push((verdict.message, verdict.category));
         }
     }
     keep_on_server(&tx, &filed)?;
@@ -226,97 +308,248 @@ fn file(store: &mut Store, found: &[(MessageId, Category, Option<HeaderMarks>)])
     Ok(())
 }
 
+fn keep_header(tx: &Transaction, verdict: &Verdict) -> Result<()> {
+    if let Some(header) = &verdict.header {
+        tx.prepare_cached(
+            "UPDATE messages SET header_marks = coalesce(header_marks, ?2), list_id = coalesce(list_id, ?3)
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            verdict.message.0,
+            mark_bits(header.marks),
+            header.list_id.as_deref().unwrap_or_default()
+        ])?;
+    }
+    Ok(())
+}
+
+/// Files the next `limit` messages of the Inbox of `account` again, if the tabs changed since they
+/// were filed. Those the user moved stay, and one whose header has to be fetched first becomes due.
+fn file_again(store: &mut Store, account: AccountId, limit: usize) -> Result<Filed> {
+    loop {
+        let left: Option<(i64, i64)> = store
+            .conn
+            .prepare_cached("SELECT round, below FROM category_refiling WHERE account_id = ?1")?
+            .query_row([account.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((round, below)) = left else {
+            return Ok(Filed::default());
+        };
+        let tabs = Tabs::of(&store.conn)?;
+        let step = next_to_file_again(&store.conn, account, below, limit)?;
+        let (verdicts, lacking) = judge_each(&store.conn, &tabs, &step)?;
+
+        let tx = store.write()?;
+        let still_wanted = match step.last() {
+            Some(last) => tx.execute(
+                "UPDATE category_refiling SET below = ?3 WHERE account_id = ?1 AND round = ?2",
+                params![account.0, round, last.0],
+            )?,
+            None => tx.execute(
+                "DELETE FROM category_refiling WHERE account_id = ?1 AND round = ?2",
+                params![account.0, round],
+            )?,
+        };
+        if still_wanted == 0 {
+            continue;
+        }
+        let mut filed = Vec::new();
+        for verdict in &verdicts {
+            keep_header(&tx, verdict)?;
+            let changed = tx
+                .prepare_cached(&format!(
+                    "UPDATE messages AS m SET category = ?2
+                     WHERE id = ?1 AND category_due = 0 AND category != ?2 AND NOT {MOVED}"
+                ))?
+                .execute(params![verdict.message.0, verdict.category.key()])?;
+            if changed > 0 {
+                filed.push((verdict.message, verdict.category));
+            }
+        }
+        for lacking in &lacking {
+            let (Lacking::Header(message) | Lacking::Body(message)) = lacking;
+            tx.prepare_cached("UPDATE messages SET category_due = 2 WHERE id = ?1 AND category_due = 0")?
+                .execute([message.0])?;
+        }
+        keep_on_server(&tx, &filed)?;
+        tx.commit()?;
+        if !verdicts.is_empty() || !lacking.is_empty() {
+            return Ok(Filed {
+                filed: verdicts.len(),
+                lacking,
+            });
+        }
+    }
+}
+
+/// Goes by the id alone, so that all steps together read each message once.
+fn next_ids() -> String {
+    format!(
+        "SELECT m.id FROM messages m NOT INDEXED
+         WHERE m.id < ?2 AND m.account_id = ?1 AND m.category_due = 0 AND NOT {MOVED}
+         AND EXISTS (SELECT 1 FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+             WHERE c.message_id = m.id AND b.role = 'inbox')
+         ORDER BY m.id DESC LIMIT ?3"
+    )
+}
+
+/// The next `limit` filed messages in the Inbox of `account` with an id under `below` that the user
+/// didn't move, newest first.
+fn next_to_file_again(
+    conn: &Connection,
+    account: AccountId,
+    below: i64,
+    limit: usize,
+) -> Result<Vec<MessageId>> {
+    let mut next = conn.prepare_cached(&next_ids())?;
+    let rows = next.query_map(params![account.0, below, limit], |row| Ok(MessageId(row.get(0)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The category of `message` by what is stored of it. `last` is what a fetch of its header found:
 /// with it the message is filed whatever it still lacks.
-fn judge(conn: &Connection, message: MessageId, last: Option<HeaderMarks>) -> Result<Option<Judged>> {
+fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header>) -> Result<Option<Judged>> {
     let Some(mut stored) = load(conn, message)? else {
         return Ok(None);
     };
+    let is = |category, header, rule| {
+        Ok(Some(Judged::Is(Verdict {
+            message,
+            category,
+            header,
+            rule,
+        })))
+    };
     if let Some(category) = moved_to(conn, message)? {
-        return Ok(Some(Judged::Is(category, None)));
+        return is(category, None, None);
     }
     let envelope = &mut stored.envelope;
     for sender in &envelope.from {
         if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
-            return Ok(Some(Judged::Is(category, None)));
+            return is(category, None, None);
         }
     }
-    let (account, unmarked, is_new): (AccountId, bool, bool) = conn
+    let (account, unmarked, unlisted, is_new): (AccountId, bool, bool, bool) = conn
         .prepare_cached(
-            "SELECT account_id, header_marks IS NULL, junk_due IS NOT NULL FROM messages WHERE id = ?1",
+            "SELECT account_id, header_marks IS NULL, list_id IS NULL,
+             junk_due IS NOT NULL AND category_due IS 1 FROM messages WHERE id = ?1",
         )?
         .query_row([message.0], |row| {
-            Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?))
+            Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
+    let is_last = last.is_some();
     let mut raw = None;
     let mut found = None;
-    if unmarked {
+    if unmarked || (unlisted && tabs.have_list_rules() && envelope.marks.may_name_a_list()) {
         raw = inflated_body(conn, message)?;
-        found = raw
-            .as_deref()
-            .map(|raw| HeaderMarks::of(&header_fields(raw)))
-            .or(last);
-        let Some(marks) = found else {
+        found = raw.as_deref().map(Header::of).or(last);
+        let Some(header) = &found else {
             return Ok(Some(Judged::Lacks(Lacking::Header(message))));
         };
-        envelope.marks = marks;
+        if unmarked {
+            envelope.marks = header.marks;
+        }
+        envelope.list_id.clone_from(&header.list_id);
     }
+    let taking = tabs.taking(envelope);
+    let own = |ruled| taking.filter(|&&(place, _)| tabs.comes_before(place, ruled));
     let known = wrote_to_sender(conn, envelope)?;
     let by_header = category_by_rules(envelope, known, None);
-    if let Some(category) = by_header.filter(|&category| category != Category::Promotions) {
-        return Ok(Some(Judged::Is(category, found)));
+    let by_header_alone = by_header.filter(|&category| category != Category::Promotions);
+    // The body can only make it Updates, so a tab over that too takes the message without it.
+    if let Some((place, rule)) = own(by_header)
+        && (by_header_alone.is_some() || own(Some(Category::Updates)).is_some())
+    {
+        return is(tabs.at(*place), found, Some(rule.clone()));
+    }
+    if let Some(category) = by_header_alone {
+        return is(category, found, None);
     }
     if raw.is_none() {
         raw = inflated_body(conn, message)?;
     }
-    if raw.is_none() && is_new && last.is_none() {
+    if raw.is_none() && is_new && !is_last {
         return Ok(Some(Judged::Lacks(Lacking::Body(message))));
     }
     let parsed = raw.map_or_default(|raw| mail_mime::parse(&raw));
     let html = parsed.html.as_deref().filter(|_| !parsed.is_encrypted());
-    let category = match category_by_rules(envelope, known, html) {
+    let ruled = category_by_rules(envelope, known, html);
+    if let Some((place, rule)) = own(ruled) {
+        return is(tabs.at(*place), found, Some(rule.clone()));
+    }
+    let category = match ruled {
         Some(category) => Some(category),
-        None => by_model(conn, account, || category_tokens(envelope, &readable(&parsed)))?,
+        None => by_model(conn, account, tabs, || {
+            category_tokens(envelope, &readable(&parsed))
+        })?,
     };
     let category = category.unwrap_or_else(|| fallback_category(envelope.marks));
-    Ok(Some(Judged::Is(category, found)))
+    is(category, found, None)
 }
 
 fn by_model(
     conn: &Connection,
     account: AccountId,
+    tabs: &Tabs,
     tokens: impl FnOnce() -> Vec<String>,
 ) -> Result<Option<Category>> {
-    let messages = learned(conn, account, &[MESSAGES.to_owned()])?;
-    let messages = messages.first().copied().unwrap_or_default();
-    if !category_model_is_ready(messages) {
+    let categories = tabs.learned();
+    let Some(messages) = learned(conn, account, &categories, &[MESSAGES.to_owned()])?.pop() else {
+        return Ok(None);
+    };
+    let messages: Vec<(Category, u32)> = categories.iter().copied().zip(messages).collect();
+    if !category_model_is_ready(&messages) {
         return Ok(None);
     }
-    let learned = learned(conn, account, &tokens())?;
-    Ok(category_by_model(messages, &learned))
+    let learned = learned(conn, account, &categories, &tokens())?;
+    Ok(category_by_model(&messages, &learned))
 }
 
-/// How often each of `tokens` that was learned was seen in each category, in no order.
-fn learned(conn: &Connection, account: AccountId, tokens: &[String]) -> Result<Vec<[u32; 5]>> {
+/// How often each of `tokens` that was learned was seen in each of `categories`, in no order of the
+/// tokens.
+fn learned(
+    conn: &Connection,
+    account: AccountId,
+    categories: &[Category],
+    tokens: &[String],
+) -> Result<Vec<Vec<u32>>> {
     const AT_ONCE: usize = 100;
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT in_primary, in_updates, in_promotions, in_social, in_forums FROM junk_tokens
-         WHERE account_id = ? AND token IN ({})",
-        ["?"; AT_ONCE].join(", ")
+    let at = |wanted| categories.iter().position(|&category| category == wanted);
+    let some = ["?"; AT_ONCE].join(", ");
+    let mut built_in = conn.prepare_cached(&format!(
+        "SELECT token, in_primary, in_updates, in_promotions, in_social, in_forums FROM junk_tokens
+         WHERE account_id = ? AND token IN ({some})"
     ))?;
-    let mut learned = Vec::with_capacity(tokens.len());
+    let mut own = conn.prepare_cached(&format!(
+        "SELECT token, tab, seen FROM category_words WHERE account_id = ? AND token IN ({some})"
+    ))?;
+    let have_own = categories
+        .iter()
+        .any(|category| matches!(category, Category::Own(_)));
+    let mut learned: HashMap<String, Vec<u32>> = HashMap::with_capacity(tokens.len());
+    let mut count = |token: String, category: Category, seen: u32| {
+        if let Some(at) = at(category) {
+            learned.entry(token).or_insert_with(|| vec![0; categories.len()])[at] = seen;
+        }
+    };
     for tokens in tokens.chunks(AT_ONCE) {
         let tokens = tokens.iter().map(|token| token as &dyn ToSql);
         let filled = tokens.chain(repeat(&Null as &dyn ToSql)).take(AT_ONCE);
-        let rows = stmt.query_map(
-            params_from_iter(once(&account.0 as &dyn ToSql).chain(filled)),
-            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?]),
-        )?;
-        for row in rows {
-            learned.push(row?);
+        let asked: Vec<&dyn ToSql> = once(&account.0 as &dyn ToSql).chain(filled).collect();
+        let mut rows = built_in.query(params_from_iter(&asked))?;
+        while let Some(row) = rows.next()? {
+            for (column, category) in (1..).zip(Category::BUILT_IN) {
+                count(row.get(0)?, category, row.get(column)?);
+            }
+        }
+        if have_own {
+            let mut rows = own.query(params_from_iter(&asked))?;
+            while let Some(row) = rows.next()? {
+                count(row.get(0)?, Category::Own(row.get(1)?), row.get(2)?);
+            }
         }
     }
-    Ok(learned)
+    Ok(learned.into_values().collect())
 }
 
 fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
@@ -336,7 +569,7 @@ fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<(
     if !opted_in {
         return Ok(());
     }
-    for &category in Category::ALL {
+    for category in Category::BUILT_IN {
         let Some(keyword) = category.keyword() else {
             continue;
         };
@@ -451,10 +684,11 @@ mod tests {
 
     /// In how many messages the model saw `word` moved to Updates and to Social.
     fn lessons(store: &Store, word: &str) -> Vec<(u32, u32)> {
-        learned(&store.conn, ACCOUNT, &[word.to_owned()])
+        let categories = [Category::Updates, Category::Social];
+        learned(&store.conn, ACCOUNT, &categories, &[word.to_owned()])
             .unwrap()
             .into_iter()
-            .map(|[_, updates, _, social, _]| (updates, social))
+            .map(|seen| (seen[0], seen[1]))
             .collect()
     }
 
@@ -511,5 +745,53 @@ mod tests {
         let before = kept(&store);
         store.remove_account(ACCOUNT).unwrap();
         assert_eq!((before, kept(&store)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn filing_the_inbox_again_goes_on_from_the_last_id_without_sorting() {
+        let (_dir, store, _server) = upgraded().await;
+        let plan = crate::query_plan(&store, &next_ids(), [1, 9, 50]);
+        assert_eq!(
+            plan[0], "SEARCH m USING INTEGER PRIMARY KEY (rowid<?)",
+            "{plan:?}"
+        );
+        assert!(plan.iter().all(|step| !step.contains("TEMP B-TREE")), "{plan:?}");
+    }
+
+    #[tokio::test]
+    async fn no_mail_goes_to_a_tab_deleted_while_it_was_judged() {
+        let (_dir, mut store, _server) = upgraded().await;
+        let choir = store.add_tab("Choir").unwrap();
+        store
+            .set_tab_rules(choir, &[TabRule::From("lists.example".into())])
+            .unwrap();
+        let round = |store: &Store| -> i64 {
+            store
+                .conn
+                .query_row("SELECT round FROM category_refiling", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = round(&store);
+        let message = MessageId(1);
+        let tabs = Tabs::of(&store.conn).unwrap();
+        let judged = judge(&store.conn, &tabs, message, Some(Header::default())).unwrap();
+        store.delete_tab(choir).unwrap();
+        let Some(Judged::Is(verdict)) = judged else {
+            panic!("the rule takes it");
+        };
+        let was = verdict.category;
+        file(&mut store, &[verdict]).unwrap();
+        assert_eq!(
+            (
+                was,
+                store.category(message).unwrap(),
+                store.filed_under(message).unwrap()
+            ),
+            (choir, Some(Category::Primary), None)
+        );
+        assert!(
+            round(&store) > before,
+            "a step of the Inbox filed again starts over"
+        );
     }
 }

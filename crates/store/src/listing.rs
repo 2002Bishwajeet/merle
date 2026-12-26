@@ -427,7 +427,7 @@ mod tests {
                 .prop_map(|(mailbox, message, early)| Op::Snooze { mailbox, message, early }),
             1 => (mailbox.clone(), message.clone()).prop_map(|(mailbox, message)| Op::Unsnooze { mailbox, message }),
             1 => Just(Op::Wake),
-            2 => (message.clone(), prop::sample::select(Category::ALL))
+            2 => (message.clone(), prop::sample::select(Category::BUILT_IN.to_vec()))
                 .prop_map(|(message, category)| Op::File { message, category }),
             1 => message.prop_map(|message| Op::RemoveMessage { message }),
             1 => mailbox.prop_map(|mailbox| Op::RemoveMailbox { mailbox }),

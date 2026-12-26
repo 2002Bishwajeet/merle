@@ -45,10 +45,15 @@ fn changed() -> Settings {
             unfiltered_accounts: vec![AccountId(1)],
             trusting_accounts: vec![AccountId(2)],
         },
-        categories: Categories {
-            off: vec![Category::Social],
-            names: vec![(Category::Forums, "Lists".into())],
-            on_server: true,
+        categories: {
+            let mut categories = Categories {
+                on_server: true,
+                ..Categories::default()
+            };
+            categories.turn_on(Category::Social, false);
+            categories.learn(Category::Promotions, false);
+            categories.rename(Category::Forums, "Lists").unwrap();
+            categories
         },
         agents: Agents {
             enabled: true,
@@ -112,10 +117,10 @@ fn category_names_and_the_ones_turned_off_are_kept() {
     let mut fixture = open();
     let mut settings = Settings::default();
     settings.categories.turn_on(Category::Social, false);
-    settings.categories.rename(Category::Forums, "Lists");
-    settings.categories.rename(Category::Updates, "News");
+    settings.categories.rename(Category::Forums, "Lists").unwrap();
+    settings.categories.rename(Category::Updates, "News").unwrap();
     fixture.store.save_settings(&settings).unwrap();
-    settings.categories.rename(Category::Updates, "");
+    settings.categories.rename(Category::Updates, "Updates").unwrap();
     fixture.store.save_settings(&settings).unwrap();
     drop(fixture.store);
     let store = Store::open(&fixture.path, &common::key()).unwrap();
@@ -124,13 +129,25 @@ fn category_names_and_the_ones_turned_off_are_kept() {
     assert_eq!(
         (
             kept.is_on(Category::Social),
-            Category::ALL
-                .iter()
-                .map(|&category| kept.name(category))
-                .collect::<Vec<_>>()
+            Category::BUILT_IN.map(|category| kept.name(category))
         ),
-        (false, vec!["Primary", "Updates", "Promotions", "Social", "Lists"])
+        (false, ["Primary", "Updates", "Promotions", "Social", "Lists"])
     );
+}
+
+/// As a window that read the settings before the change would save them.
+#[test]
+fn saving_older_settings_brings_no_deleted_tab_back_and_takes_none_away() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    let gone = store.add_tab("Choir").unwrap();
+    let old = store.settings().unwrap();
+    store.delete_tab(gone).unwrap();
+    let new = store.add_tab("Family").unwrap();
+    store.move_tab(new, 2).unwrap();
+    let before = store.settings().unwrap();
+    store.save_settings(&old).unwrap();
+    assert_eq!((store.settings().unwrap(), new == gone), (before, false));
 }
 
 #[test]
