@@ -24,7 +24,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
 };
@@ -42,7 +41,10 @@ use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, 
 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
-use crate::components::{Avatar, BodyNotice, EmptyState, ReaderHeader, Trust, loading_bar};
+use crate::components::{
+    Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
+};
+use crate::inbox::WINDOW_KEY_CONTEXT;
 use crate::launch;
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -86,11 +88,13 @@ actions!(
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Reader";
+/// GPUI Kit's key context of a text field.
+const FIELD_CONTEXT: &str = "Input";
 
 /// The most bytes of a plain-text body laid out as one piece.
 const PIECE: usize = 4096;
 const TRUNCATED_NOTICE: &str =
-    "This message is too long to show in full. Switch to the simplified text (Shift-V) to read all of it.";
+    "This message is too long to show in full. Switch to the simplified text to read all of it.";
 
 /// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
 const OVERSCAN_TILES: u32 = 1;
@@ -99,7 +103,7 @@ const OVERSCAN_TILES: u32 = 1;
 const IDLE: Duration = Duration::from_secs(5);
 
 /// What the reader says with no message selected (docs/DESIGN.md, "States").
-pub const KEY_HINT: &str = "J and K move, Enter opens.";
+pub const NO_SELECTION: &str = "Choose a message to read it here.";
 
 /// How much of the body's width each line's bar fills while it loads, a blank line between two
 /// paragraphs.
@@ -119,7 +123,7 @@ const LOADING_LINES: [Option<f32>; 8] = [
 pub enum Placeholder {
     /// Nothing, when the list's own empty state says it all.
     Blank,
-    /// No selection: the [`KEY_HINT`].
+    /// No selection: [`NO_SELECTION`].
     Hint,
     /// Why the message selected can't open.
     Notice(SharedString),
@@ -931,7 +935,7 @@ impl Reader {
         let Some(message) = &self.message else {
             return match &self.placeholder {
                 Placeholder::Blank => None,
-                Placeholder::Hint => Some(KEY_HINT.into()),
+                Placeholder::Hint => Some(NO_SELECTION.into()),
                 Placeholder::Notice(notice) => Some(notice.clone()),
             };
         };
@@ -1740,10 +1744,9 @@ impl Reader {
                 .icon(Icon::new(icon))
                 .accessibility_label(label)
                 .toggled(flagged)
-                .tooltip_with_action(
-                    label,
-                    &crate::inbox::ToggleFlag,
-                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                .hint(
+                    Hint::new(label).key(&crate::inbox::ToggleFlag, WINDOW_KEY_CONTEXT),
+                    cx,
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::inbox::ToggleFlag), cx))
         });
@@ -1783,7 +1786,7 @@ impl Reader {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let beside_note = remote.is_some();
-        let view = |id: &'static str, label: &'static str, view: BodyView, tooltip: &'static str| {
+        let view = |id: &'static str, label: &'static str, view: BodyView, hint: &'static str| {
             let shown = self.view == view;
             Button::new(id)
                 .ghost()
@@ -1799,7 +1802,12 @@ impl Reader {
                 })
                 .selected(shown)
                 .toggled(shown)
-                .tooltip_with_action(tooltip, &ToggleSimplified, Some(crate::inbox::WINDOW_KEY_CONTEXT))
+                .hint(
+                    Hint::new(hint)
+                        .key(&ToggleSimplified, WINDOW_KEY_CONTEXT)
+                        .beside_label(true),
+                    cx,
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.view != view {
                         this.toggle_simplified(cx);
@@ -1815,10 +1823,11 @@ impl Reader {
                 .when(!beside_note, |button| button.label("Quoted text"))
                 .selected(self.quoted)
                 .toggled(self.quoted)
-                .tooltip_with_action(
-                    "Show the quoted messages",
-                    &ToggleQuoted,
-                    Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                .hint(
+                    Hint::new("Show the quoted messages")
+                        .key(&ToggleQuoted, WINDOW_KEY_CONTEXT)
+                        .beside_label(!beside_note),
+                    cx,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx)))
         });
@@ -1880,12 +1889,13 @@ impl Reader {
             let name = file.name();
             let previewed = file.preview.is_some();
             let transfer = self.downloading.get(&index);
-            let button = |id: &'static str, icon: IconName, tooltip: String| {
+            let button = |id: &'static str, icon: IconName, name: String| {
                 Button::new(SharedString::from(format!("{id}-{index}")))
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(icon))
-                    .tooltip(tooltip)
+                    .accessibility_label(name.clone())
+                    .hint(Hint::new(name), cx)
             };
             let actions = match transfer {
                 Some(_) => vec![
@@ -2127,7 +2137,8 @@ impl Reader {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Close))
-                        .tooltip("Close find (Esc)")
+                        .accessibility_label("Close find")
+                        .hint(Hint::new("Close find").key(&Escape, FIELD_CONTEXT), cx)
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
@@ -2161,10 +2172,11 @@ impl Reader {
                             .ghost()
                             .small()
                             .label("Not junk")
-                            .tooltip_with_action(
-                                "Mark as not junk",
-                                &crate::inbox::NotJunk,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            .hint(
+                                Hint::new("Mark as not junk")
+                                    .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
+                                    .beside_label(true),
+                                cx,
                             )
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
                     ),
@@ -2208,7 +2220,16 @@ impl Reader {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let dot = || div().flex_shrink_0().child("·");
-        let button = |id: &'static str, label: &'static str| Button::new(id).ghost().small().label(label);
+        let button = |id: &'static str, label: &'static str, name: &'static str| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(label)
+                .accessibility_label(name)
+        };
+        let key = |name: &'static str, action: &dyn gpui_kit::Action| {
+            Hint::new(name).key(action, WINDOW_KEY_CONTEXT).beside_label(true)
+        };
         Some(
             h_flex()
                 .id("remote-bar")
@@ -2228,61 +2249,47 @@ impl Reader {
                         .pr(space.sm)
                         .truncate()
                         .child(text)
-                        .when_some(why, |text, why| {
-                            text.tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
-                        }),
+                        .when_some(why, |text, why| text.tooltip(Hint::new(why).view())),
                 )
                 .when(self.can_retry(), |bar| {
+                    let name = "Retry loading remote content";
                     bar.child(dot()).child(
-                        button("retry-remote-content", "Retry")
-                            .tooltip_with_action(
-                                "Retry loading remote content",
-                                &RetryRemoteContent,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                            )
+                        button("retry-remote-content", "Retry", name)
+                            .hint(key(name, &RetryRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
                 .when(self.can_load_all(), |bar| {
+                    let name = "Load all remote content in this message";
                     bar.child(dot()).child(
-                        button("load-all-remote-content", "Load all")
-                            .tooltip_with_action(
-                                "Load all remote content in this message",
-                                &LoadAllRemoteContent,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                            )
+                        button("load-all-remote-content", "Load all", name)
+                            .hint(key(name, &LoadAllRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.load_all_remote_content(cx))),
                     )
                 })
                 .when(!always && !never, |bar| {
-                    let (label, tooltip) = if blocked {
+                    let (label, name) = if blocked {
                         ("Load", "Load remote content")
                     } else {
                         ("Block", "Block remote content")
                     };
                     bar.child(dot()).child(
-                        button("toggle-remote-content", label)
-                            .tooltip_with_action(
-                                tooltip,
-                                &ToggleRemoteContent,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                            )
+                        button("toggle-remote-content", label, name)
+                            .hint(key(name, &ToggleRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
                 })
                 .when(sender.is_some() && blocked && !never && !in_all_mail, |bar| {
-                    let label = if message.body.quotes() {
-                        "Always"
-                    } else {
-                        "Always for this sender"
-                    };
+                    let name = "Always for this sender";
+                    let shortened = message.body.quotes();
+                    let label = if shortened { "Always" } else { name };
                     bar.child(dot()).child(
-                        button("always-load-remote-content", label)
-                            .accessibility_label("Always for this sender")
-                            .tooltip_with_action(
-                                "Always load remote content from this sender",
-                                &AlwaysLoadRemoteContent,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                        button("always-load-remote-content", label, name)
+                            .hint(
+                                Hint::new(name)
+                                    .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
+                                    .beside_label(!shortened),
+                                cx,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.load_remote_content_from_sender(true, cx);
@@ -2291,11 +2298,11 @@ impl Reader {
                 })
                 .when(always, |bar| {
                     bar.child(dot()).child(
-                        button("ask-remote-content", "Ask every time")
-                            .tooltip("Block remote content from this sender until you load it")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        button("ask-remote-content", "Ask every time", "Ask every time").on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.load_remote_content_from_sender(false, cx);
-                            })),
+                            }),
+                        ),
                     )
                 })
                 .when(!never && !self.preview, |bar| {
@@ -2306,7 +2313,7 @@ impl Reader {
                             .small()
                             .icon(Icon::new(IconName::Settings))
                             .accessibility_label(leads)
-                            .tooltip(leads)
+                            .hint(Hint::new(leads), cx)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::PicturesSetting))),
                     )
                 }),
@@ -2314,8 +2321,8 @@ impl Reader {
     }
 
     /// The bar at the reader's foot: Reply, Reply all and Forward, or Edit for a draft
-    /// (docs/DESIGN.md, "Reply"), each dispatching the window's action so its key shows in the
-    /// tooltip. A line parts it from the message only while more of that is beneath.
+    /// (docs/DESIGN.md, "Reply"), each dispatching the window's action. A line parts it from the message only while more of that
+    /// is beneath.
     fn render_reply(&self, draft: bool, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let button =
@@ -2325,7 +2332,12 @@ impl Reader {
                     .icon(Icon::new(icon))
                     .label(label)
                     .h(theme::control_height())
-                    .tooltip_with_action(label, action.as_ref(), Some(crate::inbox::WINDOW_KEY_CONTEXT))
+                    .hint(
+                        Hint::new(label)
+                            .key(action.as_ref(), WINDOW_KEY_CONTEXT)
+                            .beside_label(true),
+                        cx,
+                    )
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
             };
         let row = h_flex().id("reply-actions").test_support().gap(space.sm);
@@ -2516,7 +2528,7 @@ impl Render for Reader {
                 .min_w_0()
                 .children(match &self.placeholder {
                     Placeholder::Blank => None,
-                    Placeholder::Hint => Some(EmptyState::quiet(KEY_HINT)),
+                    Placeholder::Hint => Some(EmptyState::quiet(NO_SELECTION)),
                     Placeholder::Notice(notice) => Some(EmptyState::empty(notice.clone())),
                 });
         };
@@ -2763,7 +2775,6 @@ fn render_page_element(
         .enumerate()
         .map(|(index, (link, focus, focus_visible, rect))| {
             let href = link.href.clone();
-            let tooltip = SharedString::from(link.href.clone());
             let label = if link.text.is_empty() {
                 link.href.clone()
             } else {
@@ -2782,7 +2793,7 @@ fn render_page_element(
                 .role(Role::Link)
                 .aria_label(label)
                 .when(focus_visible, |hotspot| hotspot.focus_ring_style(window, cx))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .tooltip(Hint::new(link.href.clone()).view())
                 .on_click(move |event, _, cx| {
                     if !matches!(event, ClickEvent::Keyboard(click) if click.button == KeyboardButton::Space)
                     {
@@ -3729,7 +3740,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_notices_name_the_key_bound_to_simplified_view(cx: &mut TestAppContext) {
+    async fn a_screen_reader_hears_the_key_of_simplified_view_and_the_notice_names_none(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -3753,7 +3766,7 @@ mod tests {
             })
             .unwrap();
         let (notice, hint) = (notice.unwrap().to_lowercase(), hint.unwrap().to_lowercase());
-        assert!(notice.contains(&format!("({key})")), "{key}: {notice}");
+        assert!(!notice.contains(&key), "{key}: {notice}");
         assert!(hint.contains(&format!("press {key} ")), "{key}: {hint}");
     }
 

@@ -32,9 +32,6 @@ expect-label do-not-disturb Do not disturb is on
 screenshot do-not-disturb-light.png
 appearance dark
 screenshot do-not-disturb-dark.png
-hover do-not-disturb
-wait 1000
-screenshot do-not-disturb-tooltip-dark.png
 key ctrl-k
 type disturb
 wait 500

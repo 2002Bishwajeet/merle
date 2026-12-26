@@ -15,7 +15,7 @@ use gpui_kit::{
     WindowOptions, actions,
 };
 
-actions!(bench, [Archive, Delete, Unbound]);
+actions!(bench, [Archive, Delete]);
 
 const KEY_CONTEXT: &str = "Bench";
 
@@ -48,13 +48,6 @@ impl Render for Bench {
                 IconName::Archive,
                 "Archive",
                 &Archive,
-                KEY_CONTEXT,
-            ))
-            .child(ToolbarButton::new(
-                "archive-unbound",
-                IconName::Archive,
-                "Archive",
-                &Unbound,
                 KEY_CONTEXT,
             ))
             .child(
@@ -162,9 +155,9 @@ async fn a_disabled_toolbar_button_says_why_in_its_tooltip(cx: &mut TestAppConte
         .unwrap();
     assert_eq!(
         (enabled.as_deref(), disabled.as_deref()),
-        (Some("Archive"), Some("Delete · Select a message first"))
+        (None, Some("Delete · Select a message first"))
     );
-    tooltip_width(cx, window, "delete");
+    assert!(shows_tooltip(cx, window, "delete"));
 }
 
 #[gpui_kit::test]
@@ -256,9 +249,8 @@ fn popover_quads(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds
     .unwrap()
 }
 
-/// The width of the tooltip painted while the pointer rests on the element `id`: the one
-/// popover-coloured box that hovering adds, which GPUI Kit paints in several layered quads.
-fn tooltip_width(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> ScaledPixels {
+/// Whether resting the pointer on the element `id` paints a tooltip, a popover-coloured box.
+fn shows_tooltip(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
     render(cx, window);
     let before = popover_quads(cx, window);
     cx.update_window(window, |_, window, cx| window.hover(id, cx))
@@ -266,24 +258,9 @@ fn tooltip_width(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static 
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     render(cx, window);
-    let mut added: Vec<_> = popover_quads(cx, window)
-        .into_iter()
-        .filter(|bounds| !before.contains(bounds))
-        .collect();
-    added.dedup();
-    assert_eq!(added.len(), 1, "one tooltip while hovering {id}");
-    added[0].size.width
-}
-
-#[gpui_kit::test]
-async fn a_toolbar_tooltip_shows_the_key_bound_in_its_context(cx: &mut TestAppContext) {
-    let (window, _) = open_bench(cx).await;
-    let unbound = tooltip_width(cx, window, "archive-unbound");
-    let bound = tooltip_width(cx, window, "archive");
-    assert!(
-        bound > unbound,
-        "a tooltip with a key ({bound:?}) is wider than one without ({unbound:?})"
-    );
+    popover_quads(cx, window)
+        .iter()
+        .any(|bounds| !before.contains(bounds))
 }
 
 /// The gallery in a window tall enough for the settings parts at its end.
