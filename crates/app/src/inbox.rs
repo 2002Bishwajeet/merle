@@ -50,11 +50,11 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
+    Avatar, Count, EmptyState, FetchBar, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
     status_toast, toast_text, undo_toast, with_offer,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
-use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status};
+use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
@@ -296,8 +296,8 @@ struct MailboxEntry {
     spare_role: Option<MailboxRole>,
     delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
-    /// Whether sync has yet to fetch some of its older messages.
-    history_left: bool,
+    /// How much of it is here while sync has older messages of it to fetch ([`Mail::history`]).
+    history: Option<SyncProgress>,
     unread: usize,
     /// Every message it holds and every draft kept only here, counted for Drafts alone.
     total: usize,
@@ -317,6 +317,11 @@ impl MailboxEntry {
 
     fn icon(&self) -> IconName {
         role_icon(self.role)
+    }
+
+    /// Its [`MailboxEntry::history`], once the server said how much it holds.
+    fn history_count(&self) -> Option<&SyncProgress> {
+        self.history.as_ref().filter(|history| history.total > 0)
     }
 
     fn order(&self) -> (usize, String) {
@@ -723,7 +728,7 @@ impl Inbox {
             self.onboarding = None;
             self.list.update(cx, |list, cx| list.focus(window, cx));
         }
-        self.mailboxes = mailboxes(self.mail.read(cx));
+        self.mailboxes = self.mail.update(cx, |mail, _| mailboxes(mail));
         let mail = self.mail.read(cx);
         self.local_drafts = self
             .accounts_without_drafts_mailbox(mail)
@@ -979,7 +984,7 @@ impl Inbox {
             mailbox.account == state.account.id
                 && place.lists(mailbox)
                 && (mailbox.uid_validity.is_none()
-                    || mailbox.history_left
+                    || mailbox.history.is_some()
                     || fetching == Some(mailbox.name.as_str()))
         })
     }
@@ -1057,30 +1062,73 @@ impl Inbox {
         }
     }
 
-    /// How far the first fetch of the mailbox shown is, in words and percent: only that one, as
-    /// the few new letters of a later sync would make the list jump.
-    fn first_fetch(&self, cx: &App) -> Option<(String, f32)> {
+    /// How far the first fetch of the mailbox shown is, in words and as a bar: only that one, as
+    /// the few new letters of a later sync would make the list jump. While history is left its
+    /// count stays, whatever else is fetched meanwhile.
+    fn first_fetch(&self, cx: &App) -> Option<(String, FetchBar)> {
         let Listing::Place(place, _) = self.listing else {
             return None;
         };
-        let accounts = self.mail.read(cx).accounts();
-        let state = accounts
-            .iter()
-            .find(|state| self.fetches_listed(&self.listing, state))?;
         let loading = self.row_count(cx) == 0;
-        let Some(progress) = &state.progress else {
-            return loading.then(|| (state.status_line().unwrap_or_default(), 0.));
+        let shown = |account| {
+            let mailboxes = self.mailboxes.iter();
+            mailboxes.filter(move |mailbox| mailbox.account == account && place.lists(mailbox))
         };
-        let first = self.mailboxes.iter().any(|mailbox| {
-            place.lists(mailbox)
-                && mailbox.account == state.account.id
-                && mailbox.name == progress.mailbox
-                && (mailbox.history_left || mailbox.uid_validity.is_none())
+        let accounts = self.mail.read(cx).accounts();
+        let state = accounts.iter().find(|state| {
+            let pauses = !loading && state.status == Status::UpToDate;
+            self.fetches_listed(&self.listing, state)
+                || pauses && shown(state.account.id).any(|mailbox| mailbox.history.is_some())
+        })?;
+        let account = state.account.id;
+        let counted = shown(account).find_map(MailboxEntry::history_count);
+        let Some(progress) = &state.progress else {
+            return match counted {
+                Some(count) if !loading => Some((count.readable(), FetchBar::At(count.percent()))),
+                _ => loading.then(|| (state.status_line().unwrap_or_default(), FetchBar::Waiting)),
+            };
+        };
+        let first = shown(account).any(|mailbox| {
+            mailbox.name == progress.mailbox && (mailbox.history.is_some() || mailbox.uid_validity.is_none())
         });
-        match (loading, first) {
-            (true, _) => Some((progress.line(), progress.percent())),
-            (false, true) => Some((progress.readable(), progress.percent())),
-            (false, false) => None,
+        let count = counted.unwrap_or(progress);
+        let line = match (first, loading, counted) {
+            (true, false, _) => count.readable(),
+            (false, _, Some(count)) => count.waiting_for(&self.folder_name(account, &progress.mailbox)),
+            (_, true, _) => count.line(),
+            (false, false, None) => return None,
+        };
+        Some((line, FetchBar::At(count.percent())))
+    }
+
+    /// What the sidebar calls `account`'s mailbox `name`.
+    fn folder_name(&self, account: AccountId, name: &str) -> String {
+        let mut mailboxes = self.mailboxes.iter();
+        mailboxes
+            .find(|mailbox| mailbox.account == account && mailbox.name == name)
+            .map_or_else(|| name.to_owned(), MailboxEntry::label)
+    }
+
+    /// The line under an account's name: what its sync does, and until its first sync has fetched
+    /// every mailbox, that this goes on or what stopped it.
+    fn sync_line(&self, state: &AccountState) -> Option<String> {
+        let account = state.account.id;
+        let mut mailboxes = self
+            .mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.account == account)
+            .peekable();
+        let unlisted = mailboxes.peek().is_none();
+        let left = mailboxes.find_map(MailboxEntry::history_count);
+        match state.status {
+            Status::Syncing => state.sync_line().or_else(|| match left {
+                Some(_) if self.tries_again(account) => state.status_line(),
+                Some(left) => Some(left.line()),
+                None => unlisted.then(|| "Looking for your folders…".to_owned()),
+            }),
+            Status::UpToDate => left.map(SyncProgress::counts),
+            _ if left.is_some() || unlisted => Trouble::of(state).map(|trouble| trouble.brief.to_string()),
+            _ => None,
         }
     }
 
@@ -3829,7 +3877,7 @@ impl Inbox {
                     state.account.id,
                     state.email(),
                     state.label(),
-                    (trouble, state.sync_line()),
+                    (trouble, self.sync_line(state)),
                 )
             })
             .collect();
@@ -4312,7 +4360,7 @@ impl Inbox {
                 )
             })
             .children(self.render_categories(cx))
-            .children(fetch.map(|(line, percent)| FetchLine::new(line, percent)))
+            .children(fetch.map(|(line, bar)| FetchLine::new(line, bar)))
             .children(strip)
             .child(
                 div()
@@ -5694,32 +5742,34 @@ impl SidebarItem for SidebarBlock {
     }
 }
 
-fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
-    let store = mail.store();
+fn mailboxes(mail: &mut Mail) -> Vec<MailboxEntry> {
+    let accounts: Vec<_> = mail.accounts().iter().map(|state| state.account.id).collect();
     let mut entries = Vec::new();
-    for state in mail.accounts() {
-        let account = state.account.id;
-        let mut mailboxes: Vec<_> = store
-            .mailboxes_with_unread(account)
-            .unwrap_or_default()
+    for account in accounts {
+        let listed = mail.store().mailboxes_with_unread(account).unwrap_or_default();
+        let mut mailboxes: Vec<_> = listed
             .into_iter()
-            .map(|(id, mailbox, unread)| MailboxEntry {
-                account,
-                id,
-                role: mailbox.role,
-                spare_role: mailbox.spare_role,
-                delimiter: mailbox.delimiter,
-                uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
-                history_left: store.history_below(id).is_ok_and(|below| below.is_some()),
-                unread,
-                total: match mailbox.role {
-                    Some(MailboxRole::Drafts) => {
-                        store.message_count(id).unwrap_or_default()
-                            + store.count_drafts_kept_here(account).unwrap_or_default()
-                    }
-                    _ => 0,
-                },
-                name: mailbox.name,
+            .map(|(id, mailbox, unread)| {
+                let history = mail.history(account, id, &mailbox, None);
+                let store = mail.store();
+                MailboxEntry {
+                    account,
+                    id,
+                    role: mailbox.role,
+                    spare_role: mailbox.spare_role,
+                    delimiter: mailbox.delimiter,
+                    uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
+                    history,
+                    unread,
+                    total: match mailbox.role {
+                        Some(MailboxRole::Drafts) => {
+                            store.message_count(id).unwrap_or_default()
+                                + store.count_drafts_kept_here(account).unwrap_or_default()
+                        }
+                        _ => 0,
+                    },
+                    name: mailbox.name,
+                }
             })
             .collect();
         mailboxes.sort_by_key(MailboxEntry::order);
@@ -7975,6 +8025,183 @@ mod tests {
         assert_eq!(shown, (false, false));
     }
 
+    /// Has the server hold `count` messages of the demo account's `mailbox`, the older ones still to
+    /// fetch, or none left.
+    fn leave_history(demo: &Demo, cx: &mut TestAppContext, mailbox: &str, count: Option<u32>) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let mut mailboxes = store.mailboxes(account).unwrap().into_iter();
+            let (id, mut stored) = mailboxes.find(|(_, stored)| stored.name == mailbox).unwrap();
+            if let (Some(sync), Some(count)) = (&mut stored.sync, count) {
+                sync.message_count = count;
+            }
+            store.save_mailbox(account, &stored).unwrap();
+            let below = Uid::new(1).filter(|_| count.is_some());
+            engine::LocalStore::set_history_below(store, id, below).unwrap();
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn fetched(mailbox: &str, done: usize, total: usize) -> SyncEvent {
+        SyncEvent::Progress {
+            mailbox: mailbox.into(),
+            done,
+            total,
+        }
+    }
+
+    /// Reports `event` for the demo account, then answers with the label of the element `id`.
+    fn label_after(
+        demo: &Demo,
+        cx: &mut TestAppContext,
+        event: SyncEvent,
+        id: &'static str,
+    ) -> Option<String> {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.report_sync(account, event, cx);
+        });
+        cx.run_until_parked();
+        label_of(demo, cx, id)
+    }
+
+    fn label_of(demo: &Demo, cx: &mut TestAppContext, id: &'static str) -> Option<String> {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id)?.label().map(str::to_owned)
+        })
+        .unwrap()
+    }
+
+    fn connection_lost() -> SyncEvent {
+        SyncEvent::Retrying {
+            after: Duration::from_secs(60),
+            error: engine::Error::Network("down".into()),
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_folder_shown_keeps_its_count_while_another_is_fetched(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 20).await;
+        leave_history(&demo, cx, "INBOX", Some(5040));
+        leave_history(&demo, cx, "Archive", Some(900));
+        let skipped = SyncEvent::Failed {
+            mailbox: "Archive".into(),
+            error: engine::Error::Protocol("nonsense".into()),
+        };
+        let events = [
+            fetched("INBOX", 2000, 5040),
+            fetched("Archive", 200, 900),
+            skipped,
+            fetched("INBOX", 1, 1),
+            fetched("Archive", 400, 900),
+            SyncEvent::Watching,
+        ];
+        let shown = events.map(|event| {
+            let line = label_after(&demo, cx, event, "fetch-line");
+            let fetch = cx.update(|cx| demo.inbox.read(cx).first_fetch(cx));
+            (line, fetch.map(|(_, bar)| bar))
+        });
+        let read = "2,000 of 5,040, you can start reading";
+        let waits = "2,000 of 5,040, getting Archive first";
+        assert_eq!(
+            shown,
+            [read, waits, waits, read, waits, read]
+                .map(|line| (Some(line.to_owned()), Some(FetchBar::At(39.6))))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_sidebar_says_a_first_sync_goes_on_in_every_folder_until_its_history_is_here(
+        cx: &mut TestAppContext,
+    ) {
+        const LINE: &str = "sync-line/demo1@example.org";
+        let demo = Demo::open(cx, 20).await;
+        leave_history(&demo, cx, "INBOX", Some(5040));
+        leave_history(&demo, cx, "Archive", Some(900));
+        set_status(&demo, cx, Status::Syncing);
+        let connecting = label_of(&demo, cx, LINE);
+        let first = label_after(&demo, cx, fetched("Archive", 200, 900), LINE);
+        let folders = [MailboxRole::Sent, MailboxRole::Archive, MailboxRole::Inbox].map(|role| {
+            demo.run(cx, &move |inbox, window, cx| {
+                inbox.select(role_place(inbox, role), window, cx);
+            });
+            label_of(&demo, cx, LINE)
+        });
+        let new_mail = label_after(&demo, cx, fetched("INBOX", 1, 1), LINE);
+        let paused = label_after(&demo, cx, SyncEvent::Watching, LINE);
+        for mailbox in ["INBOX", "Archive"] {
+            leave_history(&demo, cx, mailbox, None);
+        }
+        let here = label_after(&demo, cx, SyncEvent::Watching, LINE);
+        let said = |line: &str| Some(line.to_owned());
+        let inbox = said("Fetching Inbox · 25 of 5,040");
+        let archive = said("Fetching Archive · 200 of 900");
+        assert_eq!(
+            [connecting, first, new_mail, paused, here],
+            [
+                inbox.clone(),
+                archive.clone(),
+                inbox,
+                said("Inbox · 25 of 5,040"),
+                None
+            ]
+        );
+        assert_eq!(folders, [archive.clone(), archive.clone(), archive]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_sidebar_says_the_folders_of_a_new_account_are_looked_for(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 1).unwrap();
+            let added = crate::demo::seed(store, 0).unwrap();
+            for (id, _) in store.mailboxes(added).unwrap() {
+                store.remove_mailbox(id).unwrap();
+            }
+        })
+        .await;
+        demo.mail.update(cx, |mail, cx| {
+            let added = mail.accounts()[1].account.id;
+            mail.set_status(added, Status::Syncing);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            label_of(&demo, cx, "sync-line/demo2@example.org"),
+            Some("Looking for your folders…".to_owned())
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_first_sync_that_stops_says_so_instead_of_its_count(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 20).await;
+        let shown = |cx: &mut TestAppContext| {
+            ["sync-line/demo1@example.org", "sync-strip", "fetch-line"].map(|id| label_of(&demo, cx, id))
+        };
+        leave_history(&demo, cx, "INBOX", Some(5040));
+        label_after(&demo, cx, fetched("INBOX", 2000, 5040), "fetch-line").expect("a count");
+        label_after(&demo, cx, connection_lost(), "fetch-line");
+        let offline = shown(cx);
+        set_status(&demo, cx, Status::LoginRefused);
+        let refused = shown(cx);
+        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        let stopped = shown(cx);
+        leave_history(&demo, cx, "INBOX", None);
+        let all_here = shown(cx);
+        let said = |line: &str, strip: &str| [Some(line.to_owned()), Some(strip.to_owned()), None];
+        assert_eq!(
+            [offline, refused, stopped, all_here],
+            [
+                said("Can't reach the server", "Offline. Your changes are kept."),
+                said("Password refused", "The server refused the password"),
+                said("Sync stopped", "Sync stopped: disk full"),
+                [None, Some("Sync stopped: disk full".to_owned()), None],
+            ]
+        );
+    }
+
     #[gpui_kit::test]
     async fn an_offline_account_has_a_strip_under_the_list_header_whose_retry_says_so(
         cx: &mut TestAppContext,
@@ -9562,7 +9789,7 @@ mod tests {
             spare_role: None,
             delimiter: Some('/'),
             uid_validity: None,
-            history_left: false,
+            history: None,
             unread: 0,
             total: 0,
         }

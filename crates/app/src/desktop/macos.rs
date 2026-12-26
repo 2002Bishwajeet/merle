@@ -1,19 +1,24 @@
-//! Notifications through the macOS notification centre with notify-rust, the Dock badge, and the
-//! About panel.
+//! Notifications through the macOS notification centre with notify-rust, the user's permission for
+//! them, the Dock badge, and the About panel.
 
+use std::ptr::NonNull;
 use std::sync::Once;
 
 use async_channel::Sender;
+use block2::RcBlock;
 use notify_rust::Notification;
 use objc2::MainThreadMarker;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Bool};
 use objc2_app_kit::{
     NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionVersion,
     NSApplication,
 };
-use objc2_foundation::{NSDictionary, NSString, ns_string};
+use objc2_foundation::{NSDictionary, NSError, NSString, ns_string};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNNotificationSetting, UNNotificationSettings, UNUserNotificationCenter,
+};
 
-use super::{Notice, Request};
+use super::{Notice, Request, refusal};
 use crate::menu::WindowCommand;
 
 /// The bundle the installer makes (`package.metadata.packager` in crates/app/Cargo.toml): the
@@ -64,6 +69,40 @@ pub(super) fn show(notice: Notice, requests: Sender<Request>) {
     if let Err(error) = spawned {
         log::warn!("can't start a notification thread: {error}");
     }
+}
+
+/// Asks for alerts, sounds and badges together, logs what is refused, and sends
+/// [`Request::Answered`] once there is an answer. macOS puts the question to the user the first time
+/// only. It may wait on the system's service, so not for the UI thread, and it aborts outside an
+/// app bundle.
+#[allow(unsafe_code)]
+pub(super) fn ask_permission(requests: Sender<Request>) {
+    let answered = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+        // SAFETY: null, or an error that lives as long as this call.
+        if let Some(error) = unsafe { error.as_ref() } {
+            log::warn!(
+                "macOS doesn't let Merle show notifications or a number on its icon: {}",
+                error.localizedDescription()
+            );
+            let _ = requests.try_send(Request::Answered);
+            return;
+        }
+        let requests = requests.clone();
+        let settings = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: the settings live as long as this call.
+            let badge = unsafe { settings.as_ref() }.badgeSetting();
+            if let Some(refusal) = refusal(granted.as_bool(), badge == UNNotificationSetting::Enabled) {
+                log::warn!("{refusal}");
+            }
+            let _ = requests.try_send(Request::Answered);
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&settings);
+    });
+    UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge,
+        &answered,
+    );
 }
 
 /// Shows `badge` on the Dock icon, or no badge without one. Does nothing off the main thread.
