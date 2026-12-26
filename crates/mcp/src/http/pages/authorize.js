@@ -44,7 +44,7 @@ function showConsent(asked) {
   }
   const none = asked.accounts.length === 0;
   at("no-account").hidden = !none;
-  for (const id of ["accounts", "scopes", "allow"]) at(id).hidden = none;
+  for (const id of ["accounts", "scopes", "allow", "ends"]) at(id).hidden = none;
   at("label").parentElement.hidden = none;
   show("consent");
 }

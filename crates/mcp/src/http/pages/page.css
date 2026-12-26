@@ -18,7 +18,7 @@ body {
 .brand { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; }
 .brand img { width: 28px; height: 28px; }
 main {
-  width: 100%; max-width: 480px; padding: 28px; display: grid; gap: 20px;
+  width: 100%; max-width: 480px; padding: 28px;
   background: var(--sheet); border: 1px solid var(--line); border-radius: 16px;
 }
 section, form { display: grid; gap: 20px; }
@@ -27,14 +27,14 @@ h1 { font-size: 22px; line-height: 28px; font-weight: 600; text-wrap: balance; o
 h1:focus { outline: none; }
 p, .hint { color: var(--mute); overflow-wrap: anywhere; text-wrap: pretty; }
 b { color: var(--ink); font-weight: 500; }
-code { font: 13px/18px ui-monospace, monospace; color: var(--ink); }
+code { font: 13px/18px ui-monospace, monospace; color: var(--ink); white-space: nowrap; }
 fieldset { border: 0; padding: 0; min-width: 0; }
 legend, .label { padding: 0; font-weight: 500; }
 .choice {
   display: grid; grid-template-columns: 16px 1fr; gap: 0 12px; align-items: center;
-  min-height: 48px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; overflow-wrap: anywhere;
+  min-height: 44px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; overflow-wrap: anywhere;
 }
-fieldset .choice:last-child { border-bottom: 0; padding-bottom: 0; }
+fieldset .choice:last-child { border-bottom: 0; margin-bottom: -10px; }
 .choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--cta); }
 .choice .hint { grid-column: 2; font-size: 13px; line-height: 18px; }
 .field { display: grid; gap: 8px; }
@@ -44,6 +44,7 @@ fieldset .choice:last-child { border-bottom: 0; padding-bottom: 0; }
 }
 .note { padding: 12px 14px; background: var(--field); border-radius: 12px; color: var(--ink); }
 .problem { color: var(--error); font-weight: 500; }
+.problem:not(:empty) { margin-top: 20px; }
 .done { color: var(--ok); }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; }
 button {

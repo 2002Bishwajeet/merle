@@ -40,12 +40,16 @@ use crate::{MAX_MESSAGE, MailServer, scope};
 mod authorization;
 mod client;
 mod documents;
+#[cfg(feature = "fuzzing")]
+mod fuzzing;
 mod limits;
 mod passkey;
 mod sessions;
 
 use authorization::Authorization;
 pub use documents::Documents;
+#[cfg(feature = "fuzzing")]
+pub use fuzzing::authorize_any;
 use sessions::{CALLER, Caller, Sessions};
 
 const PATH: &str = "/mcp";

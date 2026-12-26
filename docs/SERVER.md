@@ -64,6 +64,10 @@ Every token for an agent stops working with the old root key. Make new ones, as 
 
 Agents that run on the server reach their mail over HTTP, on this machine only. [MCP.md](MCP.md#on-a-server-over-http) says how to open the endpoint with `mcp-port` in `merle.conf`, and how to make, list and revoke tokens. Never let a gateway forward to its port.
 
+## Agents elsewhere
+
+Agents on your other devices, and remote connectors, come through a gateway with a certificate and sign in at Merle's own page. [MCP.md](MCP.md#from-elsewhere-through-a-gateway) says how to set `public-host`, `public-port` and `gateway` in `merle.conf`, add your passkey, and list and end what you gave each agent. The rule at the top of this page comes first: not before #378 is closed, and on your private network to begin with.
+
 ## A passphrase instead of the TPM
 
 By default, whoever takes the whole machine can start it and read the mail. The server can instead ask for a passphrase after each start, so that no key is on the disk. Nothing syncs until you type it. A cleared TPM and a board swap then lose nothing, and after an OS reinstall a backup of the profile and the passphrase are enough.
