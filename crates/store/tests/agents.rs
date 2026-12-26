@@ -15,6 +15,7 @@ fn call(tool: &str) -> AgentCall {
     AgentCall {
         at: SystemTime::now(),
         client: Some("claude-code".into()),
+        grant: None,
         tool: tool.into(),
         arguments: "{}".into(),
         outcome: "ok".into(),
@@ -432,7 +433,7 @@ fn only_a_send_waiting_for_the_user_has_a_pending_id() {
 
 fn change(store: &mut Store, client: &str, at: SystemTime) -> Result<u64, ChangeRefused> {
     let change = AgentChange {
-        client: client.into(),
+        agent: client.into(),
         tool: "mark_read".into(),
         actions: Vec::new(),
         before: "[]".into(),

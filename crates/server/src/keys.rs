@@ -8,8 +8,8 @@ use std::process::{self, Stdio};
 
 use engine::Secret;
 use mail_store::{
-    Backend, Key, Passphrase, RootKeyExport, SEAL_COMMAND, WithPasswords, export_root_key, import_root_key,
-    open_profile_asking, profile_directory, rotate_root_key,
+    Backend, Key, Passphrase, RootKeyExport, SEAL_COMMAND, ServerConfig, WithPasswords, export_root_key,
+    import_root_key, open_profile_asking, profile_directory, rotate_root_key,
 };
 use zeroize::Zeroizing;
 
@@ -29,19 +29,20 @@ pub(crate) enum Command {
 
 /// Opens the server profile in `directory` the way it is configured to be unlocked.
 pub(crate) fn open(directory: Option<PathBuf>, create: bool) -> mail_store::Result<WithPasswords> {
-    let (directory, backend) = configured(directory)?;
-    open_profile_asking(Some(directory), backend, &ask, create)
+    let (directory, config) = configured(directory)?;
+    open_profile_asking(Some(directory), config.unlock, &ask, create)
 }
 
-/// The server profile in `directory`, and the way it is configured to be unlocked.
-fn configured(directory: Option<PathBuf>) -> mail_store::Result<(PathBuf, Backend)> {
+/// The server profile in `directory`, and its configuration.
+pub(crate) fn configured(directory: Option<PathBuf>) -> mail_store::Result<(PathBuf, ServerConfig)> {
     let directory = directory.ok_or(mail_store::Error::NoProfileDirectory)?;
-    let backend = Backend::of_server(&directory)?;
-    Ok((directory, backend))
+    let config = ServerConfig::read(&directory)?;
+    Ok((directory, config))
 }
 
 pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Failed> {
-    let (directory, backend) = configured(profile.or_else(profile_directory))?;
+    let (directory, config) = configured(profile.or_else(profile_directory))?;
+    let backend = config.unlock;
     match command {
         Command::Export => {
             let export = export_root_key(Some(directory), backend, &ask)?;

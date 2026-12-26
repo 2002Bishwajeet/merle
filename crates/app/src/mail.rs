@@ -14,9 +14,9 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
-    Identity, InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider,
-    Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
-    is_valid_email,
+    Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages, Protocol,
+    Provider, Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode,
+    UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use image::RgbaImage;
@@ -70,11 +70,12 @@ impl SyncProgress {
 
     /// "3,120 of 5,040, you can start reading", over the mail that is already here.
     pub(crate) fn readable(&self) -> String {
-        format!(
-            "{} of {}, you can start reading",
-            grouped_digits(self.done),
-            grouped_digits(self.total)
-        )
+        format!("{}, you can start reading", self.amount())
+    }
+
+    /// "2,000 of 5,040, getting Archive first", while the sync fetches `other`.
+    pub(crate) fn waiting_for(&self, other: &str) -> String {
+        format!("{}, getting {other} first", self.amount())
     }
 
     /// "Inbox · 3,120 of 5,040 headers", as the first sync step says it.
@@ -84,12 +85,7 @@ impl SyncProgress {
 
     /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
     pub fn arrived_line(&self) -> String {
-        format!(
-            "{} of {} messages in {} are here",
-            grouped_digits(self.done),
-            grouped_digits(self.total),
-            self.mailbox_name()
-        )
+        format!("{} messages in {} are here", self.amount(), self.mailbox_name())
     }
 
     /// How much of the fetch is stored, from 0 to 100 in tenths, as a progress bar takes it.
@@ -103,12 +99,11 @@ impl SyncProgress {
 
     /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
     pub fn counts(&self) -> String {
-        format!(
-            "{} · {} of {}",
-            self.mailbox_name(),
-            grouped_digits(self.done),
-            grouped_digits(self.total)
-        )
+        format!("{} · {}", self.mailbox_name(), self.amount())
+    }
+
+    fn amount(&self) -> String {
+        format!("{} of {}", grouped_digits(self.done), grouped_digits(self.total))
     }
 
     fn mailbox_name(&self) -> &str {
@@ -137,6 +132,12 @@ pub struct AccountState {
     pub status: Status,
     /// Kept while the account syncs, from its last progress report.
     pub progress: Option<SyncProgress>,
+    /// The furthest count of each mailbox that had mail left to fetch since the sync last caught up,
+    /// and the UIDs it counts.
+    furthest: HashMap<MailboxId, (UidValidity, SyncProgress)>,
+    /// The count of a mailbox that still had older mail to fetch when the sync last caught up, as
+    /// after the server turned a batch away: of the last one fetched, if it is short.
+    pub(crate) left: Option<SyncProgress>,
     /// Looking for new mail because the user asked, until the sync catches up or fails.
     checking: bool,
     /// When its sync last caught up with the server, since the app started.
@@ -152,6 +153,18 @@ pub struct AccountState {
 }
 
 impl AccountState {
+    /// The further of `here` and the count of `mailbox` kept before, which it keeps until it is full.
+    fn furthest(&mut self, mailbox: MailboxId, uids: UidValidity, here: SyncProgress) -> SyncProgress {
+        let furthest = match self.furthest.remove(&mailbox) {
+            Some((counts, kept)) if counts == uids && kept.percent() > here.percent() => kept,
+            _ => here,
+        };
+        if furthest.done < furthest.total {
+            self.furthest.insert(mailbox, (uids, furthest.clone()));
+        }
+        furthest
+    }
+
     /// The account's address.
     pub fn email(&self) -> String {
         self.account.identities.default_identity().email
@@ -895,6 +908,8 @@ impl Mail {
                 account,
                 status: Status::NoPassword,
                 progress: None,
+                furthest: HashMap::new(),
+                left: None,
                 checking: false,
                 synced_at: None,
                 failing_since: self.store.failing_since(id).ok().flatten(),
@@ -2359,6 +2374,8 @@ impl Mail {
                     account,
                     status: Status::NoPassword,
                     progress: None,
+                    furthest: HashMap::new(),
+                    left: None,
                     checking: false,
                     synced_at: None,
                     failing_since: None,
@@ -2387,7 +2404,7 @@ impl Mail {
                     let status = Status::after(&event, self.is_pop3(account));
                     match event {
                         SyncEvent::Progress { mailbox, done, total } => {
-                            progress = Some(SyncProgress { mailbox, done, total });
+                            progress = Some(self.counted(account, SyncProgress { mailbox, done, total }));
                         }
                         SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
                         SyncEvent::Refused { action, error, .. } => {
@@ -2421,6 +2438,7 @@ impl Mail {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                         self.save_drafts_back_from_trash(cx);
                     }
+                    let left = caught_up.then(|| self.left(account)).flatten();
                     self.set_status(account, status);
                     if progress.is_some() {
                         self.set_failing_since(account, None);
@@ -2430,6 +2448,9 @@ impl Mail {
                             state.progress = Some(progress);
                         }
                         if caught_up {
+                            let short = |id| matches!(self.store.history_below(id), Ok(Some(_)));
+                            state.furthest.retain(|id, _| short(*id));
+                            state.left = left;
                             state.synced_at = Some(SystemTime::now());
                         }
                     }
@@ -2475,6 +2496,90 @@ impl Mail {
             self.give_memory_back_soon(cx);
         }
         cx.notify();
+    }
+
+    /// `reported` as part of its mailbox's [`Mail::history`]: all of it once none is left, until the
+    /// sync has caught up. A POP3 session reports only what was missing when it began, so what is
+    /// still missing counts on top of what the store holds.
+    fn counted(&mut self, account: AccountId, reported: SyncProgress) -> SyncProgress {
+        let mailboxes = self.store.mailboxes(account).unwrap_or_default();
+        let mut mailboxes = mailboxes.iter();
+        let Some((id, mailbox)) = mailboxes.find(|(_, mailbox)| mailbox.name == reported.mailbox) else {
+            return reported;
+        };
+        if let Some(count) = self.history(account, *id, mailbox, Some(&reported)) {
+            return count;
+        }
+        let pop3 = self.is_pop3(account);
+        let state = self.accounts.iter_mut().find(|state| state.account.id == account);
+        let (Some(state), Some(sync)) = (state, mailbox.sync) else {
+            return reported;
+        };
+        if pop3 {
+            let done = self.store.message_count(*id).unwrap_or_default();
+            let here = SyncProgress {
+                done,
+                total: done + reported.total.saturating_sub(reported.done),
+                ..reported
+            };
+            return state.furthest(*id, sync.uid_validity, here);
+        }
+        match state.furthest.get(id) {
+            Some((counts, kept)) if *counts == sync.uid_validity => SyncProgress {
+                done: kept.total,
+                ..kept.clone()
+            },
+            _ => reported,
+        }
+    }
+
+    /// The [`Mail::history`] of the mailbox of `account` fetched last, else of the Inbox, else of any
+    /// that has a count.
+    fn left(&mut self, account: AccountId) -> Option<SyncProgress> {
+        let state = self.accounts.iter().find(|state| state.account.id == account)?;
+        let last = state.progress.as_ref().or(state.left.as_ref());
+        let last = last.map(|progress| progress.mailbox.clone());
+        let mut mailboxes = self.store.mailboxes(account).unwrap_or_default();
+        mailboxes.sort_by_key(|(_, mailbox)| {
+            let fetched_last = last.as_ref() == Some(&mailbox.name);
+            (!fetched_last, mailbox.role != Some(MailboxRole::Inbox))
+        });
+        let mut counts = mailboxes
+            .iter()
+            .filter_map(|(id, mailbox)| self.history(account, *id, mailbox, None));
+        counts.find(|count| count.total > 0)
+    }
+
+    /// How much of `mailbox` is here while sync has older mail of it left to fetch. A total of 0
+    /// means the server hasn't said how much it holds.
+    ///
+    /// Sync reports a fetch it takes up again from 0 of what was missing then, and new mail on its
+    /// own, so the mailbox's count is the larger of what is `reported` and what the store holds.
+    /// It never goes back, even when mail is deleted meanwhile, unless it was full: then the
+    /// server holds more than it had said.
+    pub(crate) fn history(
+        &mut self,
+        account: AccountId,
+        id: MailboxId,
+        mailbox: &Mailbox,
+        reported: Option<&SyncProgress>,
+    ) -> Option<SyncProgress> {
+        let state = self
+            .accounts
+            .iter_mut()
+            .find(|state| state.account.id == account)?;
+        let left = matches!(self.store.history_below(id), Ok(Some(_)));
+        let sync = mailbox.sync.filter(|_| left)?;
+        let stored = self.store.message_count(id).unwrap_or_default();
+        let on_server = usize::try_from(sync.message_count).unwrap_or(usize::MAX);
+        let (done, total) = reported.map_or((0, 0), |reported| (reported.done, reported.total));
+        let total = total.max(on_server);
+        let here = SyncProgress {
+            mailbox: mailbox.name.clone(),
+            done: done.max(stored).min(total),
+            total,
+        };
+        Some(state.furthest(id, sync.uid_validity, here))
     }
 
     pub(crate) fn sent_or_not(
@@ -2910,6 +3015,105 @@ pub(crate) mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn a_folders_count_never_goes_back(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let counts = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 15).unwrap();
+            mail.reload(cx);
+            let mailboxes = mail.store.mailboxes(account).unwrap();
+            let is_inbox = |(_, mailbox): &(MailboxId, Mailbox)| mailbox.name == "INBOX";
+            let (id, mut inbox) = mailboxes.into_iter().find(is_inbox).unwrap();
+            let left = |mail: &mut Mail, below| {
+                engine::LocalStore::set_history_below(&mut mail.store, id, below).unwrap();
+            };
+            left(mail, engine::Uid::new(1));
+            let full = mail.history(account, id, &inbox, None).unwrap();
+            assert_eq!((full.done, full.total), (20, 20));
+            if let Some(sync) = &mut inbox.sync {
+                sync.message_count = 40;
+            }
+            mail.store.save_mailbox(account, &inbox).unwrap();
+            let reported = |mail: &mut Mail, cx: &mut Context<Mail>, done, total| {
+                let mailbox = "INBOX".to_owned();
+                mail.report_sync(account, SyncEvent::Progress { mailbox, done, total }, cx);
+                let progress = mail.accounts[0].progress.clone().unwrap();
+                (progress.done, progress.total)
+            };
+            let taken_up_again = reported(mail, cx, 1, 21);
+            let further = reported(mail, cx, 30, 40);
+            let new_mail = reported(mail, cx, 1, 1);
+            mail.accounts[0].progress = None;
+            let restarted = reported(mail, cx, 2, 10);
+            let shown = mail.history(account, id, &inbox, None).unwrap();
+            left(mail, None);
+            let gone = mail.history(account, id, &inbox, None).is_none();
+            assert!(gone, "no history is left");
+            let last_of_what_was_missing = reported(mail, cx, 9, 10);
+            mail.report_sync(account, SyncEvent::Watching, cx);
+            let later_mail = reported(mail, cx, 1, 2);
+            [
+                taken_up_again,
+                further,
+                new_mail,
+                restarted,
+                (shown.done, shown.total),
+                last_of_what_was_missing,
+                later_mail,
+            ]
+        });
+        let part = (30, 40);
+        assert_eq!(counts, [(20, 40), part, part, part, part, (40, 40), (1, 2)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_pop3_inboxs_count_never_goes_back_between_sessions(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = pop3(silent_account(&server));
+        let counts = mail.update(cx, |mail, cx| {
+            mail.store.save_account(&account).unwrap();
+            mail.reload(cx);
+            let mut number = 0;
+            let mut stored = |mail: &mut Mail, messages| {
+                for _ in 0..messages {
+                    number += 1;
+                    let listed = engine::Listed {
+                        number,
+                        uidl: number.to_string(),
+                        size: 20,
+                    };
+                    let raw = b"Subject: Hello\r\n\r\nHello\r\n";
+                    mail.store.save_download(account.id, &listed, raw).unwrap();
+                }
+            };
+            let reported = |mail: &mut Mail, cx: &mut Context<Mail>, done, total| {
+                let mailbox = "INBOX".to_owned();
+                mail.report_sync(account.id, SyncEvent::Progress { mailbox, done, total }, cx);
+                let progress = mail.accounts[0].progress.clone().unwrap();
+                (progress.done, progress.total)
+            };
+            stored(mail, 5);
+            let first_session = reported(mail, cx, 5, 20);
+            stored(mail, 1);
+            let second_session = reported(mail, cx, 1, 15);
+            let more_arrived = reported(mail, cx, 0, 30);
+            stored(mail, 14);
+            let last_session = reported(mail, cx, 14, 14);
+            mail.report_sync(account.id, SyncEvent::Watching, cx);
+            stored(mail, 1);
+            let later_mail = reported(mail, cx, 1, 1);
+            [
+                first_session,
+                second_session,
+                more_arrived,
+                last_session,
+                later_mail,
+            ]
+        });
+        assert_eq!(counts, [(5, 20), (6, 20), (6, 20), (20, 20), (21, 21)]);
+    }
+
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>) {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
@@ -3116,6 +3320,7 @@ pub(crate) mod tests {
                 .log_agent_call(&mail_store::AgentCall {
                     at: SystemTime::now(),
                     client: Some("claude-code".into()),
+                    grant: None,
                     tool: "search".into(),
                     arguments: r#"{"query":"notes"}"#.into(),
                     outcome: "ok".into(),

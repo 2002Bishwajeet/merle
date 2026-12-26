@@ -39,7 +39,7 @@ impl SettingsScreen {
         .note("Shows a notification when mail arrives in an Inbox.");
         let keep_running = row(
             "keep-running",
-            "Keep running in the tray",
+            "Keep running when closed",
             desktop::wants_to_keep_running(cx),
             desktop::set_keep_running,
         )
