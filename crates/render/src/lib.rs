@@ -303,22 +303,17 @@ fn lay_out(
             session.count_layout();
         };
         let started = Instant::now();
-        // Fetches finished before the last layout, so one that finishes during it isn't missed.
-        let mut seen = 0;
-        while (net.in_flight() > 0 || net.finished() != seen || doc.has_pending_critical_resources())
+        let mut laid_out = 0;
+        while (net.in_flight() > 0 || net.finished() != laid_out || doc.has_pending_critical_resources())
             && started.elapsed() < REMOTE_TIMEOUT
-            && !session.cancelled()
         {
             let left = REMOTE_TIMEOUT.saturating_sub(started.elapsed());
-            net.wait(seen, left, || session.cancelled());
+            net.wait(laid_out, left, || session.cancelled());
             if session.cancelled() {
-                break;
+                return None;
             }
-            seen = net.finished();
+            laid_out = net.finished();
             lay_out_again(&mut doc);
-        }
-        if session.cancelled() {
-            return None;
         }
         lay_out_again(&mut doc);
     }
