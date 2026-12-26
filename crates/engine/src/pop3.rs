@@ -430,54 +430,39 @@ mod tests {
     }
 
     #[test]
-    fn new_messages_are_the_undownloaded_ones_newest_first() {
+    fn new_messages_are_the_undownloaded_uidls_newest_first() {
         let listing = [listed(1, "a", 10), listed(2, "b", 10), listed(3, "c", 10)];
         assert_eq!(numbers(new_messages(&listing, &[download("b", 10, 0)])), [3, 1]);
+        let twice = [listed(1, "a", 10), listed(2, "a", 20)];
+        assert_eq!(numbers(new_messages(&twice, &[])), [2]);
+        let resized = [listed(1, "a", 99)];
+        assert!(new_messages(&resized, &[download("a", 10, 0)]).is_empty());
     }
 
     #[test]
-    fn a_uidl_listed_twice_downloads_only_its_newest_message() {
-        let listing = [listed(1, "a", 10), listed(2, "a", 20)];
-        assert_eq!(numbers(new_messages(&listing, &[])), [2]);
-    }
-
-    #[test]
-    fn a_downloaded_uidl_listed_with_another_size_is_not_downloaded_again() {
-        let listing = [listed(1, "a", 99)];
-        assert!(new_messages(&listing, &[download("a", 10, 0)]).is_empty());
-    }
-
-    #[test]
-    fn a_download_as_old_as_the_rule_is_due_for_removal() {
+    fn only_the_downloaded_message_itself_is_due_once_as_old_as_the_rule() {
         let listing = [listed(1, "old", 10), listed(2, "young", 10)];
         let downloads = [download("old", 10, 7), download("young", 10, 6)];
         assert_eq!(due_for_removal(&listing, &downloads, 7, day_100()), [1]);
-    }
-
-    #[test]
-    fn zero_days_removes_a_download_at_once() {
-        let listing = [listed(1, "a", 10)];
-        assert_eq!(
-            due_for_removal(&listing, &[download("a", 10, 0)], 0, day_100()),
-            [1]
-        );
-    }
-
-    #[test]
-    fn an_undownloaded_message_is_never_due() {
-        assert!(due_for_removal(&[listed(1, "a", 10)], &[], 0, day_100()).is_empty());
-    }
-
-    #[test]
-    fn a_message_listed_with_another_size_than_its_download_stays() {
-        let listing = [listed(1, "a", 11)];
-        assert!(due_for_removal(&listing, &[download("a", 10, 30)], 0, day_100()).is_empty());
-    }
-
-    #[test]
-    fn messages_sharing_a_uidl_stay() {
-        let listing = [listed(1, "a", 10), listed(2, "a", 10)];
-        assert!(due_for_removal(&listing, &[download("a", 10, 30)], 0, day_100()).is_empty());
+        assert_eq!(due_for_removal(&listing, &downloads, 0, day_100()), [1, 2]);
+        for (what, listing, downloads) in [
+            ("undownloaded", vec![listed(1, "a", 10)], vec![]),
+            (
+                "of another size",
+                vec![listed(1, "a", 11)],
+                vec![download("a", 10, 30)],
+            ),
+            (
+                "sharing a UIDL",
+                vec![listed(1, "a", 10), listed(2, "a", 10)],
+                vec![download("a", 10, 30)],
+            ),
+        ] {
+            assert!(
+                due_for_removal(&listing, &downloads, 0, day_100()).is_empty(),
+                "{what}"
+            );
+        }
     }
 
     #[test]

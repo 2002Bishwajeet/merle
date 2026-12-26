@@ -88,7 +88,7 @@ fn without_a_token_no_endpoint_starts() {
     let address = configured(&home);
     let server = home.start();
     server.wait_for_log("runs, accounts: 0");
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(500));
     assert!(!answers(address));
     created(asked(&home, "token create notes"));
     wait_until_open(&server, address);

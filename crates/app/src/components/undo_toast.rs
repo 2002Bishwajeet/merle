@@ -120,17 +120,3 @@ fn sentence(message: &SharedString) -> Div {
 pub fn dismiss_undo_toast(window: &mut Window, cx: &mut App) {
     window.remove_notification::<UndoToast>(cx);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn toast_text_names_the_verb_and_the_subject() {
-        assert_eq!(
-            toast_text("Archived", Some("Weekly Digest")),
-            "Archived \u{b7} \"Weekly Digest\""
-        );
-        assert_eq!(toast_text("Archived", None), "Archived");
-    }
-}

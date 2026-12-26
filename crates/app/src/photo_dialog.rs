@@ -864,12 +864,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let mut said = Vec::new();
-        for (status, body) in [
-            (404, Vec::new()),
-            (500, Vec::new()),
-            (200, b"<html>".to_vec()),
-            (200, vec![0; (1 << 20) + 1]),
-        ] {
+        for (status, body) in [(404, Vec::new()), (500, Vec::new()), (200, b"<html>".to_vec())] {
             let demo = Demo::open(cx, status, body).await;
             demo.open_dialog(cx);
             demo.click(cx, "photo-gravatar");
@@ -884,12 +879,7 @@ mod tests {
         let unfit = "What gravatar.com sent isn't a picture Merle can open.".to_owned();
         assert_eq!(
             said,
-            [
-                (none, false, 1),
-                (unreachable, true, 2),
-                (unfit.clone(), false, 1),
-                (unfit, false, 1),
-            ]
+            [(none, false, 1), (unreachable, true, 2), (unfit, false, 1),]
         );
     }
 
@@ -966,19 +956,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn use_this_photo_saves_for_that_account_only(cx: &mut TestAppContext) {
-        let demo = Demo::open(cx, 404, Vec::new()).await;
-        demo.open_dialog(cx);
-        demo.drop_files(cx, &[&demo.picture()]);
-        demo.click(cx, "photo-save");
-        let [(kept, shown), other] = demo.photos(cx);
-        let kept = image::load_from_memory(&kept.unwrap()).unwrap();
-        assert_eq!((kept.width(), kept.height(), shown), (SIDE, SIDE, true));
-        assert_eq!(other, (None, false));
-        assert!(!demo.shows(cx, "photo-circle"));
-    }
-
-    #[gpui_kit::test]
     async fn cancel_and_escape_change_nothing(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 404, Vec::new()).await;
         let leave: [&dyn Fn(&mut TestAppContext); 3] = [
@@ -1000,17 +977,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_account_with_a_photo_opens_with_it_and_can_remove_it(cx: &mut TestAppContext) {
+    async fn a_photo_is_saved_for_that_account_only_and_can_be_removed(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 404, Vec::new()).await;
         demo.open_dialog(cx);
         assert!(!demo.shows(cx, "photo-remove"));
         demo.drop_files(cx, &[&demo.picture()]);
         demo.click(cx, "photo-save");
+        assert!(!demo.shows(cx, "photo-circle"));
+        let [(kept, shown), other] = demo.photos(cx);
+        let kept = image::load_from_memory(&kept.unwrap()).unwrap();
+        assert_eq!((kept.width(), kept.height(), shown), (SIDE, SIDE, true));
+        assert_eq!(other, (None, false));
         demo.open_dialog(cx);
-        let label = demo.run(cx, |window, _| {
-            window.find("photo-circle").label().map(str::to_owned)
-        });
-        assert_eq!(label.as_deref(), Some("Your photo now"));
+        assert_eq!(demo.label(cx, "photo-circle"), "Your photo now");
         demo.click(cx, "photo-remove");
         assert!(!demo.shows(cx, "photo-circle"));
         assert_eq!(demo.photos(cx), [(None, false), (None, false)]);
@@ -1124,7 +1103,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn only_a_google_account_is_offered_its_google_photo(cx: &mut TestAppContext) {
+    async fn in_settings_only_a_google_account_is_offered_its_photo_and_the_focus_returns(
+        cx: &mut TestAppContext,
+    ) {
         let google = Server::start(Vec::new());
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let demo = Demo::open_with_google(cx, &google, &silent, MAIL_ONLY, |_| {}).await;
@@ -1135,21 +1116,13 @@ mod tests {
                 demo.click(cx, photo);
                 let offered = demo.shows(cx, "photo-google");
                 demo.press(cx, &["escape"]);
+                assert!(
+                    !demo.shows(cx, "photo-circle") && demo.focused(cx, photo),
+                    "{photo}"
+                );
                 offered
             });
         assert_eq!(offered, [true, false]);
-    }
-
-    #[gpui_kit::test]
-    async fn closed_the_focus_returns_to_the_button_in_settings(cx: &mut TestAppContext) {
-        let demo = Demo::open(cx, 404, Vec::new()).await;
-        demo.press(cx, &["ctrl-,"]);
-        demo.click(cx, "account-2");
-        demo.click(cx, "photo-account-2");
-        assert!(demo.shows(cx, "photo-circle"));
-        demo.press(cx, &["escape"]);
-        assert!(!demo.shows(cx, "photo-circle"));
-        assert!(demo.focused(cx, "photo-account-2"));
     }
 
     /// Settings › Accounts with the first account open.

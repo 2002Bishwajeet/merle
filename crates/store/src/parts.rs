@@ -138,7 +138,7 @@ mod tests {
 
     fn store_with_messages(count: u32) -> (TempDir, Store, Vec<MessageId>) {
         let dir = TempDir::new().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let identity = Identity {
             name: None,
             email: "a@example.com".into(),
@@ -282,18 +282,12 @@ mod tests {
     }
 
     #[test]
-    fn a_part_never_kept_is_not_found() {
-        let (_dir, mut store, ids) = store_with_messages(1);
-        store.cache_part(ids[0], &[2], &b"photo"[..]).unwrap();
-        assert_eq!(kept(&mut store, ids[0], &[1, 2]), None);
-    }
-
-    #[test]
-    fn keeping_a_part_again_replaces_it() {
+    fn keeping_a_part_again_replaces_it_and_no_other_is_found() {
         let (_dir, mut store, ids) = store_with_messages(1);
         store.cache_part(ids[0], &[2], &b"first"[..]).unwrap();
         store.cache_part(ids[0], &[2], &b"second"[..]).unwrap();
         assert_eq!(kept(&mut store, ids[0], &[2]), Some((b"second".to_vec(), 1)));
+        assert_eq!(kept(&mut store, ids[0], &[1, 2]), None);
     }
 
     #[test]
@@ -332,22 +326,15 @@ mod tests {
     }
 
     #[test]
-    fn the_least_recently_used_parts_go_past_the_limit() {
+    fn parts_unused_for_a_month_go_and_past_the_limit_the_least_recently_used() {
         let (_dir, mut store, ids) = store_with_messages(3);
-        used_at(&mut store, &[(9, ids[0]), (2, ids[1]), (3, ids[2])]);
+        let part = |id: MessageId| (id.0, "2".to_owned());
+        used_at(&mut store, &[(120, ids[0]), (99, ids[1]), (100, ids[2])]);
+        let month_later = AGE.as_secs() + 100;
         assert_eq!(
-            evict_at(&mut store, 10, 20),
-            vec![(ids[0].0, "2".into()), (ids[2].0, "2".into())]
+            evict_at(&mut store, month_later, KEPT_PARTS_LIMIT),
+            [part(ids[0]), part(ids[2])]
         );
-    }
-
-    #[test]
-    fn parts_unused_for_a_month_go() {
-        let (_dir, mut store, ids) = store_with_messages(2);
-        used_at(&mut store, &[(99, ids[0]), (100, ids[1])]);
-        assert_eq!(
-            evict_at(&mut store, AGE.as_secs() + 100, KEPT_PARTS_LIMIT),
-            vec![(ids[1].0, "2".into())]
-        );
+        assert_eq!(evict_at(&mut store, month_later, 10), [part(ids[0])]);
     }
 }

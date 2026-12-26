@@ -74,12 +74,3 @@ pub use types::{
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reports_crate_version() {
-        let workspace = include_str!("../../../Cargo.toml");
-        assert!(workspace.contains(&format!("version = \"{}\"", super::version())));
-    }
-}

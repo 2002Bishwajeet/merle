@@ -93,9 +93,9 @@ AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alon
 | Reading | Budget | Goal |
 |---|---|---|
 | the window closed to the tray | 0.0035% of one core, 0.6 wake-ups a second | under 0.1% of one core and under 2 wake-ups a second |
-| the window open, after a restart | 0.34% of one core, 75.7 wake-ups a second | under 0.2% of one core |
+| the window open, after a restart | 0.2% of one core, 12 wake-ups a second | under 0.2% of one core |
 
-The budgets are what CI's release build measured plus 20%, and change like the memory ones. With the window open, CI is still over the goal: under X11, GPUI wakes the main thread at the display's refresh rate, about 62 times a second, whether or not anything changed (`start_refresh_loop` in gpui-pre-linux's `src/linux/x11/client.rs`).
+The budgets with the window closed are what CI's release build measured plus 20%, and change like the memory ones. With the window open, the CPU budget is the spec's goal, as CI's runners differ too much for a closer one: they read from 0.14% to 0.37% for the same 63 wake-ups a second. Under X11, the published GPUI wakes the main thread at the display's refresh rate for as long as a window shows; our copy of `gpui-pre-linux` looks at a resting window 4 times a second (`third_party/README.md`), and the wake-up budget fails when that stops working.
 
 On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget, and `--gpu` ends with it.
 

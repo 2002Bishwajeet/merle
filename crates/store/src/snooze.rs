@@ -213,7 +213,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
         let key = TestKey.key().unwrap();
-        let mut store = Store::open(&path, &key).unwrap();
+        let mut store = Store::open_new(&path, &key).unwrap();
         store
             .conn
             .execute_batch(

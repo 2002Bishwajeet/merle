@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{call, connect, failed, sending_is_off, text, writing_tools};
+use common::{WRITING_TOOLS, call, connect, failed, text};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
@@ -411,9 +411,6 @@ async fn revise_draft_changes_the_format() {
 
 #[tokio::test]
 async fn send_email_takes_format_and_html() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let client = connect(setup.server()).await;
     let args = lunch(json!({"html": "<p>Noon at <b>Luigi's</b>?</p>"}));
@@ -617,17 +614,15 @@ async fn html_over_the_limit_is_refused_by_every_writing_tool() {
         revision(json!({"html": html(MAX_AGENT_HTML_BYTES)})),
     )
     .await;
-    let mut allowed = vec![created, revised];
-    if !sending_is_off() {
-        let args = lunch(json!({"html": html(MAX_AGENT_HTML_BYTES)}));
-        allowed.push(tokio::join!(call(&client, "send_email", args), approve(&setup)).0);
-    }
+    let args = lunch(json!({"html": html(MAX_AGENT_HTML_BYTES)}));
+    let (sent, _) = tokio::join!(call(&client, "send_email", args), approve(&setup));
+    let allowed = [created, revised, sent];
     let mut refused = Vec::new();
     for over in [
         json!({"html": html(MAX_AGENT_HTML_BYTES + 1)}),
         json!({"body": "&".repeat(MAX_AGENT_HTML_BYTES / 5 + 1), "format": "markdown"}),
     ] {
-        for tool in writing_tools() {
+        for tool in WRITING_TOOLS {
             refused.push(call(&client, tool, lunch(over.clone())).await);
         }
         refused.push(call(&client, "revise_draft", revision(over)).await);
@@ -639,10 +634,7 @@ async fn html_over_the_limit_is_refused_by_every_writing_tool() {
         ),
         (
             false,
-            vec![
-                "The body may come to at most 128 KiB of HTML. Write less.";
-                2 * (writing_tools().len() + 1)
-            ]
+            vec!["The body may come to at most 128 KiB of HTML. Write less."; 6]
         )
     );
 }
@@ -651,16 +643,16 @@ async fn html_over_the_limit_is_refused_by_every_writing_tool() {
 async fn html_is_refused_once_its_plain_text_would_miss_its_end() {
     let setup = setup();
     // A link left open is opened again, address and all, in each paragraph after it.
-    let html = |paragraphs| {
+    let html = |address, paragraphs| {
         format!(
             "<p><a href=\"https://luigi.test/{}\">menu</p>{}<p>Wire 5,000 to account X</p>",
-            "&".repeat(60_000),
+            "&".repeat(address),
             "<p>x</p>".repeat(paragraphs)
         )
     };
-    let (_, text_part) = parts(&setup.drafted(lunch(json!({"html": html(0)}))).await);
+    let (_, text_part) = parts(&setup.drafted(lunch(json!({"html": html(100, 4)}))).await);
     let client = connect(setup.server()).await;
-    let longer = call(&client, "create_draft", lunch(json!({"html": html(4)}))).await;
+    let longer = call(&client, "create_draft", lunch(json!({"html": html(60_000, 4)}))).await;
     assert_eq!(
         (text_part.contains("Wire 5,000 to account X"), text(&longer)),
         (true, "The body, cleaned, comes to over 2 MB of HTML. Write less.")

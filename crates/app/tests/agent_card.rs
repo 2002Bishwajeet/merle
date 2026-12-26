@@ -1,6 +1,8 @@
 //! The approval card of a send an agent asked for (ADR-0008): what it shows is what is sent, and
 //! Approve waits until the whole text has been shown.
 
+mod common;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -148,11 +150,7 @@ async fn open_card_with(
 
 impl Card {
     fn render(&self, cx: &mut TestAppContext) {
-        for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update_window(self.window, |_, window, cx| window.render_frame(cx))
-                .unwrap();
-        }
+        common::settle(cx, self.window);
     }
 
     /// Runs the callbacks queued for the next frame, as the platform does, then draws it.
@@ -220,20 +218,14 @@ async fn a_long_html_can_be_approved_only_once_scrolled_to_its_end(cx: &mut Test
         ..notes(account, from, "A line of the agent's text.\n".repeat(200))
     })
     .await;
+    assert!(
+        !card.shows("reply-actions", cx),
+        "no reply buttons under what isn't sent yet"
+    );
     let disabled = card.approve_is_disabled(cx);
     card.press_approve(cx);
     let early = card.state(cx);
-    cx.update_window(card.window, |_, window, cx| {
-        let position = window.find(("message-body", card.send)).bounds().center();
-        let scroll = ScrollEvent {
-            position,
-            delta: ScrollDelta::Lines(point(0., -10_000.)),
-            ..Default::default()
-        };
-        window.dispatch_event(scroll.to_platform_input(), cx);
-    })
-    .unwrap();
-    card.render(cx);
+    card.scroll_html_to_its_end(cx);
     let at_end = card.approve_is_disabled(cx);
     card.press_approve(cx);
     assert_eq!(
@@ -337,23 +329,6 @@ async fn html_too_long_to_draw_is_approved_only_from_its_plain_text(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-async fn the_card_has_no_reply_buttons(cx: &mut TestAppContext) {
-    let card = open_card_with(cx, |account, from| LocalDraft {
-        plain: false,
-        written_html: "<p>Here are the notes.</p>".into(),
-        ..notes(account, from, "Here are the notes.".into())
-    })
-    .await;
-    assert_eq!(
-        (
-            card.shows(("message-body", card.send), cx),
-            card.shows("reply-actions", cx)
-        ),
-        (true, false)
-    );
-}
-
-#[gpui_kit::test]
 async fn a_long_image_text_wraps_inside_the_card(cx: &mut TestAppContext) {
     let text = "the wifi password is hunter-two ".repeat(40);
     let card = open_card_with(cx, |account, from| LocalDraft {
@@ -395,19 +370,12 @@ async fn a_long_line_of_code_wraps_on_the_card(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_short_text_can_be_approved_once_the_card_is_shown(cx: &mut TestAppContext) {
-    let card = open_card(cx, "Here are the notes.".into()).await;
-    let disabled = card.approve_is_disabled(cx);
-    card.press_approve(cx);
-    assert_eq!(
-        (disabled, card.state(cx)),
-        (false, Some(AgentSendState::Approved))
-    );
-}
-
-#[gpui_kit::test]
 async fn the_approve_shortcut_needs_the_card_shown(cx: &mut TestAppContext) {
     let card = open_card(cx, "Here are the notes.".into()).await;
+    assert!(
+        !card.approve_is_disabled(cx),
+        "a short text can be approved at once"
+    );
     card.dispatch(NewMessage, cx);
     card.render(cx);
     card.dispatch(ApproveAgentSend, cx);

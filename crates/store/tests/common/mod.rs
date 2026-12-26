@@ -55,7 +55,7 @@ pub fn mailbox(name: &str) -> Mailbox {
 pub fn open() -> Fixture {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("mail.db");
-    let mut store = Store::open(&path, &key()).unwrap();
+    let mut store = Store::open_new(&path, &key()).unwrap();
     store.save_account(&account(1)).unwrap();
     let inbox = store.save_mailbox(AccountId(1), &mailbox("INBOX")).unwrap();
     Fixture {

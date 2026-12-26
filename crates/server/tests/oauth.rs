@@ -35,7 +35,7 @@ fn refused(error: &str) -> (u16, String) {
 
 fn device_code(code: &str) -> (u16, String) {
     let answer = serde_json::json!({
-        "device_code": code, "user_code": "ABC-DEF", "interval": 1, "expires_in": 900,
+        "device_code": code, "user_code": "ABC-DEF", "interval": 0, "expires_in": 900,
         "verification_uri": "https://login.invalid/device"
     });
     (200, answer.to_string())

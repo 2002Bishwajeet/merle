@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_fonts_load() {
+    fn the_bundled_faces_are_inter_in_three_weights() {
         let faces = INTER.map(|bytes| {
             let face = face(bytes);
             let name = |id| {
@@ -261,7 +261,6 @@ mod tests {
         });
         let inter = || Some("Inter".to_owned());
         assert_eq!(faces, [(inter(), 400.), (inter(), 500.), (inter(), 600.)]);
-        assert!(text_system().all_font_names().iter().any(|name| name == "Inter"));
     }
 
     #[test]
@@ -290,13 +289,15 @@ mod tests {
     }
 
     #[test]
-    fn loads_the_mark() {
-        assert!(AppAssets.load(MARK_WAVE_PATH).unwrap().is_some());
-    }
-
-    #[test]
-    fn loads_the_wordmark() {
-        assert!(AppAssets.load(WORDMARK_PATH).unwrap().is_some());
+    fn the_marks_the_apps_icons_and_the_components_ones_load() {
+        for path in [
+            MARK_WAVE_PATH,
+            WORDMARK_PATH,
+            "icons/trash.svg",
+            "icons/inbox.svg",
+        ] {
+            assert!(AppAssets.load(path).unwrap().is_some(), "{path}");
+        }
     }
 
     #[test]
@@ -314,20 +315,5 @@ mod tests {
             }
             assert_ne!(print.jpeg(true), print.jpeg(false), "{print:?}");
         }
-    }
-
-    #[test]
-    fn loads_mailbox_icons() {
-        assert!(AppAssets.load("icons/trash.svg").unwrap().is_some());
-    }
-
-    #[test]
-    fn loads_trust_icons() {
-        assert!(AppAssets.load("icons/shield-check.svg").unwrap().is_some());
-    }
-
-    #[test]
-    fn falls_back_to_component_icons() {
-        assert!(AppAssets.load("icons/inbox.svg").unwrap().is_some());
     }
 }

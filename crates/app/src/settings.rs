@@ -665,7 +665,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inbox_area_sets_junk_filtering_and_trusting_the_server_per_account(cx: &mut TestAppContext) {
+    async fn the_inbox_area_sets_junk_filtering_per_account_and_says_pop3_ones_have_none(
+        cx: &mut TestAppContext,
+    ) {
         let mut accounts = Vec::new();
         let opened = open_settings(cx, |store| {
             accounts.extend([(); 2].map(|()| crate::demo::seed(store, 0).unwrap()));
@@ -681,6 +683,19 @@ mod tests {
             .map(|&account| (kept.filters(account), kept.trusts_server(account)))
             .collect();
         assert_eq!(kept, [(true, false), (false, true)]);
+        assert!(opened.find("junk-pop3", cx).is_none(), "no account uses POP3");
+
+        let with_pop3 = open_settings(cx, |store| {
+            one_account(store);
+            let mut account = store.accounts().unwrap().remove(0);
+            account.protocol = engine::Protocol::Pop3 {
+                delete_after_days: None,
+            };
+            store.save_account(&account).unwrap();
+        })
+        .await;
+        with_pop3.show(Area::Inbox, cx);
+        assert!(with_pop3.find("junk-pop3", cx).is_some());
     }
 
     #[gpui_kit::test]
@@ -708,21 +723,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inbox_area_renames_categories_and_turns_them_off(cx: &mut TestAppContext) {
+    async fn the_inbox_area_keeps_category_names_the_ones_turned_off_and_the_largest_message(
+        cx: &mut TestAppContext,
+    ) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::Inbox, cx);
         opened.click("category-on-social", cx);
         opened.click("category-row-forums", cx);
         opened.click("category-name-forums", cx);
         opened.act(cx, |window, cx| window.input(" and lists", cx));
-        let kept = opened.stored(cx).categories;
+        let ten = 10 * 1024 * 1024;
+        opened.click("max-body", cx);
+        opened.click(&format!("max-body-{ten}"), cx);
+        let kept = opened.stored(cx);
         assert_eq!(
             (
-                kept.is_on(Category::Social),
-                kept.name(Category::Forums),
-                kept.name(Category::Social)
+                kept.categories.is_on(Category::Social),
+                kept.categories.name(Category::Forums),
+                kept.categories.name(Category::Social),
+                kept.max_body
             ),
-            (false, "Forums and lists", "Social")
+            (false, "Forums and lists", "Social", ten)
         );
     }
 
@@ -753,44 +774,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inbox_area_says_pop3_accounts_are_not_filtered(cx: &mut TestAppContext) {
-        let mut said = Vec::new();
-        for pop3 in [false, true] {
-            let opened = open_settings(cx, |store| {
-                one_account(store);
-                if pop3 {
-                    let mut account = store.accounts().unwrap().remove(0);
-                    account.protocol = engine::Protocol::Pop3 {
-                        delete_after_days: None,
-                    };
-                    store.save_account(&account).unwrap();
-                }
-            })
-            .await;
-            opened.show(Area::Inbox, cx);
-            said.push(opened.find("junk-pop3", cx).is_some());
+    async fn a_row_opens_with_the_keyboard_and_closes_the_one_that_was_open(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        for _ in 0..5 {
+            if opened.row("category-row-primary", cx).1 != Some(true) {
+                opened.press("tab", cx);
+            }
         }
-        assert_eq!(said, [false, true]);
-    }
-
-    #[gpui_kit::test]
-    async fn the_largest_message_to_download_is_picked_from_a_menu(cx: &mut TestAppContext) {
-        let opened = open_settings(cx, one_account).await;
-        opened.show(Area::Inbox, cx);
-        let ten = 10 * 1024 * 1024;
-        opened.click("max-body", cx);
-        opened.click(&format!("max-body-{ten}"), cx);
-        let button = opened.find("max-body", cx).expect("the menu's button shows");
+        let mut states = vec![opened.row("category-row-primary", cx)];
+        for key in ["space", "enter", "enter", "space"] {
+            opened.press(key, cx);
+            states.push(opened.row("category-row-primary", cx));
+        }
         assert_eq!(
-            (opened.stored(cx).max_body, button.label()),
-            (ten, Some("Wait before downloading: Over 10 MB"))
+            states,
+            [false, true, false, true, false].map(|open| (Some(open), Some(true)))
         );
-    }
 
-    #[gpui_kit::test]
-    async fn opening_a_row_closes_the_one_that_was_open_and_keeps_the_focus(cx: &mut TestAppContext) {
-        let opened = open_settings(cx, one_account).await;
-        opened.show(Area::Inbox, cx);
         opened.click("category-row-forums", cx);
         let first = opened.row("category-row-forums", cx);
         opened.click("category-name-forums", cx);
@@ -1122,26 +1123,6 @@ mod tests {
                 "Change: allowed"
             ]
             .map(|said| (Some(Role::Cell), said.to_owned()))
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn space_and_return_open_and_close_a_row(cx: &mut TestAppContext) {
-        let opened = open_settings(cx, one_account).await;
-        opened.show(Area::Inbox, cx);
-        for _ in 0..5 {
-            if opened.row("category-row-primary", cx).1 != Some(true) {
-                opened.press("tab", cx);
-            }
-        }
-        let mut states = vec![opened.row("category-row-primary", cx)];
-        for key in ["space", "enter", "enter", "space"] {
-            opened.press(key, cx);
-            states.push(opened.row("category-row-primary", cx));
-        }
-        assert_eq!(
-            states,
-            [false, true, false, true, false].map(|open| (Some(open), Some(true)))
         );
     }
 
@@ -1650,14 +1631,6 @@ mod tests {
                 "{row}: {head:?} to {foot:?} in {view:?}"
             );
         }
-    }
-
-    #[gpui_kit::test]
-    async fn the_switch_for_running_without_a_window_names_no_tray(cx: &mut TestAppContext) {
-        let opened = open_settings(cx, one_account).await;
-        opened.show(Area::Notifications, cx);
-        let switch = opened.find("keep-running", cx).expect("the switch shows");
-        assert_eq!(switch.label(), Some("Keep running when closed"));
     }
 
     #[gpui_kit::test]

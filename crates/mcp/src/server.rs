@@ -2382,12 +2382,8 @@ mod tests {
     }
 
     #[test]
-    fn cut_keeps_short_text_whole() {
-        assert_eq!(cut("héllo".into(), 5), ("héllo".into(), false));
-    }
-
-    #[test]
     fn cut_counts_characters_not_bytes() {
+        assert_eq!(cut("héllo".into(), 5), ("héllo".into(), false));
         assert_eq!(cut("héllo".into(), 2), ("hé".into(), true));
     }
 
@@ -2424,36 +2420,21 @@ mod tests {
 
     #[test]
     fn bare_strips_the_angle_brackets_imap_keeps() {
-        assert_eq!(bare("<34@corpus.rust-mail.test>"), "34@corpus.rust-mail.test");
+        for id in ["<34@corpus.rust-mail.test>", "34@corpus.rust-mail.test"] {
+            assert_eq!(bare(id), "34@corpus.rust-mail.test");
+        }
     }
 
     #[test]
-    fn bare_leaves_a_bare_id_alone() {
-        assert_eq!(bare("34@corpus.rust-mail.test"), "34@corpus.rust-mail.test");
-    }
-
-    #[test]
-    fn plain_email_accepts_an_address() {
+    fn plain_email_is_one_address_and_nothing_else() {
         assert!(plain_email("bob@rust-mail.test"));
-    }
-
-    #[test]
-    fn plain_email_rejects_header_injection() {
-        assert!(!plain_email("bob@rust-mail.test\r\nBcc: eve@evil.test"));
-    }
-
-    #[test]
-    fn plain_email_rejects_a_display_name() {
-        assert!(!plain_email("Bob <bob@rust-mail.test>"));
-    }
-
-    #[test]
-    fn plain_email_rejects_a_list() {
-        assert!(!plain_email("bob@rust-mail.test,eve@evil.test"));
-    }
-
-    #[test]
-    fn plain_email_needs_both_halves() {
-        assert!(!plain_email("@rust-mail.test"));
+        for bad in [
+            "bob@rust-mail.test\r\nBcc: eve@evil.test",
+            "Bob <bob@rust-mail.test>",
+            "bob@rust-mail.test,eve@evil.test",
+            "@rust-mail.test",
+        ] {
+            assert!(!plain_email(bad), "{bad:?}");
+        }
     }
 }
