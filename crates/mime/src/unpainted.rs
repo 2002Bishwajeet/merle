@@ -126,6 +126,24 @@ pub(crate) fn replace_images(html: &str, mut replace: impl FnMut(&str, &mut Stri
     out
 }
 
+/// `html` as [`sanitize_html`](crate::sanitize_html) writes it, with the source of each image `attachment:N` replaced
+/// by what `source` gives for N. An image it gives nothing for is left as it is. `source` is asked once for each time
+/// an image is shown, and what it gives has to be free of quotes and markup.
+pub fn with_image_sources<'s>(html: &str, mut source: impl FnMut(usize) -> Option<&'s str>) -> String {
+    replace_images(html, |tag, out| {
+        let index = attribute(tag, "src").and_then(|src| src.strip_prefix("attachment:"));
+        let given = index.and_then(|index| source(index.parse().ok()?).map(|given| (index, given)));
+        let split = given.and_then(|(index, given)| {
+            let (before, after) = tag.split_once(&format!("src=\"attachment:{index}\""))?;
+            Some([before, "src=\"", given, "\"", after])
+        });
+        match split {
+            Some(parts) => out.extend(parts),
+            None => out.push_str(tag),
+        }
+    })
+}
+
 /// The widest and tallest an image is still taken for a tracking pixel, in pixels.
 const PIXEL: f64 = 2.;
 
@@ -305,6 +323,23 @@ mod tests {
             "<img alt='Tom &amp; \"Ada\" > all' src=cid:a><img src=cid:b><img src=cid:c alt=' '><p>alt=\"no\"</p>",
         );
         assert_eq!(image_texts(&html), ["Tom & \"Ada\" > all"]);
+    }
+
+    #[test]
+    fn only_the_images_themselves_get_their_sources() {
+        let html = "<p>src=\"attachment:0\"</p><img alt=\"src=\" src=\"attachment:0\"><img src=\"attachment:1\">\
+                    <img src=\"remote:0\"><img src=\"attachment:0\">";
+        let mut asked = Vec::new();
+        let filled = with_image_sources(html, |index| {
+            asked.push(index);
+            (index == 0).then_some("data:,a")
+        });
+        assert_eq!(
+            filled,
+            "<p>src=\"attachment:0\"</p><img alt=\"src=\" src=\"data:,a\"><img src=\"attachment:1\">\
+             <img src=\"remote:0\"><img src=\"data:,a\">"
+        );
+        assert_eq!(asked, [0, 1, 0]);
     }
 
     #[test]

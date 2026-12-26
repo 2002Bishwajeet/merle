@@ -56,6 +56,13 @@ impl Place {
         }
     }
 
+    pub(crate) const fn public(&self) -> Option<&PublicEndpoint> {
+        match self {
+            Place::Local(_) => None,
+            Place::Public(endpoint) => Some(endpoint),
+        }
+    }
+
     /// Whether anyone could use an endpoint here (AUTH-1): with a token or, for agents elsewhere, once the owner
     /// can sign in to give them one.
     pub(crate) fn is_wanted(&self, store: &Store) -> mail_store::Result<bool> {

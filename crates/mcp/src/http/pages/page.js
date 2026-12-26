@@ -12,10 +12,24 @@ export const text = (buffer) =>
 /** Something to tell the reader, in words of its own. */
 export class Problem extends Error {}
 
-export async function ask(path, body) {
+/** What the owner's passkey signs for `challenge`, as the server reads it. */
+export async function passkeyFor({ challenge, party }) {
+  if (!window.PublicKeyCredential) throw new Problem("This browser has no passkeys. Open the page in another one.");
+  const { id, response } = await navigator.credentials.get({
+    publicKey: { challenge: bytes(challenge), rpId: party, userVerification: "required" },
+  });
+  return {
+    id,
+    client: text(response.clientDataJSON),
+    authenticator: text(response.authenticatorData),
+    signature: text(response.signature),
+  };
+}
+
+export async function ask(path, body, headers = {}) {
   const answer = await fetch(path, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
   if (answer.status === 429) {

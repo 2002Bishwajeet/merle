@@ -53,7 +53,7 @@ impl Requests {
 }
 
 /// Random values that were given out and count once when they come back: passkey challenges, and the tickets of
-/// consent pages. A source has [`OPEN_PER_SOURCE`] of them.
+/// consent pages. A session is found by its value until it ends. A source has [`OPEN_PER_SOURCE`] of them.
 pub(super) struct Once<T> {
     given: VecDeque<Given<T>>,
     lasts: Duration,
@@ -77,6 +77,12 @@ impl<T> Once<T> {
     /// A new value that stands for `what`, in place of the oldest of `source` if it has too many.
     pub(super) fn give(&mut self, source: &str, what: T, now: Instant) -> mail_store::Result<Secret> {
         let value = new_secret("")?;
+        self.keep(value.expose(), source, what, now);
+        Ok(value)
+    }
+
+    /// Lets `value`, which nobody can guess, stand for `what` as [`Self::give`] does.
+    pub(super) fn keep(&mut self, value: &str, source: &str, what: T, now: Instant) {
         self.forget_old(now);
         let of_source = |given: &Given<T>| given.source == source;
         if self.given.iter().filter(|given| of_source(given)).count() >= OPEN_PER_SOURCE
@@ -88,21 +94,30 @@ impl<T> Once<T> {
             self.given.pop_front();
         }
         self.given.push_back(Given {
-            hash: digest(&SHA256, value.expose().as_bytes()),
+            hash: digest(&SHA256, value.as_bytes()),
             source: source.to_owned(),
             ends: now + self.lasts,
             what,
         });
-        Ok(value)
     }
 
     /// What `value` stands for, if it was given out lately and did not come back yet.
     pub(super) fn take(&mut self, value: &str, now: Instant) -> Option<T> {
         self.forget_old(now);
+        let at = self.position(value, now)?;
+        self.given.remove(at).map(|given| given.what)
+    }
+
+    /// What `value` stands for, which it goes on to do.
+    pub(super) fn find(&self, value: &str, now: Instant) -> Option<&T> {
+        let at = self.position(value, now)?;
+        self.given.get(at).map(|given| &given.what)
+    }
+
+    fn position(&self, value: &str, now: Instant) -> Option<usize> {
         let hash = digest(&SHA256, value.as_bytes());
         let of_value = |given: &Given<T>| given.hash.as_ref() == hash.as_ref() && given.ends > now;
-        let at = self.given.iter().position(of_value)?;
-        self.given.remove(at).map(|given| given.what)
+        self.given.iter().position(of_value)
     }
 
     pub(super) fn forget_old(&mut self, now: Instant) {

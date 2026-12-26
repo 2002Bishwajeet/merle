@@ -230,7 +230,7 @@ impl SettingsScreen {
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let categories = mail.read(cx).settings().categories.clone();
         let mut category_names = Vec::new();
-        for &category in Category::ALL {
+        for category in Category::BUILT_IN {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(category.label())
@@ -739,11 +739,37 @@ mod tests {
         let kept = opened.stored(cx).categories;
         assert_eq!(
             (
-                kept.off.clone(),
+                kept.is_on(Category::Social),
                 kept.name(Category::Forums),
                 kept.name(Category::Social)
             ),
-            (vec![Category::Social], "Forums and lists", "Social")
+            (false, "Forums and lists", "Social")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_category_name_another_has_is_refused_under_its_field(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened
+            .mail
+            .update(cx, |mail, cx| {
+                let rename = |settings: &mut Settings| {
+                    settings.categories.rename(Category::Social, "Forums2").unwrap();
+                };
+                mail.change_settings(rename, cx)
+            })
+            .unwrap();
+        opened.show(Area::Inbox, cx);
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input("2", cx));
+        let reason = opened.find("failed/category-name-forums", cx).unwrap();
+        assert_eq!(
+            (
+                reason.label().unwrap_or_default(),
+                opened.stored(cx).categories.name(Category::Forums)
+            ),
+            ("Not saved: There is a tab called Forums2 already.", "Forums")
         );
     }
 

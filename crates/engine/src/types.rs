@@ -258,6 +258,8 @@ pub struct Envelope {
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub marks: HeaderMarks,
+    /// The mailing list it was posted to, as [`list_id`](crate::list_id) reads it.
+    pub list_id: Option<String>,
 }
 
 /// What a message's header says of how it was sent, without a word the sender chose.
@@ -327,6 +329,11 @@ impl HeaderMarks {
                 kind.starts_with("multipart/encrypted") || smime && !kind.contains("signed-data")
             }),
         }
+    }
+
+    /// Whether the header may have a List-Id: one always leaves one of these marks.
+    pub fn may_name_a_list(self) -> bool {
+        self.discussion || (self.campaign && self.unsubscribe)
     }
 
     /// Whether the message went to a mailing list or out in bulk rather than from a person.
