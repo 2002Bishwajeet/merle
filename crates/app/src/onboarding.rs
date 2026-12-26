@@ -12,7 +12,6 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, ThemeStyled as _, h_flex,
     v_flex,
@@ -27,8 +26,8 @@ use gpui_kit::{
 use mail_pgp::{PublicKey, own_encryption_key};
 
 use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
-use crate::components::{muted_line, step_button, step_heading};
-use crate::mail::{Mail, Status};
+use crate::components::{FetchBar, first_sync, muted_line, step_button, step_heading};
+use crate::mail::{Mail, SyncProgress};
 use crate::openpgp::{holds_secret_key, usable};
 use crate::settings::{fingerprint, segment};
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
@@ -1181,24 +1180,18 @@ impl FirstSync {
         }
     }
 
-    /// The bar's percent and the line under it, from the account's last progress report.
-    fn progress(&self, cx: &App) -> (f32, String) {
+    /// The bar and the line under it, from the account's last progress report.
+    fn progress(&self, cx: &App) -> (Option<FetchBar>, String) {
         let mail = self.mail.read(cx);
         let Some(state) = mail
             .accounts()
             .iter()
             .find(|state| state.account.id == self.account)
         else {
-            return (0., String::new());
+            return (None, String::new());
         };
-        match (&state.status, &state.progress) {
-            (Status::Syncing, Some(progress)) => (
-                progress.percent(),
-                format!("{} · you can start reading now", progress.counts()),
-            ),
-            (Status::UpToDate, _) => (100., "Up to date".to_owned()),
-            _ => (0., state.status_line().unwrap_or_default()),
-        }
+        let counted = |progress: &SyncProgress| format!("{} · you can start reading now", progress.counts());
+        first_sync(state, counted, "Up to date")
     }
 
     fn save(&self, change: impl FnOnce(&mut engine::Settings), cx: &mut Context<Self>) {
@@ -1290,7 +1283,7 @@ impl Render for FirstSync {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let (percent, line) = self.progress(cx);
+        let (bar, line) = self.progress(cx);
         let density = self.mail.read(cx).settings().density;
         let section = |title: &'static str| {
             v_flex()
@@ -1310,12 +1303,10 @@ impl Render for FirstSync {
             .child(
                 v_flex()
                     .gap(space.sm)
-                    .child(
-                        Progress::new("first-sync-bar")
+                    .child(div().h(theme::first_sync_bar_height()).children(bar.map(|bar| {
+                        bar.progress("first-sync-bar", "Getting your mail")
                             .with_size(theme::first_sync_bar_height())
-                            .value(percent)
-                            .accessibility_label("Getting your mail"),
-                    )
+                    })))
                     .child(
                         div()
                             .id("first-sync-line")
@@ -1381,6 +1372,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::mail::Status;
     use crate::memory::{QUIET, given_back};
 
     /// The provider database knows gmail.com and nothing else; example.net's mail goes to Google.
@@ -1975,6 +1967,15 @@ mod tests {
         fn report(&self, cx: &mut TestAppContext, event: SyncEvent) -> (f32, Option<String>) {
             self.mail
                 .update(cx, |mail, cx| mail.report_sync(self.account, event, cx));
+            let (bar, line) = self.shown(cx);
+            let percent = match bar {
+                Some(FetchBar::At(percent)) => percent,
+                _ => f32::NAN,
+            };
+            (percent, line)
+        }
+
+        fn shown(&self, cx: &mut TestAppContext) -> (Option<FetchBar>, Option<String>) {
             cx.run_until_parked();
             let line = cx
                 .update_window(self.window, |_, window, cx| {
@@ -2023,6 +2024,85 @@ mod tests {
                 (100., Some("Up to date".to_owned())),
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn first_sync_keeps_its_count_while_it_waits_with_history_left(cx: &mut TestAppContext) {
+        let opened = open_first_sync(cx).await;
+        let set_left = |cx: &mut TestAppContext, names: &[&str]| {
+            opened.mail.update(cx, |mail, _| {
+                let store = mail.store_mut();
+                for (id, mut mailbox) in store.mailboxes(opened.account).unwrap() {
+                    let below = engine::Uid::new(1).filter(|_| names.contains(&mailbox.name.as_str()));
+                    if let Some(sync) = &mut mailbox.sync {
+                        sync.message_count = 5040;
+                    }
+                    store.save_mailbox(opened.account, &mailbox).unwrap();
+                    engine::LocalStore::set_history_below(store, id, below).unwrap();
+                }
+            });
+        };
+        let archive = |done| SyncEvent::Progress {
+            mailbox: "Archive".into(),
+            done,
+            total: 5040,
+        };
+        set_left(cx, &["Archive", "INBOX"]);
+        let events = [
+            progress(2000, 5040),
+            SyncEvent::Watching,
+            SyncEvent::Watching,
+            progress(2200, 5040),
+            archive(200),
+            SyncEvent::Watching,
+        ];
+        let shown = events.map(|event| opened.report(cx, event));
+        set_left(cx, &["INBOX"]);
+        let archive_here = opened.report(cx, SyncEvent::Watching);
+        set_left(cx, &[]);
+        let all_here = opened.report(cx, SyncEvent::Watching);
+        let said = |percent, counts: &str| (percent, Some(format!("{counts} · you can start reading now")));
+        let first = said(39.6, "Inbox · 2,000 of 5,040");
+        let second = said(43.6, "Inbox · 2,200 of 5,040");
+        let other = said(3.9, "Archive · 200 of 5,040");
+        assert_eq!(
+            shown,
+            [
+                first.clone(),
+                first.clone(),
+                first,
+                second.clone(),
+                other.clone(),
+                other
+            ]
+        );
+        assert_eq!(
+            [archive_here, all_here],
+            [second, (100., Some("Up to date".to_owned()))]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn first_sync_looks_for_the_folders_until_the_first_count(cx: &mut TestAppContext) {
+        let opened = open_first_sync(cx).await;
+        opened
+            .mail
+            .update(cx, |mail, _| mail.set_status(opened.account, Status::Syncing));
+        let looking = Some("Signed in. Looking for your folders…".to_owned());
+        assert_eq!(opened.shown(cx), (Some(FetchBar::Waiting), looking));
+    }
+
+    #[gpui_kit::test]
+    async fn first_sync_says_what_stopped_it_without_a_bar(cx: &mut TestAppContext) {
+        let opened = open_first_sync(cx).await;
+        opened.report(cx, progress(3120, 5040));
+        let lost = SyncEvent::Retrying {
+            after: Duration::from_secs(60),
+            error: engine::Error::Network("down".into()),
+        };
+        let offline = "Can't reach imap.example.org. Working offline; changes will sync when it's back.";
+        opened.report(cx, lost);
+        assert_eq!(opened.shown(cx), (None, Some(offline.to_owned())));
     }
 
     #[gpui_kit::test]

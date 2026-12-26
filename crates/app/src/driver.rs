@@ -785,11 +785,12 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
-                self.leave_history(&mailbox, done < total)?;
+                self.leave_history(Some(&mailbox), u32::try_from(total).ok().filter(|_| done < total))?;
                 self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
             Command::Synced => {
+                self.leave_history(None, None)?;
                 self.report_sync(SyncEvent::Watching)?;
                 Ok(String::new())
             }
@@ -1016,19 +1017,28 @@ impl Driver {
             .ok_or_else(|| format!("{command}: the list has no row {row}"))
     }
 
-    /// Stores whether sync has older mail of the newest account's `mailbox` still to fetch.
-    fn leave_history(&mut self, mailbox: &str, left: bool) -> Result<(), String> {
+    /// Has the server hold `total` messages of the newest account's `mailbox`, or of any without
+    /// one, the older ones still to fetch. Without a total none are left.
+    fn leave_history(&mut self, mailbox: Option<&str>, total: Option<u32>) -> Result<(), String> {
         let mail = self.mail.clone();
         self.cx.update(|cx| {
             mail.update(cx, |mail, cx| {
                 let account = mail.accounts().last().map(|state| state.account.id);
+                let account = account.ok_or("there is no account")?;
                 let store = mail.store_mut();
-                let mailboxes = store.mailboxes(account.ok_or("there is no account")?);
-                for (id, stored) in mailboxes.map_err(|error| error.to_string())? {
-                    if stored.name == mailbox {
-                        engine::LocalStore::set_history_below(store, id, Uid::new(1).filter(|_| left))
+                let below = Uid::new(1).filter(|_| total.is_some());
+                for (id, mut stored) in store.mailboxes(account).map_err(|error| error.to_string())? {
+                    if mailbox.is_some_and(|mailbox| stored.name != mailbox) {
+                        continue;
+                    }
+                    if let (Some(sync), Some(total)) = (&mut stored.sync, total) {
+                        sync.message_count = total;
+                        store
+                            .save_mailbox(account, &stored)
                             .map_err(|error| error.to_string())?;
                     }
+                    engine::LocalStore::set_history_below(store, id, below)
+                        .map_err(|error| error.to_string())?;
                 }
                 mail.reload(cx);
                 Ok(())

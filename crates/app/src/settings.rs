@@ -878,6 +878,14 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_switch_for_running_without_a_window_names_no_tray(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Notifications, cx);
+        let switch = opened.find("keep-running", cx).expect("the switch shows");
+        assert_eq!(switch.label(), Some("Keep running when closed"));
+    }
+
+    #[gpui_kit::test]
     async fn a_notification_switch_that_is_not_kept_goes_back_and_says_why_under_it(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         let directory = tempfile::tempdir().unwrap();
