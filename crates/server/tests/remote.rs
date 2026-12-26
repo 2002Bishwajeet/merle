@@ -141,7 +141,7 @@ impl Owner {
         let mut owner = Owner {
             web: web(),
             origin: page.strip_suffix("/passkey").unwrap().to_owned(),
-            passkey: Passkey::new(),
+            passkey: Passkey::generate(),
         };
         assert!(owner.web.get(page).send().await.unwrap().status().is_success());
         let started = owner.posts("/passkey/start", &json!({ "code": code })).await;

@@ -5,8 +5,8 @@ mod common;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use common::token_key;
@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::sync::Mutex;
+use tokio::time::{sleep, timeout};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const HOST: &str = "mail.example.com";
@@ -164,7 +165,7 @@ async fn site_without_passkey() -> Site {
         let (documents, fetched) = (Arc::clone(&documents), Arc::clone(&fetched));
         Documents::given_by(move |address| {
             fetched.fetch_add(1, Ordering::SeqCst);
-            let documents = documents.lock().unwrap();
+            let documents = documents.blocking_lock();
             documents
                 .get(address)
                 .map(|document| document.clone().into_bytes())
@@ -186,7 +187,7 @@ async fn site_without_passkey() -> Site {
         address,
         documents,
         fetched,
-        passkey: Passkey::new(),
+        passkey: Passkey::generate(),
     }
 }
 
@@ -353,6 +354,16 @@ impl Site {
             head: head.to_owned(),
             body: body.to_owned(),
         }
+    }
+
+    /// A connection from `from` whose request never comes to its end.
+    async fn unfinished(&self, from: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        let head = format!(
+            "POST /token HTTP/1.1\r\nHost: {HOST}\r\nX-Forwarded-For: {from}\r\nContent-Length: 9\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream
     }
 
     async fn status(&self, request: &Request<'_>) -> u16 {
@@ -625,7 +636,7 @@ async fn an_authorization_request_needs_s256_and_this_resource() {
 #[tokio::test]
 async fn the_client_is_known_by_its_document_which_is_read_after_the_sign_in() {
     let mut site = site().await;
-    let stranger = Passkey::new().sign_in(&Asked::to_sign_in(
+    let stranger = Passkey::generate().sign_in(&Asked::to_sign_in(
         ORIGIN,
         HOST,
         &site.challenge(&asks(&[])).await,
@@ -646,7 +657,7 @@ async fn the_client_is_known_by_its_document_which_is_read_after_the_sign_in() {
         (Some("<html>".to_owned()), "can't be read"),
         (Some(other), "another one's"),
     ] {
-        *site.documents.lock().unwrap() = document
+        *site.documents.lock().await = document
             .map(|document| (CLIENT.to_owned(), document))
             .into_iter()
             .collect();
@@ -740,7 +751,7 @@ async fn only_the_owners_passkey_signs_in() {
 async fn a_copy_of_the_owners_passkey_is_refused() {
     let mut site = site().await;
     let query = asks(&[]);
-    let mut another = Passkey::new();
+    let mut another = Passkey::generate();
     another.id.clone_from(&site.passkey.id);
     let challenge = site.challenge(&query).await;
     let forged = another.sign_in(&Asked::to_sign_in(ORIGIN, HOST, &challenge));
@@ -846,7 +857,7 @@ async fn the_consent_names_the_client_where_its_codes_go_the_scopes_and_the_acco
     assert_eq!(grants[0].accounts, Some(vec![AccountId(2)]));
 
     let local = document(CLIENT, "Notes", &["http://localhost/callback"]);
-    site.documents.lock().unwrap().insert(CLIENT.into(), local);
+    site.documents.lock().await.insert(CLIENT.into(), local);
     let consent = site
         .sign_in(&asks(&[("redirect_uri", "http://localhost:3118/callback")]))
         .await;
@@ -1262,22 +1273,14 @@ async fn a_request_that_makes_no_sense_gets_a_4xx() {
 #[tokio::test]
 async fn strangers_of_one_source_can_not_keep_the_others_out() {
     let site = site().await;
-    let unfinished = async |from: &str| {
-        let mut stream = TcpStream::connect(site.address).await.unwrap();
-        let head = format!(
-            "POST /token HTTP/1.1\r\nHost: {HOST}\r\nX-Forwarded-For: {from}\r\nContent-Length: 9\r\n\r\n"
-        );
-        stream.write_all(head.as_bytes()).await.unwrap();
-        stream
-    };
-    let mut other = unfinished("203.0.113.9").await;
-    let mut first = unfinished(CLOUD).await;
+    let mut other = site.unfinished("203.0.113.9").await;
+    let mut first = site.unfinished(CLOUD).await;
     let _more = [
-        unfinished(CLOUD).await,
-        unfinished(CLOUD).await,
-        unfinished(CLOUD).await,
+        site.unfinished(CLOUD).await,
+        site.unfinished(CLOUD).await,
+        site.unfinished(CLOUD).await,
     ];
-    let _fifth = unfinished(CLOUD).await;
+    let _fifth = site.unfinished(CLOUD).await;
     let closed = timeout(PATIENCE, first.read_to_end(&mut Vec::new())).await;
     assert!(closed.is_ok(), "the fifth takes the place of the first");
     other.write_all(b"grant_typ").await.unwrap();
@@ -1287,4 +1290,30 @@ async fn strangers_of_one_source_can_not_keep_the_others_out() {
         .unwrap()
         .unwrap();
     assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+}
+
+#[tokio::test]
+async fn strangers_of_many_sources_can_not_cut_off_the_owner_who_signed_in() {
+    let mut site = site().await;
+    let query = asks(&[]);
+    let challenge = site.challenge(&query).await;
+    let shown = site.passkey.sign_in(&Asked::to_sign_in(ORIGIN, HOST, &challenge));
+    let slow = Arc::clone(&site.documents).lock_owned().await;
+    let flood = async {
+        while site.fetched.load(Ordering::SeqCst) == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let mut strangers = Vec::new();
+        for n in 0..40 {
+            strangers.push(site.unfinished(&format!("203.0.113.{n}")).await);
+        }
+        let closed = timeout(PATIENCE, strangers[0].read_to_end(&mut Vec::new())).await;
+        assert!(
+            closed.is_ok(),
+            "the newer ones took its place, and that of any older one"
+        );
+        drop(slow);
+    };
+    let (consent, ()) = tokio::join!(site.sign_in_with(&query, &shown), flood);
+    assert_eq!(consent.status, 200, "{}", consent.body);
 }

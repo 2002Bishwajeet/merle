@@ -392,7 +392,10 @@ impl<C: Connect> Door<C> {
         match &self.public {
             Some(public) if request.uri().path() != PATH => {
                 self.places().name(connection.id, source);
-                public.answer(request, source).await
+                let admit = || {
+                    self.places().admit(connection, None);
+                };
+                public.answer(request, source, admit).await
             }
             _ => {
                 let grant = self.grant(request.headers(), source).inspect_err(|_| {
@@ -407,7 +410,7 @@ impl<C: Connect> Door<C> {
     }
 
     fn admit(&self, connection: Connection, grant: AgentGrant) -> Result<AgentGrant, Answer> {
-        if !self.places().admit(connection, grant.id) {
+        if !self.places().admit(connection, Some(grant.id)) {
             return Err(busy("Too many connections."));
         }
         let now = SystemTime::now();
@@ -738,7 +741,7 @@ struct Connection {
 #[derive(Default)]
 struct Places {
     last: u64,
-    /// Those that showed no token, or not yet, oldest first.
+    /// Those that showed no credential, or not yet, oldest first.
     strangers: VecDeque<Stranger>,
     /// Those that lost their place and may still show a token, oldest first.
     leaving: VecDeque<Connection>,
@@ -753,7 +756,8 @@ struct Stranger {
 
 struct Known {
     connection: Connection,
-    grant: u64,
+    /// `None` for the owner, who signs in.
+    grant: Option<u64>,
 }
 
 impl Places {
@@ -814,10 +818,11 @@ impl Places {
         }
     }
 
-    /// Moves `connection` to those with a token, of `grant`, if there is a place.
-    fn admit(&mut self, connection: Connection, grant: u64) -> bool {
+    /// Moves `connection` to those with a credential, if there is a place: a token of `grant`, or the owner's
+    /// passkey, for which there always is one.
+    fn admit(&mut self, connection: Connection, grant: Option<u64>) -> bool {
         self.leave(connection.id);
-        let is_room = self.known.len() < KNOWN_MAX;
+        let is_room = grant.is_none() || self.known.len() < KNOWN_MAX;
         if is_room {
             self.known.push(Known { connection, grant });
         }
@@ -840,7 +845,8 @@ impl Places {
 
     /// Closes the connections of every grant that is not in `live`.
     fn keep(&mut self, live: &[u64]) {
-        for revoked in self.known.extract_if(.., |known| !live.contains(&known.grant)) {
+        let is_revoked = |known: &mut Known| known.grant.is_some_and(|grant| !live.contains(&grant));
+        for revoked in self.known.extract_if(.., is_revoked) {
             revoked.connection.close.notify_one();
         }
     }
@@ -878,7 +884,7 @@ mod tests {
         let mut places = Places::default();
         let is_closed = |connection: &Connection| connection.close.notified().now_or_never().is_some();
         let known = places.enter(Some("a".into()));
-        assert!(places.admit(known.clone(), 1));
+        assert!(places.admit(known.clone(), Some(1)));
         let of_a: Vec<_> = (0..4).map(|_| places.enter(Some("a".into()))).collect();
         assert!(!of_a.iter().any(is_closed));
         places.enter(Some("a".into()));
@@ -895,7 +901,7 @@ mod tests {
         assert!(is_closed(&of_a[1]) && !is_closed(&known));
         assert!(places.is_leaving(of_a[1].id) && !places.knows(of_a[1].id));
         assert!(
-            places.admit(of_a[1].clone(), 1),
+            places.admit(of_a[1].clone(), Some(1)),
             "its token was waiting to be read"
         );
         assert!(!places.is_leaving(of_a[1].id));
@@ -923,13 +929,17 @@ mod tests {
         let mut places = Places::default();
         let admitted = (0..70).filter(|n| {
             let connection = places.enter(Some("a".into()));
-            places.admit(connection, n % 2)
+            places.admit(connection, Some(n % 2))
         });
         assert_eq!(admitted.count(), KNOWN_MAX);
+        let owner = places.enter(Some("a".into()));
+        assert!(places.admit(owner.clone(), None), "the owner still signs in");
         places.keep(&[1]);
-        assert_eq!(places.known.len(), KNOWN_MAX / 2);
+        assert_eq!(places.known.len(), KNOWN_MAX / 2 + 1);
+        assert!(places.knows(owner.id));
+        places.leave(owner.id);
         let connection = places.enter(Some("a".into()));
-        assert!(places.admit(connection.clone(), 1));
+        assert!(places.admit(connection.clone(), Some(1)));
         places.leave(connection.id);
         assert_eq!(places.known.len(), KNOWN_MAX / 2);
     }

@@ -58,6 +58,7 @@ fixture = { path = "../fixture" }
 flate2 = "1"
 mail-mcp = { path = ".", features = ["testing"] }
 mail-pgp = { path = "../pgp", features = ["testing"] }
+mail-smime = { path = "../smime", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }
 rmcp = { version = "3.13", default-features = false, features = ["client", "server", "macros", "transport-io", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"

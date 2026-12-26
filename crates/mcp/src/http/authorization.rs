@@ -144,8 +144,14 @@ impl Authorization {
     }
 
     /// Answers a request for anything but MCP. What had no valid credential, and is refused, comes back as an error.
-    pub(super) async fn answer(&self, request: Request<Incoming>, source: &str) -> Result<Answer, Answer> {
-        let answer = self.route(request, source).await;
+    /// `admit` is called once the owner's passkey is checked, before what then takes a while.
+    pub(super) async fn answer(
+        &self,
+        request: Request<Incoming>,
+        source: &str,
+        admit: impl FnOnce(),
+    ) -> Result<Answer, Answer> {
+        let answer = self.route(request, source, admit).await;
         let answer = answer.map_err(|refused| self.count(refused, source));
         let own_page = |mut answer: Answer| {
             let headers = answer.headers_mut();
@@ -156,7 +162,7 @@ impl Authorization {
         answer.map(own_page).map_err(own_page)
     }
 
-    async fn route(&self, request: Request<Incoming>, source: &str) -> Outcome {
+    async fn route(&self, request: Request<Incoming>, source: &str, admit: impl FnOnce()) -> Outcome {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
         let allowed = match path {
@@ -199,7 +205,7 @@ impl Authorization {
         self.check_origin(&parts.headers, for_clients)?;
         let body = read(&parts.headers, body).await.map_err(Refused::Stranger)?;
         match path {
-            "/authorize/sign-in" => self.sign_in(&body, source).await,
+            "/authorize/sign-in" => self.sign_in(&body, source, admit).await,
             "/authorize/decide" => self.decide(&body, source),
             "/passkey/start" => self.start_passkey(&body, source),
             "/passkey/finish" => self.add_passkey(&body, source),
@@ -328,7 +334,7 @@ impl Authorization {
         Ok(accounts)
     }
 
-    async fn sign_in(&self, body: &[u8], source: &str) -> Outcome {
+    async fn sign_in(&self, body: &[u8], source: &str, admit: impl FnOnce()) -> Outcome {
         #[derive(Deserialize)]
         struct SignIn<'a> {
             /// The query the client sent the browser with.
@@ -341,6 +347,7 @@ impl Authorization {
         let asked = asked.map_err(|why| Refused::Stranger(problem(StatusCode::BAD_REQUEST, &why)))?;
         let passkey = self.signed_in(&shown.passkey)?;
         let passkey = passkey.ok_or_else(|| Refused::Wrong(problem(StatusCode::FORBIDDEN, NOT_SIGNED_IN)))?;
+        admit();
         log::info!("the owner signed in with passkey {passkey} to connect an agent");
         self.log("sign_in", None, &format!("ok, passkey {passkey}"), source);
         let signed_in_at = Instant::now();

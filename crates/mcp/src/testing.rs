@@ -65,8 +65,7 @@ impl<'a> Asked<'a> {
 }
 
 impl Passkey {
-    #[expect(clippy::new_without_default, reason = "each one is another")]
-    pub fn new() -> Passkey {
+    pub fn generate() -> Passkey {
         let (random, algorithm) = (SystemRandom::new(), &ECDSA_P256_SHA256_ASN1_SIGNING);
         let made = EcdsaKeyPair::generate_pkcs8(algorithm, &random).expect("ring makes P-256 keys");
         let key = EcdsaKeyPair::from_pkcs8(algorithm, made.as_ref(), &random).expect("ring made it");

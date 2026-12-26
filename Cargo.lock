@@ -6263,6 +6263,7 @@ dependencies = [
  "mail-mime",
  "mail-pgp",
  "mail-service",
+ "mail-smime",
  "mail-store",
  "quick-xml",
  "ring",
