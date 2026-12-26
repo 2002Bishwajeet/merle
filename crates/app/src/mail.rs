@@ -33,7 +33,6 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
-use crate::gravatar::Gravatar;
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
@@ -41,8 +40,10 @@ use crate::profile::{Passwords, Profile};
 use crate::smime;
 
 mod google_photo;
+mod on_gravatar;
 
 use google_photo::Ask;
+use on_gravatar::OnGravatar;
 
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
@@ -159,6 +160,8 @@ pub struct AccountState {
     pub(crate) photo_from_google: bool,
     /// The user went to Google to change the photo there and hasn't come back yet.
     photo_changing: bool,
+    /// What gravatar.com last answered for the account; [`AccountState::on_gravatar`] says whether it holds.
+    gravatar: Option<OnGravatar>,
     worker: Option<Worker>,
     /// Waiting for the keyring to give the password that starts its stopped sync again.
     restarting: bool,
@@ -196,6 +199,15 @@ impl AccountState {
         let name = self.account.name.clone().or(sender);
         name.filter(|name| !name.is_empty())
             .unwrap_or_else(|| self.email())
+    }
+
+    /// The name others see on the account's mail, or its address when it goes out without one.
+    pub(crate) fn seen_as(&self) -> String {
+        let sender = self.account.identities.default_identity();
+        sender
+            .name
+            .filter(|name| !name.is_empty())
+            .unwrap_or(sender.email)
     }
 
     /// How far a fetch is, or that a check the user asked for is under way.
@@ -935,6 +947,7 @@ impl Mail {
             let password = self.profile.passwords.get(&account.host, &account.username);
             let photo = self.store.account_photo(id).ok().flatten();
             let photo = photo.and_then(|png| Photo::decode(&png));
+            let gravatar = self.store.gravatar_answer(id).ok().flatten();
             self.accounts.push(AccountState {
                 account,
                 status: Status::NoPassword,
@@ -946,6 +959,7 @@ impl Mail {
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
                 photo_changing: false,
+                gravatar: gravatar.map(OnGravatar::kept),
                 photo,
                 worker: None,
                 restarting: false,
@@ -2077,7 +2091,8 @@ impl Mail {
         })
     }
 
-    /// Calls `account` `name`, or by its address when `name` is blank. Sync goes on as it was.
+    /// Calls `account` `name`, here and in the mail it sends, or by its address when `name` is blank.
+    /// Sync goes on as it was.
     pub fn rename_account(
         &mut self,
         account: AccountId,
@@ -2087,7 +2102,12 @@ impl Mail {
         self.change_account(
             account,
             |account| {
-                account.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                let mut identity = account.identities.default_identity();
+                let email = identity.email.clone();
+                identity.name.clone_from(&name);
+                account.identities.replace(&email, identity);
+                account.name = name;
                 Ok(())
             },
             cx,
@@ -2172,7 +2192,13 @@ impl Mail {
             .find(|state| state.account.id == account)
             .ok_or("The account was removed.")?;
         let mut changed = state.account.clone();
+        // An account goes by the name others see, once the user gave it that one, also when it is changed
+        // or another address becomes the default in Settings › Compose.
+        let goes_by_it = changed.name.is_some() && changed.name == changed.identities.default_identity().name;
         change(&mut changed)?;
+        if goes_by_it {
+            changed.name = changed.identities.default_identity().name;
+        }
         self.store
             .save_account(&changed)
             .map_err(|error| error.to_string())?;
@@ -2205,11 +2231,6 @@ impl Mail {
                 .ok();
             Ok(())
         })
-    }
-
-    /// Asks gravatar.com for the pictures of accounts.
-    pub(crate) fn gravatar(&self) -> Gravatar {
-        self.profile.gravatar.clone()
     }
 
     pub fn remove_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
@@ -2279,9 +2300,13 @@ impl Mail {
         let AccountState {
             account: removed,
             photo,
+            gravatar,
             ..
         } = self.accounts.remove(index);
-        if let Some(photo) = photo {
+        for photo in [photo, gravatar.and_then(|answered| answered.photo)]
+            .into_iter()
+            .flatten()
+        {
             photo.drop_images(cx);
         }
         self.removing.insert(account);
@@ -2438,6 +2463,7 @@ impl Mail {
                     photo: None,
                     photo_from_google: false,
                     photo_changing: false,
+                    gravatar: None,
                     worker: None,
                     restarting: false,
                     opened: HashMap::new(),

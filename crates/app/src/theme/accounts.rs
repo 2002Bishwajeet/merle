@@ -158,7 +158,23 @@ pub fn settings_add_height() -> Rems {
     rems(56. / REM_SIZE)
 }
 
-pub fn rename_width() -> Rems {
+/// An account's photo in its open row.
+pub fn settings_photo() -> Rems {
+    rems(88. / REM_SIZE)
+}
+
+/// The camera on [`settings_photo`].
+pub fn settings_photo_badge() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// The field with the name others see.
+pub fn name_field_width() -> Rems {
+    rems(360. / REM_SIZE)
+}
+
+/// The most room an account's row gives to when it was last updated.
+pub fn account_status_width() -> Rems {
     rems(260. / REM_SIZE)
 }
 

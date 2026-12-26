@@ -2,7 +2,6 @@
 //! found on Gravatar is placed in it, then kept as the account's photo. A Google account can have its Google
 //! photo instead.
 
-use std::io::Cursor;
 use std::path::PathBuf;
 
 use engine::{AccountId, Provider};
@@ -26,7 +25,6 @@ use crate::photo::{MAX_ZOOM, Photo, Picture, Placement};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const KEY_CONTEXT: &str = "PhotoDialog";
-const UNFIT: &str = "What gravatar.com sent isn't a picture Merle can open.";
 /// How far an arrow key moves the picture, in circle diameters.
 const NUDGE: f32 = 0.05;
 /// How much the slider's step, and `+` and `-`, zoom.
@@ -161,12 +159,11 @@ impl PhotoDialog {
     /// Reads the one file in `paths`.
     fn take(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         match <[PathBuf; 1]>::try_from(paths) {
-            Ok([path]) => self.load(
-                false,
-                move || Picture::open(&path).map_err(Problem::new),
-                window,
-                cx,
-            ),
+            Ok([path]) => {
+                self.asking = false;
+                let opening = cx.background_spawn(async move { Picture::open(&path).map_err(Problem::new) });
+                self.load(opening, window, cx);
+            }
             Err(paths) if paths.is_empty() => {}
             Err(_) => {
                 self.problem = Some(Problem::new("Drop one picture at a time."));
@@ -179,17 +176,17 @@ impl PhotoDialog {
         let Some(address) = self.state(cx).map(AccountState::email) else {
             return;
         };
-        let gravatar = self.mail.read(cx).gravatar();
-        let ask = move || match gravatar.picture(&address) {
-            Ok(bytes) => Picture::decode(Cursor::new(bytes)).map_err(|_| Problem::new(UNFIT)),
-            Err(Missing::TooLarge) => Err(Problem::new(UNFIT)),
-            Err(Missing::None) => Err(Problem::new(format!("There is no Gravatar for {address}."))),
-            Err(Missing::Unreachable) => Err(Problem {
-                text: "gravatar.com couldn't be reached.".into(),
-                again: true,
-            }),
-        };
-        self.load(true, ask, window, cx);
+        let answer = self
+            .mail
+            .update(cx, |mail, cx| mail.ask_gravatar(self.account, cx));
+        let asking = cx.background_spawn(async move {
+            answer.await.map_err(|missing| Problem {
+                text: missing.reason(&address).into(),
+                again: missing == Missing::Unreachable,
+            })
+        });
+        self.asking = true;
+        self.load(asking, window, cx);
     }
 
     /// Has the account show its Google photo, which the circle then has too. When none comes, all stays as
@@ -239,17 +236,9 @@ impl PhotoDialog {
         Some(button)
     }
 
-    /// Runs `read` off the UI thread and places its picture. Until then, and when there is none, the
-    /// circle keeps what it shows.
-    fn load(
-        &mut self,
-        asking: bool,
-        read: impl FnOnce() -> Result<Picture, Problem> + Send + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let reading = cx.background_spawn(async move { read() });
-        self.asking = asking;
+    /// Places the picture `reading` ends in. Until then, and when there is none, the circle keeps what it
+    /// shows.
+    fn load(&mut self, reading: Task<Result<Picture, Problem>>, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = Some(cx.spawn_in(window, async move |this, cx| {
             let read = reading.await;
             this.update_in(cx, |this, window, cx| {
@@ -598,13 +587,14 @@ impl Render for PhotoDialog {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
     use std::net::TcpListener;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    use engine::Account;
     use engine::testing::FakeServer;
+    use engine::{Account, Identity};
     use fixture::HttpServer;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -622,6 +612,7 @@ mod tests {
     use crate::gravatar::{Gravatar, code};
     use crate::inbox::Inbox;
     use crate::mail::Status;
+    use crate::photo::SIDE;
 
     const FIRST: AccountId = AccountId(1);
     const SECOND: AccountId = AccountId(2);
@@ -982,7 +973,7 @@ mod tests {
         demo.click(cx, "photo-save");
         let [(kept, shown), other] = demo.photos(cx);
         let kept = image::load_from_memory(&kept.unwrap()).unwrap();
-        assert_eq!((kept.width(), kept.height(), shown), (128, 128, true));
+        assert_eq!((kept.width(), kept.height(), shown), (SIDE, SIDE, true));
         assert_eq!(other, (None, false));
         assert!(!demo.shows(cx, "photo-circle"));
     }
@@ -1098,7 +1089,7 @@ mod tests {
             ("escape", Some(400)),
             ("photo-cancel", Some(400)),
             ("photo-remove", None),
-            ("photo-save", Some(128)),
+            ("photo-save", Some(SIDE)),
         ] {
             let google = Server::start(vec![Answer::ada(), Answer::ok(PICTURE, png())]);
             let silent = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1138,29 +1129,132 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let demo = Demo::open_with_google(cx, &google, &silent, MAIL_ONLY, |_| {}).await;
         demo.press(cx, &["ctrl-,"]);
-        let offered = [
-            ("account-menu-1", "photo-account-1"),
-            ("account-menu-2", "photo-account-2"),
-        ]
-        .map(|(menu, photo)| {
-            demo.click(cx, menu);
-            demo.click(cx, photo);
-            let offered = demo.shows(cx, "photo-google");
-            demo.press(cx, &["escape"]);
-            offered
-        });
+        let offered =
+            [("account-1", "photo-account-1"), ("account-2", "photo-account-2")].map(|(row, photo)| {
+                demo.click(cx, row);
+                demo.click(cx, photo);
+                let offered = demo.shows(cx, "photo-google");
+                demo.press(cx, &["escape"]);
+                offered
+            });
         assert_eq!(offered, [true, false]);
     }
 
     #[gpui_kit::test]
-    async fn closed_the_focus_returns_to_the_accounts_menu_in_settings(cx: &mut TestAppContext) {
+    async fn closed_the_focus_returns_to_the_button_in_settings(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 404, Vec::new()).await;
         demo.press(cx, &["ctrl-,"]);
-        demo.click(cx, "account-menu-2");
+        demo.click(cx, "account-2");
         demo.click(cx, "photo-account-2");
         assert!(demo.shows(cx, "photo-circle"));
         demo.press(cx, &["escape"]);
         assert!(!demo.shows(cx, "photo-circle"));
-        assert!(demo.focused(cx, "account-menu-2"));
+        assert!(demo.focused(cx, "photo-account-2"));
+    }
+
+    /// Settings › Accounts with the first account open.
+    async fn open_in_settings(cx: &mut TestAppContext, status: u16, body: Vec<u8>) -> Demo {
+        let demo = Demo::open(cx, status, body).await;
+        demo.press(cx, &["ctrl-,"]);
+        demo.click(cx, "account-1");
+        demo
+    }
+
+    const NOT_ASKED: &str = "Not looked up yet. Looking sends a code made from this address to gravatar.com.";
+    const FOUND: &str = "Found for this address. Change it at gravatar.com.";
+    const UNREACHABLE: &str = "gravatar.com couldn't be reached.";
+
+    #[gpui_kit::test]
+    async fn only_look_now_asks_gravatar_and_its_answer_is_kept(cx: &mut TestAppContext) {
+        for (status, body, said, failed, asked_again) in [
+            (200, png(), FOUND, None, false),
+            (404, Vec::new(), "Not found.", None, true),
+            (500, Vec::new(), NOT_ASKED, Some(UNREACHABLE), true),
+        ] {
+            let demo = open_in_settings(cx, status, body).await;
+            let on_gravatar = |cx: &mut TestAppContext| {
+                demo.click(cx, "account-1");
+                demo.click(cx, "account-1");
+                demo.label(cx, "on-gravatar-1")
+            };
+            assert_eq!(on_gravatar(cx), NOT_ASKED);
+            assert_eq!(demo.gravatar.requested(), [""; 0]);
+            demo.click(cx, "look-now-1");
+            assert_eq!(on_gravatar(cx), said);
+            let why = demo.run(cx, |window, _| {
+                window
+                    .try_find("gravatar-failed-1")
+                    .and_then(|failed| failed.label().map(str::to_owned))
+            });
+            assert_eq!(why.as_deref(), failed, "{status}");
+            assert_eq!(demo.shows(cx, "look-now-1"), asked_again, "{status}");
+            assert_eq!(demo.gravatar.requested(), [asked()], "{status}");
+            let kept = cx.update(|cx| demo.mail.read(cx).store().gravatar_answer(FIRST).unwrap());
+            assert_eq!(
+                kept.map(|answer| answer.png.is_some()),
+                match status {
+                    200 => Some(true),
+                    404 => Some(false),
+                    _ => None,
+                }
+            );
+        }
+    }
+
+    /// What the circles of the first account show, and what each says.
+    fn circles(demo: &Demo, cx: &mut TestAppContext) -> [(bool, String); 3] {
+        demo.run(cx, |window, _| {
+            ["seen-by-gravatar", "seen-by-key", "seen-by-others"].map(|id| {
+                let circle = window.find(id);
+                let photo = window
+                    .find_all("avatar-photo")
+                    .iter()
+                    .any(|photo| circle.bounds().contains(&photo.bounds().center()));
+                (photo, circle.label().unwrap_or_default().to_owned())
+            })
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn the_circles_have_a_photo_only_where_gravatar_answered_with_one(cx: &mut TestAppContext) {
+        let letters = [
+            (false, "Apps that ask Gravatar: See \u{201c}A\u{201d}".to_owned()),
+            (false, "People with your key: See \u{201c}A\u{201d}".to_owned()),
+            (false, "Everyone else: See \u{201c}A\u{201d}".to_owned()),
+        ];
+        let found = {
+            let mut found = letters.clone();
+            found[0] = (true, "Apps that ask Gravatar: See your photo".to_owned());
+            found
+        };
+        for (status, body, after) in [(404, Vec::new(), &letters), (200, png(), &found)] {
+            let demo = open_in_settings(cx, status, body).await;
+            demo.click(cx, "photo-account-1");
+            demo.drop_files(cx, &[&demo.picture()]);
+            demo.click(cx, "photo-save");
+            assert!(demo.photos(cx)[0].1);
+            assert_eq!(circles(&demo, cx), letters, "{status}: before it was asked");
+            demo.click(cx, "look-now-1");
+            assert_eq!(&circles(&demo, cx), after, "{status}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn what_use_my_gravatar_finds_shows_in_settings_until_the_address_changes(cx: &mut TestAppContext) {
+        let demo = open_in_settings(cx, 200, png()).await;
+        demo.click(cx, "photo-account-1");
+        demo.click(cx, "photo-gravatar");
+        demo.press(cx, &["escape"]);
+        assert_eq!(demo.label(cx, "on-gravatar-1"), FOUND);
+        demo.mail.update(cx, |mail, cx| {
+            let other = Identity {
+                email: "ada@example.net".into(),
+                ..mail.identities(FIRST).unwrap().default_identity()
+            };
+            mail.save_identity(FIRST, Some(FIRST_ADDRESS), other, cx).unwrap();
+        });
+        demo.settle(cx);
+        assert_eq!(demo.label(cx, "on-gravatar-1"), NOT_ASKED);
+        assert!(!circles(&demo, cx)[0].0);
     }
 }

@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
+pub use accounts::GravatarAnswer;
 pub use agent_changes::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, GRANTS_COUNT_AS,
     LoggedChange, Undone,
@@ -205,6 +206,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0053_login_refused.sql"),
     include_str!("../migrations/0054_remote_grants.sql"),
     include_str!("../migrations/0055_server_sends.sql"),
+    include_str!("../migrations/0056_gravatar_answer.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

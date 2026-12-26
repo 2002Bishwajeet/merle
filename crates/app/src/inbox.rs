@@ -10108,7 +10108,7 @@ mod tests {
         let demo = two_accounts(cx).await;
         archive_everything(&demo, cx);
         demo.run(cx, &|inbox, window, cx| inbox.show_settings(window, cx));
-        click(&demo, cx, "account-menu-2");
+        click(&demo, cx, "account-2");
         click(&demo, cx, "remove-account-2");
         demo.press(cx, "enter");
         let accounts = cx.update(|cx| demo.mail.read(cx).accounts().len());

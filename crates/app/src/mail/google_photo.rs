@@ -268,6 +268,7 @@ mod tests {
         ABOUT, Answer, MAIL_ONLY, MAIL_TOKEN, PERMITTED, PICTURE, PROFILE_TOKEN, Server,
     };
     use crate::mail::{MailEvent, NewAccount, Status};
+    use crate::photo::SIDE;
 
     const ADA: AccountId = AccountId(1);
 
@@ -391,7 +392,7 @@ mod tests {
     async fn a_sign_in_with_google_asks_once_and_shows_the_photo_and_the_name(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, ada());
         opened.sign_in(cx, PERMITTED).await;
-        assert_eq!(opened.shown(cx), ("Ada Lovelace".to_owned(), Some((128, BLUE))));
+        assert_eq!(opened.shown(cx), ("Ada Lovelace".to_owned(), Some((SIDE, BLUE))));
         opened.come_back(cx, 0);
         assert_eq!(
             opened.google.asked(),
@@ -415,7 +416,7 @@ mod tests {
         };
         rename(cx, "Choir");
         opened.sign_in(cx, PERMITTED).await;
-        assert_eq!(opened.shown(cx), ("Choir".to_owned(), Some((128, BLUE))));
+        assert_eq!(opened.shown(cx), ("Choir".to_owned(), Some((SIDE, BLUE))));
         rename(cx, "");
         opened.come_back(cx, 25);
         assert_eq!(opened.google.paths().len(), 4);

@@ -180,7 +180,8 @@ icon_assets!(
         Clock,
         Plug,
         Server,
-        Pencil
+        Pencil,
+        Camera
     ]
 );
 

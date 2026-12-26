@@ -1,5 +1,5 @@
-//! What Merle keeps about an account beside its servers: its photo and where that comes from, and
-//! since when and why it fails.
+//! What Merle keeps about an account beside its servers: its photo and where that comes from, what
+//! Gravatar has for it, and since when and why it fails.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +11,13 @@ use crate::{Result, Store};
 
 /// How long after Google was asked for a photo it is asked again.
 const ASK_GOOGLE_EVERY: u64 = 24 * 60 * 60;
+
+/// What gravatar.com last said about an address: the picture it has, as the PNG kept of it, or none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GravatarAnswer {
+    pub address: String,
+    pub png: Option<Vec<u8>>,
+}
 
 impl Store {
     /// The PNG `account` is drawn with, if it has one.
@@ -78,6 +85,33 @@ impl Store {
         self.conn.execute(
             "UPDATE accounts SET google_asked_at = ?2 WHERE id = ?1",
             params![account.0, at.map(unix_seconds)],
+        )?;
+        Ok(())
+    }
+
+    /// What gravatar.com last answered for `account`, or `None` while it was never asked.
+    pub fn gravatar_answer(&self, account: AccountId) -> Result<Option<GravatarAnswer>> {
+        let answer = self
+            .conn
+            .query_row(
+                "SELECT gravatar_address, gravatar FROM accounts
+                 WHERE id = ?1 AND gravatar_address IS NOT NULL",
+                [account.0],
+                |row| {
+                    Ok(GravatarAnswer {
+                        address: row.get(0)?,
+                        png: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(answer)
+    }
+
+    pub fn set_gravatar_answer(&mut self, account: AccountId, answer: &GravatarAnswer) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET gravatar_address = ?2, gravatar = ?3 WHERE id = ?1",
+            params![account.0, answer.address, answer.png],
         )?;
         Ok(())
     }
