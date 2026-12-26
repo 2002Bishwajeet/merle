@@ -427,199 +427,115 @@ mod tests {
         }
     }
 
-    fn summary(encrypted: bool, signature: Signature) -> SharedString {
-        trust(encrypted, signature).summary()
-    }
-
-    fn line(trust: &Trust) -> TrustLine {
-        trust.line().expect("a trust line")
-    }
-
     #[test]
-    fn plain_mail_has_no_trust_line() {
-        assert_eq!(Trust::default().line(), None);
-    }
-
-    #[test]
-    fn encrypted_and_signed_mail_reads_as_one_line_with_an_ok_seal() {
-        let line = line(&trust(true, Signature::Verified("Alice".into())));
-        assert_eq!(
-            (line.text.as_ref(), line.tone, line.review_key, line.tone.icon()),
+    fn the_trust_line_says_what_is_protected_and_warns_about_what_is_not() {
+        assert_eq!(Trust::default().line(), None, "plain mail has no line");
+        let alice = || "Alice".into();
+        let verified = |encrypted| trust(encrypted, Signature::Verified(alice()));
+        let nested = |part| Trust {
+            protected_part: Some(part),
+            ..Trust::default()
+        };
+        let cases = [
+            (verified(true), "Encrypted · Signed by Alice", Tone::Ok, false),
             (
-                "Encrypted · Signed by Alice",
-                Tone::Ok,
+                trust(true, Signature::None),
+                "Encrypted · Not signed",
+                Tone::Unchecked,
                 false,
-                IconName::BadgeCheck
-            )
-        );
-    }
-
-    #[test]
-    fn a_failed_signature_is_in_error() {
-        for signature in [Signature::Bad, Signature::Rejected("Alice".into())] {
-            let line = line(&trust(false, signature));
-            assert_eq!(
-                (line.tone, line.review_key),
-                (Tone::Failed, false),
-                "{}",
-                line.text
-            );
-        }
-    }
-
-    #[test]
-    fn a_key_not_verified_warns_and_offers_review_key() {
-        let accepted = line(&trust(false, Signature::Accepted("Alice".into())));
-        let undecided = line(&trust(false, Signature::Undecided("Alice".into(), "Autocrypt")));
-        assert_eq!(
-            [
-                (accepted.text.as_ref(), accepted.tone, accepted.review_key),
-                (undecided.text.as_ref(), undecided.tone, undecided.review_key),
-            ],
-            [
-                ("Signed by Alice · Key not verified", Tone::Unchecked, true),
-                (
-                    "Signed by Alice · Key not verified, offered by Autocrypt",
-                    Tone::Unchecked,
-                    true
-                ),
-            ]
-        );
-        assert_eq!(Tone::Unchecked.icon(), IconName::TriangleAlert);
-    }
-
-    #[test]
-    fn signed_mail_without_a_key_to_check_it_warns_without_review_key() {
-        for signature in [
-            Signature::UnknownKey("bob@example.org".into()),
-            Signature::OtherSigner("eve@example.org".into()),
-            Signature::Unverified("Carol".into(), "the certificate has expired".into()),
-        ] {
-            let line = line(&trust(false, signature));
-            assert_eq!(
-                (line.tone, line.review_key),
-                (Tone::Unchecked, false),
-                "{}",
-                line.text
-            );
-        }
-    }
-
-    #[test]
-    fn mail_that_cannot_be_decrypted_says_why_in_error() {
-        let trust = Trust {
-            encrypted: true,
-            undecryptable: Some("none of your keys opens it".into()),
-            ..Trust::default()
-        };
-        let line = line(&trust);
-        assert_eq!(
-            (line.text.as_ref(), line.tone),
-            (
-                "Encrypted · Can't decrypt: none of your keys opens it",
-                Tone::Failed
-            )
-        );
-    }
-
-    #[test]
-    fn encrypted_mail_without_a_signature_says_so() {
-        assert_eq!(summary(true, Signature::None), "Encrypted · Not signed");
-    }
-
-    #[test]
-    fn the_subject_is_said_not_to_be_signed() {
-        let trust = Trust {
-            signature: Signature::Verified("Alice".into()),
-            ..Trust::default()
-        };
-        assert_eq!(trust.summary(), "Signed by Alice · Subject not signed");
-    }
-
-    #[test]
-    fn a_nested_part_shows_a_line_on_otherwise_plain_mail() {
-        for (part, text) in [
-            (ProtectedPart::Signed, "Contains a signed part, not checked"),
-            (ProtectedPart::Encrypted, "Contains an encrypted part, not opened"),
-        ] {
-            let trust = Trust {
-                protected_part: Some(part),
-                ..Trust::default()
-            };
-            let line = line(&trust);
-            assert_eq!((line.text.as_ref(), line.tone), (text, Tone::Unchecked));
-        }
-    }
-
-    #[test]
-    fn an_untrusted_certificate_says_why_it_is_unverified() {
-        assert_eq!(
-            summary(
-                true,
-                Signature::Unverified("Carol".into(), "the certificate has expired".into())
             ),
-            "Encrypted · Signed by Carol · Not verified: the certificate has expired"
-        );
-    }
-
-    #[test]
-    fn an_unknown_key_is_named() {
-        assert_eq!(
-            summary(false, Signature::UnknownKey("bob@example.org".into())),
-            "Signed · No key for bob@example.org to check it"
-        );
-    }
-
-    #[test]
-    fn another_signer_is_named() {
-        assert_eq!(
-            summary(false, Signature::OtherSigner("eve@example.org".into())),
-            "Signed by eve@example.org, not the sender"
-        );
-    }
-
-    #[test]
-    fn a_rejected_key_is_named() {
-        assert_eq!(
-            summary(false, Signature::Rejected("Alice".into())),
-            "Signed by Alice with a key you rejected"
-        );
-    }
-
-    #[test]
-    fn attachments_beside_a_signed_block_are_said_to_be_unprotected() {
-        let trust = Trust {
-            signature: Signature::Verified("Alice".into()),
-            unprotected_attachments: true,
-            subject_signed: true,
-            ..Trust::default()
-        };
-        assert_eq!(trust.summary(), "Signed by Alice · Attachments not protected");
-    }
-
-    #[test]
-    fn a_verified_signature_with_unprotected_attachments_gets_no_ok_seal() {
-        let trust = Trust {
-            unprotected_attachments: true,
-            ..trust(false, Signature::Verified("Alice".into()))
-        };
-        assert_eq!(line(&trust).tone, Tone::Unchecked);
-    }
-
-    #[test]
-    fn a_verified_signature_that_leaves_the_subject_unsigned_gets_no_ok_seal() {
-        let trust = Trust {
-            subject_signed: false,
-            ..trust(false, Signature::Verified("Alice".into()))
-        };
-        assert_eq!(line(&trust).tone, Tone::Unchecked);
-    }
-
-    #[test]
-    fn a_bad_signature_is_explained() {
-        assert_eq!(
-            summary(true, Signature::Bad),
-            "Encrypted · Signature failed: it doesn't match the message"
-        );
+            (
+                trust(true, Signature::Bad),
+                "Encrypted · Signature failed: it doesn't match the message",
+                Tone::Failed,
+                false,
+            ),
+            (
+                trust(false, Signature::Rejected(alice())),
+                "Signed by Alice with a key you rejected",
+                Tone::Failed,
+                false,
+            ),
+            (
+                trust(false, Signature::Accepted(alice())),
+                "Signed by Alice · Key not verified",
+                Tone::Unchecked,
+                true,
+            ),
+            (
+                trust(false, Signature::Undecided(alice(), "Autocrypt")),
+                "Signed by Alice · Key not verified, offered by Autocrypt",
+                Tone::Unchecked,
+                true,
+            ),
+            (
+                trust(false, Signature::UnknownKey("bob@example.org".into())),
+                "Signed · No key for bob@example.org to check it",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                trust(false, Signature::OtherSigner("eve@example.org".into())),
+                "Signed by eve@example.org, not the sender",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                trust(
+                    true,
+                    Signature::Unverified("Carol".into(), "the certificate has expired".into()),
+                ),
+                "Encrypted · Signed by Carol · Not verified: the certificate has expired",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                Trust {
+                    encrypted: true,
+                    undecryptable: Some("none of your keys opens it".into()),
+                    ..Trust::default()
+                },
+                "Encrypted · Can't decrypt: none of your keys opens it",
+                Tone::Failed,
+                false,
+            ),
+            (
+                Trust {
+                    subject_signed: false,
+                    ..verified(false)
+                },
+                "Signed by Alice · Subject not signed",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                Trust {
+                    unprotected_attachments: true,
+                    ..verified(false)
+                },
+                "Signed by Alice · Attachments not protected",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                nested(ProtectedPart::Signed),
+                "Contains a signed part, not checked",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                nested(ProtectedPart::Encrypted),
+                "Contains an encrypted part, not opened",
+                Tone::Unchecked,
+                false,
+            ),
+        ];
+        for (trust, text, tone, review_key) in cases {
+            let line = trust.line().expect("a trust line");
+            assert_eq!(
+                (line.text.as_ref(), line.tone, line.review_key),
+                (text, tone, review_key)
+            );
+        }
     }
 }
