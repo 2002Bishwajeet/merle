@@ -5,10 +5,10 @@
 # fixture that doesn't start fails the check), after the first-launch/ ones, which each start from an empty profile.
 # The others share one profile, which holds a demo account of 10,000 messages next to the fixture's. Last, with the
 # fixture, it measures the memory of the real window under Xvfb after a first sync of 10,000 messages, closed to the
-# tray and after a restart (scripts/ui/memory.sh, which holds the budgets). From seeding the fixture to the end it
-# holds the host-wide lock the fixture_* tests take (crates/fixture), so it never resets the server under another
-# worktree's tests; the fixture starts and seeds while the app builds. Renders with Mesa lavapipe when it is
-# installed, so local and CI numbers compare. Exits non-zero on any failure.
+# tray and after a restart, and its CPU time and wake-ups at rest (scripts/ui/memory.sh, which holds the budgets). From
+# seeding the fixture to the end it holds the host-wide lock the fixture_* tests take (crates/fixture), so it never
+# resets the server under another worktree's tests; the fixture starts and seeds while the app builds. Renders with
+# Mesa lavapipe when it is installed, so local and CI numbers compare. Exits non-zero on any failure.
 #   scripts/ui-check.sh
 #   EVIDENCE_DIR=evidence/13 scripts/ui-check.sh
 set -uo pipefail
@@ -19,7 +19,7 @@ lavapipe=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1)
 xvfb=(xvfb-run -a -s '-screen 0 1280x800x24')
 
 # CI builds the real release profile. Locally the `ui` profile (Cargo.toml) rebuilds much faster.
-# Its memory is only a warning; the release build on CI is the one that counts.
+# Its readings are only a warning; the release build on CI is the one that counts.
 cargo_profile=${UI_CHECK_PROFILE:-$([ -n "${CI:-}" ] && echo release || echo ui)}
 fixture=0
 if command -v podman >/dev/null; then
@@ -46,7 +46,7 @@ for flow in "$PWD"/scripts/ui/*.txt; do play "$flow"; done
 root=$PWD; mkdir -p "$out/900x700"
 (cd "$out/900x700" && GPUI_KIT_DRIVER_SIZE=900x700 GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" <"$root/scripts/ui/onboarding.txt") ||
   { echo "FAIL onboarding.txt at 900x700"; fail=1; }
-if [ $fixture = 0 ]; then echo "ui-check: SKIP scripts/ui/fixture and the memory readings (podman is not installed)"
+if [ $fixture = 0 ]; then echo "ui-check: SKIP scripts/ui/fixture and the memory and idle readings (podman is not installed)"
 elif ! wait $fixture; then echo "FAIL the mail fixture didn't start or seed"; fail=1; fixture=0; fi
 if [ $fixture != 0 ]; then
   # A first launch needs a profile without accounts: each of these gets a temporary one.
@@ -54,9 +54,9 @@ if [ $fixture != 0 ]; then
   for flow in "$PWD"/scripts/ui/fixture/*.txt; do RUST_MAIL_HOME=$profile play "$flow"; done
   started=$SECONDS
   if ! dbus-run-session -- "${xvfb[@]}" scripts/ui/memory.sh "$bin" 9>&-; then
-    if [ "$cargo_profile" = release ]; then echo "FAIL memory"; fail=1
-    else echo "WARN memory, on the '$cargo_profile' profile; CI's release build decides"; fi
+    if [ "$cargo_profile" = release ]; then echo "FAIL memory or idle budgets"; fail=1
+    else echo "WARN memory or idle budgets, on the '$cargo_profile' profile; CI's release build decides"; fi
   fi
-  echo "ui-check: the memory readings took $((SECONDS - started)) s"
+  echo "ui-check: the memory and idle readings took $((SECONDS - started)) s"
 fi
 exit $fail

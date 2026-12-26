@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Measures the real window's memory (scripts/rss.sh) at three points and fails when one is over its budget or a first
-# sync leaves too much behind. It goes through a first launch as a user does: the onboarding, bob's account, and the
-# first sync of his 10,000 messages. Runs under Xvfb with a session bus of its own (scripts/ui-check.sh). It resets the
-# mail fixture, which has to be up, and uses a profile of its own.
+# sync leaves too much behind. Closed to the tray and after the restart, it also watches for a minute what the app does
+# at rest, and fails when that takes more CPU time or wake-ups than its budgets. It goes through a first launch as a
+# user does: the onboarding, bob's account, and the first sync of his 10,000 messages. Runs under Xvfb with a session
+# bus of its own (scripts/ui-check.sh). It resets the mail fixture, which has to be up, and uses a profile of its own.
 #   scripts/ui/memory.sh <app>
-# The budgets, in MB of PSS, are about 10% over what CI's release build measures. docs/HARNESS.md says what each is for.
+# The memory budgets, in MB of PSS, are about 10% over what CI's release build measures, and the ones at rest, in % of
+# one core and wake-ups a second, 20%. docs/HARNESS.md says what each is for.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
 synced_budget=222 closed_budget=138 restart_budget=207
+tray_cpu=0.0035 tray_wakes=0.6 open_cpu=0.34 open_wakes=75.7
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
@@ -57,6 +60,15 @@ measure() {
   scripts/rss.sh "$pid" "$1" "$2" >"$work/$2" || { echo "FAIL memory over budget $2"; fail=1; }
   cat "$work/$2"
 }
+# rest <CPU budget> <wake-ups budget> <when>: watches the app at rest, then has a message arrive, which shows within
+# seconds only when the account was connected and in IDLE: without it, sync looks for mail every 5 minutes.
+rest() {
+  scripts/rss.sh --idle "$pid" "$1" "$2" "$3" || { echo "FAIL busy at rest $3"; fail=1; }
+  scripts/fixture/fill.sh 1 >/dev/null || stop "the fixture took no message"
+  messages=$((messages + 1))
+  for _ in $(seq 100); do [[ $(title) = *"($messages unread)"* ]] && return; sleep 0.1; done
+  stop "the account wasn't in IDLE $3: $(title)"
+}
 # The tray icon's title, which counts the unread mail.
 title() {
   dbus-send --session --print-reply=literal --dest="org.kde.StatusNotifierItem-$pid-1" /StatusNotifierItem \
@@ -87,8 +99,10 @@ measure $synced_budget "after a first sync"
 [[ $(title) = *"($messages unread)"* ]] || stop "the sync didn't bring all $messages messages: $(title)"
 app close
 measure $closed_budget "with the window closed"
+rest $tray_cpu $tray_wakes "with the window closed"
 kill "$pid"; wait "$pid"
 launch
 measure $restart_budget "after a restart"
+rest $open_cpu $open_wakes "with the window open"
 scripts/rss.sh growth "$work/after a first sync" "$work/after a restart" 25 || { echo "FAIL memory left over from a first sync"; fail=1; }
 exit $fail
