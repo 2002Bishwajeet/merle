@@ -74,7 +74,7 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 
 #### A public number
 
-`scripts/rss.sh --gpu <pid>` reads an installed Merle on a computer with a GPU. It prints the split above, the GPU memory, the graphics driver files, whether the software renderer is in use, and each thread's wake-ups a second over the following minute.
+`scripts/rss.sh --gpu <pid>` reads an installed Merle on a computer with a GPU. It prints the split above, the GPU memory, the graphics driver files, whether the software renderer is in use, and the CPU time and wake-ups of the following minute, as in "CPU at rest" below.
 
 1. Install a release build.
 2. Give it an account with 10,000 messages (the fixture's bob, after `scripts/fixture/seed.sh` and `scripts/fixture/fill.sh 10000`) and let the first sync end.
@@ -97,7 +97,7 @@ AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alon
 
 The budgets are what CI's release build measured plus 20%, and change like the memory ones. With the window open, CI is still over the goal: under X11, GPUI wakes the main thread at the display's refresh rate, about 62 times a second, whether or not anything changed (`start_refresh_loop` in gpui-pre-linux's `src/linux/x11/client.rs`).
 
-On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget.
+On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget, and `--gpu` ends with it.
 
 ## Landing
 

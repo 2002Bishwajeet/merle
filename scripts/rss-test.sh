@@ -39,7 +39,7 @@ check() {
   while [ "$1" != -- ]; do words+=("$1"); shift; done; shift
   [ -z "$only" ] || [ "$only" = "$group" ] || return 0
   ran=1
-  out=$(RSS_ROOT=$tmp "$rss" "$@" 2>&1); code=$?
+  out=$(RSS_ROOT=${root-$tmp} "$rss" "$@" 2>&1); code=$?
   out=$(tr -s ' ' <<<"$out")
   [ "$code" = "$want" ] || { echo "FAIL $name: exit $code, want $want:"; sed 's/^/    /' <<<"$out"; fail=1; return; }
   for w in "${words[@]}"; do
@@ -79,26 +79,38 @@ check growth "fails when a first sync leaves more, though less of it is written"
   -- growth "$tmp/synced-more" "$tmp/restarted" 25
 check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
   -- growth "$tmp/synced" /dev/null 25
-# --gpu: the same process, with its open files and threads. Waiting the minute runs $RSS_SLEEP, which moves the made-up
-# threads on.
+# --gpu: the same process, with its open files, threads, bytes and CPU clock. Waiting the minute runs $RSS_SLEEP, which
+# moves the last three on.
 export RSS_SLEEP=$tmp/minute
 # thread <tid> <name> <times it has gone to sleep>
 thread() {
   mkdir -p "$proc/task/$1"
-  echo "$2" >"$proc/task/$1/comm"
-  printf 'Name:\t%s\nvoluntary_ctxt_switches:\t%s\nnonvoluntary_ctxt_switches:\t999\n' "$2" "$3" >"$proc/task/$1/status"
+  printf 'Name:\t%s\nPid:\t%s\nvoluntary_ctxt_switches:\t%s\nnonvoluntary_ctxt_switches:\t999\n' "$2" "$1" "$3" >"$proc/task/$1/status"
 }
-threads() { rm -rf "$proc/task"; thread 7 merle 100; thread 8 "tokio worker" 50; thread 9 short 1; }
+# used <ns of CPU time> <bytes read> <bytes written>
+used() {
+  printf '#!/bin/sh\necho cpu: %s\n' "$1" >"$tmp/usr/bin/python3"
+  printf 'rchar: %s\nwchar: %s\nread_bytes: 0\nwrite_bytes: 0\n' "$2" "$3" >"$proc/io"
+}
+threads() {
+  rm -rf "$proc/task"
+  thread 7 merle 100; thread 8 "tokio worker" 50; thread 9 short 1
+  used 1000000 100 10
+}
+mkdir -p "$tmp/usr/bin"
+used 0 0 0
+chmod +x "$tmp/usr/bin/python3"
 {
   echo '#!/usr/bin/env bash'
-  declare -f thread
-  printf 'proc=%q\n' "$proc"
+  declare -f thread used
+  printf 'tmp=%q proc=%q\n' "$tmp" "$proc"
   cat <<'MINUTE'
 [ "$1" = 60 ] || exit 1
 thread 7 merle 220
 thread 8 "tokio worker" 53
 rm -rf "$proc/task/9"
-thread 10 late 5
+thread 10 late 6
+used 31000000 300 58
 MINUTE
 } >"$RSS_SLEEP"
 chmod +x "$RSS_SLEEP"
@@ -134,12 +146,19 @@ check swap "warns about swapped memory" 0 \
   "warning: 8 MB of the process is swapped out, so the other numbers are too low" \
   -- --gpu "$pid"
 threads
-check wakeups "counts each thread's wake-ups over a minute" 0 \
-  "wake-ups a second, over 60 seconds" \
+check wakeups "ends with the CPU time and each thread's wake-ups over a minute" 0 \
+  "idle for 60 s: 0.0500% of one core, 2.15 wake-ups a second" \
+  " CPU time 30.0 ms" \
+  " read 200 bytes, 0 of them from disk" \
+  " wrote 48 bytes, 0 of them to disk" \
   " 2.00 merle (7)" \
+  " 0.10 late (10)" \
   " 0.05 tokio worker (8)" \
-  " 2 threads started or ended meanwhile and are not listed" \
   -- --gpu "$pid"
+mv "$tmp/usr/bin/python3" "$tmp/python3"
+check wakeups "fails when the CPU time can't be read" 2 \
+  "idle: /usr/bin/python3 can't read the CPU time of process $pid" -- --gpu "$pid"
+mv "$tmp/python3" "$tmp/usr/bin/python3"
 # A GPU client without memory counts only when lavapipe isn't loaded.
 rm -rf "$proc/fdinfo"
 fdinfo 3 5
@@ -168,12 +187,13 @@ check software "runs without a GPU and says so" 0 \
   "software renderer: in use (no GPU is held by the process)" \
   "GPU memory: none reported by the driver" \
   " total 164 138 105 196" \
-  "wake-ups a second, over 60 seconds" \
+  " wake-ups a second thread" \
   -- --gpu "$pid"
 check software "fails when the process is gone" 2 "memory: no process 99999998 to measure" -- --gpu 99999998
 
 if [ -z "$only" ] || [ "$only" = idle ]; then
-  export IDLE_SECONDS=2
+  export IDLE_SECONDS=2 root=
+  unset RSS_SLEEP
   /usr/bin/python3 -c 'import time
 while True: time.sleep(0.02)' &
   waking=$!
