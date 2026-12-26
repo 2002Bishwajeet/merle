@@ -43,16 +43,18 @@ pub(crate) fn client(provider: Provider) -> Option<Client> {
         client_id: "test-client".into(),
         client_secret: words.next(),
         scope: provider.scope().into(),
-        profile_scope: None,
+        profile_scope: Some("profile".into()),
         extra: Vec::new(),
         redirect_host: "127.0.0.1".into(),
     })
 }
 
 /// Has the owner sign in to `provider` as `email` in a browser on any device: with a code to type there
-/// where the provider allows that for mail, or by pasting the address the browser ends on.
+/// where the provider allows that for mail, or by pasting the address the browser ends on. Asks for mail
+/// alone: a server shows no name or photo.
 pub(crate) fn sign_in(provider: Provider, email: &str) -> Result<Grant, Failed> {
-    let client = client(provider).ok_or(Failed::NoClient(provider.name()))?;
+    let mut client = client(provider).ok_or(Failed::NoClient(provider.name()))?;
+    client.profile_scope = None;
     let stopped = |error| Failed::OAuth {
         provider: provider.name(),
         error,

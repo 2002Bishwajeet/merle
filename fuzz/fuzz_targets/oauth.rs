@@ -13,6 +13,7 @@ fn sign_in() -> PastedSignIn {
         client_id: "fuzz".into(),
         client_secret: None,
         scope: "mail".into(),
+        profile_scope: None,
         extra: Vec::new(),
         redirect_host: "127.0.0.1".into(),
     };

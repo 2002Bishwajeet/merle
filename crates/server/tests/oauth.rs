@@ -132,6 +132,11 @@ fn gmail_signs_in_with_the_pasted_address_of_the_browser() {
     let refresh = random_secret();
     let endpoint = TokenEndpoint::start(vec![tokens("access", Some(&refresh))]);
     let pasting = Pasting::start(at(&mut adding(&home, accepting()), "google", &endpoint));
+    let (_, asked) = pasting.url.split_once('?').unwrap();
+    assert_eq!(
+        TokenEndpoint::field(asked, "scope").as_deref(),
+        Some(Provider::Google.scope())
+    );
     let address = redirect_of(&pasting.url, "code=c0de");
     let port = address.split([':', '/']).nth(4).unwrap().parse::<u16>().unwrap();
     assert!(TcpListener::bind((HOST, port)).is_ok() && TcpListener::bind(("::1", port)).is_ok());
