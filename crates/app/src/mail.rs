@@ -1371,7 +1371,6 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 release_page_cache(&mail.store);
                 let bodies = mail.bodies();
-                // Only for a window closed since the last time, and none open or on its way.
                 let code_unused = std::mem::take(&mut mail.code_unused)
                     && cx.windows().is_empty()
                     && !matches!(cx.try_global(), Some(crate::MainWindow::Opening(_)));

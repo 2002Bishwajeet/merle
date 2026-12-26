@@ -281,7 +281,6 @@ mod tests {
     #[gpui_kit::test]
     fn code_is_kept_while_a_window_is_open_or_on_its_way(cx: &mut TestAppContext) {
         let (_directory, _mail, _account) = in_tray(cx);
-        // Closed, then asked back before the mail is quiet: the window is still on its way.
         cx.update(|cx| {
             give_back_soon(cx);
             cx.set_global(crate::MainWindow::Opening(None));
@@ -296,7 +295,6 @@ mod tests {
         cx.run_until_parked();
         given_back_after(cx, QUIET);
         let open = code_given_back();
-        // Another window closing leaves the Inbox open.
         cx.update(give_back_soon);
         given_back_after(cx, QUIET);
         assert_eq!([coming, open, code_given_back()], [0, 0, 0]);
@@ -319,7 +317,6 @@ mod tests {
             mapping("7000-8000", "rw-p", 7, 0, 0),
             mapping("8000-9000", "r--s", 7, 0, 0),
             mapping("9000-a000", "---p", 7, 0, 0),
-            // Another file, and memory of no file.
             mapping("a000-b000", "r-xp", 8, 0, 0),
             mapping("b000-c000", "r--p", 0, 0, 0),
         ]
