@@ -26,7 +26,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div,
 };
 use mail_pgp::PublicKey;
@@ -168,6 +168,7 @@ pub struct SettingsScreen {
     mail: Entity<Mail>,
     focus: FocusHandle,
     area: Area,
+    scroll: ScrollHandle,
     /// Clears the "Saved" stamp a while after the last control saved.
     saved: Option<Task<()>>,
     /// The control whose last change wasn't saved, and why.
@@ -175,7 +176,7 @@ pub struct SettingsScreen {
     /// The row that is open.
     opened: Option<SharedString>,
     checks: HashMap<AccountId, Check>,
-    /// The focus of each account's `⋯` button.
+    /// The focus of each account's `⋯` button, and of its row in Agents.
     menus: HashMap<AccountId, FocusHandle>,
     renaming: Option<accounts::Renaming>,
     identity: Option<identities::IdentityForm>,
@@ -197,6 +198,10 @@ pub struct SettingsScreen {
     finding: Option<Task<()>>,
     /// The address to add to the agents' recipient allowlist.
     allow: Entity<InputState>,
+    /// The higher level picked for the account that is open in Agents, waiting for `Allow`.
+    widening: Option<agents::Widening>,
+    /// Whether the account open in Agents shows its folders, encrypted mail and changes.
+    extras_open: bool,
     category_names: Vec<(Category, Entity<InputState>)>,
     /// What About shows, while it does.
     about: Option<about::About>,
@@ -240,6 +245,7 @@ impl SettingsScreen {
             mail,
             focus,
             area: Area::default(),
+            scroll: ScrollHandle::new(),
             saved: None,
             failed: None,
             opened: None,
@@ -259,6 +265,8 @@ impl SettingsScreen {
             find,
             finding: None,
             allow,
+            widening: None,
+            extras_open: false,
             category_names,
             about: None,
         };
@@ -273,9 +281,12 @@ impl SettingsScreen {
     /// Shows `area`'s view, with the focus in it so Esc returns to the mail.
     pub fn show(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.area = area;
+        self.scroll = ScrollHandle::new();
         self.saved = None;
         self.failed = None;
         self.opened = None;
+        self.widening = None;
+        self.extras_open = false;
         self.renaming = None;
         self.identity = None;
         self.about = match area {
@@ -440,9 +451,14 @@ impl Render for SettingsScreen {
             .test_support()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
+            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                if !this.cancel_widening(window, cx) {
+                    cx.emit(SettingsEvent::Close);
+                }
+            }))
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .text_color(cx.theme().foreground);
         let groups = match self.area {
             Area::Accounts => self.accounts(window, cx),
@@ -480,15 +496,18 @@ impl Render for SettingsScreen {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
 
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, TestAppContext, WindowOptions,
-        px, size,
+        AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
+        WindowOptions, px, size,
     };
 
-    use engine::{Acceptance, AgentAccess};
+    use engine::{Acceptance, AgentAccess, AgentTool, Agents};
+
+    use crate::agents::hidden_at_first;
 
     use super::controls::spaced;
     use super::encryption::key_note;
@@ -748,84 +767,315 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    async fn each_account_has_one_level_control_that_asks_before_opening_it(cx: &mut TestAppContext) {
-        let mut accounts = Vec::new();
+    /// Settings on Agents over two demo accounts, with their settings as `agents` leaves them.
+    async fn on_agents(
+        cx: &mut TestAppContext,
+        agents: impl FnOnce(&mut Agents, [AccountId; 2]),
+    ) -> (Opened, [AccountId; 2]) {
+        let mut accounts = [AccountId(0); 2];
         let opened = open_settings(cx, |store| {
-            accounts.push(crate::demo::seed(store, 0).unwrap());
+            accounts = accounts.map(|_| crate::demo::seed(store, 0).unwrap());
             store
-                .change_settings(|settings| {
-                    settings.agents.enabled = true;
-                    settings.agents.set_access(accounts[0], AgentAccess::Draft);
-                })
+                .change_settings(|settings| agents(&mut settings.agents, accounts))
                 .unwrap();
-            accounts.push(crate::demo::seed(store, 0).unwrap());
         })
         .await;
         opened.show(Area::Agents, cx);
-        let controls: Vec<String> = accounts
-            .iter()
-            .map(|account| format!("agents-access-{}", account.0))
-            .collect();
-        let before: Vec<_> = controls
-            .iter()
-            .map(|control| opened.find(control, cx).unwrap().label().map(str::to_owned))
-            .collect();
-        let level_controls = cx
-            .update_window(opened.window, |_, window, _| {
-                gpui_kit::base::test_support::snapshots(window)
-                    .iter()
-                    .filter_map(|element| element.label())
-                    .filter(|label| label.starts_with("What agents may do: "))
-                    .count()
-            })
-            .unwrap();
-        for control in &controls {
-            let mut focused = false;
-            for _ in 0..60 {
-                focused = opened.find(control, cx).unwrap().focused() == Some(true);
-                if focused {
-                    break;
+        (opened, accounts)
+    }
+
+    fn label(opened: &Opened, id: &str, cx: &mut TestAppContext) -> Option<String> {
+        opened.find(id, cx)?.label().map(str::to_owned)
+    }
+
+    #[gpui_kit::test]
+    async fn tab_reaches_each_account_and_only_the_open_one_has_levels(cx: &mut TestAppContext) {
+        let (opened, accounts) = on_agents(cx, |agents, _| agents.enabled = true).await;
+        let rows = accounts.map(|account| format!("agents-account-{}", account.0));
+        for row in &rows {
+            for _ in 0..10 {
+                if opened.row(row, cx).1 != Some(true) {
+                    opened.press("tab", cx);
                 }
-                opened.press("tab", cx);
             }
-            assert!(focused, "Tab never reached {control}");
+            assert_eq!(opened.row(row, cx), (Some(false), Some(true)), "{row}");
         }
-        opened.click(&controls[1], cx);
-        let offered: Vec<bool> = AgentAccess::ALL
-            .iter()
-            .map(|level| {
-                opened
-                    .find(&format!("{}-{}", controls[1], level.key()), cx)
-                    .is_some()
+        opened.press("space", cx);
+        let levels = accounts.map(|account| {
+            AgentAccess::ALL
+                .iter()
+                .filter(|level| {
+                    let radio = format!("agents-access-{}-{}", account.0, level.key());
+                    opened.find(&radio, cx).is_some()
+                })
+                .count()
+        });
+        assert_eq!(levels, [0, 4]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_lower_level_is_saved_at_once_and_a_higher_one_only_by_allow(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Draft);
+            agents.allow_recipient("grace@example.org", true);
+        })
+        .await;
+        let row = format!("agents-account-{}", ada.0);
+        let radio = |level: &str| format!("agents-access-{}-{level}", ada.0);
+        opened.click(&row, cx);
+
+        opened.click(&radio("send"), cx);
+        let waiting = (
+            opened.stored(cx).agents.access(ada),
+            opened.find(&radio("send"), cx).unwrap().checked(),
+            label(&opened, "agents-widening", cx),
+        );
+        assert_eq!(
+            waiting,
+            (
+                AgentAccess::Draft,
+                Some(true),
+                Some("Agents will also be able to ask you to send to 1 person.".to_owned())
+            )
+        );
+
+        opened.click("agents-allow", cx);
+        let allowed = opened.stored(cx).agents.access(ada);
+        assert_eq!((allowed, opened.row(&row, cx).1), (AgentAccess::Send, Some(true)));
+        assert!(opened.find("agents-widening", cx).is_none());
+
+        opened.click(&radio("read"), cx);
+        assert_eq!(opened.stored(cx).agents.access(ada), AgentAccess::Read);
+        assert!(opened.find("agents-widening", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn every_way_out_of_a_higher_level_leaves_the_old_one_stored(cx: &mut TestAppContext) {
+        let (opened, [ada, other]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Read);
+        })
+        .await;
+        let closed = Rc::new(Cell::new(0));
+        let counted = closed.clone();
+        cx.update(|cx| {
+            cx.subscribe(&opened.screen, move |_, event, _| {
+                counted.set(counted.get() + usize::from(*event == SettingsEvent::Close));
             })
-            .collect();
-        opened.click(&format!("{}-send", controls[1]), cx);
-        let asked = opened.find("agents-ask-what", cx).is_some();
+            .detach();
+        });
+        let row = format!("agents-account-{}", ada.0);
+        let pick = |cx: &mut TestAppContext| {
+            if opened.row(&row, cx).0 == Some(false) {
+                opened.click(&row, cx);
+            }
+            opened.click(&format!("agents-access-{}-send", ada.0), cx);
+            assert!(opened.find("agents-widening", cx).is_some());
+        };
+        let left = |way: &str, cx: &mut TestAppContext| {
+            assert_eq!(opened.stored(cx).agents.access(ada), AgentAccess::Read, "{way}");
+            assert!(opened.find("agents-widening", cx).is_none(), "{way}");
+        };
+
+        pick(cx);
+        opened.click("agents-cancel", cx);
+        left("Cancel", cx);
+
+        pick(cx);
+        opened.press("escape", cx);
+        left("Esc", cx);
+        assert_eq!(closed.get(), 0, "Esc only cancels");
+        opened.press("escape", cx);
+        assert_eq!(closed.get(), 1, "a second Esc leaves");
+
+        pick(cx);
+        opened.click(&format!("agents-account-{}", other.0), cx);
+        left("another row", cx);
+        opened.click(&row, cx);
+        left("the row again", cx);
+
+        pick(cx);
+        opened.show(Area::About, cx);
+        opened.show(Area::Agents, cx);
+        opened.click(&row, cx);
+        left("another page", cx);
+
+        pick(cx);
+        cx.update_window(opened.window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.stored(cx).agents.access(ada), AgentAccess::Read);
+    }
+
+    #[gpui_kit::test]
+    async fn what_a_higher_level_adds_comes_into_view(cx: &mut TestAppContext) {
+        let (opened, [_, other]) = on_agents(cx, |agents, _| agents.enabled = true).await;
+        let low = crate::theme::window_size().map(|side| side * 0.7);
+        cx.simulate_window_resize(opened.window, low);
+        opened.click(&format!("agents-account-{}", other.0), cx);
+        opened.click(&format!("agents-access-{}-read", other.0), cx);
+        opened.act(cx, |_, _| {});
+        let strip = opened
+            .find("agents-widening", cx)
+            .expect("the strip shows")
+            .bounds();
+        let view = opened.find("settings-view/Agents", cx).unwrap().bounds();
+        assert!(strip.bottom() <= view.bottom(), "{strip:?} in {view:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn agents_turned_on_see_nothing_at_first_and_what_they_saw_after_a_pause(cx: &mut TestAppContext) {
+        let (opened, [ada, other]) = on_agents(cx, |_, _| {}).await;
+        let row = format!("agents-account-{}", ada.0);
+        let words = format!("agents-words-{}", ada.0);
+        let levels = |cx: &mut TestAppContext| {
+            let agents = opened.stored(cx).agents;
+            [ada, other].map(|account| (agents.access(account), agents.sees_account(account)))
+        };
+        opened.click("agents-enabled", cx);
+        assert_eq!(levels(cx), [(AgentAccess::Nothing, false); 2]);
+
+        opened.click(&row, cx);
+        opened.click(&format!("agents-access-{}-draft", ada.0), cx);
+        opened.click("agents-allow", cx);
+        assert!(opened.find("agents-ask-what", cx).is_some());
+        assert_eq!(levels(cx), [(AgentAccess::Nothing, false); 2]);
         opened.click("ok", cx);
-        let stored = opened.stored(cx).agents;
+        opened.click("agents-enabled", cx);
         assert_eq!(
             (
-                before,
-                level_controls,
-                offered,
-                asked,
-                accounts
-                    .iter()
-                    .map(|&account| stored.access(account))
-                    .collect::<Vec<_>>(),
-                opened.find("agents-send", cx).is_none()
+                levels(cx),
+                label(&opened, "agents-now", cx).as_deref(),
+                label(&opened, &words, cx).as_deref(),
+                label(&opened, &format!("agents-read-{}", ada.0), cx).as_deref()
             ),
             (
-                ["Read and draft", "Nothing"]
-                    .map(|level| Some(format!("What agents may do: {level}")))
-                    .to_vec(),
-                2,
-                vec![true; 4],
-                true,
-                vec![AgentAccess::Draft, AgentAccess::Send],
-                true
+                [(AgentAccess::Draft, false), (AgentAccess::Nothing, false)],
+                Some("Agents can't see your mail."),
+                Some("Paused: Read and draft"),
+                Some("Read: not allowed")
             )
+        );
+
+        opened.click("agents-enabled", cx);
+        assert_eq!(
+            levels(cx),
+            [(AgentAccess::Draft, true), (AgentAccess::Nothing, false)]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn folders_encrypted_mail_and_changes_start_off_and_junk_warns_once_shown(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Read);
+        })
+        .await;
+        opened.click(&format!("agents-account-{}", ada.0), cx);
+        let extras = format!("agents-extras-{}", ada.0);
+        let decrypt = format!("agents-decrypt-{}", ada.0);
+        assert!(opened.find(&decrypt, cx).is_none());
+        opened.click(&extras, cx);
+
+        let folders = cx.update(|cx| opened.mail.read(cx).store().mailboxes(ada).unwrap());
+        let folders: Vec<_> = folders.into_iter().map(|(_, folder)| folder).collect();
+        let (hostile, others): (Vec<_>, Vec<_>) = folders.iter().partition(|folder| hidden_at_first(folder));
+        let checked = |id: &str, cx: &mut TestAppContext| opened.find(id, cx).unwrap().checked().unwrap();
+        let folder_box = |folder: &engine::Mailbox| format!("agents-folder-{}-{}", ada.0, folder.name);
+        let warning = |folder: &engine::Mailbox| format!("agents-hostile-{}-{}", ada.0, folder.name);
+        assert_eq!(hostile.len(), 2, "Junk and Trash");
+        assert!(others.iter().all(|folder| checked(&folder_box(folder), cx)));
+        assert_eq!(
+            label(&opened, &decrypt, cx).as_deref(),
+            Some("Open encrypted mail")
+        );
+        assert!(!checked(&decrypt, cx));
+        for tool in AgentTool::ALL {
+            let id = format!("agents-tool-{}-{}", ada.0, tool.key());
+            assert!(!checked(&id, cx), "{id}");
+        }
+        for folder in hostile {
+            assert!(!checked(&folder_box(folder), cx));
+            assert!(opened.find(&warning(folder), cx).is_none());
+            opened.click(&folder_box(folder), cx);
+            assert_eq!(
+                label(&opened, &warning(folder), cx).as_deref(),
+                Some("Mail in here may try to give agents orders.")
+            );
+            let agents = opened.stored(cx).agents;
+            assert!(agents.sees_mailbox(ada, &folder.name, folder.purpose()));
+        }
+        assert_eq!(
+            label(&opened, &format!("agents-words-{}", ada.0), cx).as_deref(),
+            Some("Read only, Junk, Trash")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_change_makes_the_level_read_and_goes_off_below_read_and_draft(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Draft);
+        })
+        .await;
+        opened.click(&format!("agents-account-{}", ada.0), cx);
+        opened.click(&format!("agents-extras-{}", ada.0), cx);
+        let read = format!("agents-access-{}-read", ada.0);
+        let said = |cx: &mut TestAppContext| {
+            [&read, &format!("agents-words-{}", ada.0)].map(|id| label(&opened, id, cx).unwrap_or_default())
+        };
+        let before = said(cx);
+        opened.click(&format!("agents-tool-{}-flag", ada.0), cx);
+        let ticked = said(cx);
+        opened.click(&read, cx);
+        assert_eq!(
+            [before, ticked, said(cx)],
+            [
+                [
+                    "Read only. Search and read, without Junk and Trash.",
+                    "Read and draft"
+                ],
+                [
+                    "Read. Search and read, without Junk and Trash. The changes you allowed go off.",
+                    "Read and draft, 1 kind of change"
+                ],
+                ["Read only. Search and read, without Junk and Trash.", "Read only"],
+            ]
+        );
+        assert!(opened.stored(cx).agents.tools.is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn the_columns_have_names_and_each_cell_says_allowed_or_not(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Draft);
+            agents.allow_tool(ada, AgentTool::Flag, true);
+        })
+        .await;
+        let columns = ["account", "read", "draft", "send", "change"].map(|column| {
+            let head = opened.find(&format!("agents-column-{column}"), cx).unwrap();
+            (head.role(), head.label().unwrap_or_default().to_owned())
+        });
+        let cells = ["read", "draft", "send", "change"].map(|column| {
+            let cell = opened.find(&format!("agents-{column}-{}", ada.0), cx).unwrap();
+            (cell.role(), cell.label().unwrap_or_default().to_owned())
+        });
+        assert_eq!(
+            columns,
+            ["Accounts", "Read", "Draft", "Ask to send", "Change"]
+                .map(|name| (Some(Role::ColumnHeader), name.to_owned()))
+        );
+        assert_eq!(
+            cells,
+            [
+                "Read: allowed",
+                "Draft: allowed",
+                "Ask to send: not allowed",
+                "Change: allowed"
+            ]
+            .map(|said| (Some(Role::Cell), said.to_owned()))
         );
     }
 
