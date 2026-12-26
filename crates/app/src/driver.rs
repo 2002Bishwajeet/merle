@@ -9,7 +9,6 @@
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
 //! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
-//! account bob         keep the fixture's bob (or alice) as an account; the next launch syncs its mail for the first time
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
@@ -38,7 +37,11 @@
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
+//! close               close the window
 //! ```
+//!
+//! With [`MODE_VARIABLE`] set to `window` the app runs as it does for a user, and takes the commands
+//! `key`, `type`, `click`, `expect` and `close` for its window ([`listen`]).
 //!
 //! `GPUI_KIT_DRIVER_SIZE=1280x800` sets the window size (the default) at scale factor 1. The
 //! profile is `$RUST_MAIL_HOME`, or a temporary directory, with passwords kept in memory, the
@@ -70,8 +73,9 @@ use crate::mail::Status;
 use crate::profile::{HOME_VARIABLE, Profile};
 use crate::{Body, Inbox, Mail, demo};
 
-/// Set to `stdin` to run the driver instead of the app.
-pub const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
+/// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
+const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
+const WINDOW_MODE: &str = "window";
 const SIZE_VARIABLE: &str = "GPUI_KIT_DRIVER_SIZE";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_millis(50);
@@ -232,7 +236,6 @@ enum Command {
     Open(View),
     Resize(Size<Pixels>),
     Seed(usize),
-    Account(&'static str),
     Deliver(&'static [u8]),
     Announce(&'static [u8]),
     Categorise,
@@ -280,6 +283,7 @@ enum Command {
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
+    Close,
 }
 
 /// `None` for blank lines and `#` comments.
@@ -316,11 +320,6 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .parse()
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
-        "account" => Command::Account(match argument {
-            "alice" => fixture::ALICE.email,
-            "bob" => fixture::BOB.email,
-            _ => return Err(format!("account: expected alice or bob, got {argument:?}")),
-        }),
         "categorise" => Command::Categorise,
         "agent-send" => Command::AgentSend,
         "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
@@ -440,6 +439,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         }),
         "screenshot" if !argument.is_empty() => Command::Screenshot(argument.into()),
         "screenshot" => return Err("screenshot: missing path".into()),
+        "close" => Command::Close,
         "notification-click" => Command::NotificationClick(
             argument
                 .parse()
@@ -544,6 +544,104 @@ impl mail_pgp::KeyClient for DemoKeys {
     }
 }
 
+/// Carries out a command that needs nothing but `window`; returns the rest of its reply.
+fn act(window: &mut Window, command: &Command, cx: &mut gpui_kit::App) -> Result<String, String> {
+    match command {
+        Command::Key { key, count } => {
+            let keystroke =
+                Keystroke::parse_with_os(key, cx.platform_info().os).map_err(|error| error.to_string())?;
+            for _ in 0..*count {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(
+                    KeyUpEvent {
+                        keystroke: keystroke.clone(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            Ok(format!(",\"key\":{key:?},\"count\":{count}"))
+        }
+        Command::Type(text) => {
+            for character in text.chars() {
+                if character == ' ' {
+                    let mut space = Keystroke::parse("space").map_err(|error| error.to_string())?;
+                    space.key_char = Some(" ".into());
+                    window.dispatch_keystroke(space, cx);
+                    window.render_frame(cx);
+                } else {
+                    window.input(&character.to_string(), cx);
+                }
+            }
+            Ok(format!(",\"typed\":{text:?}"))
+        }
+        Command::Click(id) => {
+            let element = target(window, "click", id)?;
+            window.click(element, cx);
+            Ok(format!(",\"click\":{id:?}"))
+        }
+        Command::Expect(id) => match visible(window, id)[..] {
+            [] => Err(format!("expect: {id:?} isn't shown")),
+            _ => Ok(format!(",\"expect\":{id:?}")),
+        },
+        Command::Close => {
+            window.remove_window();
+            Ok(String::new())
+        }
+        _ => Err("the app's own window takes key, type, click, expect and close".into()),
+    }
+}
+
+/// Whether to run the driver instead of the app.
+pub fn is_headless() -> bool {
+    std::env::var_os(MODE_VARIABLE).is_some_and(|mode| mode != WINDOW_MODE)
+}
+
+/// Carries out the commands on stdin in the app's window, when [`MODE_VARIABLE`] asks for it.
+pub fn listen(cx: &mut gpui_kit::App) {
+    if std::env::var_os(MODE_VARIABLE).is_none() {
+        return;
+    }
+    let (sender, lines) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if sender.send_blocking(line).is_err() {
+                return;
+            }
+        }
+    });
+    cx.spawn(async move |cx| {
+        while let Ok(line) = lines.recv().await {
+            let reply = parse(&line).and_then(|command| {
+                command
+                    .map(|command| {
+                        cx.update(|cx| {
+                            let window = cx.windows().first().copied().ok_or("no window is open")?;
+                            window
+                                .update(cx, |_, window, cx| {
+                                    window.render_frame(cx);
+                                    act(window, &command, cx)
+                                })
+                                .map_err(|error| error.to_string())?
+                        })
+                    })
+                    .transpose()
+            });
+            answer(&reply);
+        }
+    })
+    .detach();
+}
+
+/// Prints the reply to a command, but for a blank line or a comment.
+fn answer(reply: &Result<Option<String>, String>) {
+    match reply {
+        Ok(None) => {}
+        Ok(Some(reply)) => println!("{{\"ok\":true{reply}}}"),
+        Err(error) => println!("{{\"ok\":false,\"error\":{error:?}}}"),
+    }
+}
+
 struct Driver {
     cx: HeadlessAppContext,
     mail: Entity<Mail>,
@@ -631,14 +729,8 @@ impl Driver {
             let result = line
                 .map_err(|error| error.to_string())
                 .and_then(|line| self.play(&line));
-            match result {
-                Ok(None) => {}
-                Ok(Some(reply)) => println!("{{\"ok\":true{reply}}}"),
-                Err(error) => {
-                    failed = true;
-                    println!("{{\"ok\":false,\"error\":{error:?}}}");
-                }
-            }
+            failed |= result.is_err();
+            answer(&result);
         }
         i32::from(failed)
     }
@@ -695,25 +787,6 @@ impl Driver {
                     ",\"seeded\":{count},\"ms\":{}",
                     started.elapsed().as_millis()
                 ))
-            }
-            Command::Account(email) => {
-                let mail = self.mail.clone();
-                self.cx
-                    .update(|cx| {
-                        mail.update(cx, |mail, _| {
-                            let store = mail.store_mut();
-                            let id = demo::next_account(store)?;
-                            store.save_account(&demo::account(
-                                id,
-                                None,
-                                fixture::HOST,
-                                fixture::IMAPS_PORT,
-                                email,
-                            ))
-                        })
-                    })
-                    .map_err(|error| error.to_string())?;
-                Ok(format!(",\"account\":{email:?}"))
             }
             Command::Deliver(raw) | Command::Announce(raw) => {
                 let put = match command {
@@ -841,47 +914,8 @@ impl Driver {
                 self.report_sync(SyncEvent::Watching)?;
                 Ok(String::new())
             }
-            Command::Key { key, count } => {
-                self.on_window(|window, cx| {
-                    let keystroke = Keystroke::parse_with_os(&key, cx.platform_info().os)
-                        .map_err(|error| error.to_string())?;
-                    for _ in 0..count {
-                        window.dispatch_keystroke(keystroke.clone(), cx);
-                        window.dispatch_event(
-                            KeyUpEvent {
-                                keystroke: keystroke.clone(),
-                            }
-                            .to_platform_input(),
-                            cx,
-                        );
-                    }
-                    Ok(())
-                })?;
-                Ok(format!(",\"key\":{key:?},\"count\":{count}"))
-            }
-            Command::Type(text) => {
-                self.on_window(|window, cx| {
-                    for character in text.chars() {
-                        if character == ' ' {
-                            let mut space = Keystroke::parse("space").map_err(|error| error.to_string())?;
-                            space.key_char = Some(" ".into());
-                            window.dispatch_keystroke(space, cx);
-                            window.render_frame(cx);
-                        } else {
-                            window.input(&character.to_string(), cx);
-                        }
-                    }
-                    Ok(())
-                })?;
-                Ok(format!(",\"typed\":{text:?}"))
-            }
-            Command::Click(id) => {
-                self.on_window(|window, cx| {
-                    let element = target(window, "click", &id)?;
-                    window.click(element, cx);
-                    Ok(())
-                })?;
-                Ok(format!(",\"click\":{id:?}"))
+            Command::Key { .. } | Command::Type(_) | Command::Click(_) | Command::Close => {
+                self.on_window(|window, cx| act(window, &command, cx))
             }
             Command::Drag { from, to } => {
                 let from = self.row("drag", from)?;
@@ -916,11 +950,8 @@ impl Driver {
                 Ok(format!(",\"hover\":{id:?}"))
             }
             Command::Expect(id) => {
-                let element = self.row("expect", id.clone())?;
-                self.on_window(|window, _| match visible(window, &element)[..] {
-                    [] => Err(format!("expect: {id:?} isn't shown")),
-                    _ => Ok(format!(",\"expect\":{id:?}")),
-                })
+                let element = self.row("expect", id)?;
+                self.on_window(|window, cx| act(window, &Command::Expect(element), cx))
             }
             Command::ExpectGone(id) => {
                 let Ok(element) = self.row("expect-gone", id.clone()) else {
@@ -1162,28 +1193,6 @@ mod tests {
         for refused in ["google", "google ada@gmail.com"] {
             assert!(parse(refused).is_err(), "{refused}");
         }
-    }
-
-    #[test]
-    fn account_keeps_a_fixture_account_for_the_next_launch_to_sync() {
-        let (mut driver, _scratch) = demo_driver();
-        play(&mut driver, "account bob");
-        let mail = driver.mail.clone();
-        let (kept, open) = driver.cx.update(|cx| {
-            let mail = mail.read(cx);
-            (mail.store().accounts().unwrap(), mail.accounts().len())
-        });
-        let bob = kept.last().unwrap();
-        assert_eq!(
-            (bob.username.as_str(), bob.host.as_str(), bob.port),
-            (fixture::BOB.email, fixture::HOST, fixture::IMAPS_PORT)
-        );
-        assert_eq!(
-            (kept.len(), open),
-            (2, 1),
-            "this launch leaves the new account alone"
-        );
-        assert!(parse("account carol").is_err());
     }
 
     #[test]

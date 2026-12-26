@@ -28,7 +28,7 @@ fn main() {
     }
     app::diagnostics::start();
     #[cfg(feature = "driver")]
-    if std::env::var_os(app::driver::MODE_VARIABLE).is_some() {
+    if app::driver::is_headless() {
         std::process::exit(app::driver::run());
     }
     #[cfg(any(debug_assertions, feature = "driver"))]
@@ -80,6 +80,8 @@ fn main() {
             .detach_and_log_err(cx);
             return;
         }
+        #[cfg(feature = "driver")]
+        app::driver::listen(cx);
         match profile.and_then(|profile| Mail::open(profile, cx)) {
             Ok(mail) => {
                 app::desktop::start(cx);

@@ -1,28 +1,42 @@
 #!/usr/bin/env bash
 # Measures the real window's memory (scripts/rss.sh) at three points and fails when one is over its budget or a first
-# sync leaves too much behind. Runs under Xvfb with a session bus of its own (scripts/ui-check.sh). It resets the mail
-# fixture, which has to be up, and uses a profile of its own.
+# sync leaves too much behind. It goes through a first launch as a user does: the onboarding, bob's account, and the
+# first sync of his 10,000 messages. Runs under Xvfb with a session bus of its own (scripts/ui-check.sh). It resets the
+# mail fixture, which has to be up, and uses a profile of its own.
 #   scripts/ui/memory.sh <app>
 # The budgets, in MB of PSS, are about 10% over what CI's release build measures. docs/HARNESS.md says what each is for.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
-app=$1 messages=10000
+bin=$1 messages=10000
 synced_budget=300 closed_budget=300 restart_budget=300
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
 fail=0
+touch "$work/app.log"
 stop() { echo "FAIL memory: $1"; tail -20 "$work/app.log"; exit 1; }
 
 cc -O2 -shared -fPIC -ftls-model=initial-exec -o "$work/renderer-heap.so" scripts/ui/renderer-heap.c || stop "no cc"
 { scripts/fixture/seed.sh && scripts/fixture/fill.sh $messages; } || stop "the fixture took no mail"
-echo "account bob" | GPUI_KIT_DRIVER=stdin "$app" >"$work/app.log" 2>&1 || stop "the driver kept no account"
-/usr/bin/python3 scripts/ui/desktop.py tray >"$work/tray.log" 2>&1 &
+/usr/bin/python3 scripts/ui/tray.py >"$work/tray.log" 2>&1 &
 for _ in $(seq 50); do grep -q ready "$work/tray.log" && break; sleep 0.1; done
 
+# The app reads commands from this script and answers each with a line (crates/app/src/driver.rs, `listen`).
 launch() {
   rm -f "$RENDERER_HEAP"
-  LD_PRELOAD=$work/renderer-heap.so "$app" >"$work/app.log" 2>&1 & pid=$!
+  coproc app { LD_PRELOAD=$work/renderer-heap.so GPUI_KIT_DRIVER=window exec "$bin" 2>"$work/app.log"; }
+  pid=$app_PID
+}
+# Repeats a command for up to 30 seconds, until what it names shows.
+app() {
+  local answer=
+  for _ in $(seq 150); do
+    echo "$1" >&"${app[1]}"
+    IFS= read -r -t 30 answer <&"${app[0]}" || break
+    [[ $answer = '{"ok":true'* ]] && return
+    sleep 0.2
+  done
+  stop "$1: ${answer:-no answer}"
 }
 # Waits until the app has used almost no CPU for 10 seconds, longer than the quiet it waits for before it gives memory
 # back (crates/app/src/memory.rs).
@@ -45,17 +59,36 @@ measure() {
   echo "$reading"
   private=$(sed -n 's/^memory .* MB PSS, \([0-9]*\) MB private.*/\1/p' <<<"$reading")
 }
-unread() {
+# The tray icon's title, which counts the unread mail.
+title() {
   dbus-send --session --print-reply=literal --dest="org.kde.StatusNotifierItem-$pid-1" /StatusNotifierItem \
     org.freedesktop.DBus.Properties.Get string:org.kde.StatusNotifierItem string:Title
 }
 
 launch
+while IFS= read -r command; do app "$command"; done <<'COMMANDS'
+click welcome-get-started
+expect setup-email
+type bob@rust-mail.test
+key enter
+expect setup-sign-in
+click setup-host
+type 127.0.0.1
+click setup-port
+key ctrl-a
+type 31993
+click setup-password
+type bob-fixture-pw
+key enter
+click seal-go
+click seal-continue
+click first-sync-continue
+expect bob@rust-mail.test/Inbox
+COMMANDS
 measure $synced_budget "after a first sync"
 synced=$private
-title=$(unread)
-[[ $title = *"($messages unread)"* ]] || stop "the sync didn't bring all $messages messages: $title"
-/usr/bin/python3 scripts/ui/desktop.py close || stop "the window didn't close"
+[[ $(title) = *"($messages unread)"* ]] || stop "the sync didn't bring all $messages messages: $(title)"
+app close
 measure $closed_budget "with the window closed"
 kill "$pid"; wait "$pid"
 launch
