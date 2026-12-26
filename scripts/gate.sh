@@ -22,7 +22,8 @@ fi
 tests=("${scope[@]}")
 if [ "${scope[0]:-}" = --workspace ]; then
   members=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]))') || exit 1
-  tests=(); for p in $members $(basename -a third_party/*/); do tests+=(-p "$p"); done
+  tests=(); for p in $members; do tests+=(-p "$p"); done
+  for d in third_party/*/; do [ -d "$d" ] && tests+=(-p "$(basename "$d")"); done
 fi
 # Red/green (the diff guard's redgreen.command) builds only these crates, on the branch and on the base commit.
 export GATE_SCOPE="${tests[*]}"

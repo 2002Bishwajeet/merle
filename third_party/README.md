@@ -19,7 +19,7 @@ Why: the published crate starts Vulkan and OpenGL together and draws with one. S
 A GPUI Kit upgrade that needs another version leaves the patch unused, and the gate fails (`scripts/harness/patches.sh`). Then:
 
 1. Check whether the new release makes the change unnecessary. If so, delete the copy and its `[patch.crates-io]` line.
-2. Unpack the old and the new version's `.crate` files from crates.io, and save our change: `diff -ruN <old> third_party/gpui-pre-wgpu > ours.patch`.
+2. Unpack the old and the new version's `.crate` files from crates.io into `old/` and `new/`, and save our change: `diff -ruN old/gpui-pre-wgpu-<version> third_party/gpui-pre-wgpu > ours.patch`. Both paths need two parts, for the `-p2` below.
 3. Replace the copy with the new version as published, and commit it alone.
 4. Run `patch -p2 -d third_party/gpui-pre-wgpu < ours.patch`, fix what doesn't apply, and commit. Every changed file keeps its "Modified by Merle" line.
 5. Run `cargo update gpui-pre-wgpu` and `cargo nextest run -p gpui-pre-wgpu`, and update this file and `THIRD_PARTY_NOTICES.md`.
