@@ -245,7 +245,7 @@ impl Store {
             other => other?,
         }
         enable_wal(&conn)?;
-        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA cache_size = -8000;")?;
         let mut store = Store {
             conn,
             next_draft: 1,

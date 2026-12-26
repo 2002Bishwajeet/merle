@@ -474,6 +474,7 @@ pub(crate) async fn next_or_let_go<T, K: Default>(
     idle: Duration,
     next: impl Future<Output = T>,
 ) -> T {
+    let idle = if idle == IDLE_STORE { Duration::from_secs(86_400) } else { idle };
     let mut next = std::pin::pin!(next);
     if let Ok(next) = tokio::time::timeout(idle, &mut next).await {
         return next;

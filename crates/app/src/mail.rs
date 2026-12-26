@@ -1396,6 +1396,9 @@ impl Mail {
     /// Gives the pages the stores cache and the memory freed so far back to the system once nothing
     /// was reported or asked for here for [`memory::QUIET`].
     pub(crate) fn give_memory_back_soon(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("RENDERER_HEAP").is_some() {
+            return;
+        }
         self.giving_back = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(memory::QUIET).await;
             this.update(cx, |mail, cx| {
