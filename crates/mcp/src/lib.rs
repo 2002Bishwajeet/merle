@@ -23,7 +23,7 @@ pub use attachment::read_any;
 pub use http::authorize_any;
 pub use http::{Documents, HttpEndpoint, Times};
 pub use run::{KeyringConnect, run_default};
-pub use scope::{DEFAULT_SCOPE, ScopeError, check_scope};
+pub use scope::{DEFAULT_SCOPE, SEND_SCOPE, ScopeError, check_scope};
 pub use server::MailServer;
 
 /// The longest message the server reads: a call carrying 20 MB of attachments as base64, with

@@ -9,7 +9,7 @@ use mail_parser::{Message, MessageParser, MessagePart};
 use crate::{
     Address, BodyPart, Envelope, Error, FlagUpdate, Flags, HeaderMarks, IdleEvent, ImapSession, Mailbox,
     MailboxRole, MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section,
-    StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields,
+    StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields, list_id,
 };
 
 const DELIMITER: char = '/';
@@ -971,6 +971,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         in_reply_to: header("In-Reply-To").map(|v| bare_id(&v)),
         references: header("References").map_or_default(|v| v.split_whitespace().map(bare_id).collect()),
         marks: HeaderMarks::of(&headers),
+        list_id: list_id(&headers),
     }
 }
 
@@ -1314,6 +1315,7 @@ Hello.\r\n";
             in_reply_to: Some("0@example.org".into()),
             references: vec!["a@example.org".into(), "0@example.org".into()],
             marks: HeaderMarks::default(),
+            list_id: None,
         };
         assert_eq!(
             summaries.iter().map(|s| &s.envelope).collect::<Vec<_>>(),

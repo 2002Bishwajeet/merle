@@ -34,6 +34,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
+use crate::server::CameFrom;
 use crate::shared::Shared;
 use crate::{MAX_MESSAGE, MailServer, scope};
 
@@ -402,7 +403,7 @@ impl<C: Connect> Door<C> {
                     self.places().name(connection.id, source);
                 })?;
                 match self.admit(connection, grant) {
-                    Ok(grant) => Ok(self.pass_on(request, grant).await),
+                    Ok(grant) => Ok(self.pass_on(request, grant, source).await),
                     Err(refusal) => Ok(refusal),
                 }
             }
@@ -518,7 +519,7 @@ impl<C: Connect> Door<C> {
         name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
     }
 
-    async fn pass_on(&self, request: Request<Incoming>, grant: AgentGrant) -> Answer {
+    async fn pass_on(&self, request: Request<Incoming>, grant: AgentGrant, source: &str) -> Answer {
         if request.uri().path() != PATH {
             return says(StatusCode::NOT_FOUND, "MCP is at /mcp.");
         }
@@ -537,6 +538,7 @@ impl<C: Connect> Door<C> {
         let missing = self.public.as_ref().and_then(|_| missing_scope(&body, &grant));
         let caller = Caller::new(grant.id);
         parts.extensions.insert(Arc::new(grant));
+        parts.extensions.insert(CameFrom(source.to_owned()));
         let request = Request::from_parts(parts, Full::new(body));
         let (answer, no_session_left) = CALLER
             .scope(caller, async {

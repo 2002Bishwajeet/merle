@@ -10,6 +10,8 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+# The digest an approval of an agent's send is bound to (ADR-0009, section 6).
+blake3 = "1"
 engine = { path = "../engine" }
 env_logger = { version = "0.11", default-features = false }
 # Mail exchanger lookups for account autoconfig.

@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, Category, DEFAULT_MAX_BODY, MailboxRole, holds_junk};
+use crate::{AccountId, Category, DEFAULT_MAX_BODY, MailboxRole, TabRefused, holds_junk};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -173,13 +173,6 @@ keyed!(SenderPhotos { KeysOnly => "keys_only", WrittenTo => "written_to", Everyo
 keyed!(UpdateChannel { Stable => "stable", Beta => "beta", Alpha => "alpha" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
-keyed!(Category {
-    Primary => "primary",
-    Updates => "updates",
-    Promotions => "promotions",
-    Social => "social",
-    Forums => "forums",
-});
 keyed!(AgentAccess { Nothing => "nothing", Read => "read", Draft => "draft", Send => "send" });
 keyed!(AgentTool {
     MarkRead => "mark_read",
@@ -419,51 +412,99 @@ impl NotifyAccounts {
     }
 }
 
-/// How the user has the categories of Inbox mail (#175). The categories themselves are fixed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A tab over the Inbox, as the user has it. Its rules are the store's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub category: Category,
+    pub name: String,
+    /// Not shown: its mail is listed in Primary, which is never hidden.
+    pub hidden: bool,
+    /// The model learns from what the user moves here, and files the next ones like it.
+    pub learn: bool,
+}
+
+/// How the user has the tabs of Inbox mail (#175, #692).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Categories {
-    /// Not shown: their mail is listed in Primary, which is never among them.
-    pub off: Vec<Category>,
-    /// What the user calls a category, by category.
-    pub names: Vec<(Category, String)>,
+    /// In order, Primary first. Which there are and their order change in the store, not by saving
+    /// settings.
+    pub tabs: Vec<Tab>,
     /// Write each category to the server too, as [`Category::keyword`].
     pub on_server: bool,
 }
 
+impl Default for Categories {
+    fn default() -> Self {
+        let tabs = Category::BUILT_IN.map(|category| Tab {
+            category,
+            name: category.label().to_owned(),
+            hidden: false,
+            learn: true,
+        });
+        Self {
+            tabs: tabs.into(),
+            on_server: false,
+        }
+    }
+}
+
 impl Categories {
+    fn tab(&self, category: Category) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.category == category)
+    }
+
+    fn tab_mut(&mut self, category: Category) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.category == category)
+    }
+
     pub fn is_on(&self, category: Category) -> bool {
-        !self.off.contains(&category)
+        self.tab(category).is_some_and(|tab| !tab.hidden)
     }
 
     /// Shows `category`, or with `on` false lists its mail in Primary, which is always on.
     pub fn turn_on(&mut self, category: Category, on: bool) {
-        self.off.retain(|&off| off != category);
-        if !on && category != Category::Primary {
-            self.off.push(category);
+        if let Some(tab) = self.tab_mut(category) {
+            tab.hidden = !on && category != Category::Primary;
         }
     }
 
-    /// The name the user gave `category`, or its own.
+    /// Has the model learn from what the user moves to `category`, or no longer.
+    pub fn learn(&mut self, category: Category, on: bool) {
+        if let Some(tab) = self.tab_mut(category) {
+            tab.learn = on;
+        }
+    }
+
     pub fn name(&self, category: Category) -> &str {
-        self.names
-            .iter()
-            .find(|(named, _)| *named == category)
-            .map_or(category.label(), |(_, name)| name)
+        self.tab(category)
+            .map_or(category.label(), |tab| tab.name.as_str())
     }
 
-    /// Calls `category` `name`; a blank one gives it its own name back.
-    pub fn rename(&mut self, category: Category, name: &str) {
-        self.names.retain(|(named, _)| *named != category);
+    /// `name` as the tab `category`, or with `None` a new one, may be called.
+    pub fn free_name(&self, category: Option<Category>, name: &str) -> Result<String, TabRefused> {
         let name = name.trim();
-        if !name.is_empty() && name != category.label() {
-            self.names.push((category, name.to_owned()));
+        if name.is_empty() {
+            return Err(TabRefused::NoName);
         }
+        let used =
+            |tab: &&Tab| Some(tab.category) != category && tab.name.to_lowercase() == name.to_lowercase();
+        match self.tabs.iter().find(used) {
+            Some(tab) => Err(TabRefused::NameUsed(tab.name.clone())),
+            None => Ok(name.to_owned()),
+        }
+    }
+
+    /// Calls `category` `name`, or keeps its name when that is refused.
+    pub fn rename(&mut self, category: Category, name: &str) -> Result<(), TabRefused> {
+        let name = self.free_name(Some(category), name)?;
+        self.tab_mut(category).ok_or(TabRefused::Deleted)?.name = name;
+        Ok(())
     }
 
     /// The categories shown, in order.
     pub fn shown(&self) -> Vec<Category> {
-        let all = Category::ALL.iter().copied();
-        all.filter(|&category| self.is_on(category)).collect()
+        let shown = self.tabs.iter().filter(|tab| !tab.hidden);
+        shown.map(|tab| tab.category).collect()
     }
 
     /// The categories whose mail the view of `category` lists: its own, and for Primary also those
@@ -471,7 +512,8 @@ impl Categories {
     pub fn listed_in(&self, category: Category) -> Vec<Category> {
         let mut listed = vec![category];
         if category == Category::Primary {
-            listed.extend(&self.off);
+            let hidden = self.tabs.iter().filter(|tab| tab.hidden);
+            listed.extend(hidden.map(|tab| tab.category));
         }
         listed
     }
@@ -716,15 +758,24 @@ mod tests {
     }
 
     #[test]
-    fn a_category_goes_by_the_name_given_to_it_until_that_is_blank() {
+    fn a_tab_keeps_its_name_when_the_new_one_is_empty_or_another_tabs() {
         let mut categories = Categories::default();
-        categories.rename(Category::Forums, " Lists ");
-        let renamed = categories.name(Category::Forums).to_owned();
-        categories.rename(Category::Forums, "  ");
+        categories.rename(Category::Forums, " Lists ").unwrap();
         assert_eq!(
-            (renamed.as_str(), categories.name(Category::Forums)),
-            ("Lists", "Forums")
+            [
+                categories.rename(Category::Forums, "  "),
+                categories.rename(Category::Forums, "SOCIAL"),
+                categories.rename(Category::Forums, "lists"),
+                categories.rename(Category::Own(1), "Choir"),
+            ],
+            [
+                Err(TabRefused::NoName),
+                Err(TabRefused::NameUsed("Social".into())),
+                Ok(()),
+                Err(TabRefused::Deleted),
+            ]
         );
+        assert_eq!(categories.name(Category::Forums), "lists");
     }
 
     #[test]

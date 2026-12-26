@@ -2325,7 +2325,8 @@ async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut Tes
                 settings.agents.allow_recipient(&long, true);
                 settings
                     .categories
-                    .rename(engine::Category::Forums, &"A long name ".repeat(12));
+                    .rename(engine::Category::Forums, &"A long name ".repeat(12))
+                    .unwrap();
             })
             .unwrap();
         let key = mail_pgp::PublicKey::from_armored(include_str!("fixtures/bob-and-boss.pub.asc")).unwrap();

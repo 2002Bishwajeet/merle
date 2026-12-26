@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(changed("-cM", "-c%3D"), NotAsked::NoS256);
         assert_eq!(changed("%2Fmcp", "%2Fmcp%2F"), NotAsked::OtherResource);
         assert_eq!(
-            changed("&scope=read+draft", "&scope=send+move"),
+            changed("&scope=read+draft", "&scope=trash+move"),
             NotAsked::NoScope
         );
         for client_id in [
@@ -325,7 +325,7 @@ mod tests {
             let query = QUERY.replace("&scope=read+draft", scope);
             Asked::read(&query, RESOURCE).unwrap().scopes
         };
-        assert_eq!(scopes("&scope=send+draft+read+trash"), ["read", "draft"]);
+        assert_eq!(scopes("&scope=send+draft+read+trash"), ["read", "draft", "send"]);
         assert_eq!(scopes("&scope=draft"), ["draft"]);
         assert_eq!(scopes(""), ["read"]);
     }

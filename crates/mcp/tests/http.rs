@@ -767,18 +767,22 @@ async fn at_most_32_sessions_exist() {
 }
 
 #[tokio::test]
-async fn send_email_is_neither_listed_nor_accepted() {
+async fn sending_is_neither_listed_nor_accepted_without_a_page_to_approve_on() {
     let setup = setup();
     let here = setup.listen().await;
-    let scopes = [all_scopes(), vec!["send", "send_email"]].concat();
+    let scopes = [all_scopes(), vec!["send"]].concat();
     let (_, token) = setup.token(&scopes);
     let client = connect(here, &token).await;
-    assert!(!tools(&client).await.contains(&"send_email".to_owned()));
+    let listed = tools(&client).await;
+    assert!(!listed.iter().any(|tool| tool.starts_with("send_")), "{listed:?}");
     let instructions = client.peer_info().and_then(|server| server.instructions.clone());
     assert!(!instructions.unwrap().contains("send_email"));
     let args = json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?"});
     assert!(failed(&call(&client, "send_email", args).await));
-    assert!(setup.store().pending_agent_send().unwrap().is_none());
+    assert!(failed(&call(&client, "send_status", json!({ "send": 1 })).await));
+    let store = setup.store();
+    let queued = store.waiting_sends(std::time::SystemTime::now()).unwrap();
+    assert!(queued.is_empty() && store.pending_agent_send().unwrap().is_none());
 }
 
 #[tokio::test]

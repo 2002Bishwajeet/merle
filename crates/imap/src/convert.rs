@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{
     Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, HeaderMarks, Mailbox, MailboxRole,
     MessageStructure, MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange,
-    UidValidity, header_fields,
+    UidValidity, header_fields, list_id,
 };
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
@@ -419,6 +419,7 @@ pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> En
             .flat_map(|(_, ids)| message_ids(ids))
             .collect(),
         marks: HeaderMarks::of(&fields),
+        list_id: list_id(&fields),
     }
 }
 
@@ -763,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn a_list_id_among_the_fields_marks_bulk_mail_and_is_no_reference() {
+    fn a_list_id_among_the_fields_marks_bulk_mail_names_its_list_and_is_no_reference() {
         let header =
             "References: <30@corpus.rust-mail.test>\r\nList-Id: Users <users.rust-mail.test>\r\n\r\n";
         let line = format!(
@@ -772,8 +773,16 @@ mod tests {
         );
         let envelope = Fetched::new(&fetch_items(&line)).summary().unwrap().envelope;
         assert_eq!(
-            (envelope.references, envelope.marks.sent_in_bulk()),
-            (vec!["<30@corpus.rust-mail.test>".to_owned()], true)
+            (
+                envelope.references,
+                envelope.marks.sent_in_bulk(),
+                envelope.list_id
+            ),
+            (
+                vec!["<30@corpus.rust-mail.test>".to_owned()],
+                true,
+                Some("users.rust-mail.test".to_owned())
+            )
         );
     }
 

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{Address, Envelope, HeaderMarks, header_fields};
+use engine::{Address, Envelope, HeaderMarks, header_fields, list_id};
 use mail_parser::{AddressList, Charset, Encoding, Message, MessageParser, MessagePart, PartKind};
 
 use crate::rich::escape_html;
@@ -134,6 +134,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
                 .references()
                 .map_or_default(|ids| ids.iter().map(str::to_owned).collect()),
             marks: HeaderMarks::of(&fields),
+            list_id: list_id(&fields),
         },
         reply_to: addresses(message.reply_to()),
         text,
@@ -578,6 +579,7 @@ mod tests {
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],
             marks: HeaderMarks::default(),
+            list_id: None,
         };
         assert_eq!(msg.envelope, expected);
         assert_eq!(msg.reply_to[0].email, "list@example.com");

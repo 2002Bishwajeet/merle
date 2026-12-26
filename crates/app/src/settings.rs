@@ -1,5 +1,5 @@
 //! Settings (#26, #263): one view per area, shown in the sheet while the sidebar lists the
-//! areas. Each is one column of plain rows (docs/DESIGN.md, "Settings"). Every control saves itself
+//! areas. Each is one column of plain rows, but About (docs/DESIGN.md, "Settings"). Every control saves itself
 //! and says so. This file has the screen, the areas and saving; each area has a file of its own, and
 //! `controls` what they share.
 
@@ -203,6 +203,8 @@ pub struct SettingsScreen {
     /// Whether the account open in Agents shows its folders, encrypted mail and changes.
     extras_open: bool,
     category_names: Vec<(Category, Entity<InputState>)>,
+    /// What About shows, while it does.
+    about: Option<about::About>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -221,7 +223,7 @@ impl SettingsScreen {
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let categories = mail.read(cx).settings().categories.clone();
         let mut category_names = Vec::new();
-        for &category in Category::ALL {
+        for category in Category::BUILT_IN {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(category.label())
@@ -266,6 +268,7 @@ impl SettingsScreen {
             widening: None,
             extras_open: false,
             category_names,
+            about: None,
         };
         screen.reload_keys(cx);
         screen
@@ -286,6 +289,10 @@ impl SettingsScreen {
         self.extras_open = false;
         self.renaming = None;
         self.identity = None;
+        self.about = match area {
+            Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
+            _ => None,
+        };
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -336,8 +343,8 @@ impl SettingsScreen {
     }
 
     /// Whether a connection test, a key or certificate import or export, a key lookup, or reading
-    /// contacts' keys and certificates is under way.
-    pub fn checking(&self) -> bool {
+    /// contacts' keys and certificates is under way, or About's print isn't here yet.
+    pub fn checking(&self, cx: &App) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
             || self
                 .import
@@ -353,6 +360,7 @@ impl SettingsScreen {
                 .as_ref()
                 .is_some_and(|import| import.importing.is_some())
             || self.finding.is_some()
+            || self.about.as_ref().is_some_and(|about| about.loading(cx))
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -438,22 +446,8 @@ impl SettingsScreen {
 
 impl Render for SettingsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let groups = match self.area {
-            Area::Accounts => self.accounts(window, cx),
-            Area::Appearance => self.appearance(cx),
-            Area::Inbox => self.inbox(window, cx),
-            Area::Notifications => self.notifications(cx),
-            Area::Compose => self.compose(cx),
-            Area::Encryption => self.encryption(cx),
-            Area::Agents => self.agents(cx),
-            Area::About => self.about(cx),
-        };
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let title = self.area.label();
-        let (side, top) = theme::settings_inset(theme::one_pane(window));
-        v_flex()
-            .id(SharedString::from(format!("settings-view/{title}")))
+        let view = v_flex()
+            .id(SharedString::from(format!("settings-view/{}", self.area.label())))
             .test_support()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
@@ -465,10 +459,24 @@ impl Render for SettingsScreen {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(side)
+            .text_color(cx.theme().foreground);
+        let groups = match self.area {
+            Area::Accounts => self.accounts(window, cx),
+            Area::Appearance => self.appearance(cx),
+            Area::Inbox => self.inbox(window, cx),
+            Area::Notifications => self.notifications(cx),
+            Area::Compose => self.compose(cx),
+            Area::Encryption => self.encryption(cx),
+            Area::Agents => self.agents(cx),
+            Area::About => return self.about(view, window, cx).into_any_element(),
+        };
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let title = self.area.label();
+        let (side, top) = theme::settings_inset(theme::one_pane(window));
+        view.px(side)
             .pt(top)
             .pb(side)
-            .text_color(theme.foreground)
             .child(
                 v_flex()
                     .id("settings-column")
@@ -482,15 +490,20 @@ impl Render for SettingsScreen {
                     )
                     .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
             )
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::Arc;
 
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-    use gpui_kit::{AnyWindowHandle, Role, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
+        WindowOptions, px, size,
+    };
 
     use engine::{Acceptance, AgentAccess, AgentTool, Agents};
 
@@ -705,12 +718,38 @@ mod tests {
         let kept = opened.stored(cx);
         assert_eq!(
             (
-                kept.categories.off.clone(),
+                kept.categories.is_on(Category::Social),
                 kept.categories.name(Category::Forums),
                 kept.categories.name(Category::Social),
                 kept.max_body
             ),
-            (vec![Category::Social], "Forums and lists", "Social", ten)
+            (false, "Forums and lists", "Social", ten)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_category_name_another_has_is_refused_under_its_field(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened
+            .mail
+            .update(cx, |mail, cx| {
+                let rename = |settings: &mut Settings| {
+                    settings.categories.rename(Category::Social, "Forums2").unwrap();
+                };
+                mail.change_settings(rename, cx)
+            })
+            .unwrap();
+        opened.show(Area::Inbox, cx);
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input("2", cx));
+        let reason = opened.find("failed/category-name-forums", cx).unwrap();
+        assert_eq!(
+            (
+                reason.label().unwrap_or_default(),
+                opened.stored(cx).categories.name(Category::Forums)
+            ),
+            ("Not saved: There is a tab called Forums2 already.", "Forums")
         );
     }
 
@@ -1140,6 +1179,157 @@ mod tests {
         assert_eq!(
             (switch, name.as_str(), density, opened.stored(cx)),
             (Some(true), "Forums", Some(false), before)
+        );
+    }
+
+    impl Opened {
+        /// The print About shows in `appearance`.
+        fn print(&self, appearance: Appearance, cx: &mut TestAppContext) -> Arc<RenderImage> {
+            cx.update(|cx| crate::theme::show_appearance(appearance, None, cx));
+            self.act(cx, |_, _| {});
+            cx.update(|cx| {
+                let about = self.screen.read(cx).about.as_ref().expect("About shows");
+                about.print.read(cx).image().expect("the print is decoded")
+            })
+        }
+    }
+
+    /// The linear light of the pixel at `at` in `image`, which holds BGRA.
+    fn light(image: &RenderImage, at: usize) -> f32 {
+        let pixel = &image.as_bytes(0).unwrap()[at * 4..];
+        let [b, g, r] = [0, 1, 2].map(|channel| f32::from(pixel[channel]) / 255.);
+        crate::theme::luminance(Rgba { r, g, b, a: 1. })
+    }
+
+    #[gpui_kit::test]
+    async fn the_about_print_is_in_the_themes_light_and_goes_with_the_page(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        let shown = [Appearance::Light, Appearance::Dark, Appearance::Dusk].map(|appearance| {
+            let print = opened.print(appearance, cx);
+            let sky: f32 = (0..1000).map(|at| light(&print, at)).sum();
+            (sky / 1000. < 0.2, Arc::downgrade(&print))
+        });
+        let kept = |shown: &[(bool, std::sync::Weak<RenderImage>)]| {
+            shown
+                .iter()
+                .map(|(_, print)| print.upgrade().is_some())
+                .collect::<Vec<_>>()
+        };
+        let open = kept(&shown);
+        opened.show(Area::Appearance, cx);
+        assert_eq!(
+            (shown.each_ref().map(|(night, _)| *night), open, kept(&shown)),
+            ([false, true, true], vec![false, true, true], vec![false; 3])
+        );
+    }
+
+    /// The least contrast `ink` has with a 4 px square of `image`, which covers `print`, under `text`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: places in the picture
+    fn least_contrast(image: &RenderImage, print: Bounds<Pixels>, text: Bounds<Pixels>, ink: Hsla) -> f32 {
+        const SQUARE: f32 = 4.;
+        let drawn = ObjectFit::Cover.get_bounds(print, image.size(0));
+        let width = u16::try_from(image.size(0).width.0).unwrap();
+        let scale = f32::from(width) / f32::from(drawn.size.width);
+        let place = |length: Pixels| (f32::from(length) * scale) as usize;
+        let ink = crate::theme::luminance(ink.into());
+        let side = (SQUARE * scale).max(1.) as usize;
+        let (left, right) = (
+            place(text.left() - drawn.left()),
+            place(text.right() - drawn.left()),
+        );
+        let (top, bottom) = (
+            place(text.top() - drawn.top()),
+            place(text.bottom() - drawn.top()),
+        );
+        let mut least = f32::INFINITY;
+        for top in (top..bottom).step_by(side) {
+            for left in (left..right).step_by(side) {
+                let lights: Vec<f32> = (top..top + side)
+                    .flat_map(|y| (left..left + side).map(move |x| y * usize::from(width) + x))
+                    .map(|at| light(image, at))
+                    .collect();
+                let count = f32::from(u16::try_from(lights.len()).unwrap());
+                let ground = lights.iter().sum::<f32>() / count;
+                least = least.min((ink.max(ground) + 0.05) / (ink.min(ground) + 0.05));
+            }
+        }
+        least
+    }
+
+    #[gpui_kit::test]
+    async fn the_wordmark_and_the_tagline_are_readable_on_the_print(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        let height = crate::theme::window_size().height;
+        for appearance in [Appearance::Light, Appearance::Dark, Appearance::Dusk] {
+            for width in [620., 760., 1038., 1500., 2300.] {
+                cx.simulate_window_resize(opened.window, size(px(width), height));
+                let image = opened.print(appearance, cx);
+                let ink = cx.update(|cx| cx.theme().foreground);
+                let [print, wordmark, tagline] = ["about-print", "about-wordmark", "about-tagline"]
+                    .map(|id| opened.find(id, cx).expect("it shows").bounds());
+                assert!(tagline.right() < print.right() && tagline.bottom() < print.bottom());
+                for text in [wordmark, tagline] {
+                    let least = least_contrast(&image, print, text, ink);
+                    assert!(least >= 4.5, "{appearance:?} at {width}: {least} under {text:?}");
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_build_that_never_checks_says_so_and_offers_no_button(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        let status = opened.find("update-status", cx).expect("the status shows");
+        assert_eq!(status.label(), Some("This build never checks for updates"));
+        for button in ["check-now", "restart-to-update"] {
+            assert!(opened.find(button, cx).is_none(), "{button}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_details_for_a_report_say_nothing_about_the_user(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        opened.click("copy-details", cx);
+        let said = opened.find("about-copied", cx).is_some();
+        let details = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the details are copied");
+        let (accounts, directory) = cx.update(|cx| {
+            let mail = opened.mail.read(cx);
+            let directory = mail.database().parent().unwrap().display().to_string();
+            (mail.store().accounts().unwrap(), directory)
+        });
+        let home = dirs::home_dir().map(|home| home.display().to_string());
+        let mut private = vec![directory];
+        private.extend(home.filter(|home| home.len() > 1));
+        for account in accounts {
+            private.extend([account.host, account.username, account.smtp.host]);
+            for identity in account.identities.all() {
+                private.push(identity.email);
+                private.extend(identity.name);
+            }
+        }
+        assert!(private.len() > 5, "{private:?}");
+        for private in private {
+            assert!(!details.contains(&private), "{private} in {details}");
+        }
+        let channel = cx.update(|cx| crate::update::channel(cx).key());
+        assert_eq!(
+            (details, said),
+            (
+                format!(
+                    "Merle {}\nSystem: {} {}\nChannel: {channel}\nRenderer: unknown",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+                true
+            )
         );
     }
 

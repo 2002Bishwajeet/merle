@@ -12,7 +12,7 @@ use engine::{
     Mailbox, MailboxId, MessageId, Uid, is_format_char,
 };
 use gpui_kit::RenderImage;
-use mail_mime::{Draft, build_message, display_address, image_texts, shown_images};
+use mail_mime::{Draft, build_message, display_address, image_texts, shown_address, shown_images};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
 
 use crate::attachments::preview;
@@ -238,42 +238,6 @@ pub fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
     fields
 }
 
-/// An address as the card shows it: a domain that is not plain ASCII appears as punycode and
-/// apart from the local part (`jose @ xn--bcher-kva.example`), so a look-alike of a colleague's
-/// domain cannot pass for it.
-pub(crate) fn shown_address(address: &Address) -> String {
-    let Some((local, domain)) = address.email.rsplit_once('@') else {
-        return display_address(address);
-    };
-    if domain.is_ascii() {
-        return display_address(address);
-    }
-    let ascii = punycode_domain(domain);
-    let email = format!("{local} @ {ascii}");
-    match &address.name {
-        Some(name) => format!("{name} <{email}>"),
-        None => email,
-    }
-}
-
-/// The exact domain, label by label, with no UTS46 mapping: a non-ASCII label becomes `xn--` and
-/// its punycode, or its `\u{..}` escapes when it can't be encoded, so a character the mapping
-/// would fold away (a fullwidth letter) stays visible.
-fn punycode_domain(domain: &str) -> String {
-    domain
-        .split('.')
-        .map(|label| {
-            if label.is_ascii() {
-                label.to_owned()
-            } else {
-                idna::punycode::encode_str(label)
-                    .map_or_else(|| label.escape_unicode().to_string(), |p| format!("xn--{p}"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
 /// The whole text that would go, an HTML email's plain-text part: the agent's words, the signature
 /// of the identity it goes out as, and the quote or forward below them.
 pub(crate) fn approval_body(draft: &LocalDraft, identities: &Identities) -> String {
@@ -483,6 +447,9 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
             Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
             Some(AgentSendState::Approved) => format!("Send{subject} approved"),
             Some(AgentSendState::Returned) => format!("Send{subject} approved, not sent"),
+            Some(AgentSendState::Sent) => format!("Send{subject} sent"),
+            Some(AgentSendState::Unconfirmed) => format!("Send{subject} may have gone out"),
+            Some(AgentSendState::Expired) => "Send not answered in time".to_owned(),
             Some(AgentSendState::Rejected) | None => "Send rejected".to_owned(),
         });
     }
@@ -867,20 +834,6 @@ mod tests {
             name: None,
             email: email.into(),
         }
-    }
-
-    #[test]
-    fn a_mapped_away_character_in_the_domain_stays_visible() {
-        let shown = shown_address(&address("bob@\u{ff45}xample.com"));
-        assert!(
-            shown.starts_with("bob @ xn--") && shown.ends_with(".com"),
-            "{shown}"
-        );
-        assert_ne!(shown, "bob @ example.com");
-        assert_eq!(
-            shown_address(&address("jose@b\u{fc}cher.example")),
-            "jose @ xn--bcher-kva.example"
-        );
     }
 
     #[test]

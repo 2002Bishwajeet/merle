@@ -403,7 +403,8 @@ fn a_failed_send_is_given_back() {
     let mut fixture = open();
     let now = SystemTime::now();
     let drafts = limited_after_filling_the_hour(&mut fixture.store, now);
-    fixture.store.give_back_agent_send(drafts[0]).unwrap();
+    let mut draft = fixture.store.draft(drafts[0]).unwrap().unwrap();
+    fixture.store.back_in_drafts(&mut draft, false).unwrap();
     let state = fixture.store.agent_send(1).unwrap().unwrap().state;
     assert_eq!(
         (state, ask(&mut fixture.store, now).is_ok()),

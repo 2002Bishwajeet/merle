@@ -21,14 +21,26 @@ pub(crate) struct Lessons {
     /// The table of what each message was `marked`, what was `learned` from it so far, and the
     /// `tokens` counted for that.
     pub(crate) marks: &'static str,
-    /// The column of `junk_tokens` that counts the words of messages with a mark.
-    pub(crate) column: fn(&str) -> Option<&'static str>,
+    /// Where the words of messages with a mark are counted.
+    pub(crate) counter: fn(&str) -> Option<Counter>,
+    /// Whether to learn from messages with a mark, or only to keep the mark.
+    pub(crate) learns: fn(&Connection, &str) -> Result<bool>,
     pub(crate) tokens: fn(&Envelope, &str) -> Vec<String>,
+}
+
+/// Counts in how many messages each word was seen.
+#[derive(Clone, Copy)]
+pub(crate) enum Counter {
+    /// A column of `junk_tokens`.
+    Column(&'static str),
+    /// The rows of `category_words` of a tab of the user's own.
+    Tab(u32),
 }
 
 const JUNK_LESSONS: Lessons = Lessons {
     marks: "junk_marks",
-    column: |mark| Some(if mark == "1" { "junk" } else { "good" }),
+    counter: |mark| Some(Counter::Column(if mark == "1" { "junk" } else { "good" })),
+    learns: |_, _| Ok(true),
     tokens: junk_tokens,
 };
 
@@ -328,16 +340,22 @@ impl Lessons {
         let Some((marked, learned, tokens)) = mark else {
             return Ok(());
         };
-        let column = |mark: Option<String>| mark.and_then(|mark| (self.column)(&mark));
+        let counter = |mark: &String| (self.counter)(mark);
         // A message deleted here and fetched again comes back without its words, so its lesson stays.
-        if let Some(column) = column(learned).filter(|_| !tokens.is_empty()) {
-            uncount(tx, account, column, tokens.lines())?;
+        if let Some(counter) = learned.as_ref().and_then(counter).filter(|_| !tokens.is_empty()) {
+            uncount(tx, account, counter, tokens.lines())?;
         }
-        let Some(column) = column(marked) else {
+        let Some(marked) = marked else {
             tx.execute(&format!("DELETE FROM {marks} WHERE message_id = ?1"), [message])?;
             return Ok(());
         };
-        count(tx, account, column, words.iter().map(String::as_str))?;
+        let words = match counter(&marked) {
+            Some(counter) if (self.learns)(tx, &marked)? => {
+                count(tx, account, counter, words.iter().map(String::as_str))?;
+                words
+            }
+            _ => &[],
+        };
         tx.execute(
             &format!("UPDATE {marks} SET learned = marked, tokens = ?2 WHERE message_id = ?1"),
             params![message, words.join("\n")],
@@ -360,12 +378,19 @@ impl Lessons {
 fn uncount<'a>(
     tx: &Transaction,
     account: AccountId,
-    column: &str,
+    counter: Counter,
     tokens: impl Iterator<Item = &'a str>,
 ) -> Result<()> {
-    let mut uncount = tx.prepare_cached(&format!(
-        "UPDATE junk_tokens SET {column} = {column} - 1 WHERE account_id = ?1 AND token = ?2 AND {column} > 0"
-    ))?;
+    let mut uncount = tx.prepare_cached(&match counter {
+        Counter::Column(column) => format!(
+            "UPDATE junk_tokens SET {column} = {column} - 1
+             WHERE account_id = ?1 AND token = ?2 AND {column} > 0"
+        ),
+        Counter::Tab(tab) => format!(
+            "UPDATE category_words SET seen = seen - 1
+             WHERE account_id = ?1 AND token = ?2 AND tab = {tab} AND seen > 0"
+        ),
+    })?;
     for token in tokens.chain([MESSAGES]) {
         uncount.execute(params![account.0, token])?;
     }
@@ -375,37 +400,52 @@ fn uncount<'a>(
 fn count<'a>(
     tx: &Transaction,
     account: AccountId,
-    column: &str,
+    counter: Counter,
     tokens: impl Iterator<Item = &'a str>,
 ) -> Result<()> {
-    let mut count = tx.prepare_cached(&format!(
-        "INSERT INTO junk_tokens (account_id, token, {column}) VALUES (?1, ?2, 1)
-         ON CONFLICT (account_id, token) DO UPDATE SET {column} = {column} + 1"
-    ))?;
+    let mut count = tx.prepare_cached(&match counter {
+        Counter::Column(column) => format!(
+            "INSERT INTO junk_tokens (account_id, token, {column}) VALUES (?1, ?2, 1)
+             ON CONFLICT (account_id, token) DO UPDATE SET {column} = {column} + 1"
+        ),
+        Counter::Tab(tab) => format!(
+            "INSERT INTO category_words (account_id, token, tab, seen) VALUES (?1, ?2, {tab}, 1)
+             ON CONFLICT (account_id, token, tab) DO UPDATE SET seen = seen + 1"
+        ),
+    })?;
     for token in tokens.chain([MESSAGES]) {
         count.execute(params![account.0, token])?;
     }
     Ok(())
 }
 
-/// Once an account knows over `limit` words, forgets those it saw least until half are left.
+/// Once an account knows over `limit` words, forgets those it saw least until half are left. The
+/// words of the user's own tabs count apart.
 fn forget_rare(tx: &Transaction, account: AccountId, limit: usize) -> Result<()> {
-    let known = || -> Result<usize> {
-        Ok(tx
-            .prepare_cached("SELECT count(*) FROM junk_tokens WHERE account_id = ?1")?
-            .query_row([account.0], |row| row.get(0))?)
-    };
-    if known()? <= limit {
-        return Ok(());
-    }
-    let mut seen = 1;
-    while known()? > limit / 2 {
-        tx.execute(
-            "DELETE FROM junk_tokens WHERE account_id = ?1 AND token != ?2 AND
-             junk + good + in_primary + in_updates + in_promotions + in_social + in_forums <= ?3",
-            params![account.0, MESSAGES, seen],
-        )?;
-        seen += 1;
+    let counts = [
+        (
+            "junk_tokens",
+            "junk + good + in_primary + in_updates + in_promotions + in_social + in_forums",
+        ),
+        ("category_words", "seen"),
+    ];
+    for (table, count) in counts {
+        let known = || -> Result<usize> {
+            Ok(tx
+                .prepare_cached(&format!("SELECT count(*) FROM {table} WHERE account_id = ?1"))?
+                .query_row([account.0], |row| row.get(0))?)
+        };
+        if known()? <= limit {
+            continue;
+        }
+        let mut seen = 1;
+        while known()? > limit / 2 {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE account_id = ?1 AND token != ?2 AND {count} <= ?3"),
+                params![account.0, MESSAGES, seen],
+            )?;
+            seen += 1;
+        }
     }
     Ok(())
 }
@@ -486,7 +526,7 @@ mod tests {
             .unwrap();
         let tx = store.write().unwrap();
         for word in ["often", "often", "often", "once", "never again", "just now"] {
-            count(&tx, account, "junk", [word].into_iter()).unwrap();
+            count(&tx, account, Counter::Column("junk"), [word].into_iter()).unwrap();
         }
         forget_rare(&tx, account, 4).unwrap();
         assert_eq!(

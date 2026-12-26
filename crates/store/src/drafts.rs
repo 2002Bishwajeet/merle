@@ -88,9 +88,23 @@ impl Store {
     /// The draft is owed to the server until a save of this version is queued.
     pub fn put_draft(&mut self, draft: &LocalDraft) -> Result<()> {
         let tx = self.write()?;
-        write_draft(&tx, draft)?;
-        tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
-        tx.execute("UPDATE drafts SET owed = 1 WHERE id = ?1", [draft.id])?;
+        put_draft(&tx, draft)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Puts `draft`, which was handed over to be sent, back among those being written, as not sent or, with
+    /// `maybe_sent`, as one the mail server didn't confirm. An agent's send of it is over in the same transaction:
+    /// until then only what was approved may leave ([`Store::may_leave`]).
+    pub fn back_in_drafts(&mut self, draft: &mut LocalDraft, maybe_sent: bool) -> Result<()> {
+        draft.sending = false;
+        let tx = self.write()?;
+        put_draft(&tx, draft)?;
+        if maybe_sent {
+            crate::sends::left(&tx, draft.id, "unconfirmed")?;
+        } else {
+            crate::agent_log::give_back(&tx, draft.id)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -271,13 +285,7 @@ impl Store {
     }
 
     fn hold(&mut self, draft: u64, at: Option<SystemTime>, scheduled: bool) -> Result<()> {
-        let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
-        self.conn.execute(
-            &format!("UPDATE drafts SET sending = {HELD}, send_at = ?2, scheduled = ?3 WHERE id = ?1"),
-            params![draft, at, scheduled],
-        )?;
-        Ok(())
+        hold(&self.conn, draft, at, scheduled)
     }
 
     /// Takes `draft` back from being sent, unless the sender has it. Whether it did.
@@ -459,6 +467,24 @@ fn due() -> String {
         "account_id = ?1 AND uncertain = 0 AND (sending IN ({TAKEN}, {WAITING})
          OR (sending = {HELD} AND (send_at IS NULL OR send_at <= ?2)))"
     )
+}
+
+pub(crate) fn hold(conn: &Connection, draft: u64, at: Option<SystemTime>, scheduled: bool) -> Result<()> {
+    let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
+    conn.execute(
+        &format!("UPDATE drafts SET sending = {HELD}, send_at = ?2, scheduled = ?3 WHERE id = ?1"),
+        params![draft, at, scheduled],
+    )?;
+    Ok(())
+}
+
+/// As [`Store::put_draft`], in `tx`.
+fn put_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
+    write_draft(tx, draft)?;
+    tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
+    tx.execute("UPDATE drafts SET owed = 1 WHERE id = ?1", [draft.id])?;
+    Ok(())
 }
 
 /// Writes `draft`'s row and images in `tx`, in place of its earlier version.

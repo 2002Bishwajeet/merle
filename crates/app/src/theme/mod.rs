@@ -843,6 +843,37 @@ pub fn settings_inset(narrow: bool) -> (Rems, Rems) {
     (rems(side / REM_SIZE), rems(top / REM_SIZE))
 }
 
+/// About's geometry (docs/DESIGN.md "Settings"): its columns together, the least and the most the left
+/// one takes, and the right one, which goes under the left where both don't fit.
+pub fn about_columns() -> [Rems; 4] {
+    [926., 320., 466., 380.].map(|width| rems(width / REM_SIZE))
+}
+
+/// The height of the print over About.
+pub fn about_print_height() -> Rems {
+    rems(248. / REM_SIZE)
+}
+
+/// How much of the print over About the towers take, from its right edge. The rest is sky.
+pub fn about_towers() -> DefiniteLength {
+    relative(0.42)
+}
+
+/// The widest window, in device pixels, whose print over About is drawn from its half size.
+pub fn about_halved_below() -> Pixels {
+    px(1432.)
+}
+
+/// The height of the wordmark on About's print, beside a mark of [`welcome_mark_size`].
+pub fn about_wordmark_height() -> Pixels {
+    px(34.)
+}
+
+/// How thick the ring is that rounds a picture off at the sheet's corners.
+pub fn sheet_corner_ring() -> Pixels {
+    sheet_radius() / 2.
+}
+
 /// The least height of a settings row.
 pub fn settings_row_height() -> Rems {
     rems(56. / REM_SIZE)
@@ -998,6 +1029,19 @@ pub trait StyledText: Styled + Sized {
 
 impl<E: Styled> StyledText for E {}
 
+/// The relative luminance WCAG measures contrast with.
+#[cfg(test)]
+pub(crate) fn luminance(color: Rgba) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.040_45 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -1143,17 +1187,6 @@ mod tests {
             assert_eq!(colour, hex(role), "{} {key}", theme.theme_name());
         }
         assert_eq!(theme.scrollbar, hex(roles.sheet).opacity(0.), "scrollbar track");
-    }
-
-    fn luminance(color: Rgba) -> f32 {
-        let linear = |channel: f32| {
-            if channel <= 0.040_45 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
 
     fn over(top: Hsla, bottom: Hsla) -> Rgba {

@@ -21,12 +21,12 @@ use gpui_kit::{
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
     ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, Role, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
-    Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative, svg,
+    Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative,
 };
 use mail_pgp::{PublicKey, own_encryption_key};
 
-use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
-use crate::components::{FetchBar, first_sync, muted_line, step_button, step_heading};
+use crate::assets::Print;
+use crate::components::{FetchBar, first_sync, mark, muted_line, step_button, step_heading, wordmark};
 use crate::mail::{Mail, SyncProgress};
 use crate::openpgp::{holds_secret_key, usable};
 use crate::settings::{fingerprint, segment};
@@ -703,7 +703,6 @@ impl Onboarding {
         let space = theme.spacing_tokens();
         let (left, top) = theme::welcome_inset();
         let (side, radius) = theme::welcome_mark_size();
-        let wordmark = theme::welcome_wordmark_height();
         let viewport = window.viewport_size();
         let return_key = if cfg!(target_os = "macos") {
             "Return"
@@ -748,29 +747,12 @@ impl Onboarding {
                     .child(
                         h_flex()
                             .gap(space.md)
+                            .child(mark(side, radius, cx).id("welcome-mark").test_support())
                             .child(
                                 div()
-                                    .id("welcome-mark")
-                                    .test_support()
-                                    .flex_none()
-                                    .size(side)
-                                    .rounded(radius)
-                                    .bg(theme.primary)
-                                    .child(
-                                        svg()
-                                            .path(MARK_WAVE_PATH)
-                                            .size(side)
-                                            .text_color(theme.primary_foreground),
-                                    ),
-                            )
-                            .child(
-                                div().id("welcome-wordmark").aria_label("merle").child(
-                                    svg()
-                                        .path(WORDMARK_PATH)
-                                        .h(wordmark)
-                                        .w(wordmark * theme::wordmark_aspect())
-                                        .text_color(theme.foreground),
-                                ),
+                                    .id("welcome-wordmark")
+                                    .aria_label("merle")
+                                    .child(wordmark(theme::welcome_wordmark_height(), cx)),
                             ),
                     )
                     .child(

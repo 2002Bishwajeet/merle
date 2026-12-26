@@ -671,6 +671,8 @@ async fn the_server_threat_model_names_the_boundary_of_every_tool() {
     let mut offered: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
     named.sort_unstable();
     offered.sort_unstable();
+    // Only a server with a page to approve on has it: remote/approval.rs.
+    named.retain(|tool| *tool != "send_status");
     assert_eq!(named, offered);
 }
 

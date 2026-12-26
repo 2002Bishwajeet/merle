@@ -34,9 +34,18 @@ pub(crate) fn began(date: SystemTime, now: SystemTime, zone: &TimeZone) -> Strin
 
 /// The same as when it happened: "at 18:00", "on Wednesday", "on Dec 8".
 pub(crate) fn happened(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
-    let today = local(date, zone).map(|date| date.date()) == local(now, zone).map(|now| now.date());
-    let preposition = if today { "at" } else { "on" };
+    let preposition = if same_day(date, now, zone) { "at" } else { "on" };
     format!("{preposition} {}", began(date, now, zone))
+}
+
+/// [`happened`], with the day today too: "today at 18:00", "on Wednesday".
+pub(crate) fn checked(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    let today = if same_day(date, now, zone) { "today " } else { "" };
+    format!("{today}{}", happened(date, now, zone))
+}
+
+fn same_day(date: SystemTime, now: SystemTime, zone: &TimeZone) -> bool {
+    local(date, zone).map(|date| date.date()) == local(now, zone).map(|now| now.date())
 }
 
 /// "18:00", whatever the day.
@@ -127,6 +136,12 @@ mod tests {
                 .map(str::to_owned)
             )
         );
+    }
+
+    #[test]
+    fn a_check_says_today_or_the_day() {
+        let checks = [0, 1, 7].map(|days| checked(minutes_ago(days * 24 * 60 + 37), now(), &TimeZone::UTC));
+        assert_eq!(checks, ["today at 17:23", "on Wednesday", "on Dec 3"]);
     }
 
     #[test]
