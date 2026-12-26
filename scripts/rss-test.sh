@@ -30,7 +30,7 @@ mapping() {
   mapping "rw-p 00000000" "[stack]" 1 1 0 1 0
   mapping "r-xp 00001000" "/usr/lib/libc.so.6" 2 0 0 0 0
 } >"$proc/smaps"
-printf '\x00\x00\x40\x05\x00\x00\x00\x00' >"$tmp/renderer" # 84 MB
+printf '\x00\x00\x40\x05\x00\x00\x00\x00\x00\x00\x20\x06\x00\x00\x00\x00' >"$tmp/renderer" # 84 MB of 98 MB
 
 # check <group> <name> <exit> <lines the output must hold, spaces squeezed...> -- <rss.sh arguments...>
 check() {
@@ -51,7 +51,8 @@ RENDERER_HEAP=$tmp/renderer check split "splits memory by who holds it" 0 \
   "memory after a restart: 164 MB PSS, 138 MB private (budget 164 MB PSS)" \
   " MB PSS private written RSS" \
   " heap 100 100 100 100" \
-  " of it in use by the software renderer 84" \
+  " in use by the software renderer 84" \
+  " in use by the rest 14" \
   " Merle's own binary 30 28 0 30" \
   " graphics driver code 30 6 1 60" \
   " everything else 4 4 4 6" \

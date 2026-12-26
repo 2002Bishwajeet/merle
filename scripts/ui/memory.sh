@@ -15,7 +15,7 @@ fail=0
 stop() { echo "FAIL memory: $1"; tail -20 "$work/app.log"; exit 1; }
 
 cc -O2 -shared -fPIC -ftls-model=initial-exec -o "$work/renderer-heap.so" scripts/ui/renderer-heap.c || stop "no cc"
-scripts/fixture/fill.sh $messages || stop "the fixture took no mail"
+{ scripts/fixture/seed.sh && scripts/fixture/fill.sh $messages; } || stop "the fixture took no mail"
 echo "account bob" | GPUI_KIT_DRIVER=stdin "$app" >"$work/app.log" 2>&1 || stop "the driver kept no account"
 /usr/bin/python3 scripts/ui/desktop.py tray >"$work/tray.log" 2>&1 &
 for _ in $(seq 50); do grep -q ready "$work/tray.log" && break; sleep 0.1; done

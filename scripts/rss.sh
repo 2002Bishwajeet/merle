@@ -3,7 +3,8 @@
 # headline, divides memory shared with other programs between them; private memory is what ending the process frees, and
 # the written part of it what the kernel can't drop and read again from disk. The rows split that by who holds it:
 #   heap                  unnamed memory a program writes to, which is almost all malloc's. With RENDERER_HEAP naming the
-#                         file scripts/ui/renderer-heap.c counts in, the graphics driver's part of it, in use, too
+#                         file scripts/ui/renderer-heap.c counts in, also what of malloc's is in use by the graphics
+#                         driver and by the rest, including what they haven't written to yet
 #   Merle's own binary    the program's file, whatever it is called
 #   graphics driver code  the driver's libraries, which depend on the machine and not on the app
 #   everything else       other libraries and files, stacks, buffers shared with the display
@@ -45,7 +46,7 @@ split_kb() {
 [ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure $what"; exit 2; }
 for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
   awk -v budget="$budget" -v what="$what" -v thp="$(cat "$root/sys/kernel/mm/transparent_hugepage/enabled" 2>/dev/null)" \
-    -v renderer="$([ -r "${RENDERER_HEAP:-}" ] && od -An -t d8 -N8 "$RENDERER_HEAP")" '
+    -v renderer="$([ -r "${RENDERER_HEAP:-}" ] && od -An -t d8 -N16 "$RENDERER_HEAP")" '
     { kb[$1, $2] += $3; all[$2] += $3 }
     function mb(kb) { return int(kb / 1024 + 0.5) }
     function line(name, row) {
@@ -55,7 +56,10 @@ for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
       printf "memory %s: %d MB PSS, %d MB private (budget %d MB PSS)\n", what, mb(all["pss"]), mb(all["private"]), budget
       printf "  %-40s %5s %8s %8s %5s\n", "MB", "PSS", "private", "written", "RSS"
       line("heap", "heap")
-      if (renderer != "") printf "  %-40s %5d\n", "  of it in use by the software renderer", mb(renderer / 1024)
+      if (split(renderer, used, " ") == 2) {
+        printf "  %-40s %5d\n", "  in use by the software renderer", mb(used[1] / 1024)
+        printf "  %-40s %5d\n", "  in use by the rest", mb((used[2] - used[1]) / 1024)
+      }
       line("Merle\047s own binary", "binary")
       line("graphics driver code", "graphics")
       line("everything else", "other")

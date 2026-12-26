@@ -1,8 +1,9 @@
 /* Counts the heap in use that graphics driver code asked for, which /proc can't tell from the app's
  * own. Preloaded into the app (scripts/ui/memory.sh), it leaves every block as glibc makes it and
  * keeps one bit for each 16 bytes of address space, set where a block of the driver's starts. The
- * bytes in use are the 8-byte number in the file $RENDERER_HEAP names, which scripts/rss.sh reads.
- * What the driver gets through a helper in libc (strdup, getline) isn't counted. */
+ * file $RENDERER_HEAP names holds two 8-byte numbers, which scripts/rss.sh reads: the bytes in use
+ * by the driver, then by everything. What the driver gets through a helper in libc (strdup, getline)
+ * is only in the second. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -24,19 +25,20 @@ extern void __libc_free(void *);
 
 #define ADDRESS_BITS 47
 static _Atomic uint8_t *starts;
+enum { RENDERER, ALL, COUNTS };
 static _Atomic int64_t *in_use;
 
 __attribute__((constructor)) static void start(void) {
     const char *path = getenv("RENDERER_HEAP");
     int file = path ? open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
-    if (file < 0 || ftruncate(file, sizeof *in_use)) return;
-    void *number = mmap(NULL, sizeof *in_use, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    if (file < 0 || ftruncate(file, COUNTS * sizeof *in_use)) return;
+    void *numbers = mmap(NULL, COUNTS * sizeof *in_use, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
     close(file);
     size_t size = 1UL << (ADDRESS_BITS - 7);
     void *bits = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (number == MAP_FAILED || bits == MAP_FAILED) return;
+    if (numbers == MAP_FAILED || bits == MAP_FAILED) return;
     madvise(bits, size, MADV_NOHUGEPAGE);
-    in_use = number;
+    in_use = numbers;
     starts = bits;
 }
 
@@ -64,19 +66,25 @@ static int is_renderer(void *caller) {
 
 static void *made(void *block, void *caller) {
     uintptr_t at = (uintptr_t)block;
-    if (block && starts && !(at >> ADDRESS_BITS) && is_renderer(caller)) {
+    if (!block || !starts || at >> ADDRESS_BITS) return block;
+    int64_t size = (int64_t)malloc_usable_size(block);
+    atomic_fetch_add(&in_use[ALL], size);
+    if (is_renderer(caller)) {
         atomic_fetch_or(&starts[at >> 7], 1 << (at >> 4 & 7));
-        atomic_fetch_add(in_use, (int64_t)malloc_usable_size(block));
+        atomic_fetch_add(&in_use[RENDERER], size);
     }
     return block;
 }
 
 static void gone(void *block) {
     uintptr_t at = (uintptr_t)block;
+    if (!block || !starts || at >> ADDRESS_BITS) return;
+    int64_t size = (int64_t)malloc_usable_size(block);
     uint8_t bit = 1 << (at >> 4 & 7);
-    if (block && starts && !(at >> ADDRESS_BITS) && starts[at >> 7] & bit) {
+    atomic_fetch_sub(&in_use[ALL], size);
+    if (starts[at >> 7] & bit) {
         atomic_fetch_and(&starts[at >> 7], ~bit);
-        atomic_fetch_sub(in_use, (int64_t)malloc_usable_size(block));
+        atomic_fetch_sub(&in_use[RENDERER], size);
     }
 }
 
