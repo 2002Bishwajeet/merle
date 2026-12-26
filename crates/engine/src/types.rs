@@ -532,52 +532,24 @@ mod tests {
     }
 
     #[test]
-    fn an_smtp_server_is_named_like_the_incoming_one() {
-        let named = |host| SmtpServer::named_like(host, "ada").host;
-        assert_eq!(
-            [
-                "imap.example.org",
-                "pop.example.org",
-                "pop3.example.org",
-                "mail.example.org"
-            ]
-            .map(named),
-            [
-                "smtp.example.org",
-                "smtp.example.org",
-                "smtp.example.org",
-                "mail.example.org"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_guessed_smtp_server_is_named_like_the_imap_one() {
-        let servers = ["imap.example.org", "mail.example.org", "IMAP.example.org"]
-            .map(|host| SmtpServer::named_like(host, "ada"));
-        assert_eq!(
-            servers.map(|server| (server.host, server.port, server.tls, server.username)),
-            [
-                (
-                    "smtp.example.org".to_owned(),
-                    465,
-                    TlsMode::Implicit,
-                    "ada".to_owned()
-                ),
-                (
-                    "mail.example.org".to_owned(),
-                    465,
-                    TlsMode::Implicit,
-                    "ada".to_owned()
-                ),
-                (
-                    "IMAP.example.org".to_owned(),
-                    465,
-                    TlsMode::Implicit,
-                    "ada".to_owned()
-                ),
-            ]
-        );
+    fn the_guessed_smtp_server_is_named_like_the_incoming_one() {
+        for (incoming, outgoing) in [
+            ("imap.example.org", "smtp.example.org"),
+            ("pop.example.org", "smtp.example.org"),
+            ("pop3.example.org", "smtp.example.org"),
+            ("mail.example.org", "mail.example.org"),
+            ("IMAP.example.org", "IMAP.example.org"),
+        ] {
+            assert_eq!(
+                SmtpServer::named_like(incoming, "ada"),
+                SmtpServer {
+                    host: outgoing.into(),
+                    port: 465,
+                    tls: TlsMode::Implicit,
+                    username: "ada".into(),
+                }
+            );
+        }
     }
 
     fn keywords(list: &[&str]) -> Flags {
@@ -588,130 +560,78 @@ mod tests {
     }
 
     #[test]
-    fn zero_is_not_a_valid_uid() {
+    fn zero_is_no_uid_uid_validity_or_modseq() {
         assert_eq!(Uid::new(0), None);
-    }
-
-    #[test]
-    fn zero_is_not_a_valid_uid_validity() {
         assert_eq!(UidValidity::new(0), None);
-    }
-
-    #[test]
-    fn zero_is_not_a_valid_modseq() {
         assert_eq!(ModSeq::new(0), None);
     }
 
     #[test]
-    fn uid_range_rejects_reversed_bounds() {
-        assert_eq!(UidRange::new(uid(5), uid(4)), None);
-    }
-
-    #[test]
-    fn uid_range_is_inclusive() {
+    fn uid_range_is_inclusive_and_rejects_reversed_bounds() {
         let range = UidRange::new(uid(2), uid(4)).unwrap();
         let inside: Vec<u32> = (1..=5).filter(|&n| range.contains(uid(n))).collect();
         assert_eq!(inside, [2, 3, 4]);
+        assert_eq!(UidRange::new(uid(5), uid(4)), None);
     }
 
     #[test]
     fn flags_compare_keywords_case_insensitively_in_any_order() {
         assert_eq!(keywords(&["$Later", "$Work"]), keywords(&["$work", "$Later"]));
-    }
-
-    #[test]
-    fn flags_with_different_keywords_differ() {
         assert_ne!(keywords(&["$Work"]), keywords(&["$Later"]));
     }
 
     #[test]
-    fn adding_a_set_flag_reports_no_change() {
-        let mut flags = Flags {
-            seen: true,
-            ..Flags::default()
+    fn flags_are_added_removed_or_replaced_and_say_whether_they_changed() {
+        let flags = |seen, flagged, list: &[&str]| Flags {
+            seen,
+            flagged,
+            ..keywords(list)
         };
-        let seen = flags.clone();
-        assert!(!flags.apply(StoreMode::Add, &seen));
-    }
-
-    #[test]
-    fn add_leaves_other_flags_alone() {
-        let mut flags = Flags {
-            flagged: true,
-            ..Flags::default()
-        };
-        flags.apply(
-            StoreMode::Add,
-            &Flags {
-                seen: true,
-                ..Flags::default()
-            },
-        );
-        assert_eq!(
-            flags,
-            Flags {
-                seen: true,
-                flagged: true,
-                ..Flags::default()
-            }
-        );
-    }
-
-    #[test]
-    fn remove_clears_only_named_flags() {
-        let mut flags = Flags {
-            seen: true,
-            flagged: true,
-            ..Flags::default()
-        };
-        flags.apply(
-            StoreMode::Remove,
-            &Flags {
-                seen: true,
-                ..Flags::default()
-            },
-        );
-        assert_eq!(
-            flags,
-            Flags {
-                flagged: true,
-                ..Flags::default()
-            }
-        );
-    }
-
-    #[test]
-    fn replace_drops_unnamed_flags() {
-        let mut flags = Flags {
-            seen: true,
-            keywords: vec!["$Work".into()],
-            ..Flags::default()
-        };
-        let draft = Flags {
-            draft: true,
-            ..Flags::default()
-        };
-        flags.apply(StoreMode::Replace, &draft);
-        assert_eq!(flags, draft);
-    }
-
-    #[test]
-    fn keywords_match_case_insensitively() {
-        let mut flags = keywords(&["$Work"]);
-        assert!(!flags.apply(StoreMode::Add, &keywords(&["$work"])));
-    }
-
-    #[test]
-    fn removing_a_keyword_ignores_case() {
-        let mut flags = keywords(&["$Work", "$Later"]);
-        flags.apply(StoreMode::Remove, &keywords(&["$WORK"]));
-        assert_eq!(flags, keywords(&["$Later"]));
-    }
-
-    #[test]
-    fn replacing_with_same_flags_in_other_case_reports_no_change() {
-        let mut flags = keywords(&["$Work"]);
-        assert!(!flags.apply(StoreMode::Replace, &keywords(&["$WORK"])));
+        for (mode, given, after, changed) in [
+            (
+                StoreMode::Add,
+                flags(true, false, &["$work"]),
+                flags(true, true, &["$Work"]),
+                true,
+            ),
+            (
+                StoreMode::Add,
+                flags(false, true, &["$WORK"]),
+                flags(false, true, &["$Work"]),
+                false,
+            ),
+            (
+                StoreMode::Remove,
+                flags(false, true, &[]),
+                flags(false, false, &["$Work"]),
+                true,
+            ),
+            (
+                StoreMode::Remove,
+                flags(true, false, &["$WORK"]),
+                flags(false, true, &[]),
+                true,
+            ),
+            (
+                StoreMode::Replace,
+                flags(true, false, &[]),
+                flags(true, false, &[]),
+                true,
+            ),
+            (
+                StoreMode::Replace,
+                flags(false, true, &["$WORK"]),
+                flags(false, true, &["$Work"]),
+                false,
+            ),
+        ] {
+            let mut stored = flags(false, true, &["$Work"]);
+            assert_eq!(
+                (stored.apply(mode, &given), stored),
+                (changed, after),
+                "{mode:?} {given:?}"
+            );
+        }
     }
 
     #[test]

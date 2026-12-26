@@ -248,32 +248,21 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_address_has_no_name() {
-        assert_eq!(
-            parse_address(" ada@example.org "),
-            Some(address(None, "ada@example.org"))
-        );
-    }
-
-    #[test]
-    fn a_named_address_keeps_its_name() {
-        assert_eq!(
-            parse_address("Ada Lovelace <ada@example.org>"),
-            Some(address(Some("Ada Lovelace"), "ada@example.org"))
-        );
-    }
-
-    #[test]
-    fn a_quoted_name_loses_its_quotes() {
-        assert_eq!(
-            parse_address("\"Lovelace, Ada\" <ada@example.org>"),
-            Some(address(Some("Lovelace, Ada"), "ada@example.org"))
-        );
-    }
-
-    #[test]
-    fn blank_text_is_no_address() {
-        assert_eq!(parse_address("   "), None);
+    fn an_address_is_read_with_or_without_a_name() {
+        for (typed, expected) in [
+            (" ada@example.org ", Some(address(None, "ada@example.org"))),
+            (
+                "Ada Lovelace <ada@example.org>",
+                Some(address(Some("Ada Lovelace"), "ada@example.org")),
+            ),
+            (
+                "\"Lovelace, Ada\" <ada@example.org>",
+                Some(address(Some("Lovelace, Ada"), "ada@example.org")),
+            ),
+            ("   ", None),
+        ] {
+            assert_eq!(parse_address(typed), expected, "{typed}");
+        }
     }
 
     #[test]
@@ -300,10 +289,6 @@ mod tests {
                 "ala".to_owned()
             )
         );
-    }
-
-    #[test]
-    fn typing_a_quoted_comma_finishes_nothing() {
         assert_eq!(split_typed("\"Lovelace, A"), (vec![], "\"Lovelace, A".to_owned()));
     }
 
