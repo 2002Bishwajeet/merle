@@ -2748,6 +2748,8 @@ async fn a_new_folder_is_shown_can_be_renamed_and_once_deleted_gives_way_to_the_
     press(cx, *window, "enter");
     settle(cx, *window);
     let renamed = folders(cx);
+    // A confirmed dialog gives the focus back once its closing animation ends.
+    cx.executor().advance_clock(Duration::from_secs(1));
     ask(cx, *window, "Delete this folder");
     press(cx, *window, "enter");
     settle(cx, *window);
