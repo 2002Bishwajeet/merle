@@ -3714,6 +3714,8 @@ async fn show_keys_on_buttons_changes_the_open_window_at_once(cx: &mut TestAppCo
 async fn the_palette_and_the_menus_show_keys_either_way(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
     let window = opened.window;
+    // Overlays leave at once, so none is in the way of the next click.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let check_mail = key("ctrl-shift-n");
     let shown = |cx: &mut TestAppContext| {
         settle(cx, window);
@@ -3728,12 +3730,12 @@ async fn the_palette_and_the_menus_show_keys_either_way(cx: &mut TestAppContext)
         press(cx, window, PALETTE_KEY);
         type_in_focus(cx, window, "Check for new mail");
         let palette = shown(cx);
+        // The first Escape clears what was typed, the second closes the palette.
         press(cx, window, "escape");
-        cx.executor().advance_clock(Duration::from_secs(1));
+        press(cx, window, "escape");
         click(cx, window, "list-options");
         let menu = shown(cx);
         press(cx, window, "escape");
-        cx.executor().advance_clock(Duration::from_secs(1));
         assert_eq!((closed, palette, menu), (false, true, true), "keys shown: {on}");
     }
 }
