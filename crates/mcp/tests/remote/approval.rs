@@ -196,7 +196,10 @@ async fn the_page_shows_the_whole_message_and_who_asked() {
             "asked_at": null, "expires_at": null, "account": "ada1@example.com", "from": "ada1@example.com",
             "reply_to": null, "to": ["bob@example.com"], "cc": ["carol@example.com"], "bcc": ["dan@example.com"],
             "subject": "Lunch", "image_texts": ["The way there"], "sign": false, "encrypt": false,
-            "files": [{ "name": "menu.csv", "type": "text/csv", "size": 6 }],
+            "files": [
+                { "name": "menu.csv", "type": "text/csv", "size": 6 },
+                { "name": "map.png", "type": "image/png", "size": BASE64_STANDARD.decode(PIXEL).unwrap().len() },
+            ],
             "text": null, "has_html": true, "remote": 0,
         })
     );
@@ -210,6 +213,62 @@ async fn the_page_shows_the_whole_message_and_who_asked() {
     for id in shows {
         assert!(page.contains(&format!("id=\"{id}\"")), "{id}");
     }
+}
+
+#[tokio::test]
+async fn the_page_lists_and_serves_an_image_that_is_drawn_at_no_size() {
+    let mut site = site().await;
+    let token = site.sender().await;
+    let send = site.queue(&token).await;
+    let mut store = site.store();
+    let draft = store.queued_send(send, SystemTime::now()).unwrap().unwrap().draft;
+    let mut draft = store.draft(draft).unwrap().unwrap();
+    let image = |id: &str, data: &[u8]| engine::InlineImage {
+        content_id: id.into(),
+        name: format!("{id}.png"),
+        content_type: "image/png".into(),
+        data: data.into(),
+    };
+    draft
+        .inline
+        .extend([image("unseen", b"unseen"), image("unused", b"unused")]);
+    draft.quoted_html = "<blockquote><img src=\"cid:unseen\" width=\"0\" height=\"0\"></blockquote>".into();
+    store.put_draft(&draft).unwrap();
+    let session = site.sign_in_to_approve().await;
+    let shown = site.shown(&session, send).await;
+    let files = shown["send"]["files"].as_array().unwrap().iter();
+    assert_eq!(
+        files.map(|file| &file["name"]).collect::<Vec<_>>(),
+        ["menu.csv", "map.png", "unseen.png"]
+    );
+    let file = |index: u8| format!("/approve/file?send={send}&file={index}");
+    let given = site.send(&reads(&session, &file(2))).await;
+    assert_eq!((given.status, &*given.body), (200, "unseen"));
+    assert_eq!(
+        given.header("content-disposition"),
+        Some("attachment; filename*=UTF-8''unseen.png")
+    );
+    assert_eq!(site.status(&reads(&session, &file(3))).await, 404);
+}
+
+#[tokio::test]
+async fn the_page_shows_a_look_alike_domain_for_what_it_is() {
+    let mut site = site().await;
+    let token = site.sender().await;
+    let look_alike = "bob@ex\u{430}mple.com";
+    site.store()
+        .change_settings(|settings| settings.agents.recipients.push(look_alike.into()))
+        .unwrap();
+    let email = json!({ "to": ["bob@example.com", look_alike], "cc": [look_alike], "bcc": [look_alike], "body": "Hi" });
+    let send = told(&site.call(&token, "send_email", &email).await);
+    let send = send["send"].as_u64().unwrap_or_else(|| panic!("{send}"));
+    let session = site.sign_in_to_approve().await;
+    let mail = site.shown(&session, send).await["send"].clone();
+    let seen = "bob @ xn--exmple-4nf.com";
+    assert_eq!(
+        ["to", "cc", "bcc"].map(|field| &mail[field]),
+        [&json!(["bob@example.com", seen]), &json!([seen]), &json!([seen])]
+    );
 }
 
 #[tokio::test]
@@ -335,7 +394,7 @@ async fn mail_is_served_so_that_it_can_not_act() {
         assert_eq!(answer.header("referrer-policy"), Some("no-referrer"));
     }
     for nothing in [
-        format!("/approve/file?send={send}&file=1"),
+        format!("/approve/file?send={send}&file=2"),
         format!("/approve/file?send={send}&file=menu.csv"),
         format!("/approve/file?send={send}&file=-1"),
         "/approve/file?file=0".to_owned(),

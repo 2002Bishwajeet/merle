@@ -12,7 +12,7 @@ use hyper::header::{
     CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
 };
 use hyper::{Method, StatusCode};
-use mail_mime::{Draft, build_message, display_address, image_texts, parse, part_content, sanitize_html};
+use mail_mime::{Draft, build_message, image_texts, parse, part_content, sanitize_html, shown_address};
 use mail_service::approval;
 use mail_store::{AgentSendState, QueuedSend, SendDigest, Store, new_secret};
 use ring::digest::{Context, SHA256};
@@ -124,13 +124,12 @@ impl Authorization {
             let html = said(built).html.unwrap_or_default();
             return Ok(under(MAIL_POLICY, sent(HTML, html)));
         }
-        let mut files = built.attachments.into_iter();
         let index = number("file").and_then(|index| usize::try_from(index).ok());
-        let Some((index, file)) = index.and_then(|index| Some((index, files.nth(index)?))) else {
+        let Some((index, file)) = index.and_then(|index| Some((index, files(&built).nth(index)?))) else {
             return Ok(nothing());
         };
         log_read(&mut store, &send, &format!("ok, file {index}"), source)?;
-        let mut answer = sent("application/octet-stream", file.data);
+        let mut answer = sent("application/octet-stream", file.data.to_vec());
         let name = form_urlencoded::byte_serialize(file.name.as_bytes())
             .collect::<String>()
             .replace('+', "%20");
@@ -409,6 +408,28 @@ fn waiting(store: &Store, id: u64) -> mail_store::Result<Option<Waiting>> {
     }))
 }
 
+/// A file that goes out with a message.
+struct File<'a> {
+    name: &'a str,
+    content_type: &'a str,
+    data: &'a [u8],
+}
+
+/// Every file `built` carries: what is attached, then each image it shows inline, however small it draws it.
+fn files(built: &Draft) -> impl Iterator<Item = File<'_>> {
+    let attached = built.attachments.iter().map(|file| File {
+        name: &file.name,
+        content_type: &file.content_type,
+        data: &file.data,
+    });
+    let inline = built.shown_images().map(|image| File {
+        name: &image.name,
+        content_type: &image.content_type,
+        data: &image.data,
+    });
+    attached.chain(inline)
+}
+
 /// What a message says.
 struct Said {
     text: String,
@@ -457,11 +478,15 @@ fn described(store: &Store, waiting: Waiting) -> mail_store::Result<Value> {
         built,
         digest,
     } = waiting;
-    let people = |people: &[Address]| people.iter().map(display_address).collect::<Vec<_>>();
+    let people = |people: &[Address]| people.iter().map(shown_address).collect::<Vec<_>>();
     let seconds = |time: SystemTime| time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let files = built.attachments.iter();
-    let files =
-        files.map(|file| json!({ "name": file.name, "type": file.content_type, "size": file.data.len() }));
+    let account = store.identities(send.account)?.default_identity().email;
+    let account = shown_address(&Address {
+        name: None,
+        email: account,
+    });
+    let files = files(&built)
+        .map(|file| json!({ "name": file.name, "type": file.content_type, "size": file.data.len() }));
     let mut described = json!({
         "id": send.id,
         "digest": BASE64_URL_SAFE_NO_PAD.encode(digest),
@@ -471,9 +496,9 @@ fn described(store: &Store, waiting: Waiting) -> mail_store::Result<Value> {
         "source": send.source,
         "asked_at": seconds(send.asked_at),
         "expires_at": seconds(send.expires_at),
-        "account": store.identities(send.account)?.default_identity().email,
-        "from": display_address(&built.from),
-        "reply_to": built.reply_to.as_ref().map(display_address),
+        "account": account,
+        "from": shown_address(&built.from),
+        "reply_to": built.reply_to.as_ref().map(shown_address),
         "to": people(&built.to),
         "cc": people(&built.cc),
         "bcc": people(&draft.bcc),

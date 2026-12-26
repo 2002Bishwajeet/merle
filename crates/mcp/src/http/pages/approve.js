@@ -50,7 +50,7 @@ function read(shown) {
   at("with-files").hidden = mail.files.length === 0;
   at("files").replaceChildren(
     ...mail.files.map((file, index) => {
-      const link = element("a", element("bdi", file.name));
+      const link = element("a", element("bdi", file.name || "(no name)"));
       link.href = `/approve/file?send=${mail.id}&file=${index}`;
       link.download = file.name;
       const item = element("li", link);

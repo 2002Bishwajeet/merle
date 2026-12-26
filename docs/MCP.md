@@ -482,9 +482,11 @@ from `merle.conf` and never from a request.
 
 **What you see.** Open the page and sign in with your passkey. It shows one email at a time, the oldest first: the
 account it leaves from, every recipient with Bcc, the subject, the `alt` text of each picture, the email as it goes
-out and its plain text, the attachments, which agent asked, from which address, and when. Pictures from the web are left out. Reject it, or approve
-it with your passkey once more. That signature is for this one email as you read it: if anything in it changes, it
-isn't sent. Signing in lasts 10 minutes. An approved email leaves within 10 seconds or so, and has no undo.
+out and its plain text, the attachments and every picture in it, however small it is drawn, which agent asked, from
+which address, and when. A domain that isn't plain ASCII is shown as punycode (`bob @ xn--...`), so that a look-alike
+can't pass for one you know. Pictures from the web are left out. Reject it, or approve it with your passkey once more.
+That signature is for this one email as you read it: if anything in it changes, it isn't sent. Signing in lasts 10
+minutes. An approved email leaves within 10 seconds or so, and has no undo.
 
 **An email you don't answer within 24 hours counts as rejected**, and the agent is told so. Ten emails of one agent can
 wait at a time. It may ask for 10 an hour and 50 a day. All agents together may do twice that.
