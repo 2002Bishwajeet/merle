@@ -45,6 +45,7 @@ impl Sentence {
 }
 
 const WRITES_TO_NOBODY: &str = "can't write to anyone until you add people below.";
+const ATTACHES_PROGRAMS: &str = "attach programs or scripts";
 
 /// What agents can do now with `accounts`, all there are, from the settings the MCP server follows.
 /// What only one account allows counts as well: [`account_words`] says which.
@@ -77,7 +78,7 @@ pub(crate) fn what_agents_can_do(agents: &Agents, accounts: &[AccountId]) -> Sen
     if drafts && people > 0 {
         can.push(format!("write drafts to **{}**", people_named(people)));
         if agents.executable_attachments {
-            can.push("attach programs or scripts".to_owned());
+            can.push(ATTACHES_PROGRAMS.to_owned());
         }
         if any(&|id| agents.allows(id, AgentAccess::Send)) {
             can.push("ask you to send".to_owned());
@@ -161,6 +162,9 @@ pub(crate) fn widening(agents: &Agents, from: AgentAccess, to: AgentAccess) -> S
     }
     if adds(AgentAccess::Draft) {
         can.push(with_people("write drafts"));
+        if agents.executable_attachments && people > 0 {
+            can.push(ATTACHES_PROGRAMS.to_owned());
+        }
     }
     if adds(AgentAccess::Send) {
         can.push(match adds(AgentAccess::Draft) {
@@ -777,6 +781,43 @@ mod tests {
             ),
         ] {
             assert_eq!(widening(&agents(&[], people), from, to), said);
+        }
+    }
+
+    #[test]
+    fn the_strip_names_programs_and_scripts_only_when_drafts_to_someone_are_new() {
+        use AgentAccess::{Draft, Read, Send};
+        for (from, to, people, said) in [
+            (
+                Read,
+                Draft,
+                4,
+                "Agents will also be able to write drafts to 4 people and attach programs or scripts.",
+            ),
+            (
+                Read,
+                Send,
+                1,
+                "Agents will also be able to write drafts to 1 person, attach programs or scripts and ask \
+                 you to send.",
+            ),
+            (
+                Draft,
+                Send,
+                4,
+                "Agents will also be able to ask you to send to 4 people.",
+            ),
+            (
+                Read,
+                Draft,
+                0,
+                "Agents will also be able to write drafts. Agents can't write to anyone until you add people \
+                 below.",
+            ),
+        ] {
+            let mut agents = agents(&[], people);
+            agents.executable_attachments = true;
+            assert_eq!(widening(&agents, from, to), said);
         }
     }
 

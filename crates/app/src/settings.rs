@@ -484,7 +484,7 @@ mod tests {
     use std::cell::Cell;
 
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-    use gpui_kit::{AnyWindowHandle, Role, TestAppContext, WindowOptions, px, size};
+    use gpui_kit::{AnyWindowHandle, Role, TestAppContext, WindowOptions};
 
     use engine::{Acceptance, AgentAccess, AgentTool, Agents};
 
@@ -892,7 +892,8 @@ mod tests {
     #[gpui_kit::test]
     async fn what_a_higher_level_adds_comes_into_view(cx: &mut TestAppContext) {
         let (opened, [_, other]) = on_agents(cx, |agents, _| agents.enabled = true).await;
-        cx.simulate_window_resize(opened.window, size(px(900.), px(560.)));
+        let low = crate::theme::window_size().map(|side| side * 0.7);
+        cx.simulate_window_resize(opened.window, low);
         opened.click(&format!("agents-account-{}", other.0), cx);
         opened.click(&format!("agents-access-{}-read", other.0), cx);
         opened.act(cx, |_, _| {});

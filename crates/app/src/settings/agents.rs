@@ -10,11 +10,11 @@ use gpui_kit::base::{Table, TableCell, TableHead, TableRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
-    Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    TestSupportExt as _, Window, canvas, div, point, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
@@ -226,7 +226,7 @@ impl SettingsScreen {
                     .w(width)
                     .flex()
                     .justify_center()
-                    .child(Icon::new(icon).size_4().text_color(colour))
+                    .child(Icon::new(icon).with_size(Size::Medium).text_color(colour))
             });
         let words = SharedString::from(agents::account_words(agents, id, &shown));
         let (this, opening) = (cx.weak_entity(), row.clone());
@@ -377,8 +377,8 @@ impl SettingsScreen {
         let reveal = canvas(
             move |strip, window, _| {
                 let below = strip.bottom() + space.lg - view.bounds().bottom();
-                if !in_view.replace(true) && below > px(0.) {
-                    view.set_offset(view.offset() - point(px(0.), below));
+                if !in_view.replace(true) && below > Pixels::ZERO {
+                    view.set_offset(view.offset() - point(Pixels::ZERO, below));
                     window.on_next_frame(|window, _| window.refresh());
                 }
             },
