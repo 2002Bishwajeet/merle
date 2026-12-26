@@ -96,7 +96,7 @@ screenshot agents-one-900x700-dark.png
 appearance light
 screenshot agents-one-900x700-light.png
 click settings/Accounts
-click account-menu-1
+click account-1
 click remove-account-1
 wait 500
 key enter

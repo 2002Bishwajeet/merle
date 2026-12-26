@@ -54,15 +54,16 @@ appearance dark
 screenshot unified-03-all-sent-dark.png
 click open-settings
 wait-idle
-click account-menu-3
-click rename-account-3
-expect account-name
+click account-3
+click account-name
+key ctrl-a
 type Personal
 screenshot unified-04-rename-dark.png
 appearance light
 screenshot unified-04-rename-light.png
 key enter
 wait-idle
+click account-3
 expect-gone account-name
 screenshot unified-05-renamed-light.png
 appearance dark
@@ -102,7 +103,7 @@ appearance dark
 screenshot unified-08-all-inboxes-dark.png
 click open-settings
 wait-idle
-click account-menu-3
+click account-3
 click remove-account-3
 wait 500
 expect dialog
@@ -111,8 +112,8 @@ appearance light
 screenshot unified-09-remove-light.png
 key enter
 wait 500
-expect-gone account-menu-3
-expect account-menu-2
+expect-gone account-3
+expect account-2
 key escape
 wait-idle 60000
 screenshot unified-10-removed-light.png

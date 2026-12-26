@@ -1,6 +1,6 @@
 # Settings (#26, #263) on a demo account, which never syncs: open Settings from the sidebar and go
 # through each area in the sheet, the sidebar listing the areas (screenshots are named
-# settings-<step>-<area>-<appearance>.png). Open the account's menu, which ends with Remove. Pick
+# settings-<step>-<area>-<appearance>.png). Open the account, whose last button is Remove. Pick
 # compact rows and a green accent, see "Saved", and see the list change once back in the mail;
 # open a category in Inbox, then another, which closes it, and pick the size that waits (#671);
 # write new messages in plain text and switch back (#56); generate a key, find a contact's key
@@ -18,13 +18,12 @@ expect-label settings-title Accounts
 screenshot settings-01-accounts-light.png
 appearance dark
 screenshot settings-01-accounts-dark.png
-click account-menu-1
+click account-1
 wait 300
 expect remove-account-1
-screenshot settings-01b-account-menu-dark.png
+screenshot settings-01b-account-open-dark.png
 appearance light
-screenshot settings-01b-account-menu-light.png
-key escape
+screenshot settings-01b-account-open-light.png
 click settings/Appearance
 click density-compact
 click accent
@@ -253,7 +252,7 @@ wait-idle
 appearance light
 # Removing the only account asks first, then leaves Settings with no account.
 key ctrl-,
-click account-menu-1
+click account-1
 click remove-account-1
 wait 500
 expect dialog
@@ -263,7 +262,7 @@ screenshot settings-12-remove-dark.png
 key enter
 wait 500
 wait-idle
-expect-gone account-menu-1
+expect-gone account-1
 expect settings-add-account
 appearance dark
 screenshot settings-13-removed-dark.png

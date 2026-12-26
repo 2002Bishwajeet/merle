@@ -1,9 +1,12 @@
 # Accounts on demo accounts, which never sync: the account button of one whose password was refused,
-# its tooltip and menu; then five accounts, in the menu and in Settings, each in another state; the
+# its tooltip and menu; that account open in Settings (#681), with its Gravatar found, with no name and
+# with an address of 60 characters, whose Gravatar was never looked up; then five accounts, in the menu
+# and in Settings, each in another state, one of them given another name in its open row; the
 # page for a new password, whose server no lookup finds; editing an account; and adding one, which
 # asks for the address, then signs in with a password, at Google (its button under the pointer, and
 # while the browser is open), at Microsoft, at servers that have to be checked first or at ones typed
-# in, over IMAP or POP3; and a sixth account, whose POP3 mailbox another app holds. The mail of an account that is in shows in fixture/alice.txt.
+# in, over IMAP or POP3; a sixth account, whose POP3 mailbox another app holds; and ten accounts in
+# Settings, the last one open. The mail of an account that is in shows in fixture/alice.txt.
 # At 1280x800, then at 900x700 without the etching. Light and dark.
 resize 1280x800
 seed 30
@@ -22,6 +25,62 @@ screenshot accounts-02-refused-menu-dark.png
 appearance light
 screenshot accounts-02-refused-menu-light.png
 key escape
+gravatar etching
+resize 900x700
+click open-settings
+wait-idle
+click account-1
+expect-label on-gravatar-1 Found for this address.
+expect-label seen-by-gravatar See your photo
+expect-label seen-by-others See “A”
+screenshot accounts-900x700-one-light.png
+appearance dark
+screenshot accounts-900x700-one-dark.png
+click account-name
+key ctrl-a
+key backspace
+key enter
+expect settings-saved
+expect-label account-1 demo1@example.org, The server refused the password
+expect-label seen-by-others See “D”
+screenshot accounts-900x700-no-name-dark.png
+appearance light
+screenshot accounts-900x700-no-name-light.png
+click settings/Compose
+scroll settings-view/Compose 900
+wait 300
+click identity-menu-demo1@example.org
+wait 300
+click edit-identity-demo1@example.org
+key ctrl-a
+type pret-entre-bibliotheques.acquisitions.regionales@example.com
+key enter
+wait-idle
+expect-gone identity-error
+click settings/Accounts
+click account-1
+expect-label on-gravatar-1 Not looked up yet.
+click look-now-1
+wait-idle
+expect-label gravatar-failed-1 gravatar.com couldn't be reached.
+screenshot accounts-900x700-long-address-light.png
+appearance dark
+screenshot accounts-900x700-long-address-dark.png
+click settings/Compose
+scroll settings-view/Compose 900
+wait 300
+click identity-menu-pret-entre-bibliotheques.acquisitions.regionales@example.com
+wait 300
+click edit-identity-pret-entre-bibliotheques.acquisitions.regionales@example.com
+key ctrl-a
+type demo1@example.org
+click identity-name
+type Ada Lovelace
+key enter
+wait-idle
+key escape
+resize 1280x800
+appearance light
 seed 0
 synced
 seed 0
@@ -39,15 +98,17 @@ screenshot accounts-03-five-menu-dark.png
 key escape
 click open-settings
 wait-idle
-click account-menu-2
-click rename-account-2
-expect account-name
+click account-2
+click account-name
+key ctrl-a
 type Choir
-screenshot accounts-04-rename-dark.png
+screenshot accounts-04-open-dark.png
 appearance light
-screenshot accounts-04-rename-light.png
+screenshot accounts-04-open-light.png
 key enter
 wait-idle
+expect-label account-2 Choir, demo2@example.org
+click account-2
 expect-gone account-name
 screenshot accounts-05-five-light.png
 appearance dark
@@ -73,7 +134,7 @@ screenshot accounts-08-out-of-reach-dark.png
 appearance light
 screenshot accounts-08-out-of-reach-light.png
 key escape
-click account-menu-1
+click account-1
 click edit-account-1
 wait-idle
 expect-label page-title Edit account
@@ -212,3 +273,28 @@ screenshot accounts-20-in-use-menu-dark.png
 appearance light
 wait 500
 screenshot accounts-20-in-use-menu-light.png
+key escape
+seed 0
+status syncing
+seed 0
+status no-password
+seed 0
+synced
+seed 0
+status stopped
+resize 900x700
+# One of them syncs, so the app is never idle here.
+wait 500
+click open-settings
+wait 500
+screenshot accounts-900x700-ten-light.png
+appearance dark
+screenshot accounts-900x700-ten-dark.png
+scroll account-3 900
+wait 300
+click account-10
+wait 300
+expect remove-account-10
+screenshot accounts-900x700-ten-open-dark.png
+appearance light
+screenshot accounts-900x700-ten-open-light.png

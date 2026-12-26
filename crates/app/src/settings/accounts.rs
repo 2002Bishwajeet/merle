@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use engine::AccountId;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
@@ -155,6 +155,7 @@ impl SettingsScreen {
                     v_flex()
                         .relative()
                         .w_full()
+                        .pt(theme.spacing_tokens().sm)
                         .gap(theme.spacing_tokens().lg)
                         .child(self.who(open, state, &title, window, cx))
                         .child(seen_by(state, cx))
@@ -412,6 +413,10 @@ impl SettingsScreen {
         let id = state.account.id;
         let label = SharedString::from(state.label());
         let testing = matches!(self.checks.get(&id), Some(Check::Running));
+        let destroys = ButtonCustomVariant::new(cx)
+            .foreground(theme.danger)
+            .hover(theme.muted)
+            .active(theme.muted);
         h_flex()
             .w_full()
             .gap(space.sm)
@@ -431,12 +436,11 @@ impl SettingsScreen {
             .child(div().flex_1())
             .child(
                 Button::new(SharedString::from(format!("remove-account-{}", id.0)))
-                    .ghost()
+                    .custom(destroys)
                     .h(theme::control_height())
                     .px(space.sm)
                     .mr(-space.sm)
                     .rounded(theme::accounts::small_radius())
-                    .text_color(theme.danger)
                     .label("Remove\u{2026}")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The dialog gives the focus back, and this button may be gone by then.
