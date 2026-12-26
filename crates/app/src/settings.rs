@@ -88,6 +88,12 @@ pub fn density(cx: &App) -> Density {
         .map_or_else(Density::default, |current| current.0.density)
 }
 
+/// Whether buttons, tooltips, the search field and toasts name their keys (docs/DESIGN.md, "Keys").
+pub(crate) fn show_keys(cx: &App) -> bool {
+    cx.try_global::<Current>()
+        .is_some_and(|current| current.0.show_keys)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
     Close,

@@ -1,4 +1,4 @@
-//! Settings › Appearance: the theme, the list's density and the accent.
+//! Settings › Appearance: the theme, the list's density, the accent and keys on buttons.
 
 use engine::{Accent, Appearance, Density};
 use gpui_kit::Context;
@@ -65,6 +65,14 @@ impl SettingsScreen {
                 )
                 .note("For the unread dot and the main button."),
             ),
+            Group::default().child(self.switch_row(
+                "show-keys",
+                "Show keys on buttons",
+                settings.show_keys,
+                true,
+                |settings, on| settings.show_keys = on,
+                cx,
+            )),
         ]
     }
 }

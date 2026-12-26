@@ -6,13 +6,16 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, App, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
+use super::{Hint, Hinted as _};
+use crate::settings;
 use crate::theme::{self, StyledText as _, TextRole};
 
 struct UndoToast;
 
-/// The key the Undo button's hint shows.
+/// The key the Undo button shows while `Show keys on buttons` is on.
 const UNDO_HINT: &str = if cfg!(target_os = "macos") {
     "\u{2318}Z"
 } else {
@@ -28,8 +31,8 @@ pub fn toast_text(verb: &str, subject: Option<&str>) -> String {
     }
 }
 
-/// The toast after an undoable action such as Archive: `message`, an Undo button and its key for
-/// five seconds (docs/DESIGN.md, "Motion"), or until closed after `.autohide(false)`, under the
+/// The toast after an undoable action such as Archive: `message` and an Undo button for five
+/// seconds (docs/DESIGN.md, "Motion"), or until closed after `.autohide(false)`, under the
 /// list, clear of the reader's Reply.
 /// Undo closes the toast and then runs `on_undo`, which may close it too; a newer toast of
 /// either kind replaces an older one.
@@ -53,7 +56,9 @@ pub fn undo_toast(
                         .child("Undo"),
                 )
                 .accessibility_label("Undo")
-                .child(Kbd::label(UNDO_HINT))
+                .when(settings::show_keys(cx), |button| {
+                    button.child(Kbd::label(UNDO_HINT))
+                })
                 .on_click(cx.listener(move |toast, _, window, cx| {
                     toast.dismiss(window, cx);
                     let on_undo = on_undo.clone();
@@ -99,7 +104,7 @@ pub fn with_offer(
                         .small()
                         .max_w_full()
                         .label(offer.clone())
-                        .tooltip(hint.clone())
+                        .hint(Hint::new(hint.clone()), cx)
                         .on_click(move |_, window, cx| on_accept(window, cx)),
                 ),
             )

@@ -17,6 +17,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, actions, deferred, div, prelude::FluentBuilder as _,
 };
 
+use crate::components::{Hint, Hinted as _};
 use crate::mail::Mail;
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -252,7 +253,7 @@ impl RecipientInput {
                     .ghost()
                     .xsmall()
                     .label(label)
-                    .tooltip(address.email.clone())
+                    .hint(Hint::new(address.email.clone()), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.edit(index, window, cx))),
             )
             .child(
@@ -261,6 +262,7 @@ impl RecipientInput {
                     .xsmall()
                     .icon(Icon::new(IconName::Close))
                     .accessibility_label(format!("Remove {}", address.email))
+                    .hint(Hint::new(format!("Remove {}", address.email)), cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx))),
             )
     }

@@ -1,11 +1,11 @@
-# Every shared component in every state (#18), in light and dark, with the Archive toolbar
-# button hovered so its tooltip shows the bound key. The wait lets the undo toast finish sliding
+# Every shared component in every state (#18), in light and dark, with the Reply toolbar
+# icon hovered so its tooltip shows. The wait lets the undo toast finish sliding
 # in and the tooltip pass its show delay. Then a read message row hovered, beside the cursor,
 # checked and focused rows (#252). Last the parts the settings are built from (#671), each default,
 # chosen and disabled: a row that opens, a radio, a tile and a menu button hovered, then a switch, a
 # row, the radios and the tiles reached with Tab.
 open gallery
-hover archive
+hover reply
 wait 1000
 expect undo
 appearance light
