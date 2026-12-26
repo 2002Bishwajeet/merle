@@ -3210,24 +3210,22 @@ pub(crate) mod tests {
         AGENT_CHECKS.get() - before
     }
 
-    fn search_call() -> mail_store::AgentCall {
-        mail_store::AgentCall {
-            at: SystemTime::now(),
-            client: Some("claude-code".into()),
-            tool: "search".into(),
-            arguments: r#"{"query":"notes"}"#.into(),
-            outcome: "ok".into(),
-            account: None,
-            draft: None,
-            message_id: None,
-            send: None,
-            uid: None,
-        }
-    }
-
     fn log_call(mail: &Entity<Mail>, cx: &mut TestAppContext) -> u64 {
         mail.update(cx, |mail, _| {
-            mail.store_mut().log_agent_call(&search_call()).unwrap();
+            mail.store_mut()
+                .log_agent_call(&mail_store::AgentCall {
+                    at: SystemTime::now(),
+                    client: Some("claude-code".into()),
+                    tool: "search".into(),
+                    arguments: r#"{"query":"notes"}"#.into(),
+                    outcome: "ok".into(),
+                    account: None,
+                    draft: None,
+                    message_id: None,
+                    send: None,
+                    uid: None,
+                })
+                .unwrap();
             mail.store().agent_log_end().unwrap()
         })
     }
@@ -3244,11 +3242,15 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let at_rest = checks_over(cx, 60);
         log_call(&mail, cx);
-        wait_seconds(cx, 10);
-        let awake = checks_over(cx, 60);
-        wait_seconds(cx, 5 * 60);
+        wait_seconds(cx, 3 * 60);
+        log_call(&mail, cx);
+        // Seen here: the five minutes count from this check.
+        wait_seconds(cx, 1);
+        wait_seconds(cx, 4 * 60 + 49);
+        let awake = checks_over(cx, 10);
+        wait_seconds(cx, 2);
         let asleep = checks_over(cx, 60);
-        assert_eq!((at_rest, awake, asleep), (6, 60, 6));
+        assert_eq!((at_rest, awake, asleep), (6, 10, 6));
     }
 
     #[gpui_kit::test]
@@ -3466,7 +3468,20 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let (listed, reading) = mail.update(cx, |mail, cx| {
             let end = mail.agent_log_end;
-            mail.store_mut().log_agent_call(&search_call()).unwrap();
+            mail.store_mut()
+                .log_agent_call(&mail_store::AgentCall {
+                    at: SystemTime::now(),
+                    client: Some("claude-code".into()),
+                    tool: "search".into(),
+                    arguments: r#"{"query":"notes"}"#.into(),
+                    outcome: "ok".into(),
+                    account: None,
+                    draft: None,
+                    message_id: None,
+                    send: None,
+                    uid: None,
+                })
+                .unwrap();
             mail.check_agents(cx);
             assert_ne!(mail.agent_log_end, end);
             let files = mail.pending_agent_files().unwrap_or_default();
