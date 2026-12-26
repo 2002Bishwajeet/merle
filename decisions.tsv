@@ -4,3 +4,4 @@ ts	phase	decision	why	evidence	result
 2026-12-26T14:49:06	design	Name others see writes the default identity name and the old account name together	one field left; the sidebar and palette keep following a rename	crates/app/src/mail.rs rename_account	planned
 2026-12-26T15:14:18	verify	played accounts, account-photos, settings, agents and gallery flows; opened the account screenshots	UI criteria at 900x700 in light and dark	evidence/681	ok
 2026-12-26T15:14:18	verify	app tests and fixture flows left to CI	the throttle keeps app tests off this machine	crates/app/tests/ui.rs	unproven until CI
+2026-12-26T15:15:38	build	merged origin/main and renumbered the migration to 0057	#813 landed 0056 first	crates/store/src/lib.rs	ok
