@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Prints what a branch must check, relative to its merge base with origin/main:
-#   ALL                    a workspace-wide file changed (Cargo.toml/lock, toolchain, deny/clippy/rustfmt/nextest config, CI, gate)
+#   ALL                    a workspace-wide file changed (Cargo.toml/lock, toolchain, deny/clippy/rustfmt/nextest config, CI, gate,
+#                          a patched crate in third_party/)
 #   <pkg> <pkg> …          the crates touched plus every workspace crate that depends on them
 #   (nothing)              no crate is affected (docs, scripts, issue templates)
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 base=$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)
 files=$( { git diff --name-only "$base" HEAD; git diff --name-only HEAD; git ls-files -o --exclude-standard; } | sort -u)
-if grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|\.config/nextest\.toml|\.github/workflows/ci\.yml|scripts/(gate|affected)\.sh)$' <<<"$files"; then
+if grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|\.config/nextest\.toml|\.github/workflows/ci\.yml|scripts/(gate|affected)\.sh|third_party/[^/]+/.+)$' <<<"$files"; then
   echo ALL; exit 0
 fi
 dirs=$(sed -nE 's#^crates/([^/]+)/.*#\1#p' <<<"$files" | sort -u)

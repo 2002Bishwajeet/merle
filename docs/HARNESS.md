@@ -4,9 +4,10 @@
 
 `scripts/gate.sh` is the definition of done. It runs:
 - migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `ergane ci-gate` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
+- patched copies (`scripts/harness/patches.sh`): Cargo uses every crate in `third_party/`, so an upgrade can't drop our fix;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
-- `cargo nextest run`;
+- `cargo nextest run`, with the tests of the patched copies when everything is checked;
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
 - crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
