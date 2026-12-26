@@ -98,6 +98,9 @@ struct OwnRow<'a> {
     owner: Option<Address>,
     key: Option<&'a PublicKey>,
     state: KeyState,
+    /// Whether each of the user's addresses it is for has a valid S/MIME certificate, which its mail
+    /// uses while no key can be.
+    certificate: bool,
 }
 
 impl SettingsScreen {
@@ -128,16 +131,18 @@ impl SettingsScreen {
             addresses: &addresses,
             now: SystemTime::now(),
         };
+        let certified = |email: &str| {
+            self.certificates
+                .iter()
+                .any(|cert| cert.has_email(email) && cert.valid_at(own.now) && cert.signs())
+        };
         let mut listed: Vec<OwnRow> = Vec::new();
         for state in accounts {
             let owner = state.account.identities.default_identity().address();
             if listed.iter().any(|row| row.called == owner.email) {
                 continue;
             }
-            let certificate = self
-                .certificates
-                .iter()
-                .any(|cert| cert.has_email(&owner.email) && cert.valid_at(own.now) && cert.signs());
+            let certificate = certified(&owner.email);
             let (key_state, key) = own.of(&owner.email, certificate);
             listed.push(OwnRow {
                 id: row_id(&owner.email),
@@ -147,6 +152,7 @@ impl SettingsScreen {
                 owner: Some(owner),
                 key,
                 state: key_state,
+                certificate,
             });
         }
         let used: Vec<_> = listed.iter().filter_map(|row| row.key).collect();
@@ -160,6 +166,10 @@ impl SettingsScreen {
                 owner: None,
                 key: Some(key),
                 state: own.spare(key),
+                certificate: addresses
+                    .iter()
+                    .filter(|email| key.has_email(email))
+                    .all(|email| certified(email)),
             });
         }
         listed
@@ -994,6 +1004,10 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         KeyState::Expires(_) => {
             "After that day nobody can encrypt to it. Extended, it is still the same key to everyone who has it."
         }
+        KeyState::Expired(_) if own.certificate => {
+            "Nobody can encrypt to it any more. Until it is extended, your mail is signed and encrypted with your \
+             S/MIME certificate."
+        }
         KeyState::Expired(_) => {
             "Nobody can encrypt to it any more, and your mail goes out unsigned. Extended, it works again."
         }
@@ -1003,6 +1017,10 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         }
         KeyState::CannotSign => {
             "This key can't sign your mail. Create a new one, and this one stays to open old mail."
+        }
+        KeyState::Revoked if own.certificate => {
+            "A revoked key can't be used again. Until you create a new one, your mail is signed and encrypted with \
+             your S/MIME certificate."
         }
         KeyState::Revoked => {
             "A revoked key can't be used again. Create a new one, and this one stays to open old mail."

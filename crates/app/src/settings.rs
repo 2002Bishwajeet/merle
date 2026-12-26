@@ -1572,18 +1572,57 @@ mod tests {
         );
     }
 
+    /// Keeps an S/MIME certificate for [`ADA`].
+    fn certify(store: &mut mail_store::Store) {
+        let identity = mail_smime::testing::Ca::new("Test CA").issue(ADA);
+        store
+            .save_smime_identity(
+                &identity.certificate().fingerprint(),
+                identity.key_der(),
+                &identity.chain_der().unwrap(),
+            )
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_whose_key_lapsed_says_whether_a_certificate_protects_its_mail(
+        cx: &mut TestAppContext,
+    ) {
+        use mail_pgp::testing::TestKey;
+        let mut advice = Vec::new();
+        for (key, certificate) in [
+            (TestKey::new(&[ADA]).certify(1, Some(10)), false),
+            (TestKey::new(&[ADA]).certify(1, Some(10)), true),
+            (TestKey::new(&[ADA]).revoke(1), true),
+        ] {
+            let opened = open_settings(cx, |store| {
+                one_account(store);
+                keep(store, &key, true);
+                if certificate {
+                    certify(store);
+                }
+            })
+            .await;
+            opened.show(Area::Encryption, cx);
+            advice.push(opened.says("key-advice", cx).unwrap_or_default());
+        }
+        assert_eq!(
+            advice,
+            [
+                "Nobody can encrypt to it any more, and your mail goes out unsigned. Extended, it works again.",
+                "Nobody can encrypt to it any more. Until it is extended, your mail is signed and encrypted with \
+                 your S/MIME certificate.",
+                "A revoked key can't be used again. Until you create a new one, your mail is signed and encrypted \
+                 with your S/MIME certificate.",
+            ]
+        );
+    }
+
     #[gpui_kit::test]
     async fn an_account_with_a_certificate_and_no_key_says_so(cx: &mut TestAppContext) {
         let opened = open_settings(cx, |store| {
             one_account(store);
-            let identity = mail_smime::testing::Ca::new("Test CA").issue(ADA);
-            store
-                .save_smime_identity(
-                    &identity.certificate().fingerprint(),
-                    identity.key_der(),
-                    &identity.chain_der().unwrap(),
-                )
-                .unwrap();
+            certify(store);
         })
         .await;
         opened.show(Area::Encryption, cx);
