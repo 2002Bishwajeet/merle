@@ -14,9 +14,10 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, ThemeStyled as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Axis, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    Anchor, AnyElement, App, Axis, ClickEvent, Context, Div, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
@@ -262,9 +263,11 @@ pub(crate) fn rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -
 /// One that [`opens`](Self::opens) ends in a chevron and shows its body under it while it is open.
 #[derive(IntoElement)]
 pub(crate) struct Row {
+    avatar: Option<AnyElement>,
     name: SharedString,
     note: Option<AnyElement>,
     control: Option<AnyElement>,
+    cells: Option<AnyElement>,
     failed: Option<AnyElement>,
     disabled: bool,
     opens: Option<Opens>,
@@ -272,6 +275,7 @@ pub(crate) struct Row {
 
 struct Opens {
     id: SharedString,
+    focus: Option<FocusHandle>,
     body: Option<AnyElement>,
     on_toggle: Toggle,
 }
@@ -279,9 +283,11 @@ struct Opens {
 impl Row {
     pub(crate) fn new(name: impl Into<SharedString>) -> Self {
         Self {
+            avatar: None,
             name: name.into(),
             note: None,
             control: None,
+            cells: None,
             failed: None,
             disabled: false,
             opens: None,
@@ -295,6 +301,18 @@ impl Row {
 
     pub(crate) fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
+        self
+    }
+
+    /// Before the name.
+    pub(crate) fn avatar(mut self, avatar: impl IntoElement) -> Self {
+        self.avatar = Some(avatar.into_any_element());
+        self
+    }
+
+    /// Makes it a row of a table: its columns after the name. A click on them opens the row too.
+    pub(crate) fn cells(mut self, cells: impl IntoElement) -> Self {
+        self.cells = Some(cells.into_any_element());
         self
     }
 
@@ -319,19 +337,33 @@ impl Row {
     ) -> Self {
         self.opens = Some(Opens {
             id: id.into(),
+            focus: None,
             body: body.map(IntoElement::into_any_element),
             on_toggle: Box::new(on_toggle),
         });
+        self
+    }
+
+    /// Gives the button of a row that [`opens`](Self::opens) the focus `focus`, to come back to it.
+    pub(crate) fn focus(mut self, focus: Option<&FocusHandle>) -> Self {
+        if let Some(opens) = &mut self.opens {
+            opens.focus = focus.cloned();
+        }
         self
     }
 }
 
 impl RenderOnce for Row {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let table_row = self
+            .opens
+            .as_ref()
+            .filter(|_| self.cells.is_some())
+            .map(|opens| SharedString::from(format!("{}/line", opens.id)));
         let (button, body) = match self.opens {
             Some(opens) => {
                 let button = open_button(
-                    opens.id,
+                    (opens.id, opens.focus),
                     self.name.clone(),
                     opens.body.is_some(),
                     self.disabled,
@@ -370,19 +402,35 @@ impl RenderOnce for Row {
             }))
             .children(self.failed);
         // The button lies under the words, so the control beside them isn't inside it.
+        let height = match self.cells {
+            Some(_) => theme::agents_row_height(),
+            None => theme::settings_row_height(),
+        };
         let line = div().relative().w_full().children(button).child(
             h_flex()
                 .w_full()
-                .min_h(theme::settings_row_height())
+                .min_h(height)
                 .py(space.sm)
                 .gap(space.lg)
-                .child(words)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(space.md)
+                        .children(self.avatar)
+                        .child(words),
+                )
+                .children(self.cells)
                 .children(
                     self.control
                         .map(|control| div().flex_none().block_mouse_except_scroll().child(control)),
                 )
                 .children(chevron),
         );
+        let line = match table_row {
+            Some(id) => line.id(id).role(Role::Row).into_any_element(),
+            None => line.into_any_element(),
+        };
         v_flex()
             .w_full()
             .child(line)
@@ -390,9 +438,10 @@ impl RenderOnce for Row {
     }
 }
 
-/// The button a row that opens is, 8 px past its text on both sides.
+/// The button a row that opens is, with a focus of its own unless it is given one, 8 px past its
+/// text on both sides.
 fn open_button(
-    id: SharedString,
+    (id, focus): (SharedString, Option<FocusHandle>),
     name: SharedString,
     open: bool,
     disabled: bool,
@@ -400,10 +449,11 @@ fn open_button(
     window: &mut Window,
     cx: &mut App,
 ) -> base::AccordionTrigger {
-    let focus = window
-        .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true))
-        .read(cx)
-        .clone();
+    let focus = focus.unwrap_or_else(|| {
+        let own = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
+        own.read(cx).clone()
+    });
+    let focus = focus.tab_stop(true);
     let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
     let theme = cx.theme();
     let space = theme.spacing_tokens();
@@ -473,14 +523,14 @@ impl Choice {
 
 /// Radios with a line under each that says what it does. Their focus ring stands 4 px clear of them.
 pub(crate) fn radios(
-    id: &'static str,
+    id: impl Into<SharedString>,
     choices: impl IntoIterator<Item = Choice>,
     chosen: Option<usize>,
     choose: Choose,
     cx: &App,
 ) -> RadioGroup {
     let space = cx.theme().spacing_tokens();
-    RadioGroup::new(id)
+    RadioGroup::new(id.into())
         .selected_index(chosen)
         .on_click(move |at, window, cx| choose(*at, window, cx))
         .mx(-space.xs)

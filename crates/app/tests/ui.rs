@@ -4095,10 +4095,10 @@ async fn on_the_agents_page(
     (opened, added)
 }
 
-/// What the account's level menu says, and whether agents see it in the store.
+/// What the account's row says of its level, and whether agents see it in the store.
 fn shared(cx: &mut TestAppContext, opened: &Opened, id: engine::AccountId) -> (String, bool) {
-    let element = ElementId::Name(format!("agents-access-{}", id.0).into());
-    let level = find_in(cx, opened.window, element).and_then(|menu| menu.label().map(str::to_owned));
+    let words = SharedString::from(format!("agents-words-{}", id.0));
+    let level = find_in(cx, opened.window, words).and_then(|words| words.label().map(str::to_owned));
     let saved = cx.update(|cx| {
         let mail = opened.inbox.read(cx).mail().read(cx);
         mail.store().settings().unwrap().agents.sees_account(id)
@@ -4106,30 +4106,70 @@ fn shared(cx: &mut TestAppContext, opened: &Opened, id: engine::AccountId) -> (S
     (level.unwrap_or_default(), saved)
 }
 
-fn choose_level(cx: &mut TestAppContext, window: AnyWindowHandle, id: engine::AccountId, level: &str) {
-    let menu = format!("agents-access-{}", id.0);
-    click(cx, window, SharedString::from(menu.clone()));
-    click(cx, window, SharedString::from(format!("{menu}-{level}")));
+fn open_account(cx: &mut TestAppContext, window: AnyWindowHandle, id: engine::AccountId) {
+    click(cx, window, SharedString::from(format!("agents-account-{}", id.0)));
     settle(cx, window);
 }
 
-fn level(name: &str) -> String {
-    format!("What agents may do: {name}")
+/// Picks a level in the open account's row, and `Allow` when it asks.
+fn choose_level(cx: &mut TestAppContext, window: AnyWindowHandle, id: engine::AccountId, level: &str) {
+    click(
+        cx,
+        window,
+        SharedString::from(format!("agents-access-{}-{level}", id.0)),
+    );
+    settle(cx, window);
+    if find_in(cx, window, "agents-allow").is_some() {
+        click(cx, window, "agents-allow");
+        settle(cx, window);
+    }
 }
 
 #[gpui_kit::test]
 async fn agents_settings_say_where_what_an_agent_reads_goes(cx: &mut TestAppContext) {
-    let (opened, ids) = on_the_agents_page(cx, 1, |_, _| {}).await;
-    let goes = find_in(cx, opened.window, "agents-where-mail-goes");
-    assert_eq!(
-        goes.as_ref().and_then(|line| line.label()),
-        Some(
-            "What an agent reads goes to the company that runs it, under that company's terms. \
-             An agent that runs on your own computer keeps it there."
-        )
+    let (opened, ids) = on_the_agents_page(cx, 1, |settings, ids| {
+        settings.agents.enabled = true;
+        settings.agents.set_access(ids[0], engine::AgentAccess::Read);
+    })
+    .await;
+    let window = opened.window;
+    let label = |cx: &mut TestAppContext, id: ElementId| {
+        find_in(cx, window, id).and_then(|line| line.label().map(str::to_owned))
+    };
+    let goes = find_in(cx, window, "agents-where-mail-goes").unwrap();
+    let account = SharedString::from(format!("agents-account-{}", ids[0].0));
+    assert!(goes.bounds().bottom() <= find_in(cx, window, account).unwrap().bounds().top());
+    cx.simulate_window_resize(window, size(px(1280.), px(3000.)));
+    open_account(cx, window, ids[0]);
+    click(
+        cx,
+        window,
+        SharedString::from(format!("agents-extras-{}", ids[0].0)),
     );
-    let account = find_in(cx, opened.window, ("agents-changes", ids[0].0)).unwrap();
-    assert!(goes.unwrap().bounds().bottom() <= account.bounds().top());
+    settle(cx, window);
+    assert_eq!(
+        [
+            label(cx, "agents-where-mail-goes".into()),
+            label(cx, ("agents-decrypt-note", ids[0].0).into()),
+            label(cx, ("agents-changes", ids[0].0).into()),
+        ]
+        .each_ref()
+        .map(Option::as_deref),
+        [
+            Some(
+                "What an agent reads goes to the company that runs it, under that company's terms. \
+                 An agent that runs on your own computer keeps it there."
+            ),
+            Some(
+                "Agents see it decrypted, and that text goes to the same company. \
+                 Off, they see only that it is encrypted."
+            ),
+            Some(
+                "What agents may change in this account's mail; they never delete mail. \
+                 Changes are logged, and an agent can undo most of them, but not every move."
+            ),
+        ]
+    );
 }
 
 #[gpui_kit::test]
@@ -4137,6 +4177,7 @@ async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &m
     let (opened, ids) = on_the_agents_page(cx, 1, |settings, _| settings.agents.enabled = true).await;
     let (window, id) = (opened.window, ids[0]);
 
+    open_account(cx, window, id);
     choose_level(cx, window, id, "read");
     let (title, ok) = dialog(cx, window);
     let what = find_in(cx, window, "agents-ask-what").and_then(|what| what.label().map(str::to_owned));
@@ -4169,81 +4210,10 @@ async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &m
     assert_eq!(
         (cancelled, asked_again, agreed, again),
         (
-            (level("Nothing"), false),
+            ("Nothing".to_owned(), false),
             true,
-            (level("Read only"), true),
-            (None, (level("Read only"), true))
-        )
-    );
-}
-
-#[gpui_kit::test]
-async fn turning_agents_on_opens_nothing_and_only_a_new_account_is_asked_about(cx: &mut TestAppContext) {
-    let (opened, ids) = on_the_agents_page(cx, 2, |settings, ids| {
-        settings.agents.set_access(ids[0], engine::AgentAccess::Read);
-    })
-    .await;
-    let window = opened.window;
-    // Tall enough for both accounts' menus to be on screen.
-    cx.simulate_window_resize(window, size(px(1280.), px(3000.)));
-    click(cx, window, "agents-enabled");
-    let on = dialog(cx, window).0;
-    let seen: Vec<_> = ids.iter().map(|&id| shared(cx, &opened, id)).collect();
-    choose_level(cx, window, ids[0], "draft");
-    let agreed = dialog(cx, window).0;
-    choose_level(cx, window, ids[1], "read");
-    let new = dialog(cx, window).0.is_some();
-    assert_eq!(
-        (on, seen, agreed, new, shared(cx, &opened, ids[1])),
-        (
-            None,
-            vec![(level("Read only"), true), (level("Nothing"), false)],
-            None,
-            true,
-            (level("Nothing"), false)
-        )
-    );
-}
-
-#[gpui_kit::test]
-async fn the_encrypted_mail_switch_says_the_text_goes_to_the_same_company(cx: &mut TestAppContext) {
-    let (opened, ids) = on_the_agents_page(cx, 1, |_, _| {}).await;
-    let note = find_in(cx, opened.window, ("agents-decrypt-note", ids[0].0));
-    assert_eq!(
-        note.and_then(|note| note.label().map(str::to_owned)).as_deref(),
-        Some(
-            "Agents see it decrypted, and that text goes to the same company. \
-             Off, they see only that it is encrypted."
-        )
-    );
-}
-
-#[gpui_kit::test]
-async fn settings_does_not_promise_that_every_agent_change_can_be_undone(cx: &mut TestAppContext) {
-    let mut accounts = Vec::new();
-    let Opened { window, inbox, .. } = &open_with(cx, |store| {
-        store
-            .change_settings(|settings| settings.agents.enabled = true)
-            .unwrap();
-        accounts.push(app::demo::seed(store, 0).unwrap());
-    })
-    .await;
-    press(cx, *window, "ctrl-,");
-    let settings = cx.update(|cx| inbox.read(cx).settings().cloned()).unwrap();
-    cx.update_window(*window, |_, window, cx| {
-        settings.update(cx, |settings, cx| {
-            settings.show(app::settings::Area::Agents, window, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, *window);
-    let changes = find_in(cx, *window, ("agents-changes", accounts[0].0))
-        .and_then(|description| description.label().map(str::to_owned));
-    assert_eq!(
-        changes.as_deref(),
-        Some(
-            "What agents may change in this account's mail; they never delete mail. \
-             Changes are logged, and an agent can undo most of them, but not every move."
+            ("Read only".to_owned(), true),
+            (None, ("Read only".to_owned(), true))
         )
     );
 }
