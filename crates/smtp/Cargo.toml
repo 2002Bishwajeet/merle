@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["rt", "time"] }
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
+imap = { path = "../imap" }
 mail-smtp = { path = ".", features = ["testing"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1", features = ["rt", "macros", "test-util"] }

@@ -4,13 +4,14 @@ mod common;
 
 use std::time::Duration;
 
-use common::{account, key, median_under, open};
+use common::{account, database, key, median_under, open};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    AccountId, Category, CategoryStore as _, Flags, ImapSession, Lacking, Mailbox, MailboxId, MailboxRole,
-    MessageId, Settings, StoreMode, Uid, file_lacking, header_fields, replay, sync_account,
+    AccountId, Category, CategoryStore as _, Flags, ImapSession, Lacking, MAX_TAB_RULES, Mailbox, MailboxId,
+    MailboxRole, MessageId, Settings, StoreMode, TabRefused, TabRule, Uid, file_lacking, header_fields,
+    replay, sync_account,
 };
-use mail_store::{Store, StoredMessage};
+use mail_store::{Error, Store, StoredMessage};
 
 const ACCOUNT: AccountId = AccountId(1);
 
@@ -132,42 +133,31 @@ async fn every_new_message_gets_one_category_of_the_fixed_list() {
         server.deliver("INBOX", mail).unwrap();
     }
     sync(&server, &mut fixture.store).await;
+    let newest = messages(&fixture.store).last().unwrap().id;
+    assert_eq!(fixture.store.filed_under(newest).unwrap(), None, "before filing");
     file(&server, &mut fixture.store).await;
     let inbox = [mailbox(&fixture.store, "INBOX").0];
     let listed = |category| fixture.store.threads_filed(&inbox, &[category]).unwrap().len();
     assert_eq!(
         (
             &categories(&fixture.store)[1..],
-            Category::ALL
+            Category::BUILT_IN
                 .iter()
                 .map(|&category| listed(category))
                 .collect::<Vec<_>>(),
-            fixture.store.threads_filed(&inbox, Category::ALL).unwrap(),
+            fixture.store.threads_filed(&inbox, &Category::BUILT_IN).unwrap(),
             fixture
                 .store
                 .unread_uids_filed(inbox[0], Category::Promotions)
                 .unwrap(),
         ),
         (
-            Category::ALL,
+            &Category::BUILT_IN[..],
             vec![2, 1, 1, 1, 1],
             fixture.store.dated_threads_in(&inbox).unwrap(),
             vec![Uid::new(4).unwrap()],
         )
     );
-}
-
-#[tokio::test]
-async fn a_message_is_filed_under_no_category_until_it_is_filed() {
-    let (server, mut fixture) = synced().await;
-    let mail = raw("a", "news@shop.example", CAMPAIGN, "Sale");
-    server.deliver("INBOX", &mail).unwrap();
-    sync(&server, &mut fixture.store).await;
-    let message = messages(&fixture.store)[1].id;
-    let before = fixture.store.filed_under(message).unwrap();
-    file(&server, &mut fixture.store).await;
-    let after = fixture.store.filed_under(message).unwrap();
-    assert_eq!((before, after), (None, Some(Category::Promotions)));
 }
 
 #[tokio::test]
@@ -204,7 +194,7 @@ async fn a_thread_is_listed_under_the_category_of_its_newest_message() {
         (
             before,
             listed(store, &[Category::Social]),
-            listed(store, Category::ALL)
+            listed(store, &Category::BUILT_IN)
         ),
         ([0, 1], 0, 1)
     );
@@ -486,7 +476,7 @@ async fn mail_that_names_a_category_is_filed_as_if_it_did_not() {
     {
         let honest = raw(&format!("h{kind}"), "sam@example.org", headers, text);
         let honest = arrives(&server, store, &honest).await;
-        for name in Category::ALL.iter().map(|category| category.label()) {
+        for name in Category::BUILT_IN.map(Category::label) {
             let headers =
                 format!("X-Category: {name}\r\nX-Gmail-Labels: {name}\r\nKeywords: $RM-{name}\r\n{headers}");
             let text = format!("Category: {name}\r\n{text}\r\n$RM-{name} {name} {name}");
@@ -586,7 +576,7 @@ fn perf_filing_a_message_takes_under_2_ms() {
     };
     for n in 1..=100 {
         let id = add(store, n);
-        let category = Category::ALL[usize::try_from(n).unwrap() % 5];
+        let category = Category::BUILT_IN[usize::try_from(n).unwrap() % 5];
         store.move_to_category(&[id], category).unwrap();
     }
     for n in 101..=100 + 11 * BATCH {
@@ -612,4 +602,321 @@ fn header_marks_survive_the_store() {
         .unwrap()[0];
     let stored = fixture.store.message(id).unwrap().unwrap();
     assert_eq!(stored.envelope.marks, message.envelope.marks);
+}
+
+fn subject(words: &str) -> TabRule {
+    TabRule::Subject(words.into())
+}
+
+fn from(address: &str) -> TabRule {
+    TabRule::From(address.into())
+}
+
+/// A tab with `rules`, right under Primary.
+fn tab(store: &mut Store, name: &str, rules: &[TabRule]) -> Category {
+    let tab = store.add_tab(name).unwrap();
+    store.set_tab_rules(tab, rules).unwrap();
+    tab
+}
+
+#[tokio::test]
+async fn mail_two_tabs_would_take_goes_to_the_upper_one_and_follows_a_new_order() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = tab(store, "Choir", &[subject("rehearsal")]);
+    let bank = tab(store, "Bank", &[from("bank.example")]);
+    let mail = raw("rehearsal", "no-reply@bank.example", "", "At eight");
+    let mut seen = vec![arrives(&server, store, &mail).await];
+    for (moved, place) in [(choir, 1), (choir, 3), (bank, 3)] {
+        store.move_tab(moved, place).unwrap();
+        file(&server, store).await;
+        seen.push(categories(store)[1]);
+    }
+    let order = store.settings().unwrap().categories.shown();
+    assert_eq!(
+        (seen, &order[..4]),
+        (
+            vec![bank, choir, bank, Category::Updates],
+            &[Category::Primary, Category::Updates, choir, bank][..]
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_rule_takes_mail_from_someone_the_user_wrote_to() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let sent = Mailbox {
+        name: "Sent".into(),
+        role: Some(MailboxRole::Sent),
+        ..mailbox(store, "INBOX").1
+    };
+    let sent = store.save_mailbox(ACCOUNT, &sent).unwrap();
+    let mut written = common::message(1, "Hello");
+    written.envelope.to = vec![common::address("theo@example.org")];
+    store.add_messages(sent, &[written]).unwrap();
+    let family = tab(store, "Family", &[from("theo@example.org")]);
+    let theirs = arrives(&server, store, &raw("a", "theo@example.org", "", "Hi")).await;
+    assert_eq!(theirs, family);
+}
+
+#[test]
+fn a_changed_rule_files_20000_messages_again_in_steps_and_leaves_the_moved_ones() {
+    const STEP: usize = 1000;
+    let mut fixture = open();
+    let mail: Vec<_> = (1..=20_000)
+        .map(|n| {
+            let mut message = common::message(n, if n % 2 == 0 { "Rehearsal" } else { "Lunch" });
+            message.flags.seen = true;
+            message
+        })
+        .collect();
+    let ids = fixture.store.add_messages(fixture.inbox, &mail).unwrap();
+    let steps = |store: &mut Store| -> Vec<usize> {
+        std::iter::repeat_with(|| store.file_due(ACCOUNT, STEP).unwrap())
+            .inspect(|step| assert_eq!(step.lacking, []))
+            .map(|step| step.filed)
+            .take_while(|&filed| filed > 0)
+            .collect()
+    };
+    let database = database(&fixture);
+    let filed_under = |category: Category| -> usize {
+        let count = "SELECT count(*) FROM messages WHERE category = ?1";
+        database
+            .query_row(count, [category.key()], |row| row.get(0))
+            .unwrap()
+    };
+    database
+        .execute("UPDATE messages SET category_due = 0", [])
+        .unwrap();
+    let store = &mut fixture.store;
+    store.move_to_category(&ids[..100], Category::Social).unwrap();
+
+    let choir = tab(store, "Choir", &[subject("rehearsal")]);
+    let untouched = filed_under(choir);
+    let newest = store.file_due(ACCOUNT, STEP).unwrap().filed;
+    let after_one = (filed_under(choir), store.category(ids[19_999]).unwrap());
+    let rest = steps(store);
+    let taken = (filed_under(choir), filed_under(Category::Social));
+
+    assert_eq!(untouched, 0, "the change itself files nothing");
+    assert_eq!((newest, after_one), (STEP, (STEP / 2, Some(choir))));
+    assert_eq!(rest.iter().sum::<usize>(), 19_000 - 100);
+    assert!(rest.iter().all(|&filed| filed <= STEP));
+    assert_eq!(taken, (9_950, 100));
+}
+
+#[tokio::test]
+async fn a_rule_changed_while_the_inbox_is_filed_again_starts_it_over() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    for id in ["choir", "band"] {
+        arrives(&server, store, &raw(id, "zoe@example.org", "", "Hi")).await;
+    }
+    let music = tab(store, "Music", &[subject("choir")]);
+    store.file_due(ACCOUNT, 1).unwrap();
+    store.set_tab_rules(music, &[subject("band")]).unwrap();
+    file(&server, store).await;
+    assert_eq!(categories(store), [Category::Primary, Category::Primary, music]);
+}
+
+/// The rows of `table`, one that holds what the user's own tabs have.
+fn rows(fixture: &common::Fixture, table: &str) -> usize {
+    database(fixture)
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_deleted_tab_gives_its_mail_back_and_forgets_its_rules_and_lessons() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = tab(store, "Choir", &[TabRule::List("users@lists.example".into())]);
+    let list = arrives(&server, store, &raw("a", "ann@lists.example", LIST, "Hi")).await;
+    store.always_file("zoe@example.org", Some(choir)).unwrap();
+    let always = arrives(&server, store, &raw("b", "zoe@example.org", "", "Hi")).await;
+    arrives(&server, store, &raw("c", "news@shop.example", CAMPAIGN, "Sale")).await;
+    let former = store.move_to_category(&[newest(store)], choir).unwrap();
+    store.file_due(ACCOUNT, 10).unwrap();
+    let again = store.move_to_category(&[newest(store)], choir).unwrap();
+    let learned = rows(&fixture, "category_words");
+
+    let store = &mut fixture.store;
+    store.delete_tab(choir).unwrap();
+    let inbox = [mailbox(store, "INBOX").0];
+    let listed = store.threads_filed(&inbox, &Category::BUILT_IN).unwrap().len();
+    file(&server, store).await;
+    let after = categories(store);
+    let refused = store.move_to_category(&[newest(store)], choir);
+    let always_after = store.always_file("zoe@example.org", None).unwrap();
+    store.undo_category_move(&again).unwrap();
+    file(&server, store).await;
+    let undone = categories(store);
+
+    assert_eq!((list, always, former.len()), (choir, choir, 1));
+    assert!(learned > 0);
+    assert_eq!(listed, 4, "no message is out of sight before it is filed again");
+    assert_eq!(
+        after,
+        [
+            Category::Primary,
+            Category::Forums,
+            Category::Primary,
+            Category::Promotions
+        ]
+    );
+    assert_eq!(refused.err(), Some(Error::Tab(TabRefused::Deleted)));
+    assert_eq!((always_after, undone), (None, after));
+    for table in [
+        "category_rules",
+        "category_words",
+        "category_marks",
+        "category_senders",
+    ] {
+        assert_eq!(rows(&fixture, table), 0, "{table}");
+    }
+}
+
+#[test]
+fn a_built_in_tab_is_not_deleted_and_primary_stays_first() {
+    let mut store = open().store;
+    let choir = store.add_tab("Choir").unwrap();
+    let refused = [
+        store.delete_tab(Category::Forums),
+        store.set_tab_rules(Category::Forums, &[subject("hi")]),
+        store.move_tab(Category::Primary, 2),
+        store.move_tab(choir, 0),
+    ];
+    assert_eq!(
+        refused.map(Result::unwrap_err),
+        [
+            TabRefused::BuiltIn,
+            TabRefused::BuiltIn,
+            TabRefused::PrimaryIsFirst,
+            TabRefused::PrimaryIsFirst
+        ]
+        .map(Error::Tab)
+    );
+}
+
+#[test]
+fn an_empty_or_used_name_and_a_201st_rule_are_refused_with_a_reason() {
+    let mut store = open().store;
+    let choir = store.add_tab(" Chor Übung ").unwrap();
+    let names = ["  ", "CHOR übung", "updates"].map(|name| store.add_tab(name).unwrap_err().to_string());
+    assert_eq!(
+        names,
+        [
+            "A tab needs a name.",
+            "There is a tab called Chor Übung already.",
+            "There is a tab called Updates already."
+        ]
+    );
+
+    let people = |n: usize| -> Vec<TabRule> { (0..n).map(|n| from(&format!("p{n}@example.org"))).collect() };
+    store.set_tab_rules(choir, &people(MAX_TAB_RULES - 1)).unwrap();
+    let family = tab(&mut store, "Family", &people(1));
+    let refused = store.set_tab_rules(family, &people(2)).unwrap_err();
+    assert_eq!(refused.to_string(), "All tabs together can have 200 rules.");
+    assert_eq!(
+        store.tab_rules(family).unwrap(),
+        people(1),
+        "the old rules are kept"
+    );
+    let nothing = store.set_tab_rules(family, &[subject("?")]).unwrap_err();
+    assert_eq!(nothing.to_string(), "No message can be found by \"?\".");
+}
+
+#[tokio::test]
+async fn an_own_tab_writes_no_keyword_to_the_server_and_a_built_in_one_does() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    opt_in(store);
+    arrives(
+        &server,
+        store,
+        &raw("rehearsal", "news@shop.example", CAMPAIGN, "Sale"),
+    )
+    .await;
+    let built_in = server_keywords(&server, store).await;
+    let choir = tab(store, "Choir", &[subject("rehearsal")]);
+    file(&server, store).await;
+    let caught = server_keywords(&server, store).await;
+    let all: Vec<_> = messages(store).iter().map(|message| message.id).collect();
+    store.move_to_category(&all, choir).unwrap();
+    let moved = server_keywords(&server, store).await;
+    let none = vec![Vec::<String>::new(); 2];
+    assert_eq!(
+        (built_in, caught, moved),
+        (
+            vec![vec![], vec!["$RM-Promotions".to_owned()]],
+            none.clone(),
+            none
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_rule_that_caught_a_message_can_be_asked_for() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    for (id, sender, headers) in [
+        ("rehearsal", "zoe@example.org", ""),
+        ("b", "ann@lists.example", LIST),
+        ("c", "ann@mail.choir.example", ""),
+        ("d", "no-reply@bank.example", ""),
+        ("rehearsal-moved", "zoe@example.org", ""),
+    ] {
+        arrives(&server, store, &raw(id, sender, headers, "Hi")).await;
+    }
+    store
+        .move_to_category(&[newest(store)], Category::Social)
+        .unwrap();
+    let list = TabRule::List("users.lists.example".into());
+    let rules = [from("choir.example"), subject("rehearsal"), list.clone()];
+    let choir = tab(store, "Choir", &rules);
+    let bank = tab(store, "Bank", &[from("bank.example")]);
+    store.move_tab(bank, 3).unwrap();
+    let caught: Vec<_> = messages(store)
+        .iter()
+        .map(|message| store.caught_by(message.id).unwrap())
+        .collect();
+    assert_eq!(
+        caught,
+        [
+            None,
+            Some((choir, subject("rehearsal"))),
+            Some((choir, list)),
+            Some((choir, from("choir.example"))),
+            None,
+            None
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_model_files_mail_like_what_was_moved_to_an_own_tab_while_that_learns() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    for (kind, text, category) in [("offer", OFFER, Category::Promotions), ("thread", THREAD, choir)] {
+        for n in 0..5 {
+            let mail = raw(&format!("{kind}{n}"), &format!("{kind}{n}@example.org"), "", text);
+            arrives(&server, store, &mail).await;
+            store.move_to_category(&[newest(store)], category).unwrap();
+        }
+    }
+    let like = |id: &str| raw(id, &format!("{id}@example.net"), "", THREAD);
+    let learned = arrives(&server, store, &like("a")).await;
+    store
+        .change_settings(|settings| settings.categories.learn(choir, false))
+        .unwrap();
+    let off = arrives(&server, store, &like("b")).await;
+    store.move_to_category(&[newest(store)], choir).unwrap();
+    let after = arrives(&server, store, &like("c")).await;
+    let moved = categories(store)[12];
+    assert_eq!(
+        (learned, off, after, moved),
+        (choir, Category::Primary, Category::Primary, choir)
+    );
 }

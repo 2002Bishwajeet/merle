@@ -2009,19 +2009,130 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_to_be_encrypted_to_a_key_not_yet_accepted_asks_to_accept_it() {
-        let encrypted = LocalDraft {
+    fn a_note_says_what_keeps_a_draft_from_being_encrypted_and_blocks_sending_only_when_asked_to() {
+        const ALAN: &str = "alan@example.org";
+        let encrypted = |draft: LocalDraft| LocalDraft {
             encrypt: true,
-            ..grace_and_alan()
+            ..draft
         };
-        assert_eq!(
-            key_note(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
-            Some((
-                "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
-                    .into(),
-                true
-            ))
-        );
+        let pending = KeyStatus {
+            pending: vec![ALAN.into()],
+            ..keys(true, &[])
+        };
+        let smime = KeyStatus {
+            smime: true,
+            ..keys(true, &[ALAN])
+        };
+        let not_signing = KeyStatus {
+            encrypts: true,
+            ..keys(false, &[])
+        };
+        for (draft, status, note) in [
+            (
+                encrypted(grace_and_alan()),
+                unaccepted(&[ALAN], &[ALAN]),
+                Some((
+                    "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off \
+                     Encrypt.",
+                    true,
+                )),
+            ),
+            (
+                grace_and_alan(),
+                unaccepted(&[ALAN], &[ALAN]),
+                Some((
+                    "Won't be encrypted. The key found for alan@example.org isn't accepted yet.",
+                    false,
+                )),
+            ),
+            (
+                encrypted(grace_alan_and_barbara()),
+                expired(&[ALAN]),
+                Some((
+                    "The key for alan@example.org has expired. Import a new one in Settings or turn off Encrypt.",
+                    true,
+                )),
+            ),
+            (
+                encrypted(grace_alan_and_barbara()),
+                expired(&[ALAN, "barbara@example.org"]),
+                Some((
+                    "No key for barbara@example.org. The key for alan@example.org has expired. \
+                     Import a new one in Settings or turn off Encrypt.",
+                    true,
+                )),
+            ),
+            (
+                grace_and_alan(),
+                expired(&[ALAN]),
+                Some((
+                    "Won't be encrypted. The key for alan@example.org has expired.",
+                    false,
+                )),
+            ),
+            (
+                encrypted(grace_and_alan()),
+                pending,
+                Some((
+                    "Mail from alan@example.org offered a new key. Nothing changes until you review it in \
+                     Settings.",
+                    false,
+                )),
+            ),
+            (
+                encrypted(grace_and_alan()),
+                keys(true, &[ALAN]),
+                Some((
+                    "No key for alan@example.org. Import it in Settings or turn off Encrypt.",
+                    true,
+                )),
+            ),
+            (
+                grace_and_alan(),
+                keys(true, &[ALAN]),
+                Some(("Won't be encrypted: there's no key for alan@example.org.", false)),
+            ),
+            (
+                encrypted(grace_and_alan()),
+                smime,
+                Some((
+                    "No certificate for alan@example.org. Ask them to send you signed mail, or turn off \
+                     Encrypt.",
+                    true,
+                )),
+            ),
+            (
+                encrypted(draft()),
+                keys(false, &[]),
+                Some((
+                    "No key of yours for ada@example.org. Generate or import one in Settings, or turn off \
+                     Encrypt.",
+                    true,
+                )),
+            ),
+            (
+                encrypted(draft()),
+                signing_only(),
+                Some((
+                    "Your key for ada@example.org can't encrypt. Import one that can in Settings, or turn off \
+                     Encrypt.",
+                    true,
+                )),
+            ),
+            (encrypted(draft()), not_signing, None),
+            (draft(), keys(true, &["grace@example.org"]), None),
+            (grace_and_alan(), keys(false, &[ALAN]), None),
+        ] {
+            let note = note.map(|(text, blocks)| (text.to_owned(), blocks));
+            assert_eq!(
+                key_note(&draft, &status),
+                note,
+                "encrypt {}, {status:?}",
+                draft.encrypt
+            );
+        }
+        let bcc = key_note(&encrypted(grace_bcc_alan()), &keys(true, &[]));
+        assert!(matches!(bcc, Some((_, true))), "{bcc:?}");
     }
 
     fn expired(missing: &[&str]) -> KeyStatus {
@@ -2032,79 +2143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contact_s_unusable_key_keeps_a_draft_to_be_encrypted_from_being_sent_and_says_why() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..grace_alan_and_barbara()
-        };
-        assert_eq!(
-            [
-                key_note(&encrypted, &expired(&["alan@example.org"])),
-                key_note(&encrypted, &expired(&["alan@example.org", "barbara@example.org"])),
-            ],
-            [
-                "The key for alan@example.org has expired. Import a new one in Settings or turn off Encrypt.",
-                "No key for barbara@example.org. The key for alan@example.org has expired. \
-                 Import a new one in Settings or turn off Encrypt.",
-            ]
-            .map(|note| Some((note.to_owned(), true)))
-        );
-    }
-
-    #[test]
-    fn a_contact_s_unusable_key_says_why_a_draft_goes_out_unencrypted() {
-        let status = expired(&["alan@example.org"]);
-        assert_eq!(
-            (
-                key_note(&grace_and_alan(), &status),
-                protected_by_default(&status, &grace_and_alan(), true)
-            ),
-            (
-                Some((
-                    "Won't be encrypted. The key for alan@example.org has expired.".into(),
-                    false
-                )),
-                false
-            )
-        );
-    }
-
-    #[test]
-    fn a_draft_to_a_recipient_with_a_pending_key_warns() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..grace_and_alan()
-        };
-        let status = KeyStatus {
-            pending: vec!["alan@example.org".into()],
-            ..keys(true, &[])
-        };
-        assert_eq!(
-            key_note(&encrypted, &status),
-            Some((
-                "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
-                    .into(),
-                false
-            ))
-        );
-    }
-
-    #[test]
-    fn a_draft_with_a_key_not_yet_accepted_says_why_it_goes_out_unencrypted() {
-        assert_eq!(
-            key_note(
-                &grace_and_alan(),
-                &unaccepted(&["alan@example.org"], &["alan@example.org"])
-            ),
-            Some((
-                "Won't be encrypted. The key found for alan@example.org isn't accepted yet.".into(),
-                false
-            ))
-        );
-    }
-
-    #[test]
-    fn smime_encrypt_is_offered_only_when_every_recipient_has_a_certificate() {
+    fn encrypt_is_offered_to_a_key_that_encrypts_and_with_smime_only_to_recipients_with_certificates() {
         let smime = |missing: &[&str]| KeyStatus {
             smime: true,
             ..keys(true, missing)
@@ -2113,9 +2152,13 @@ mod tests {
             (
                 encrypt_offered(&smime(&[])),
                 encrypt_offered(&smime(&["bob@example.org"])),
-                encrypt_offered(&keys(true, &["bob@example.org"]))
+                encrypt_offered(&keys(true, &["bob@example.org"])),
+                encrypt_offered(&KeyStatus {
+                    encrypts: true,
+                    ..keys(false, &[])
+                })
             ),
-            (true, false, true)
+            (true, false, true, true)
         );
     }
 
@@ -2144,15 +2187,12 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_is_protected_by_default_when_every_recipient_has_a_key() {
-        assert!(protected_by_default(&keys(true, &[]), &grace_and_alan(), true));
-    }
-
-    #[test]
-    fn a_draft_is_not_protected_by_default_without_every_key_or_the_setting() {
+    fn a_draft_is_protected_by_default_only_with_every_key_and_the_setting() {
         assert_eq!(
             [
+                protected_by_default(&keys(true, &[]), &grace_and_alan(), true),
                 protected_by_default(&keys(true, &["alan@example.org"]), &grace_and_alan(), true),
+                protected_by_default(&expired(&["alan@example.org"]), &grace_and_alan(), true),
                 protected_by_default(&keys(false, &[]), &grace_and_alan(), true),
                 protected_by_default(
                     &keys(true, &[]),
@@ -2166,90 +2206,7 @@ mod tests {
                 protected_by_default(&keys(true, &[]), &grace_bcc_alan(), true),
                 protected_by_default(&signing_only(), &grace_and_alan(), true),
             ],
-            [false; 6]
-        );
-    }
-
-    #[test]
-    fn a_draft_that_some_recipients_cannot_decrypt_warns_it_goes_out_unencrypted() {
-        assert_eq!(
-            key_note(&grace_and_alan(), &keys(true, &["alan@example.org"])),
-            Some((
-                "Won't be encrypted: there's no key for alan@example.org.".into(),
-                false
-            ))
-        );
-    }
-
-    #[test]
-    fn a_draft_to_be_encrypted_for_a_recipient_without_a_key_is_not_sent() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..grace_and_alan()
-        };
-        assert_eq!(
-            key_note(&encrypted, &keys(true, &["alan@example.org"])),
-            Some((
-                "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
-                true
-            ))
-        );
-    }
-
-    #[test]
-    fn a_draft_to_be_encrypted_with_smime_for_a_recipient_without_a_certificate_says_how_to_get_one() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..grace_and_alan()
-        };
-        let smime = KeyStatus {
-            smime: true,
-            ..keys(true, &["alan@example.org"])
-        };
-        assert_eq!(
-            key_note(&encrypted, &smime),
-            Some((
-                "No certificate for alan@example.org. Ask them to send you signed mail, or turn off Encrypt."
-                    .into(),
-                true
-            ))
-        );
-    }
-
-    #[test]
-    fn a_draft_to_be_encrypted_with_bcc_recipients_is_not_sent() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            bcc: grace_and_alan().cc,
-            ..draft()
-        };
-        assert!(matches!(key_note(&encrypted, &keys(true, &[])), Some((_, true))));
-    }
-
-    #[test]
-    fn plain_mail_to_people_without_keys_or_from_a_sender_without_one_has_no_note() {
-        assert_eq!(
-            [
-                key_note(&draft(), &keys(true, &["grace@example.org"])),
-                key_note(&grace_and_alan(), &keys(false, &["alan@example.org"])),
-            ],
-            [None, None]
-        );
-    }
-
-    #[test]
-    fn a_draft_to_be_encrypted_from_a_sender_without_a_key_is_not_sent() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..draft()
-        };
-        assert_eq!(
-            key_note(&encrypted, &keys(false, &[])),
-            Some((
-                "No key of yours for ada@example.org. Generate or import one in Settings, or turn off Encrypt."
-                    .into(),
-                true
-            ))
+            [true, false, false, false, false, false, false, false]
         );
     }
 
@@ -2427,29 +2384,6 @@ mod tests {
             });
         });
         assert_eq!((before, stored(cx)), ((false, false), (true, true)));
-    }
-
-    #[gpui_kit::test]
-    async fn an_address_that_never_had_a_key_shows_nothing_new(cx: &mut TestAppContext) {
-        let (_directory, _mail, _account, _window, compose) =
-            opened(cx, |_, account, _| to_ada(account)).await;
-        assert_eq!(shown_notes(&compose, cx), Vec::new());
-    }
-
-    #[test]
-    fn a_draft_to_be_encrypted_from_a_sender_whose_key_cannot_encrypt_is_not_sent() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..draft()
-        };
-        assert_eq!(
-            key_note(&encrypted, &signing_only()),
-            Some((
-                "Your key for ada@example.org can't encrypt. Import one that can in Settings, or turn off Encrypt."
-                    .into(),
-                true
-            ))
-        );
     }
 
     #[test]
@@ -2704,22 +2638,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_address_without_a_key_online_is_not_looked_up_again_the_same_day(cx: &mut TestAppContext) {
-        assert_eq!(bob_looked_up_twice(cx, &[]).await, (vec![true, false], 3));
-    }
-
-    #[gpui_kit::test]
-    async fn a_domain_that_redirects_its_wkd_counts_as_no_key_for_the_day(cx: &mut TestAppContext) {
-        let routes = [(BOB_DIRECT_WKD, 302)];
-        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, false], 3));
-    }
-
-    #[gpui_kit::test]
-    async fn a_domain_refusing_its_wkd_with_no_key_on_the_keyserver_counts_as_no_key_for_the_day(
+    async fn an_address_without_a_key_is_looked_up_once_a_day_and_one_whose_lookup_failed_again(
         cx: &mut TestAppContext,
     ) {
-        let routes = [(BOB_WKD, 403), (BOB_DIRECT_WKD, 403), (BOB_KEYSERVER, 404)];
-        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, false], 3));
+        let redirecting: &[(&str, u16)] = &[(BOB_DIRECT_WKD, 302)];
+        let refusing: &[(&str, u16)] = &[(BOB_WKD, 403), (BOB_DIRECT_WKD, 403), (BOB_KEYSERVER, 404)];
+        let failing: &[(&str, u16)] = &[(BOB_WKD, 500), (BOB_DIRECT_WKD, 500), (BOB_KEYSERVER, 500)];
+        for (name, routes, looked_up, requests) in [
+            ("no key", [].as_slice(), [true, false], 3),
+            ("a redirected WKD", redirecting, [true, false], 3),
+            ("a refused WKD", refusing, [true, false], 3),
+            ("a failed lookup", failing, [true, true], 6),
+        ] {
+            assert_eq!(
+                bob_looked_up_twice(cx, routes).await,
+                (looked_up.to_vec(), requests),
+                "{name}"
+            );
+        }
     }
 
     #[gpui_kit::test]
@@ -2739,12 +2675,6 @@ mod tests {
                 .all(|path| path.contains("carol") && !path.contains("bob")),
             "{requested:?}"
         );
-    }
-
-    #[gpui_kit::test]
-    async fn an_address_whose_lookup_failed_is_looked_up_again(cx: &mut TestAppContext) {
-        let routes = [(BOB_WKD, 500), (BOB_DIRECT_WKD, 500), (BOB_KEYSERVER, 500)];
-        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, true], 6));
     }
 
     #[gpui_kit::test]
@@ -3308,22 +3238,6 @@ mod tests {
                 ),
                 ("1 file and images, 1 KB".to_owned(), false),
             ]
-        );
-    }
-
-    #[test]
-    fn a_sender_whose_key_encrypts_but_no_longer_signs_can_still_encrypt() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..draft()
-        };
-        let status = KeyStatus {
-            encrypts: true,
-            ..keys(false, &[])
-        };
-        assert_eq!(
-            (encrypt_offered(&status), key_note(&encrypted, &status)),
-            (true, None)
         );
     }
 

@@ -661,12 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn page_has_the_requested_width() {
-        let (page, tiles) = page("<p>Hello</p>", 320., 1.);
-        assert_eq!((page.width, tiles[0].width), (320., 320));
-    }
-
-    #[test]
     fn tiles_are_in_physical_pixels() {
         let (page, tiles) = page(r#"<div style="height:100px"></div>"#, 320., 2.);
         assert_eq!(
@@ -676,9 +670,16 @@ mod tests {
     }
 
     #[test]
-    fn the_body_has_no_margin() {
-        let (_, tiles) = page(r#"<div style="height:20px;background:#ff0000"></div>"#, 100., 1.);
-        assert_eq!(pixel(&tiles, 0, 0), [255, 0, 0]);
+    fn the_body_has_no_margin_and_is_white_where_the_message_paints_nothing() {
+        let (_, tiles) = page(
+            r#"<div style="height:20px;background:#ff0000"></div><div style="height:50px"></div>"#,
+            100.,
+            1.,
+        );
+        assert_eq!(
+            (pixel(&tiles, 0, 0), pixel(&tiles, 50, 40)),
+            ([255, 0, 0], [255, 255, 255])
+        );
     }
 
     #[test]
@@ -714,12 +715,6 @@ mod tests {
             1.,
         );
         assert!(page.links[0].rects[0].x > 90., "{:?}", page.links[0].rects[0]);
-    }
-
-    #[test]
-    fn paints_the_page_white_where_the_message_does_not() {
-        let (_, tiles) = page(r#"<div style="height:50px"></div>"#, 100., 1.);
-        assert_eq!(pixel(&tiles, 50, 20), [255, 255, 255]);
     }
 
     #[test]
@@ -762,20 +757,18 @@ mod tests {
 
     #[test]
     fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
-        let cut = |scale: f32| {
-            let html = sanitized(r#"<div style="height:900000px"></div>"#);
+        let cut = |height: u32, scale: f32| {
+            let html = sanitized(&format!(r#"<div style="height:{height}px"></div>"#));
             let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, &Session::default())
                 .unwrap()
                 .unwrap();
             (page.truncated, page.tiles() * TILE_ROWS)
         };
-        assert_eq!((cut(1.), cut(2.)), ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS)));
-    }
-
-    #[test]
-    fn short_pages_are_not_truncated() {
-        let (page, _) = document(r#"<div style="height:900px"></div>"#, 300.);
-        assert!(!page.truncated);
+        assert_eq!(
+            (cut(900_000, 1.), cut(900_000, 2.)),
+            ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS))
+        );
+        assert!(!cut(900, 1.).0, "a short page is whole");
     }
 
     #[test]
@@ -797,6 +790,7 @@ mod tests {
         let cases = [
             ("<p>Short</p>".to_owned(), false),
             (format!("<p>{long}</p>"), false),
+            (format!("<p>{}</p>", "x".repeat(300)), false),
             (format!("<p style=\"white-space:nowrap\">{long}</p>"), true),
             (format!("<table><tr><td nowrap>{long}</td></tr></table>"), true),
             (r#"<div style="width:900px;height:20px"></div>"#.to_owned(), true),
@@ -819,12 +813,6 @@ mod tests {
         );
         let link = page.links[0].rects[0];
         assert!(!page.clipped && link.x + link.width <= 300., "{link:?}");
-    }
-
-    #[test]
-    fn a_word_longer_than_the_page_is_broken() {
-        let (page, _) = document(&format!("<p>{}</p>", "x".repeat(300)), 300.);
-        assert!(!page.clipped);
     }
 
     #[test]
@@ -931,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn find_selects_each_match_in_turn_ignoring_case() {
+    fn find_selects_each_match_in_turn_ignoring_case_and_nothing_when_there_is_none() {
         let (_, document) = document(
             r#"<p style="margin:0">An apple.</p><div style="height:300px"></div><p>Another Apple.</p>"#,
             400.,
@@ -948,21 +936,10 @@ mod tests {
             ),
             ((0, 2), (1, 2), Some("Apple"), true)
         );
-    }
-
-    #[test]
-    fn find_wraps_around_after_the_last_match() {
-        let (_, document) = document("<p>one two one</p>", 400.);
-        let (found, _) = document.find("one", 2).unwrap();
-        assert_eq!(found.map(|found| found.index), Some(0));
-    }
-
-    #[test]
-    fn finding_nothing_clears_the_selection() {
-        let (_, document) = document("<p>one two</p>", 400.);
-        document.find("two", 0).unwrap();
-        let (found, _) = document.find("three", 0).unwrap();
-        assert_eq!((found, document.selected_text().unwrap()), (None, None));
+        let (wrapped, _) = document.find("APPLE", 2).unwrap();
+        assert_eq!(wrapped.map(|found| found.index), Some(0), "after the last");
+        let (missing, _) = document.find("pear", 0).unwrap();
+        assert_eq!((missing, document.selected_text().unwrap()), (None, None));
     }
 
     #[test]

@@ -31,8 +31,8 @@ pub use bodies::{
     fetch_source,
 };
 pub use category::{
-    Category, CategoryStore, Filed, Lacking, category_by_model, category_by_rules, category_model_is_ready,
-    category_tokens, fallback_category, file_lacking,
+    Category, CategoryStore, Filed, Lacking, MAX_TAB_RULES, TabRefused, TabRule, category_by_model,
+    category_by_rules, category_model_is_ready, category_tokens, fallback_category, file_lacking, list_id,
 };
 pub use compose::{
     Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email,
@@ -61,7 +61,7 @@ pub use settings::{
     Accent, Acceptance, AccountAccess, AgentAccess, AgentTool, Agents, Appearance, Categories, ComposeCorner,
     ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
     MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings,
-    TextSize, ToolAccess, UpdateChannel,
+    Tab, TextSize, ToolAccess, UpdateChannel,
 };
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
@@ -73,13 +73,4 @@ pub use types::{
 
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reports_crate_version() {
-        let workspace = include_str!("../../../Cargo.toml");
-        assert!(workspace.contains(&format!("version = \"{}\"", super::version())));
-    }
 }

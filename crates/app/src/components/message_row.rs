@@ -484,62 +484,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unread_rows_say_so_first() {
-        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").unread(true);
-        assert_eq!(
-            row.accessibility_label(),
-            "Unread, Ada Lovelace, Invoice 7, 18:00"
-        );
-    }
-
-    #[test]
-    fn checked_rows_say_so_first() {
-        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00")
-            .unread(true)
-            .checked(true);
-        assert_eq!(
-            row.accessibility_label(),
-            "Selected, Unread, Ada Lovelace, Invoice 7, 18:00"
-        );
-    }
-
-    #[test]
-    fn flagged_rows_say_so() {
-        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").flagged(true);
-        assert_eq!(
-            row.accessibility_label(),
-            "Flagged, Ada Lovelace, Invoice 7, 18:00"
-        );
-    }
-
-    #[test]
-    fn a_row_kept_here_says_so() {
-        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").kept_here(true);
-        assert_eq!(
-            row.accessibility_label(),
-            "On this computer, Ada Lovelace, Invoice 7, 18:00"
-        );
-    }
-
-    #[test]
-    fn read_rows_leave_the_state_out() {
-        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "Dec 8").snippet("Your invoice is ready");
-        assert_eq!(row.accessibility_label(), "Ada Lovelace, Invoice 7, Dec 8");
-    }
-
-    #[test]
-    fn a_thread_count_reads_as_the_bare_count() {
-        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").count(3);
-        assert_eq!(row.count_label().as_deref(), Some("3"));
-        assert_eq!(
-            row.accessibility_label(),
-            "Ada Lovelace, 3 messages, Invoice 7, 18:00"
-        );
-    }
-
-    #[test]
-    fn a_single_message_has_no_count() {
-        assert_eq!(MessageRow::new("a", "b", "c").count(1).count_label(), None);
-        assert_eq!(MessageRow::new("a", "b", "c").count(0).count_label(), None);
+    fn what_a_row_shows_is_read_aloud_its_state_first() {
+        let row = || MessageRow::new("Ada Lovelace", "Invoice 7", "18:00");
+        for (row, read) in [
+            (
+                row().snippet("Your invoice is ready"),
+                "Ada Lovelace, Invoice 7, 18:00",
+            ),
+            (row().unread(true), "Unread, Ada Lovelace, Invoice 7, 18:00"),
+            (
+                row().unread(true).checked(true),
+                "Selected, Unread, Ada Lovelace, Invoice 7, 18:00",
+            ),
+            (row().flagged(true), "Flagged, Ada Lovelace, Invoice 7, 18:00"),
+            (
+                row().kept_here(true),
+                "On this computer, Ada Lovelace, Invoice 7, 18:00",
+            ),
+            (row().count(3), "Ada Lovelace, 3 messages, Invoice 7, 18:00"),
+            (row().count(1), "Ada Lovelace, Invoice 7, 18:00"),
+        ] {
+            assert_eq!(row.accessibility_label(), read);
+        }
     }
 }

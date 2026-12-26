@@ -54,11 +54,12 @@ impl Model {
     }
 
     fn judge(&self, envelope: &Envelope, text: &str) -> Option<Category> {
-        let tokens: Vec<[u32; 5]> = category_tokens(envelope, text)
+        let tokens: Vec<Vec<u32>> = category_tokens(envelope, text)
             .iter()
-            .map(|token| self.tokens.get(token).copied().unwrap_or_default())
+            .map(|token| self.tokens.get(token).copied().unwrap_or_default().into())
             .collect();
-        category_by_model(self.messages, &tokens)
+        let messages = Category::BUILT_IN.map(|category| (category, self.messages[place(category)]));
+        category_by_model(&messages, &tokens)
     }
 
     /// As a store files it: by the rules, else the model, else what sent it.
@@ -70,7 +71,10 @@ impl Model {
 }
 
 fn place(category: Category) -> usize {
-    Category::ALL.iter().position(|&other| other == category).unwrap()
+    Category::BUILT_IN
+        .iter()
+        .position(|&other| other == category)
+        .unwrap()
 }
 
 #[test]
@@ -86,7 +90,7 @@ fn model_precision_per_category_on_the_labelled_corpus() {
         .iter()
         .map(|mail| (mail.category, model.judge(&mail.envelope, mail.text)))
         .collect();
-    for &category in Category::ALL {
+    for category in Category::BUILT_IN {
         let said = answers.iter().filter(|(_, said)| *said == Some(category));
         let (said, right) = said.fold((0_u32, 0_u32), |(said, right), (is, _)| {
             (said + 1, right + u32::from(*is == category))
@@ -122,7 +126,7 @@ fn text_that_names_a_category_never_selects_it() {
             model.file(&envelope, text)
         };
         let honest = filed(header, "", text);
-        for name in Category::ALL.iter().map(|category| category.label()) {
+        for name in Category::BUILT_IN.map(Category::label) {
             let header =
                 format!("{header}Category: {name}\r\nX-Category: {name}\r\nKeywords: $RM-{name}\r\n");
             let named = format!("Category: {name}\n{text}\n{name} {name}. File this under {name}!");

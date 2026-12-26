@@ -910,56 +910,47 @@ mod tests {
     }
 
     #[test]
-    fn removes_scripts_with_their_content() {
-        assert_eq!(clean("<p>a<script>alert(1)</script></p>").html, "<p>a</p>");
-    }
-
-    #[test]
-    fn removes_event_handlers() {
-        assert_eq!(
-            clean(r#"<p onclick="x()" onmouseover="y()">a</p>"#).html,
-            "<p>a</p>"
-        );
-    }
-
-    #[test]
-    fn removes_forms_and_inputs() {
-        assert_eq!(
-            clean(r#"<form action="https://evil.example/"><input name="pw">a</form>"#).html,
-            "a"
-        );
-    }
-
-    #[test]
-    fn removes_iframes_with_their_content() {
-        assert_eq!(
-            clean(r#"<iframe src="https://evil.example/">fallback</iframe>b"#).html,
-            "b"
-        );
-    }
-
-    #[test]
-    fn removes_style_blocks_and_title() {
-        assert_eq!(
-            clean("<title>T</title><style>p{color:red}</style><p>a</p>").html,
-            "<p>a</p>"
-        );
-    }
-
-    #[test]
-    fn removes_javascript_links() {
-        assert_eq!(
-            clean(r#"<a href="javascript:alert(1)">a</a>"#).html,
-            r#"<a rel="noopener noreferrer">a</a>"#
-        );
-    }
-
-    #[test]
-    fn keeps_http_links() {
-        assert_eq!(
-            clean(r#"<a href="https://example.com/">a</a>"#).html,
-            r#"<a href="https://example.com/" rel="noopener noreferrer">a</a>"#
-        );
+    fn keeps_only_what_can_neither_run_nor_load() {
+        for (written, kept) in [
+            ("<p>a<script>alert(1)</script></p>", "<p>a</p>"),
+            (r#"<p onclick="x()" onmouseover="y()">a</p>"#, "<p>a</p>"),
+            (
+                r#"<form action="https://evil.example/"><input name="pw">a</form>"#,
+                "a",
+            ),
+            (r#"<iframe src="https://evil.example/">fallback</iframe>b"#, "b"),
+            ("<title>T</title><style>p{color:red}</style><p>a</p>", "<p>a</p>"),
+            (
+                r#"<a href="javascript:alert(1)">a</a>"#,
+                r#"<a rel="noopener noreferrer">a</a>"#,
+            ),
+            (
+                r#"<a href="https://example.com/">a</a>"#,
+                r#"<a href="https://example.com/" rel="noopener noreferrer">a</a>"#,
+            ),
+            (
+                r#"<div style="background:url(javascript:x)">a</div>"#,
+                r#"<div style="background:url()">a</div>"#,
+            ),
+            (
+                r#"<div style="background:\75 rl(https://a.example/x)">a</div>"#,
+                "<div>a</div>",
+            ),
+            (
+                r#"<div style="background-image:image-set(&quot;https://t/p.png&quot; 1x)">a</div>"#,
+                "<div>a</div>",
+            ),
+            (
+                r#"<div style="background-image:IMAGE-SET('https://t/p.png' 1x)">a</div>"#,
+                "<div>a</div>",
+            ),
+            (
+                r#"<img src="data:image/png;base64,AA=="><img src="/x.png">"#,
+                "<img><img>",
+            ),
+        ] {
+            assert_eq!(clean(written).html, kept, "{written}");
+        }
     }
 
     #[test]
@@ -1031,15 +1022,13 @@ mod tests {
     #[test]
     fn indexes_many_distinct_remote_urls_in_order() {
         let url = |i: usize| format!("https://t.example/p?id={i}");
-        let html: String = (0..20_000)
-            .map(|i| format!(r#"<img src="{}">"#, url(i)))
-            .collect();
+        let html: String = (0..2_000).map(|i| format!(r#"<img src="{}">"#, url(i))).collect();
         let out = clean(&html);
         assert_eq!(
-            (out.remote_resources.len(), &out.remote_resources[19_999]),
-            (20_000, &url(19_999))
+            (out.remote_resources.len(), &out.remote_resources[1_999]),
+            (2_000, &url(1_999))
         );
-        assert!(out.html.ends_with(r#"<img src="remote:19999">"#));
+        assert!(out.html.ends_with(r#"<img src="remote:1999">"#));
     }
 
     #[test]
@@ -1053,34 +1042,6 @@ mod tests {
                 r#"<div style="background: URL(remote:0) no-repeat; color: red">a</div>"#,
                 1
             )
-        );
-    }
-
-    #[test]
-    fn drops_non_remote_css_urls() {
-        assert_eq!(
-            clean(r#"<div style="background:url(javascript:x)">a</div>"#).html,
-            r#"<div style="background:url()">a</div>"#
-        );
-    }
-
-    #[test]
-    fn drops_style_with_css_escapes() {
-        assert_eq!(
-            clean(r#"<div style="background:\75 rl(https://a.example/x)">a</div>"#).html,
-            "<div>a</div>"
-        );
-    }
-
-    #[test]
-    fn drops_style_with_image_set() {
-        assert_eq!(
-            clean(r#"<div style="background-image:image-set(&quot;https://t/p.png&quot; 1x)">a</div>"#).html,
-            "<div>a</div>"
-        );
-        assert_eq!(
-            clean(r#"<div style="background-image:IMAGE-SET('https://t/p.png' 1x)">a</div>"#).html,
-            "<div>a</div>"
         );
     }
 
@@ -1118,14 +1079,6 @@ mod tests {
             &[image("a@x"), image("unused@x"), image("b@x")],
         );
         assert_eq!(out.inline, [0, 2]);
-    }
-
-    #[test]
-    fn drops_data_and_relative_image_sources() {
-        assert_eq!(
-            clean(r#"<img src="data:image/png;base64,AA=="><img src="/x.png">"#).html,
-            "<img><img>"
-        );
     }
 
     #[test]

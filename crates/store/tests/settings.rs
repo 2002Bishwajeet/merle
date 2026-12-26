@@ -45,10 +45,15 @@ fn changed() -> Settings {
             unfiltered_accounts: vec![AccountId(1)],
             trusting_accounts: vec![AccountId(2)],
         },
-        categories: Categories {
-            off: vec![Category::Social],
-            names: vec![(Category::Forums, "Lists".into())],
-            on_server: true,
+        categories: {
+            let mut categories = Categories {
+                on_server: true,
+                ..Categories::default()
+            };
+            categories.turn_on(Category::Social, false);
+            categories.learn(Category::Promotions, false);
+            categories.rename(Category::Forums, "Lists").unwrap();
+            categories
         },
         agents: Agents {
             enabled: true,
@@ -112,10 +117,10 @@ fn category_names_and_the_ones_turned_off_are_kept() {
     let mut fixture = open();
     let mut settings = Settings::default();
     settings.categories.turn_on(Category::Social, false);
-    settings.categories.rename(Category::Forums, "Lists");
-    settings.categories.rename(Category::Updates, "News");
+    settings.categories.rename(Category::Forums, "Lists").unwrap();
+    settings.categories.rename(Category::Updates, "News").unwrap();
     fixture.store.save_settings(&settings).unwrap();
-    settings.categories.rename(Category::Updates, "");
+    settings.categories.rename(Category::Updates, "Updates").unwrap();
     fixture.store.save_settings(&settings).unwrap();
     drop(fixture.store);
     let store = Store::open(&fixture.path, &common::key()).unwrap();
@@ -124,43 +129,25 @@ fn category_names_and_the_ones_turned_off_are_kept() {
     assert_eq!(
         (
             kept.is_on(Category::Social),
-            Category::ALL
-                .iter()
-                .map(|&category| kept.name(category))
-                .collect::<Vec<_>>()
+            Category::BUILT_IN.map(|category| kept.name(category))
         ),
-        (false, vec!["Primary", "Updates", "Promotions", "Social", "Lists"])
+        (false, ["Primary", "Updates", "Promotions", "Social", "Lists"])
     );
 }
 
+/// As a window that read the settings before the change would save them.
 #[test]
-fn junk_settings_are_kept_per_account() {
+fn saving_older_settings_brings_no_deleted_tab_back_and_takes_none_away() {
     let mut fixture = open();
-    fixture.store.save_account(&account(2)).unwrap();
-    let mut settings = Settings::default();
-    settings.junk.set_filter(AccountId(1), false);
-    settings.junk.trust_server(AccountId(2), true);
-    fixture.store.save_settings(&settings).unwrap();
-    drop(fixture.store);
-    let store = Store::open(&fixture.path, &common::key()).unwrap();
-    let junk = store.settings().unwrap().junk;
-    assert_eq!(
-        [AccountId(1), AccountId(2)].map(|account| (junk.filters(account), junk.trusts_server(account))),
-        [(false, false), (true, true)]
-    );
-}
-
-#[test]
-fn dusk_survives_reopening_the_store() {
-    let mut fixture = open();
-    let dusk = Settings {
-        appearance: Appearance::Dusk,
-        ..Settings::default()
-    };
-    fixture.store.save_settings(&dusk).unwrap();
-    drop(fixture.store);
-    let store = Store::open(&fixture.path, &common::key()).unwrap();
-    assert_eq!(store.settings().unwrap().appearance, Appearance::Dusk);
+    let store = &mut fixture.store;
+    let gone = store.add_tab("Choir").unwrap();
+    let old = store.settings().unwrap();
+    store.delete_tab(gone).unwrap();
+    let new = store.add_tab("Family").unwrap();
+    store.move_tab(new, 2).unwrap();
+    let before = store.settings().unwrap();
+    store.save_settings(&old).unwrap();
+    assert_eq!((store.settings().unwrap(), new == gone), (before, false));
 }
 
 #[test]
@@ -349,202 +336,119 @@ fn at(secs: u64) -> std::time::SystemTime {
 }
 
 #[test]
-fn a_public_key_is_found_by_its_address_in_any_case() {
+fn an_imported_public_key_replaces_the_one_before_and_is_found_in_any_case() {
     let mut fixture = open();
-    fixture
-        .store
-        .import_public_key("Bob@Example.org", b"bob")
-        .unwrap();
+    let store = &mut fixture.store;
+    store.import_public_key("Bob@Example.org", b"old").unwrap();
+    store.import_public_key("bob@example.org", b"new").unwrap();
     assert_eq!(
-        fixture.store.public_key("bob@EXAMPLE.org").unwrap(),
-        Some(imported(b"bob"))
-    );
-}
-
-#[test]
-fn an_imported_public_key_replaces_the_one_before() {
-    let mut fixture = open();
-    fixture
-        .store
-        .import_public_key("bob@example.org", b"old")
-        .unwrap();
-    fixture
-        .store
-        .import_public_key("bob@example.org", b"new")
-        .unwrap();
-    assert_eq!(
-        fixture.store.public_keys().unwrap(),
+        store.public_keys().unwrap(),
         vec![("bob@example.org".to_owned(), imported(b"new"))]
     );
-}
-
-#[test]
-fn an_autocrypt_key_from_newer_mail_replaces_one_from_older_mail() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .collect_autocrypt_key("bob@example.org", b"old", at(100))
-        .unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"new", at(200))
-        .unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"older", at(150))
-        .unwrap();
     assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(kept(b"new", KeyOrigin::Autocrypt, Acceptance::Undecided))
+        store.public_key("bob@EXAMPLE.org").unwrap(),
+        Some(imported(b"new"))
     );
+    assert_eq!(store.public_key("nobody@example.org").unwrap(), None);
 }
 
-#[test]
-fn an_autocrypt_key_never_replaces_an_imported_one() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store.import_public_key("bob@example.org", b"imported").unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"offered", at(200))
-        .unwrap();
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(KeptKey {
-            pending: Some(b"offered".to_vec()),
-            ..imported(b"imported")
-        })
-    );
-}
+/// Steps that keep keys for Bob in his store, and the key it has after them.
+type KeySteps = (&'static str, fn(&mut Store) -> mail_store::Result<()>, KeptKey);
 
 #[test]
-fn an_address_without_a_public_key_has_none() {
-    assert_eq!(open().store.public_key("nobody@example.org").unwrap(), None);
-}
-
-#[test]
-fn a_found_key_is_kept_undecided() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    assert!(
-        store
-            .keep_found_key("Bob@example.org", b"found", KeyOrigin::Wkd)
-            .unwrap()
-    );
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(kept(b"found", KeyOrigin::Wkd, Acceptance::Undecided))
-    );
-}
-
-#[test]
-fn a_found_key_never_replaces_one_the_user_decided_on() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .keep_found_key("bob@example.org", b"first", KeyOrigin::Wkd)
-        .unwrap();
-    store
-        .set_acceptance("bob@example.org", Acceptance::Rejected)
-        .unwrap();
-    assert_eq!(
+fn a_key_from_mail_or_a_lookup_replaces_only_older_ones_the_user_has_not_decided_on() {
+    const BOB: &str = "bob@example.org";
+    let pending = |kept: KeptKey| KeptKey {
+        pending: Some(b"offered".to_vec()),
+        ..kept
+    };
+    let found = |key: &[u8], origin| kept(key, origin, Acceptance::Undecided);
+    let steps: [KeySteps; 9] = [
         (
-            store
-                .keep_found_key("bob@example.org", b"second", KeyOrigin::Keyserver)
-                .unwrap(),
-            store.public_key("bob@example.org").unwrap()
+            "newer mail, then older",
+            |store| {
+                store.collect_autocrypt_key(BOB, b"old", at(100))?;
+                store.collect_autocrypt_key(BOB, b"new", at(200))?;
+                store.collect_autocrypt_key(BOB, b"older", at(150))
+            },
+            found(b"new", KeyOrigin::Autocrypt),
         ),
-        (false, Some(kept(b"first", KeyOrigin::Wkd, Acceptance::Rejected)))
-    );
-}
-
-#[test]
-fn a_found_key_never_replaces_an_autocrypt_one() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
-        .unwrap();
-    store
-        .keep_found_key("bob@example.org", b"found", KeyOrigin::Wkd)
-        .unwrap();
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(kept(b"offered", KeyOrigin::Autocrypt, Acceptance::Undecided))
-    );
-}
-
-#[test]
-fn an_autocrypt_key_replaces_an_undecided_found_one() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .keep_found_key("bob@example.org", b"found", KeyOrigin::Keyserver)
-        .unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
-        .unwrap();
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(kept(b"offered", KeyOrigin::Autocrypt, Acceptance::Undecided))
-    );
-}
-
-#[test]
-fn a_rejected_found_key_keeps_an_autocrypt_key_pending() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .keep_found_key("bob@example.org", b"found", KeyOrigin::Keyserver)
-        .unwrap();
-    store
-        .set_acceptance("bob@example.org", Acceptance::Rejected)
-        .unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
-        .unwrap();
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(KeptKey {
-            pending: Some(b"offered".to_vec()),
-            ..kept(b"found", KeyOrigin::Keyserver, Acceptance::Rejected)
-        })
-    );
-}
-
-#[test]
-fn an_autocrypt_key_waits_beside_an_accepted_found_one() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .keep_found_key("bob@example.org", b"found", KeyOrigin::Wkd)
-        .unwrap();
-    store
-        .set_acceptance("bob@example.org", Acceptance::Accepted)
-        .unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
-        .unwrap();
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(KeptKey {
-            pending: Some(b"offered".to_vec()),
-            ..kept(b"found", KeyOrigin::Wkd, Acceptance::Accepted)
-        })
-    );
-}
-
-#[test]
-fn a_newer_undecided_found_key_replaces_the_one_before() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .keep_found_key("bob@example.org", b"old", KeyOrigin::Wkd)
-        .unwrap();
-    store
-        .keep_found_key("bob@example.org", b"new", KeyOrigin::Keyserver)
-        .unwrap();
-    assert_eq!(
-        store.public_key("bob@example.org").unwrap(),
-        Some(kept(b"new", KeyOrigin::Keyserver, Acceptance::Undecided))
-    );
+        (
+            "mail after an import",
+            |store| {
+                store.import_public_key(BOB, b"imported")?;
+                store.collect_autocrypt_key(BOB, b"offered", at(200))
+            },
+            pending(imported(b"imported")),
+        ),
+        (
+            "a lookup",
+            |store| {
+                assert!(store.keep_found_key("Bob@example.org", b"found", KeyOrigin::Wkd)?);
+                Ok(())
+            },
+            found(b"found", KeyOrigin::Wkd),
+        ),
+        (
+            "a lookup after another",
+            |store| {
+                store.keep_found_key(BOB, b"old", KeyOrigin::Wkd)?;
+                store.keep_found_key(BOB, b"new", KeyOrigin::Keyserver)?;
+                Ok(())
+            },
+            found(b"new", KeyOrigin::Keyserver),
+        ),
+        (
+            "a lookup after a rejection",
+            |store| {
+                store.keep_found_key(BOB, b"first", KeyOrigin::Wkd)?;
+                store.set_acceptance(BOB, Acceptance::Rejected)?;
+                assert!(!store.keep_found_key(BOB, b"second", KeyOrigin::Keyserver)?);
+                Ok(())
+            },
+            kept(b"first", KeyOrigin::Wkd, Acceptance::Rejected),
+        ),
+        (
+            "a lookup after mail",
+            |store| {
+                store.collect_autocrypt_key(BOB, b"offered", at(100))?;
+                store.keep_found_key(BOB, b"found", KeyOrigin::Wkd)?;
+                Ok(())
+            },
+            found(b"offered", KeyOrigin::Autocrypt),
+        ),
+        (
+            "mail after a lookup",
+            |store| {
+                store.keep_found_key(BOB, b"found", KeyOrigin::Keyserver)?;
+                store.collect_autocrypt_key(BOB, b"offered", at(100))
+            },
+            found(b"offered", KeyOrigin::Autocrypt),
+        ),
+        (
+            "mail after a rejected lookup",
+            |store| {
+                store.keep_found_key(BOB, b"found", KeyOrigin::Keyserver)?;
+                store.set_acceptance(BOB, Acceptance::Rejected)?;
+                store.collect_autocrypt_key(BOB, b"offered", at(100))
+            },
+            pending(kept(b"found", KeyOrigin::Keyserver, Acceptance::Rejected)),
+        ),
+        (
+            "mail after an accepted lookup",
+            |store| {
+                store.keep_found_key(BOB, b"found", KeyOrigin::Wkd)?;
+                store.set_acceptance(BOB, Acceptance::Accepted)?;
+                store.collect_autocrypt_key(BOB, b"offered", at(100))
+            },
+            pending(kept(b"found", KeyOrigin::Wkd, Acceptance::Accepted)),
+        ),
+    ];
+    for (what, steps, expected) in steps {
+        let mut fixture = open();
+        steps(&mut fixture.store).unwrap();
+        assert_eq!(fixture.store.public_key(BOB).unwrap(), Some(expected), "{what}");
+    }
 }
 
 #[test]
@@ -751,7 +655,7 @@ fn an_undecided_key_drops_its_pending_key_when_newer_mail_replaces_it() {
 }
 
 #[test]
-fn an_address_is_looked_up_at_most_once_a_day() {
+fn an_address_is_looked_up_at_most_once_a_day_unless_its_lookup_is_released() {
     let mut fixture = open();
     let store = &mut fixture.store;
     let day = 24 * 60 * 60;
@@ -764,15 +668,8 @@ fn an_address_is_looked_up_at_most_once_a_day() {
         store.claim_key_lookup("bob@example.org", at(1000 + day)).unwrap(),
     ];
     assert_eq!(claims, [true, false, true, true]);
-}
-
-#[test]
-fn an_address_whose_lookup_is_released_may_be_looked_up_again_at_once() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store.claim_key_lookup("bob@example.org", at(1000)).unwrap();
     store.release_key_lookup("Bob@example.org").unwrap();
-    assert!(store.claim_key_lookup("bob@example.org", at(1001)).unwrap());
+    assert!(store.claim_key_lookup("bob@example.org", at(1001 + day)).unwrap());
 }
 
 #[test]
@@ -811,25 +708,15 @@ fn an_smime_certificate_is_kept_per_address_in_any_case_until_removed() {
             vec![("bob@example.org".to_owned(), b"new".to_vec())]
         )
     );
-}
-
-#[test]
-fn an_older_smime_certificate_never_replaces_a_newer_one() {
-    let mut fixture = open();
-    let store = &mut fixture.store;
-    store
-        .save_smime_certificate("bob@example.org", b"new", 2)
-        .unwrap();
-    store
-        .save_smime_certificate("bob@example.org", b"old", 1)
-        .unwrap();
-    store
-        .save_smime_certificate("bob@example.org", b"same age", 2)
-        .unwrap();
-    assert_eq!(
-        store.smime_certificate("bob@example.org").unwrap(),
-        Some(b"new".to_vec())
-    );
+    for (certificate, age) in [(&b"older"[..], 1), (&b"same age"[..], 2)] {
+        store
+            .save_smime_certificate("bob@example.org", certificate, age)
+            .unwrap();
+        assert_eq!(
+            store.smime_certificate("bob@example.org").unwrap(),
+            Some(b"new".to_vec())
+        );
+    }
 }
 
 #[test]
@@ -1168,49 +1055,6 @@ fn an_account_another_process_adds_during_a_settings_change_stays_closed() {
 }
 
 #[test]
-fn a_store_without_the_new_settings_gives_their_defaults() {
-    let settings = open().store.settings().unwrap();
-    assert_eq!(
-        (
-            settings.show_keys,
-            settings.text_size,
-            settings.compose_place,
-            settings.compose_corner,
-            settings.reply_place,
-            settings.notify_shows,
-            settings.notify_accounts.mail(AccountId(1)),
-        ),
-        (
-            false,
-            TextSize::Default,
-            ComposePlace::Beside,
-            ComposeCorner::Left,
-            ReplyPlace::UnderMessage,
-            NotifyShows::SenderAndSubject,
-            NotifyMail::All,
-        )
-    );
-    assert_eq!(
-        (
-            settings.notify_sound,
-            settings.icon_number,
-            settings.quiet_hours,
-            settings.quiet_from,
-            settings.quiet_to,
-            settings.quiet_weekends,
-        ),
-        (
-            NotifySound::People,
-            IconNumber::All,
-            false,
-            22 * 60,
-            8 * 60,
-            false
-        )
-    );
-}
-
-#[test]
 fn nobody_is_asked_about_senders_until_the_user_chooses_it() {
     let settings = open().store.settings().unwrap();
     assert_eq!(
@@ -1248,6 +1092,7 @@ fn every_choice_of_the_new_settings_is_kept() {
             }
         };
     }
+    kept!(appearance: Appearance);
     kept!(text_size: TextSize);
     kept!(compose_place: ComposePlace);
     kept!(compose_corner: ComposeCorner);

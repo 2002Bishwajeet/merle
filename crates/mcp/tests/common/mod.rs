@@ -16,10 +16,8 @@ pub async fn connect<C: Connect>(server: MailServer<C>) -> Client {
     connect_as(server, ()).await
 }
 
-/// Whether these tests are the ones of over_http.rs, which runs the other files' tests over HTTP.
-pub fn over_http() -> bool {
-    module_path!().starts_with("over_http::")
-}
+/// The tools that write mail.
+pub const WRITING_TOOLS: [&str; 2] = ["create_draft", "send_email"];
 
 /// The scopes that open every tool a token can.
 pub fn all_scopes() -> Vec<&'static str> {
@@ -29,6 +27,7 @@ pub fn all_scopes() -> Vec<&'static str> {
         .chain(changes)
         .collect()
 }
+
 pub fn token_key() -> TokenKey {
     TokenKey::new(Key::from_bytes([0x24; 32]))
 }
@@ -61,17 +60,11 @@ pub async fn join<H: ClientHandler>(
     client.serve(transport).await.unwrap()
 }
 
-/// A client that tells the server it is `client` when it connects. Over HTTP each name has a token of its own.
+/// A client that tells the server it is `client` when it connects.
 pub async fn connect_as<C: Connect, H: ClientHandler>(
     server: MailServer<C>,
     client: H,
 ) -> RunningService<RoleClient, H> {
-    if over_http() {
-        let name = client.get_info().client_info.name;
-        let give = |store: &mut mail_store::Store| store.give_local_token(&name, &all_scopes(), &token_key());
-        let token = server.with_store(give).unwrap();
-        return join(listen(server).await, &token, client).await;
-    }
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         let (read, write) = tokio::io::split(server_io);
@@ -79,6 +72,19 @@ pub async fn connect_as<C: Connect, H: ClientHandler>(
         running.waiting().await.unwrap();
     });
     client.serve(client_io).await.unwrap()
+}
+
+/// A client over HTTP, whose token opens every tool a token can.
+pub async fn connect_over_http<C: Connect>(server: MailServer<C>) -> Client {
+    let give = |store: &mut mail_store::Store| store.give_local_token("agent", &all_scopes(), &token_key());
+    let token = server.with_store(give).unwrap();
+    join(listen(server).await, &token, ()).await
+}
+
+/// A client over each of the two ways to reach `server`, for what has to hold for both.
+pub async fn connect_both_ways<C: Connect>(server: MailServer<C>) -> [(&'static str, Client); 2] {
+    let piped = connect(server.clone()).await;
+    [("pipe", piped), ("HTTP", connect_over_http(server).await)]
 }
 
 pub async fn call<H: ClientHandler>(
@@ -93,18 +99,6 @@ pub async fn call<H: ClientHandler>(
         .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
         .await
         .unwrap()
-}
-
-/// Whether agents can't send here, whatever the user allows, as over HTTP with no page to approve on. The sends of
-/// remote/approval.rs have one.
-pub fn sending_is_off() -> bool {
-    over_http()
-}
-
-/// The tools that write mail, where agents can use them.
-pub fn writing_tools() -> Vec<&'static str> {
-    let sends = (!sending_is_off()).then_some("send_email");
-    ["create_draft"].into_iter().chain(sends).collect()
 }
 
 pub fn text(result: &CallToolResult) -> &str {

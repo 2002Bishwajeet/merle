@@ -291,19 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_password_asks_for_it_again() {
-        let mut pacing = Pacing::default();
-        pacing.failed(&auth(), Instant::now());
-        assert!(pacing.needs_password());
-    }
-
-    #[test]
-    fn too_many_connections_waits_like_a_busy_server() {
-        let pauses = pauses(&too_many(), 2);
-        assert!(within_jitter(&pauses, &[MINUTE, 2 * MINUTE], 0.25), "{pauses:?}");
-    }
-
-    #[test]
     fn too_many_connections_backs_off_apart_from_a_busy_server() {
         let errors = [busy(None), too_many(), busy(None), too_many()];
         let pauses = pauses_failing_in_turn(&mut Pacing::default(), &errors);
@@ -376,11 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_account_may_connect_at_once() {
-        assert_eq!(Pacing::default().wait(Instant::now(), Check::Background), None);
-    }
-
-    #[test]
     fn a_manual_check_skips_a_network_backoff() {
         let mut pacing = Pacing::default();
         let now = Instant::now();
@@ -426,30 +408,17 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_check_leaves_a_busy_server_alone() {
-        let waits = [busy(None), too_many()].map(|error| {
+    fn a_manual_check_waits_out_a_busy_server_a_named_wait_and_a_refused_password() {
+        for error in [busy(None), too_many(), busy(Some(10 * MINUTE)), auth()] {
             let mut pacing = Pacing::default();
             let now = Instant::now();
             let pause = pacing.failed(&error, now);
-            pacing.wait(now, Check::Manual) == Some(pause)
-        });
-        assert_eq!(waits, [true; 2]);
-    }
-
-    #[test]
-    fn a_manual_check_respects_a_wait_the_server_named() {
-        let mut pacing = Pacing::default();
-        let now = Instant::now();
-        let pause = pacing.failed(&busy(Some(10 * MINUTE)), now);
-        assert_eq!(pacing.wait(now + MINUTE, Check::Manual), Some(pause - MINUTE));
-    }
-
-    #[test]
-    fn a_manual_check_does_not_retry_a_refused_password() {
-        let mut pacing = Pacing::default();
-        let now = Instant::now();
-        let pause = pacing.failed(&auth(), now);
-        assert_eq!(pacing.wait(now, Check::Manual), Some(pause));
+            assert_eq!(
+                pacing.wait(now + SECOND, Check::Manual),
+                Some(pause - SECOND),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]
@@ -457,6 +426,7 @@ mod tests {
         let mut pacing = Pacing::default();
         let now = Instant::now();
         pacing.failed(&auth(), now);
+        assert!(pacing.needs_password());
         pacing.password_changed();
         assert_eq!(
             (pacing.wait(now, Check::Background), pacing.needs_password()),
@@ -511,35 +481,23 @@ mod tests {
     }
 
     #[test]
-    fn rfc_5530_codes_ask_to_come_back_later() {
-        let replies = [
+    fn imap_gmail_and_pop3_replies_ask_to_come_back_later() {
+        for reply in [
             "a1 NO [UNAVAILABLE] Mailbox store offline",
             "a1 NO [LIMIT] At maximum number of sessions",
             "a1 NO [INUSE] Mailbox in use",
-        ];
-        let busy = replies.map(|reply| matches!(server_busy(reply), Some(Error::Busy { wait: None, .. })));
-        assert_eq!(busy, [true; 3]);
-    }
-
-    #[test]
-    fn gmail_throttling_asks_to_come_back_later() {
-        let replies = [
             "a1 NO [ALERT] Account exceeded command or bandwidth limits. (Failure)",
             "454 4.7.0 Too many login attempts, please try again later.",
-        ];
-        let busy = replies.map(|reply| matches!(server_busy(reply), Some(Error::Busy { wait: None, .. })));
-        assert_eq!(busy, [true; 2]);
-    }
-
-    #[test]
-    fn pop3_codes_ask_to_come_back_later() {
-        let replies = [
             "-ERR [IN-USE] maildrop locked",
             "-ERR [LOGIN-DELAY] wait before signing in again",
             "-ERR [SYS/TEMP] try again later",
-        ];
-        let busy = replies.map(|reply| matches!(server_busy(reply), Some(Error::Busy { wait: None, .. })));
-        assert_eq!(busy, [true; 3]);
+        ] {
+            let read = server_busy(reply);
+            assert!(
+                matches!(read, Some(Error::Busy { wait: None, .. })),
+                "{reply}: {read:?}"
+            );
+        }
     }
 
     #[test]

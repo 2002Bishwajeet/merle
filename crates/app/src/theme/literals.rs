@@ -71,22 +71,26 @@ fn has_literal(line: &str) -> bool {
 
 fn has_radius_helper(line: &str) -> bool {
     line.contains(".rounded()")
-        || RADIUS_HELPERS.iter().any(|helper| {
-            RADIUS_SIZES
-                .iter()
-                .any(|size| line.contains(&format!(".{helper}_{size}()")))
-        })
+        || line.contains(".rounded_")
+            && RADIUS_HELPERS.iter().any(|helper| {
+                RADIUS_SIZES
+                    .iter()
+                    .any(|size| line.contains(&format!(".{helper}_{size}()")))
+            })
 }
 
 /// A call such as `.gap_3()`, `.p_0p5()`, `.w_32()` or `.text_sm()`. Zero (`.min_w_0()`) and
 /// fractions of the parent (`.max_w_2_3()`) are not pixel lengths.
 fn has_scale_helper(line: &str) -> bool {
     TEXT_HELPERS.iter().any(|helper| line.contains(helper))
-        || SCALE_HELPERS.iter().any(|helper| {
-            line.match_indices(&format!(".{helper}_")).any(|(start, call)| {
-                line[start + call.len()..]
-                    .split_once("()")
-                    .is_some_and(|(step, _)| {
+        || line.match_indices('.').any(|(dot, _)| {
+            let Some((call, _)) = line[dot + 1..].split_once("()") else {
+                return false;
+            };
+            SCALE_HELPERS.iter().any(|helper| {
+                call.strip_prefix(helper)
+                    .and_then(|rest| rest.strip_prefix('_'))
+                    .is_some_and(|step| {
                         step.starts_with(|c: char| c.is_ascii_digit()) && step != "0" && !step.contains('_')
                     })
             })
@@ -178,72 +182,33 @@ fn a_binary_built_in_another_checkout_does_not_pass_the_scan() {
 }
 
 #[test]
-fn pixel_and_rem_literals_are_found() {
-    assert_eq!(findings("div().gap(px(12.))\n.top(rems(0.5))").len(), 2);
+fn a_literal_length_colour_step_or_radius_is_found() {
+    let literals = [
+        "div().gap(px(12.))\n.top(rems(0.5))",
+        "rgb(0xffffff)\nrgba(0x00000080)\nhsla(0.6, 0.1, 0.5, 1.)\nlet ink = \"#ff8800\";\n.bg(white())",
+        "red()\nblue()\ngreen()\nyellow()\nopaque_grey(0.5, 1.)\ntransparent_white()\ntransparent_black()",
+        ".px_2()\n.gap_3()\n.p_0p5()\n.mt_4()\n.gap_x_1()\n.text_sm()",
+        ".w_32()\n.h_40()\n.size_2()\n.min_w_8()\n.max_w_96()\n.min_h_0p5()\n.max_h_64()",
+        ".top_2()\n.bottom_4()\n.left_1()\n.right_0p5()\n.inset_3()",
+        ".rounded()\n.rounded_sm()\n.rounded_md()\n.rounded_lg()\n.rounded_xl()\n.rounded_t_md()\n.rounded_br_2xl()",
+    ];
+    let missed: Vec<&str> = literals
+        .iter()
+        .flat_map(|code| code.lines())
+        .filter(|line| findings(line).is_empty())
+        .collect();
+    assert!(missed.is_empty(), "{missed:?}");
 }
 
 #[test]
-fn raw_colours_are_found() {
-    let code =
-        "rgb(0xffffff)\nrgba(0x00000080)\nhsla(0.6, 0.1, 0.5, 1.)\nlet ink = \"#ff8800\";\n.bg(white())";
-    assert_eq!(findings(code).len(), 5);
-}
-
-#[test]
-fn spacing_and_text_scale_helpers_are_found() {
-    let code = ".px_2()\n.gap_3()\n.p_0p5()\n.mt_4()\n.gap_x_1()\n.text_sm()";
-    assert_eq!(findings(code).len(), 6);
-}
-
-#[test]
-fn sizing_scale_helpers_are_found() {
-    let code = ".w_32()\n.h_40()\n.size_2()\n.min_w_8()\n.max_w_96()\n.min_h_0p5()\n.max_h_64()";
-    assert_eq!(findings(code).len(), 7);
-}
-
-#[test]
-fn gpui_colour_constructors_are_found() {
-    let code =
-        "red()\nblue()\ngreen()\nyellow()\nopaque_grey(0.5, 1.)\ntransparent_white()\ntransparent_black()";
-    assert_eq!(findings(code).len(), 7);
-}
-
-#[test]
-fn position_scale_helpers_are_found() {
-    let code = ".top_2()\n.bottom_4()\n.left_1()\n.right_0p5()\n.inset_3()";
-    assert_eq!(findings(code).len(), 5);
-}
-
-#[test]
-fn fixed_radius_helpers_are_found() {
-    let code = ".rounded()\n.rounded_sm()\n.rounded_md()\n.rounded_lg()\n.rounded_xl()\n.rounded_t_md()\n.rounded_br_2xl()";
-    assert_eq!(findings(code).len(), 7);
-}
-
-#[test]
-fn zero_full_and_theme_positions_and_radii_pass() {
-    let code = ".top_0()\n.inset_0()\n.left_1_2()\n.top(space.md)\n.rounded(theme.radius)\n.rounded_full()\n.rounded_none()\n.rounded_t(theme.radius)";
-    assert_eq!(findings(code), Vec::new());
-}
-
-#[test]
-fn zero_and_fractional_sizes_pass() {
-    assert_eq!(
-        findings(".min_w_0()\n.min_h_0()\n.max_w_2_3()\n.w_1_2()\n.size_full()\n.h_auto()"),
-        Vec::new()
-    );
-}
-
-#[test]
-fn theme_lengths_and_computed_lengths_pass() {
-    let code = "size(px(width), px(height))\n.px(space.md)\n.gap(space.sm)\n.text_role(TextRole::List)\n.text_color(theme.foreground)\n.p_full()\n.bg(cx.theme().primary)";
-    assert_eq!(findings(code), Vec::new());
-}
-
-#[test]
-fn comments_and_issue_numbers_pass() {
-    assert_eq!(
-        findings("// px(12.) was the old gap\nlet issue = \"#18\";"),
-        Vec::new()
-    );
+fn theme_values_zero_fractions_and_comments_pass() {
+    let allowed = [
+        ".top_0()\n.inset_0()\n.left_1_2()\n.top(space.md)\n.rounded(theme.radius)\n.rounded_full()\n.rounded_none()\n.rounded_t(theme.radius)",
+        ".min_w_0()\n.min_h_0()\n.max_w_2_3()\n.w_1_2()\n.size_full()\n.h_auto()",
+        "size(px(width), px(height))\n.px(space.md)\n.gap(space.sm)\n.text_role(TextRole::List)\n.text_color(theme.foreground)\n.p_full()\n.bg(cx.theme().primary)",
+        "// px(12.) was the old gap\nlet issue = \"#18\";",
+    ];
+    for code in allowed {
+        assert_eq!(findings(code), Vec::new());
+    }
 }

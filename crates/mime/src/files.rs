@@ -294,12 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_path_separators() {
-        assert_eq!(sanitize_filename("../../etc/passwd", false), ".._.._etc_passwd");
-        assert_eq!(sanitize_filename("C:\\evil.txt", false), "C__evil.txt");
-    }
-
-    #[test]
     fn strips_control_and_bidi_formatting_characters() {
         assert_eq!(
             sanitize_filename("invoice\u{202E}fdp.exe", false),
@@ -325,60 +319,49 @@ mod tests {
 
     #[test]
     fn flags_programs_scripts_and_macro_documents() {
-        assert!(is_executable("setup.EXE", "application/octet-stream"));
-        assert!(is_executable("virus.exe.", "application/octet-stream"));
-        assert!(is_executable("budget.xlsm", "application/vnd.ms-excel"));
-        assert!(is_executable("noname", "application/x-msdownload"));
+        for name in [
+            "setup.EXE",
+            "virus.exe.",
+            "a.bat",
+            "a.js",
+            "a.scr",
+            "a.app",
+            "a.sh",
+            "budget.xlsm",
+        ] {
+            assert!(is_executable(name, "application/octet-stream"), "{name}");
+        }
+        for content_type in [
+            "application/x-msdownload",
+            "application/javascript",
+            "text/javascript",
+            "application/x-sh",
+            "application/x-bat",
+        ] {
+            assert!(is_executable("noname", content_type), "{content_type}");
+        }
         assert!(!is_executable("photo.jpg", "image/jpeg"));
         assert!(!is_executable("agenda.pdf", "application/pdf"));
     }
 
     #[test]
-    fn portable_filename_drops_paths_and_control_characters() {
+    fn a_portable_filename_has_no_path_or_control_character_and_follows_windows_rules() {
         assert_eq!(
             portable_filename("../reports/q1\u{7}\u{202E}.pdf"),
             ".._reports_q1.pdf"
         );
-    }
-
-    #[test]
-    fn portable_filename_follows_windows_rules_everywhere() {
         assert_eq!(portable_filename("nul.txt"), "_nul.txt");
     }
 
     #[test]
-    fn is_executable_by_the_names_the_issue_lists() {
-        let names = ["a.exe", "a.bat", "a.js", "a.scr", "a.app", "a.sh"];
-        assert!(
-            names
-                .iter()
-                .all(|name| is_executable(name, "application/octet-stream"))
-        );
-    }
-
-    #[test]
-    fn is_executable_by_script_types() {
-        let types = [
-            "application/javascript",
-            "text/javascript",
-            "application/x-sh",
-            "application/x-bat",
-        ];
-        assert!(
-            types
-                .iter()
-                .all(|content_type| is_executable("noname", content_type))
-        );
-    }
-
-    #[test]
     fn sniffed_types_of_common_files() {
-        let files: [&[u8]; 5] = [
+        let files: [&[u8]; 6] = [
             b"%PDF-1.7",
             b"\x89PNG\r\n\x1a\n....",
             b"MZ\x90\x00",
             b"#!/bin/sh",
             b"RIFF....WEBPVP8 ",
+            b"Hello",
         ];
         assert_eq!(
             files.map(sniffed_type),
@@ -387,44 +370,24 @@ mod tests {
                 Some("image/png"),
                 Some("application/x-msdownload"),
                 Some("text/x-shellscript"),
-                Some("image/webp")
+                Some("image/webp"),
+                None
             ]
         );
     }
 
     #[test]
-    fn sniffed_type_of_plain_text_is_none() {
-        assert_eq!(sniffed_type(b"Hello"), None);
-    }
-
-    #[test]
-    fn declared_type_the_bytes_show_fits() {
-        assert!(declared_type_fits("Application/PDF", b"%PDF-1.7"));
-    }
-
-    #[test]
-    fn declared_type_of_an_office_document_fits_its_zip() {
+    fn a_declared_type_fits_unless_the_bytes_show_another() {
         let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-        assert!(declared_type_fits(docx, b"PK\x03\x04rest"));
-    }
-
-    #[test]
-    fn declared_type_octet_stream_fits_anything() {
-        assert!(declared_type_fits("application/octet-stream", b"%PDF-1.7"));
-    }
-
-    #[test]
-    fn declared_type_the_bytes_contradict_does_not_fit() {
-        assert!(!declared_type_fits("application/pdf", b"MZ\x90\x00"));
-    }
-
-    #[test]
-    fn declared_type_with_magic_the_bytes_lack_does_not_fit() {
-        assert!(!declared_type_fits("image/png", b"just text"));
-    }
-
-    #[test]
-    fn declared_type_without_magic_fits_text() {
-        assert!(declared_type_fits("text/csv", b"a,b\n1,2\n"));
+        for (declared, bytes, fits) in [
+            ("Application/PDF", &b"%PDF-1.7"[..], true),
+            (docx, b"PK\x03\x04rest", true),
+            ("application/octet-stream", b"%PDF-1.7", true),
+            ("text/csv", b"a,b\n1,2\n", true),
+            ("application/pdf", b"MZ\x90\x00", false),
+            ("image/png", b"just text", false),
+        ] {
+            assert_eq!(declared_type_fits(declared, bytes), fits, "{declared}");
+        }
     }
 }

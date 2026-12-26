@@ -1,16 +1,18 @@
 //! The category each message in an Inbox is filed under (#175): the user's rule for its sender,
-//! else rules over its header, else a model that learns from the user's moves.
+//! else the first tab whose rules take it (#692), else a model that learns from the user's moves.
 //!
 //! A category is a view and nothing more. What the sender wrote can steer which one mail lands
 //! in, so nothing may trust mail for its category (ADR-0008, "Signal").
 
+use std::borrow::Cow;
+
 use crate::junk::{JUDGE_UP_TO, junk_tokens};
 use crate::{
-    AccountId, Address, Envelope, Error, HeaderMarks, ImapSession, LocalStore, Mailbox, MessageId, Result,
-    Uid, fetch_body_up_to, is_automated,
+    AccountId, Address, Envelope, Error, HeaderMarks, ImapSession, LocalStore, Mailbox, MessageId,
+    MessageSummary, Result, Uid, fetch_body_up_to, is_automated,
 };
 
-/// The categories, in the order they are shown.
+/// A tab over the Inbox. The user's order and names are in [`Categories`](crate::Categories).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Category {
     #[default]
@@ -19,10 +21,38 @@ pub enum Category {
     Promotions,
     Social,
     Forums,
+    /// One the user made, by a number no other tab gets, even once it is deleted.
+    Own(u32),
 }
 
 impl Category {
-    /// Its name, unless the user gave it another.
+    pub const BUILT_IN: [Category; 5] = [
+        Self::Primary,
+        Self::Updates,
+        Self::Promotions,
+        Self::Social,
+        Self::Forums,
+    ];
+
+    /// The name the store keeps it under.
+    pub fn key(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Primary => "primary",
+            Self::Updates => "updates",
+            Self::Promotions => "promotions",
+            Self::Social => "social",
+            Self::Forums => "forums",
+            Self::Own(id) => return Cow::Owned(format!("own-{id}")),
+        })
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        let own = || key.strip_prefix("own-")?.parse().ok().map(Self::Own);
+        let mut known = Self::BUILT_IN.into_iter().chain(own());
+        known.find(|category| category.key() == key)
+    }
+
+    /// The name it comes with; one of the user's own always has the name they gave it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Primary => "Primary",
@@ -30,13 +60,126 @@ impl Category {
             Self::Promotions => "Promotions",
             Self::Social => "Social",
             Self::Forums => "Forums",
+            Self::Own(_) => "Tab",
         }
     }
 
-    /// The keyword its mail carries on the server once the user opts in; none in Primary.
+    /// The keyword its mail carries on the server once the user opts in; none in Primary or in a
+    /// tab of the user's own.
     pub fn keyword(self) -> Option<String> {
-        (self != Self::Primary).then(|| format!("$RM-{}", self.label()))
+        match self {
+            Self::Primary | Self::Own(_) => None,
+            built_in => Some(format!("$RM-{}", built_in.label())),
+        }
     }
+}
+
+/// The most rules all tabs have together: each message is held against every one.
+pub const MAX_TAB_RULES: usize = 200;
+
+/// The longest List-Id kept, in bytes (RFC 2919 §3).
+const MAX_LIST_ID: usize = 255;
+
+/// What sends a message to a tab of the user's own. Any rule of the tab is enough.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabRule {
+    /// Its sender's address, or the domain of it or one above that.
+    From(String),
+    /// These words in a row in its subject, whole and without regard to case.
+    Subject(String),
+    /// The mailing list it was posted to, by List-Id or address.
+    List(String),
+}
+
+impl TabRule {
+    /// The rule without what surrounds an address, a domain or a list where people copy it from.
+    pub fn tidied(self) -> std::result::Result<Self, TabRefused> {
+        let refused = |value: &str| Err(TabRefused::BadRule(value.to_owned()));
+        match self {
+            Self::From(value) => {
+                let from = bare(&value);
+                let from = from.strip_prefix('@').unwrap_or(&from).trim_matches('.');
+                let whole = !from.is_empty() && !from.contains(char::is_whitespace);
+                if whole && !from.starts_with('@') && !from.ends_with('@') {
+                    Ok(Self::From(from.to_owned()))
+                } else {
+                    refused(&value)
+                }
+            }
+            Self::Subject(value) if words(&value).trim().is_empty() => refused(&value),
+            Self::Subject(value) => Ok(Self::Subject(value.trim().to_owned())),
+            Self::List(value) => match bare(&value) {
+                list if list.is_empty() || list.contains(char::is_whitespace) => refused(&value),
+                list => Ok(Self::List(list)),
+            },
+        }
+    }
+
+    /// Whether the rule, [`tidied`](Self::tidied), takes a message.
+    pub fn takes(&self, envelope: &Envelope) -> bool {
+        match self {
+            Self::From(from) => envelope.from.iter().any(|sender| {
+                let email = sender.email.trim().to_lowercase();
+                if from.contains('@') {
+                    email == *from
+                } else {
+                    is_under(domain_of(&email), from)
+                }
+            }),
+            Self::Subject(wanted) => {
+                let subject = envelope.subject.as_deref().unwrap_or_default();
+                words(subject).contains(&words(wanted))
+            }
+            Self::List(list) => {
+                let id = envelope.list_id.as_deref();
+                id.is_some_and(|id| id.replace('@', ".") == list.replace('@', "."))
+            }
+        }
+    }
+}
+
+/// `value` in lower case, or what it has in angle brackets.
+fn bare(value: &str) -> String {
+    let inner = value.rsplit_once('<').and_then(|(_, rest)| rest.split_once('>'));
+    inner.map_or(value, |(inner, _)| inner).trim().to_lowercase()
+}
+
+/// The words of `text` in lower case, each between two spaces.
+fn words(text: &str) -> String {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let mut spaced = " ".to_owned();
+    for word in words.filter(|word| !word.is_empty()) {
+        spaced.push_str(&word.to_lowercase());
+        spaced.push(' ');
+    }
+    spaced
+}
+
+/// The List-Id among the header `fields` (RFC 2919), in lower case and without what describes it.
+pub fn list_id(fields: &[(String, String)]) -> Option<String> {
+    let (_, value) = fields
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("List-Id"))?;
+    Some(bare(value)).filter(|id| !id.is_empty() && id.len() <= MAX_LIST_ID)
+}
+
+/// Why a change to the tabs isn't made.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TabRefused {
+    #[error("A tab needs a name.")]
+    NoName,
+    #[error("There is a tab called {0} already.")]
+    NameUsed(String),
+    #[error("All tabs together can have {} rules.", MAX_TAB_RULES)]
+    TooManyRules,
+    #[error("No message can be found by {0:?}.")]
+    BadRule(String),
+    #[error("Primary is always the first tab.")]
+    PrimaryIsFirst,
+    #[error("Only a tab of your own can have rules or be deleted.")]
+    BuiltIn,
+    #[error("That tab was deleted.")]
+    Deleted,
 }
 
 /// The domains social networks send their notifications from, and any domain under them.
@@ -116,12 +259,19 @@ pub fn category_by_rules(envelope: &Envelope, known_sender: bool, html: Option<&
 
 fn is_social(sender: &Address) -> bool {
     let email = sender.email.to_lowercase();
-    let domain = email.rsplit('@').next().unwrap_or_default();
-    SOCIAL_DOMAINS.iter().any(|social| {
-        domain
-            .strip_suffix(social)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-    })
+    let domain = domain_of(&email);
+    SOCIAL_DOMAINS.iter().any(|social| is_under(domain, social))
+}
+
+fn domain_of(email: &str) -> &str {
+    email.rsplit('@').next().unwrap_or_default()
+}
+
+/// Whether `domain` is `above` or a domain under it.
+fn is_under(domain: &str, above: &str) -> bool {
+    domain
+        .strip_suffix(above)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 fn is_transaction(subject: Option<&str>) -> bool {
@@ -168,38 +318,41 @@ pub fn category_tokens(envelope: &Envelope, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the model learned enough to tell some categories apart: enough of two.
-pub fn category_model_is_ready(messages: [u32; 5]) -> bool {
-    messages.iter().filter(|&&of| of >= LEARN_CATEGORY_FROM).count() >= 2
+/// Whether the model learned enough to tell some categories apart: enough of two. `messages`
+/// counts those it learned from, by category.
+pub fn category_model_is_ready(messages: &[(Category, u32)]) -> bool {
+    let learned = messages.iter().filter(|&&(_, of)| of >= LEARN_CATEGORY_FROM);
+    learned.count() >= 2
 }
 
 /// The category the model is sure of, by naive Bayes with every category as likely beforehand.
-/// `messages` counts the messages it learned from and each of `tokens` those with one of the
-/// message's words, by category in the order of [`Category::ALL`].
-pub fn category_by_model(messages: [u32; 5], tokens: &[[u32; 5]]) -> Option<Category> {
+/// `messages` counts the messages it learned from by category, and each of `tokens` those with one
+/// of the message's words, by category in the same order.
+pub fn category_by_model(messages: &[(Category, u32)], tokens: &[Vec<u32>]) -> Option<Category> {
     if !category_model_is_ready(messages) {
         return None;
     }
     let learned: Vec<usize> = (0..messages.len())
-        .filter(|&at| messages[at] >= LEARN_CATEGORY_FROM)
+        .filter(|&at| messages[at].1 >= LEARN_CATEGORY_FROM)
         .collect();
-    let known: Vec<&[u32; 5]> = tokens
+    let known: Vec<&Vec<u32>> = tokens
         .iter()
         .filter(|seen| learned.iter().any(|&at| seen[at] > 0))
         .collect();
     let scores: Vec<f64> = learned
         .iter()
         .map(|&at| {
+            let of = f64::from(messages[at].1) + 2.0 * UNSEEN;
             known
                 .iter()
-                .map(|seen| ((f64::from(seen[at]) + UNSEEN) / (f64::from(messages[at]) + 2.0 * UNSEEN)).ln())
+                .map(|seen| ((f64::from(seen[at]) + UNSEEN) / of).ln())
                 .sum()
         })
         .collect();
     let best = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let all: f64 = scores.iter().map(|score| (score - best).exp()).sum();
     let at = scores.iter().position(|&score| score == best)?;
-    (1.0 / all >= CERTAIN).then(|| Category::ALL[learned[at]])
+    (1.0 / all >= CERTAIN).then(|| messages[learned[at]].0)
 }
 
 /// Where mail goes that neither the rules nor the model can tell: Updates when a machine sent it.
@@ -222,7 +375,7 @@ pub struct Filed {
 /// A message to fetch more of before it is filed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lacking {
-    /// Stored before the store kept what a header says of how a message was sent.
+    /// Stored before the store kept what its header says, of how it was sent or of its list.
     Header(MessageId),
     /// New mail that only its body can tell the category of.
     Body(MessageId),
@@ -231,12 +384,13 @@ pub enum Lacking {
 /// What filing mail under categories needs of the store. Setting a category is all it can do.
 pub trait CategoryStore: LocalStore {
     /// Files up to `limit` of the messages in the Inbox of `account` that have yet to be, the
-    /// newest first, by what is stored of them.
+    /// newest first, by what is stored of them. After those, it goes through the rest of the Inbox
+    /// again if the tabs changed, but for what the user moved.
     fn file_due(&mut self, account: AccountId, limit: usize) -> Result<Filed>;
 
-    /// Files `message` by what is stored of it and `marks`, its header's if they were fetched,
-    /// unless it was filed meanwhile.
-    fn file(&mut self, message: MessageId, marks: Option<HeaderMarks>) -> Result<()>;
+    /// Files `message` by what is stored of it and `header`, if that was fetched, unless it was
+    /// filed meanwhile.
+    fn file(&mut self, message: MessageId, header: Option<Envelope>) -> Result<()>;
 }
 
 /// Messages by their UID in one mailbox.
@@ -271,34 +425,30 @@ pub async fn file_lacking(
         }
     }
     for (mailbox, copies) in by_mailbox {
-        let fetched = fetch_marks(imap, &mailbox, &copies).await;
-        let marks = match fetched {
+        let fetched = fetch_headers(imap, &mailbox, &copies).await;
+        let mut headers = match fetched {
             Err(error) if error.ends_session() => return Err(error),
             fetched => fetched.unwrap_or_default(),
         };
         for (uid, message) in copies {
-            let found = marks.iter().find(|(of, _)| *of == uid);
-            store.file(message, found.map(|&(_, marks)| marks))?;
+            let found = headers.iter().position(|header| header.uid == uid);
+            store.file(message, found.map(|at| headers.swap_remove(at).envelope))?;
         }
     }
     Ok(())
 }
 
-async fn fetch_marks(
+async fn fetch_headers(
     imap: &mut impl ImapSession,
     mailbox: &Mailbox,
     copies: &[(Uid, MessageId)],
-) -> Result<Vec<(Uid, HeaderMarks)>> {
+) -> Result<Vec<MessageSummary>> {
     let selected = imap.select(&mailbox.name).await?.uid_validity;
     if mailbox.sync.is_none_or(|sync| sync.uid_validity != selected) {
         return Ok(Vec::new());
     }
     let uids: Vec<Uid> = copies.iter().map(|&(uid, _)| uid).collect();
-    let summaries = imap.fetch_summaries_of(&uids).await?;
-    Ok(summaries
-        .into_iter()
-        .map(|summary| (summary.uid, summary.envelope.marks))
-        .collect())
+    imap.fetch_summaries_of(&uids).await
 }
 
 #[cfg(test)]
@@ -505,28 +655,145 @@ mod tests {
     }
 
     #[test]
-    fn only_mail_outside_primary_has_a_keyword() {
+    fn only_mail_in_a_built_in_tab_outside_primary_has_a_keyword() {
         assert_eq!(
-            [Category::Primary.keyword(), Category::Promotions.keyword()],
-            [None, Some("$RM-Promotions".to_owned())]
+            [Category::Primary, Category::Promotions, Category::Own(1)].map(Category::keyword),
+            [None, Some("$RM-Promotions".to_owned()), None]
         );
     }
 
     #[test]
+    fn every_tab_is_found_by_its_key_and_by_no_other_spelling_of_it() {
+        for category in Category::BUILT_IN.into_iter().chain([Category::Own(12)]) {
+            assert_eq!(Category::from_key(&category.key()), Some(category));
+        }
+        for key in [
+            "own-",
+            "own-012",
+            "own-+12",
+            "own--1",
+            "own-4294967296",
+            "Primary",
+        ] {
+            assert_eq!(Category::from_key(key), None, "{key}");
+        }
+    }
+
+    /// What the model says of a message whose five words it saw in nine moves to Updates.
+    fn modelled(primary: u32) -> Option<Category> {
+        let messages = [(Category::Primary, primary), (Category::Updates, 9)];
+        category_by_model(&messages, &vec![vec![0, 9]; 5])
+    }
+
+    #[test]
     fn the_model_says_nothing_until_it_learned_two_categories() {
-        let token = [0, 9, 0, 0, 0];
         assert_eq!(
-            [
-                category_by_model([0, 9, 0, 0, 0], &[token; 5]),
-                category_by_model([LEARN_CATEGORY_FROM - 1, 9, 0, 0, 0], &[token; 5]),
-                category_by_model([LEARN_CATEGORY_FROM, 9, 0, 0, 0], &[token; 5]),
-            ],
+            [0, LEARN_CATEGORY_FROM - 1, LEARN_CATEGORY_FROM].map(modelled),
             [None, None, Some(Category::Updates)]
         );
     }
 
     #[test]
     fn the_model_leaves_mail_with_unknown_words_open() {
-        assert_eq!(category_by_model([10; 5], &[[0; 5]; 20]), None);
+        let messages = Category::BUILT_IN.map(|category| (category, 10));
+        assert_eq!(category_by_model(&messages, &vec![vec![0; 5]; 20]), None);
+    }
+
+    fn tidy(rule: TabRule) -> TabRule {
+        rule.tidied().unwrap()
+    }
+
+    #[test]
+    fn a_domain_rule_takes_the_domain_and_what_is_under_it_and_no_lookalike() {
+        let takes =
+            |rule: &str, from: &str| tidy(TabRule::From(rule.into())).takes(&envelope(from, "Hi", ""));
+        for rule in ["example.org", "@example.org", " Example.ORG. "] {
+            assert_eq!(
+                [
+                    "ann@example.org",
+                    "Ann@Lists.Example.org",
+                    "ann@badexample.org",
+                    "ann@example.org.evil.example",
+                    "example.org@evil.example",
+                ]
+                .map(|from| takes(rule, from)),
+                [true, true, false, false, false],
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_rule_takes_that_address_only() {
+        let rule = tidy(TabRule::From("Théo <Theo@Example.org>".into()));
+        assert_eq!(
+            [
+                "theo@example.org",
+                "THEO@EXAMPLE.ORG",
+                "cleo.theo@example.org",
+                "theo@lists.example.org"
+            ]
+            .map(|from| rule.takes(&envelope(from, "Hi", ""))),
+            [true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_subject_rule_takes_whole_words_in_a_row_without_regard_to_case() {
+        let takes = |rule: &str, subject: &str| {
+            tidy(TabRule::Subject(rule.into())).takes(&envelope("a@example.org", subject, ""))
+        };
+        assert_eq!(
+            [
+                takes("rehearsal", "Re: REHEARSAL, Tuesday"),
+                takes("rehearsal", "Rehearsals"),
+                takes("choir practice", "Choir - practice at 8"),
+                takes("choir practice", "Practice with the choir"),
+                takes("été", "ÉTÉ 2027"),
+                takes("rehearsal", ""),
+            ],
+            [true, false, true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn a_list_rule_takes_its_list_by_its_id_or_its_address() {
+        let posted = |id: &str| Envelope {
+            list_id: list_id(&header_fields(format!("List-Id: {id}").as_bytes())),
+            ..Envelope::default()
+        };
+        let users = posted("Rust users <Users.lists.example>");
+        for rule in [
+            "users.lists.example",
+            "users@lists.example",
+            "Rust users <users.lists.example>",
+        ] {
+            let rule = tidy(TabRule::List(rule.into()));
+            assert!(rule.takes(&users), "{rule:?}");
+            assert!(!rule.takes(&posted("<other.users.lists.example>")), "{rule:?}");
+            assert!(!rule.takes(&Envelope::default()), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_id_longer_than_the_rfc_allows_is_left_out() {
+        let of = |id: String| list_id(&[("List-ID".into(), id)]);
+        assert_eq!((of("a".repeat(256)), of(" <> ".into())), (None, None));
+    }
+
+    #[test]
+    fn a_rule_that_could_take_no_message_or_every_one_is_refused() {
+        for rule in [
+            TabRule::From(" ".into()),
+            TabRule::From("@".into()),
+            TabRule::From(".".into()),
+            TabRule::From("ann@".into()),
+            TabRule::From("Ann Lee".into()),
+            TabRule::Subject(" - ".into()),
+            TabRule::List("<>".into()),
+        ] {
+            let refused = rule.clone().tidied();
+            assert!(matches!(refused, Err(TabRefused::BadRule(_))), "{rule:?}");
+        }
     }
 }

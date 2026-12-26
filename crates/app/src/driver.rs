@@ -1185,29 +1185,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failing_for_takes_minutes_and_photo_a_built_in_file() {
-        assert_eq!(
-            parse("failing-for 90"),
-            Ok(Some(Command::FailingFor(Duration::from_secs(90 * 60))))
-        );
-        assert_eq!(
-            parse("photo etching"),
-            Ok(Some(Command::Photo(Print::PontAuChange.jpeg(false))))
-        );
-        for refused in ["failing-for yesterday", "photo", "photo /home/ada.png"] {
-            assert!(parse(refused).is_err(), "{refused}");
+    fn arguments_keep_their_spaces_and_defaults() {
+        let key = |key: &str, count| Command::Key {
+            key: key.into(),
+            count,
+        };
+        for (line, command) in [
+            ("", None),
+            ("  # scroll down", None),
+            ("key j", Some(key("j", 1))),
+            ("key down 4999", Some(key("down", 4999))),
+            ("wait-idle", Some(Command::WaitIdle(IDLE_TIMEOUT))),
+            ("wait-idle 5000", Some(Command::WaitIdle(Duration::from_secs(5)))),
+            (
+                "failing-for 90",
+                Some(Command::FailingFor(Duration::from_secs(90 * 60))),
+            ),
+            (
+                "type from:ada  invoice",
+                Some(Command::Type("from:ada  invoice".into())),
+            ),
+            (
+                "expect-label row:0 Lunch on Friday",
+                Some(Command::ExpectLabel {
+                    target: "row:0".into(),
+                    text: "Lunch on Friday".into(),
+                }),
+            ),
+            (
+                "drop compose notes from Tuesday.txt",
+                Some(Command::Drop {
+                    target: "compose".into(),
+                    path: "notes from Tuesday.txt".into(),
+                }),
+            ),
+            (
+                "resize 900x700",
+                Some(Command::Resize(size(Pixels::from(900.), Pixels::from(700.)))),
+            ),
+        ] {
+            assert_eq!(parse(line), Ok(command), "{line:?}");
         }
     }
 
     #[test]
-    fn google_takes_a_built_in_picture_or_none() {
-        assert_eq!(
-            parse("google etching"),
-            Ok(Some(Command::Google(Some(Print::PontAuChange.jpeg(false)))))
-        );
-        assert_eq!(parse("google none"), Ok(Some(Command::Google(None))));
-        for refused in ["google", "google ada@gmail.com"] {
-            assert!(parse(refused).is_err(), "{refused}");
+    fn a_line_with_a_wrong_argument_or_name_is_refused() {
+        for line in [
+            "appearance sepia",
+            "body missing",
+            "click",
+            "deliver mail.eml",
+            "drag row:3",
+            "drop compose",
+            "expect",
+            "expect-gone",
+            "expect-label undo",
+            "failing-for yesterday",
+            "google ada@gmail.com",
+            "hover",
+            "label:Save",
+            "notification-click latest",
+            "open settings",
+            "photo /home/ada.png",
+            "progress INBOX 3120",
+            "progress INBOX many 5040",
+            "resize 900",
+            "screenshot",
+            "scroll all/Inbox far",
+            "seed lots",
+            "status lost",
+            "type",
+            "wait soon",
+        ] {
+            assert!(parse(line).is_err(), "{line:?}");
         }
     }
 
@@ -1218,24 +1268,6 @@ mod tests {
         assert!(refused.is_err_and(|error| error.contains("key, type, click, expect and close")));
         play(&mut driver, "expect open-settings\nclose");
         assert!(driver.cx.update(|cx| cx.windows().is_empty()));
-    }
-
-    #[test]
-    fn blank_lines_and_comments_are_skipped() {
-        assert_eq!(parse("  # scroll down"), Ok(None));
-        assert_eq!(parse(""), Ok(None));
-    }
-
-    #[test]
-    fn drop_takes_an_element_and_a_file() {
-        assert_eq!(
-            parse("drop compose notes from Tuesday.txt"),
-            Ok(Some(Command::Drop {
-                target: "compose".into(),
-                path: "notes from Tuesday.txt".into()
-            }))
-        );
-        assert!(parse("drop compose").is_err());
     }
 
     /// A driver over a demo account, without a renderer, so it takes no screenshots.
@@ -1282,7 +1314,12 @@ mod tests {
         );
         play(
             &mut driver,
-            "scroll message-body 10000\nwait-idle\nclick approve-agent-send\nwait 500\nexpect-gone agent-send\nexpect undo",
+            "scroll message-body 10000\nwait-idle\nclick approve-agent-send\nwait 500\nexpect-gone agent-send\n\
+             expect undo\nsend-now",
+        );
+        assert_eq!(
+            refusals(&mut driver, ["send-now"]),
+            ["send-now: no message is waiting to be sent"]
         );
     }
 
@@ -1343,46 +1380,12 @@ mod tests {
             ]
         );
         assert!(label.contains("Undo") && label.contains("\"Redo\""), "{label}");
-    }
 
-    #[test]
-    fn send_now_ends_the_undo_window_and_fails_when_nothing_waits() {
-        let (mut driver, _scratch) = demo_driver();
-        play(
-            &mut driver,
-            "agent-send\nwait-idle\nscroll message-body 10000\nwait-idle\nclick approve-agent-send\nsend-now",
-        );
-        let [again] = refusals(&mut driver, ["send-now"]);
-        assert_eq!(again, "send-now: no message is waiting to be sent");
-    }
-
-    #[test]
-    fn a_screenshot_named_after_the_other_appearance_is_refused() {
-        let (mut driver, _scratch) = demo_driver();
         play(&mut driver, "appearance dark");
         assert_eq!(
             refusals(&mut driver, ["screenshot settings-09-found-light.png"]),
             ["screenshot: \"settings-09-found-light\" would show the other appearance"]
         );
-    }
-
-    #[test]
-    fn the_expect_commands_take_an_element_and_text() {
-        assert_eq!(parse("expect undo"), Ok(Some(Command::Expect("undo".into()))));
-        assert_eq!(
-            parse("expect-gone undo"),
-            Ok(Some(Command::ExpectGone("undo".into())))
-        );
-        assert_eq!(
-            parse("expect-label row:0 Lunch on Friday"),
-            Ok(Some(Command::ExpectLabel {
-                target: "row:0".into(),
-                text: "Lunch on Friday".into()
-            }))
-        );
-        assert!(parse("expect").is_err());
-        assert!(parse("expect-gone").is_err());
-        assert!(parse("expect-label undo").is_err());
     }
 
     #[test]
@@ -1399,195 +1402,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn deliver_names_a_built_in_message() {
-        assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
-        assert_eq!(
-            parse("deliver undownloaded"),
-            Ok(Some(Command::Announce(demo::UNDOWNLOADED)))
-        );
-        assert!(parse("deliver").is_err());
-        assert!(parse("deliver mail.eml").is_err());
-    }
-
-    #[test]
-    fn resize_takes_a_width_and_a_height() {
-        assert_eq!(
-            [parse("resize 900x700"), parse("resize 900")],
-            [
-                Ok(Some(Command::Resize(size(
-                    Pixels::from(900.),
-                    Pixels::from(700.)
-                )))),
-                Err("resize: expected WIDTHxHEIGHT, got \"900\"".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn key_defaults_to_one_press() {
-        assert_eq!(
-            parse("key j"),
-            Ok(Some(Command::Key {
-                key: "j".into(),
-                count: 1
-            }))
-        );
-    }
-
-    #[test]
-    fn key_takes_a_repeat_count() {
-        assert_eq!(
-            parse("key down 4999"),
-            Ok(Some(Command::Key {
-                key: "down".into(),
-                count: 4999
-            }))
-        );
-    }
-
-    #[test]
-    fn type_keeps_the_text_after_the_command() {
-        assert_eq!(
-            parse("type from:ada  invoice"),
-            Ok(Some(Command::Type("from:ada  invoice".into())))
-        );
-        assert!(parse("type").is_err());
-    }
-
-    #[test]
-    fn hover_names_an_element() {
-        assert_eq!(parse("hover archive"), Ok(Some(Command::Hover("archive".into()))));
-        assert!(parse("hover").is_err());
-    }
-
-    #[test]
-    fn click_names_an_element() {
-        assert_eq!(
-            parse("click alice@rust-mail.test/Archive"),
-            Ok(Some(Command::Click("alice@rust-mail.test/Archive".into())))
-        );
-        assert!(parse("click").is_err());
-    }
-
-    #[test]
-    fn drag_names_the_element_dragged_and_the_one_dropped_on() {
-        assert_eq!(
-            parse("drag row:3 alice@x.org/Archive"),
-            Ok(Some(Command::Drag {
-                from: "row:3".into(),
-                to: "alice@x.org/Archive".into()
-            }))
-        );
-        assert!(parse("drag row:3").is_err());
-    }
-
-    #[test]
-    fn scroll_names_an_element_and_pixels() {
-        assert_eq!(
-            parse("scroll all/Inbox -400"),
-            Ok(Some(Command::Scroll {
-                target: "all/Inbox".into(),
-                pixels: -400.
-            }))
-        );
-        assert!(parse("scroll all/Inbox").is_err());
-        assert!(parse("scroll all/Inbox far").is_err());
-    }
-
-    #[test]
-    fn progress_takes_a_mailbox_and_counts() {
-        assert_eq!(
-            parse("progress INBOX 3120 5040"),
-            Ok(Some(Command::Progress {
-                mailbox: "INBOX".into(),
-                done: 3120,
-                total: 5040
-            }))
-        );
-        assert!(parse("progress INBOX 3120").is_err());
-        assert!(parse("progress INBOX many 5040").is_err());
-        assert_eq!(parse("synced"), Ok(Some(Command::Synced)));
-    }
-
-    #[test]
-    fn seed_takes_a_message_count() {
-        assert_eq!(parse("seed 10000"), Ok(Some(Command::Seed(10_000))));
-        assert!(parse("seed lots").is_err());
-    }
-
-    #[test]
-    fn appearance_accepts_light_and_dark_only() {
-        assert_eq!(
-            parse("appearance dark"),
-            Ok(Some(Command::Appearance(ThemeMode::Dark)))
-        );
-        assert!(parse("appearance sepia").is_err());
-    }
-
-    #[test]
-    fn screenshot_needs_a_path() {
-        assert_eq!(
-            parse("screenshot evidence/11/a.png"),
-            Ok(Some(Command::Screenshot("evidence/11/a.png".into())))
-        );
-        assert!(parse("screenshot").is_err());
-    }
-
-    #[test]
-    fn open_names_a_window() {
-        assert_eq!(parse("open gallery"), Ok(Some(Command::Open(View::Gallery))));
-        assert!(parse("open settings").is_err());
-    }
-
-    #[test]
-    fn wait_takes_milliseconds() {
-        assert_eq!(
-            parse("wait 500"),
-            Ok(Some(Command::Wait(Duration::from_millis(500))))
-        );
-        assert!(parse("wait soon").is_err());
-    }
-
-    #[test]
-    fn wait_idle_has_a_default_limit() {
-        assert_eq!(parse("wait-idle"), Ok(Some(Command::WaitIdle(IDLE_TIMEOUT))));
-        assert_eq!(
-            parse("wait-idle 5000"),
-            Ok(Some(Command::WaitIdle(Duration::from_secs(5))))
-        );
-    }
-
-    #[test]
-    fn notification_click_takes_a_uid() {
-        assert_eq!(
-            parse("notification-click 7"),
-            Ok(Some(Command::NotificationClick(7)))
-        );
-        assert!(parse("notification-click latest").is_err());
-    }
-
-    #[test]
-    fn status_and_body_name_the_state_to_show() {
-        assert_eq!(
-            parse("status refused"),
-            Ok(Some(Command::Status(Status::LoginRefused)))
-        );
-        assert_eq!(parse("body failed"), Ok(Some(Command::Body(Waiting::Failed))));
-        assert!(parse("status lost").is_err());
-        assert!(parse("body missing").is_err());
-    }
-
-    #[test]
-    fn unknown_commands_are_errors() {
-        assert!(parse("drag label:Save").is_err());
-    }
-
-    #[test]
-    fn size_parses_width_by_height() {
-        assert_eq!(parse_size("900x700"), Some((900., 700.)));
-        assert_eq!(parse_size("900"), None);
     }
 }

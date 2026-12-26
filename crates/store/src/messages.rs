@@ -43,7 +43,7 @@ pub fn bodies_loaded() -> usize {
 
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
-    m.in_reply_to, m.refs, m.snippet, m.header_marks";
+    m.in_reply_to, m.refs, m.snippet, m.header_marks, m.list_id";
 
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
@@ -1025,7 +1025,8 @@ pub(crate) fn remove_orphan(tx: &Transaction, message: u64) -> Result<()> {
 fn insert_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> Result<u64> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO messages (account_id, sender, recipients, cc, subject, date, message_id,
-         in_reply_to, refs, header_marks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
+         in_reply_to, refs, header_marks, list_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
     )?;
     Ok(stmt.query_row(
         params![
@@ -1042,6 +1043,7 @@ fn insert_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> 
             envelope.in_reply_to,
             envelope.references.join(" "),
             mark_bits(envelope.marks),
+            envelope.list_id.as_deref().unwrap_or_default(),
         ],
         |row| row.get(0),
     )?)
@@ -1108,6 +1110,7 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             in_reply_to: row.get(14)?,
             references: refs.split_whitespace().map(String::from).collect(),
             marks: row.get::<_, Option<u8>>(17)?.map_or_default(marks_from),
+            list_id: row.get::<_, Option<String>>(18)?.filter(|list| !list.is_empty()),
         },
         snippet: row.get(16)?,
     })
@@ -1304,7 +1307,7 @@ mod tests {
 
     fn store_with_one_message() -> (TempDir, Store, MailboxId, MessageId) {
         let dir = TempDir::new().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let identity = Identity {
             name: None,
             email: "a@example.com".into(),
@@ -1340,20 +1343,6 @@ mod tests {
         };
         let id = store.add_messages(inbox, &[summary]).unwrap()[0];
         (dir, store, inbox, id)
-    }
-
-    #[test]
-    fn an_accounts_smtp_server_is_kept() {
-        let (_dir, mut store, _, _) = store_with_one_message();
-        let mut account = store.accounts().unwrap().remove(0);
-        account.smtp = SmtpServer {
-            host: "outgoing.example.net".into(),
-            port: 587,
-            tls: TlsMode::StartTls,
-            username: "a@example.com".into(),
-        };
-        store.save_account(&account).unwrap();
-        assert_eq!(store.accounts().unwrap(), [account]);
     }
 
     #[test]

@@ -168,7 +168,7 @@ fn check_keyword(keyword: &str) -> Result<(), String> {
             "A keyword is at most 64 ASCII letters, digits or punctuation, without spaces or ( ) { } % * \" \\ ].",
         ));
     }
-    let of_a_category = Category::ALL
+    let of_a_category = Category::BUILT_IN
         .iter()
         .filter_map(|category| category.keyword())
         .any(|reserved| reserved.eq_ignore_ascii_case(keyword));

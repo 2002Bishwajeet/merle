@@ -74,7 +74,7 @@ fn said(shows: NotifyShows) -> [String; 4] {
 }
 
 #[test]
-fn choice_sender_and_subject() {
+fn choice_of_what_a_notification_shows() {
     assert_eq!(
         said(NotifyShows::SenderAndSubject),
         [
@@ -84,10 +84,6 @@ fn choice_sender_and_subject() {
             "4 messages",
         ]
     );
-}
-
-#[test]
-fn choice_sender_only() {
     assert_eq!(
         said(NotifyShows::SenderOnly),
         [
@@ -97,10 +93,6 @@ fn choice_sender_only() {
             "4 messages",
         ]
     );
-}
-
-#[test]
-fn choice_only_that_mail_came() {
     assert_eq!(
         said(NotifyShows::OnlyThatMailCame),
         ["-: -", "-: -", "-: -", "4 messages"]
@@ -154,17 +146,9 @@ fn sounds(sound: NotifySound) -> [bool; 4] {
 }
 
 #[test]
-fn choice_sound_for_mail_from_people() {
+fn choice_of_which_mail_makes_a_sound() {
     assert_eq!(sounds(NotifySound::People), [true, false, true, true]);
-}
-
-#[test]
-fn choice_sound_for_all_mail() {
     assert_eq!(sounds(NotifySound::All), [true; 4]);
-}
-
-#[test]
-fn choice_never_a_sound() {
     assert_eq!(sounds(NotifySound::Never), [false; 4]);
 }
 

@@ -144,22 +144,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unread_mail_is_part_of_the_name_read_aloud() {
-        let row = MailboxRow::new("Inbox", IconName::Inbox).unread(12);
-        assert_eq!(row.accessibility_label(), "Inbox, 12 unread");
-    }
-
-    #[test]
-    fn a_total_is_read_aloud_without_unread() {
-        let row = MailboxRow::new("Drafts", IconName::FilePen).count(Count::Total(2));
-        assert_eq!(row.accessibility_label(), "Drafts, 2");
-    }
-
-    #[test]
-    fn a_mailbox_with_nothing_unread_is_just_its_name() {
-        assert_eq!(
-            MailboxRow::new("Sent", IconName::Send).accessibility_label(),
-            "Sent"
-        );
+    fn a_count_is_read_aloud_with_what_it_counts() {
+        let inbox = MailboxRow::new("Inbox", IconName::Inbox);
+        assert_eq!(inbox.accessibility_label(), "Inbox");
+        assert_eq!(inbox.unread(12).accessibility_label(), "Inbox, 12 unread");
+        let drafts = MailboxRow::new("Drafts", IconName::FilePen).count(Count::Total(2));
+        assert_eq!(drafts.accessibility_label(), "Drafts, 2");
     }
 }

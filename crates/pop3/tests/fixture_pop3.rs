@@ -1,7 +1,7 @@
 //! The POP3 client against the local Stalwart fixture (scripts/fixture/). Each test resets the
 //! server, so nextest runs them one at a time (`.config/nextest.toml`).
 
-use engine::{AccountId, Error, Identities, Identity, Pop3Session, Protocol, Result, TlsMode};
+use engine::{AccountId, Error, Identities, Identity, Listed, Pop3Session, Protocol, Result, TlsMode};
 use fixture::{ALICE, Account};
 use mail_pop3::{Session, open};
 
@@ -44,24 +44,24 @@ async fn login(account: Account) -> Result<Session> {
 }
 
 #[tokio::test]
-async fn lists_the_seeded_inbox_over_implicit_tls() {
+async fn the_inbox_reads_the_same_over_implicit_tls_and_after_stls() {
     if !fresh_fixture() {
         return;
     }
-    let listed = login(ALICE).await.unwrap().list().await.unwrap();
+    let mut session = login(ALICE).await.unwrap();
+    let listed = session.list().await.unwrap();
     assert_eq!(listed.len(), fixture::seeded("INBOX"));
-}
+    let raw = session.retrieve(listed[0].number).await.unwrap();
+    assert_eq!(raw.len() as u64, listed[0].size);
+    session.quit().await.unwrap();
 
-#[tokio::test]
-async fn logs_in_after_stls() {
-    if !fresh_fixture() {
-        return;
-    }
     let account = pop3_account(fixture::POP3_PORT, TlsMode::StartTls);
     let mut session = open(&account, ALICE.password, fixture::tls_config())
         .await
         .unwrap();
-    assert_eq!(session.list().await.unwrap().len(), fixture::seeded("INBOX"));
+    let again = session.list().await.unwrap();
+    let uidls = |listed: &[Listed]| listed.iter().map(|l| l.uidl.clone()).collect::<Vec<_>>();
+    assert_eq!(uidls(&listed), uidls(&again), "the unique ids");
 }
 
 #[tokio::test]
@@ -77,48 +77,19 @@ async fn a_wrong_password_is_an_auth_error() {
 }
 
 #[tokio::test]
-async fn retrieves_a_whole_message_of_the_listed_size() {
+async fn a_deletion_takes_effect_at_quit_and_not_when_the_session_is_dropped() {
     if !fresh_fixture() {
         return;
     }
-    let mut session = login(ALICE).await.unwrap();
-    let first = session.list().await.unwrap().remove(0);
-    let raw = session.retrieve(first.number).await.unwrap();
-    assert_eq!(raw.len() as u64, first.size);
-}
-
-#[tokio::test]
-async fn unique_ids_are_the_same_in_every_session() {
-    if !fresh_fixture() {
-        return;
-    }
-    let uidls = async || -> Vec<String> {
-        let listed = login(ALICE).await.unwrap().list().await.unwrap();
-        listed.into_iter().map(|l| l.uidl).collect()
-    };
-    assert_eq!(uidls().await, uidls().await);
-}
-
-#[tokio::test]
-async fn a_deletion_takes_effect_at_quit() {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut session = login(ALICE).await.unwrap();
-    session.delete(1).await.unwrap();
-    session.quit().await.unwrap();
-    let left = login(ALICE).await.unwrap().list().await.unwrap().len();
-    assert_eq!(left, fixture::seeded("INBOX") - 1);
-}
-
-#[tokio::test]
-async fn a_session_dropped_without_quit_deletes_nothing() {
-    if !fresh_fixture() {
-        return;
-    }
+    let left = async || login(ALICE).await.unwrap().list().await.unwrap().len();
+    let seeded = fixture::seeded("INBOX");
     let mut session = login(ALICE).await.unwrap();
     session.delete(1).await.unwrap();
     drop(session);
-    let left = login(ALICE).await.unwrap().list().await.unwrap().len();
-    assert_eq!(left, fixture::seeded("INBOX"));
+    assert_eq!(left().await, seeded, "dropped");
+
+    let mut session = login(ALICE).await.unwrap();
+    session.delete(1).await.unwrap();
+    session.quit().await.unwrap();
+    assert_eq!(left().await, seeded - 1, "quit");
 }

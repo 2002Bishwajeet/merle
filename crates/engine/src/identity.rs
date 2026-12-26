@@ -213,47 +213,32 @@ mod tests {
     }
 
     #[test]
-    fn reply_uses_the_identity_the_original_was_sent_to() {
-        let identities = identities();
-        let original = envelope(&["ann@example.net", "Work@Example.org"], &[]);
-        assert_eq!(identities.for_reply(&original).email, "work@example.org");
-    }
-
-    #[test]
-    fn reply_to_own_message_uses_the_identity_it_was_sent_from() {
-        let identities = identities();
-        let original = Envelope {
+    fn reply_uses_the_identity_in_from_to_or_cc_else_the_default() {
+        let own = Envelope {
             from: vec![addr("work@example.org")],
             ..envelope(&["client@example.net"], &[])
         };
-        assert_eq!(identities.for_reply(&original).email, "work@example.org");
-    }
-
-    #[test]
-    fn reply_finds_the_identity_in_cc() {
-        let identities = identities();
-        let original = envelope(&["list@example.net"], &["work@example.org"]);
-        assert_eq!(identities.for_reply(&original).email, "work@example.org");
-    }
-
-    #[test]
-    fn reply_prefers_to_over_cc() {
-        let identities = identities();
-        let original = envelope(&["me@example.com"], &["work@example.org"]);
-        assert_eq!(identities.for_reply(&original).email, "me@example.com");
-    }
-
-    #[test]
-    fn reply_to_an_unknown_recipient_uses_the_default() {
+        for (original, expected) in [
+            (
+                envelope(&["ann@example.net", "Work@Example.org"], &[]),
+                "work@example.org",
+            ),
+            (own, "work@example.org"),
+            (
+                envelope(&["list@example.net"], &["work@example.org"]),
+                "work@example.org",
+            ),
+            (
+                envelope(&["me@example.com"], &["work@example.org"]),
+                "me@example.com",
+            ),
+        ] {
+            assert_eq!(identities().for_reply(&original).email, expected, "{original:?}");
+        }
         let mut identities = identities();
         identities.set_default("work@example.org");
-        let original = envelope(&["list@example.net"], &[]);
-        assert_eq!(identities.for_reply(&original).email, "work@example.org");
-    }
-
-    #[test]
-    fn default_starts_as_the_first_identity() {
-        assert_eq!(identities().default_identity().email, "me@example.com");
+        let to_a_list = envelope(&["list@example.net"], &[]);
+        assert_eq!(identities.for_reply(&to_a_list).email, "work@example.org");
     }
 
     #[test]

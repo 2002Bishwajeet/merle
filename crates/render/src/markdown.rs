@@ -66,14 +66,8 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_body_is_cut_off() {
-        let html = "<p>é</p>".repeat(MAX_HTML_BYTES);
-        assert!(to_markdown(&html).ends_with(TRUNCATED));
-    }
-
-    #[test]
-    fn a_cut_inside_a_multibyte_character_does_not_panic() {
-        let html = format!("<p>x{}", "日".repeat(MAX_HTML_BYTES));
+    fn a_huge_body_is_cut_off_between_characters() {
+        let html = format!("<p>x{}", "日".repeat(MAX_HTML_BYTES / 3));
         assert!(!html.is_char_boundary(MAX_HTML_BYTES));
         assert!(to_markdown(&html).ends_with(TRUNCATED));
     }

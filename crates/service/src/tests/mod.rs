@@ -47,7 +47,7 @@ fn handed_over() -> (TempDir, Profile, Store, Submission) {
         key: Key::from_bytes([0x5a; 32]),
         tls: imap::web_tls(),
     };
-    let mut store = Store::open(&profile.database, &profile.key).unwrap();
+    let mut store = Store::open_new(&profile.database, &profile.key).unwrap();
     let email = "demo1@example.org";
     let account = Account {
         id: AccountId(1),
