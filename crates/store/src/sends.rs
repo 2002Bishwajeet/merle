@@ -135,7 +135,9 @@ impl Store {
             params![id, digest, unix_seconds(now)],
         )? > 0;
         if approved {
-            let draft = tx.query_row("SELECT draft FROM agent_sends WHERE id = ?1", [id], |row| row.get(0))?;
+            let draft = tx.query_row("SELECT draft FROM agent_sends WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })?;
             crate::drafts::hold(&tx, draft, None, false)?;
         }
         tx.commit()?;
@@ -167,7 +169,10 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for send in &mut expired {
             send.state = AgentSendState::Expired;
-            tx.execute("UPDATE agent_sends SET state = 'expired' WHERE id = ?1", [send.id])?;
+            tx.execute(
+                "UPDATE agent_sends SET state = 'expired' WHERE id = ?1",
+                [send.id],
+            )?;
             drop_message(&tx, send.id)?;
         }
         tx.commit()?;

@@ -90,7 +90,10 @@ fn a_send_is_approved_once() {
     let mut store = open().store;
     let notes = grant(&mut store, "notes");
     let id = queue(&mut store, notes, at(0)).unwrap();
-    assert!(!store.approve_send(id, &[8; 32], at(1)).unwrap(), "something else");
+    assert!(
+        !store.approve_send(id, &[8; 32], at(1)).unwrap(),
+        "something else"
+    );
     assert!(store.approve_send(id, &DIGEST, at(1)).unwrap());
     assert!(!store.approve_send(id, &DIGEST, at(1)).unwrap());
     assert!(!store.reject_send(id, at(1)).unwrap());

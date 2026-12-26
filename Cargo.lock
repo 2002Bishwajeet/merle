@@ -1077,6 +1077,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures 0.3.1",
+]
+
+[[package]]
 name = "blitz-dom"
 version = "0.3.0-beta.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5167,7 +5180,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6393,6 +6406,7 @@ dependencies = [
 name = "mail-service"
 version = "0.2.0-alpha.4"
 dependencies = [
+ "blake3",
  "engine",
  "env_logger",
  "fixture",
@@ -9464,7 +9478,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

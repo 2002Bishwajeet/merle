@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::outbox::{SEND_TRIES, Sender, not_sent, send_drafts};
-use crate::{Report, Sending, wait_for_rounds};
+use crate::{Report, Sending, approval, wait_for_rounds};
 
 /// Answers each message with the next of its answers, then takes them all, keeping the
 /// messages it was given.
@@ -137,6 +137,84 @@ fn a_send_that_fails_is_given_back() {
         store.agent_send(send).unwrap().map(|send| send.state),
         Some(mail_store::AgentSendState::Returned)
     );
+}
+
+/// The [`handed_over`] store with nothing in it to send but an agent's send with an attachment, which the owner
+/// approved, and the send.
+fn approved() -> (TempDir, Store, Submission, u64) {
+    let (directory, _profile, mut store, submission) = handed_over();
+    store.remove_draft(41).unwrap();
+    let key = mail_store::TokenKey::new(Key::from_bytes([7; 32]));
+    let now = SystemTime::now();
+    let (grant, _) = store.create_local_token("notes", &["send"], &key, now).unwrap();
+    let kept = store.keep_file("text/csv", &b"a,b"[..]).unwrap();
+    let mut draft = LocalDraft {
+        to: vec![person("grace@example.org")],
+        bcc: vec![person("joan@example.org")],
+        subject: "Lunch".into(),
+        attachments: vec![engine::AttachedFile {
+            path: String::new(),
+            name: "menu.csv".into(),
+            size: 3,
+            kept: Some(kept),
+        }],
+        ..LocalDraft::new(0, submission.account.id, person("demo1@example.org"))
+    };
+    let digest = approval::digest(&approval::built(&store, &draft).unwrap(), &draft);
+    let by = mail_store::AskedBy {
+        grant,
+        client: "claude-code",
+        source: "192.0.2.1",
+    };
+    let send = store.queue_send(&mut draft, by, &digest, now).unwrap().unwrap();
+    assert!(store.approve_send(send, &digest, now).unwrap());
+    (directory, store, submission, send)
+}
+
+#[test]
+fn an_approved_send_leaves_as_it_was_approved() {
+    let (directory, store, submission, send) = approved();
+    let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    assert_eq!((outcomes, given.len()), (vec![Sending::Sent], 1));
+    let send = store.queued_send(send, SystemTime::now()).unwrap().unwrap();
+    assert_eq!(send.state, mail_store::AgentSendState::Sent);
+}
+
+#[test]
+fn a_send_the_server_does_not_confirm_is_not_told_as_sent() {
+    let (directory, store, submission, send) = approved();
+    let lost = Err(Error::Uncertain("gone".into()));
+    let (_directory, store, _, _) = delivered_by(directory, store, &submission, vec![lost]);
+    let send = store.queued_send(send, SystemTime::now()).unwrap().unwrap();
+    assert_eq!(send.state, mail_store::AgentSendState::Unconfirmed);
+}
+
+#[test]
+fn a_send_changed_after_its_approval_is_refused() {
+    let changes: [fn(&mut Store, &mut LocalDraft); 3] = [
+        |_, draft| draft.text.push('!'),
+        |_, draft| draft.bcc = vec![person("eve@example.org")],
+        |store, draft| {
+            let other = store.keep_file("text/csv", &b"a,c"[..]).unwrap();
+            draft.attachments[0].kept = Some(other);
+        },
+    ];
+    for change in changes {
+        let (directory, mut store, submission, send) = approved();
+        let id = store.queued_send(send, SystemTime::now()).unwrap().unwrap().draft;
+        let mut draft = store.draft(id).unwrap().unwrap();
+        change(&mut store, &mut draft);
+        store.put_draft(&draft).unwrap();
+        store.hand_over(id, None).unwrap();
+        let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+        assert!(given.is_empty());
+        assert!(
+            matches!(&*outcomes, [Sending::Failed(why)] if why.contains("isn't what was approved")),
+            "{outcomes:?}"
+        );
+        let send = store.queued_send(send, SystemTime::now()).unwrap().unwrap();
+        assert_eq!(send.state, mail_store::AgentSendState::Returned);
+    }
 }
 
 /// Whether the draft is still in the store and handed over, and who is suggested.
