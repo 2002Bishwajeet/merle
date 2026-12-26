@@ -5,8 +5,8 @@ use gpui_kit::{Action, AnyView, App, SharedString, Window};
 use crate::settings;
 
 /// A tooltip (docs/DESIGN.md, "Keys"): it names an icon-only button, says why a button is disabled
-/// or completes a shortened text. Every tooltip of the app is one, so that only this file decides
-/// when a key shows.
+/// or completes a shortened text. Every tooltip that may name a key is one, so that only this file
+/// decides when it does.
 pub(crate) struct Hint {
     text: SharedString,
     key: Option<(Box<dyn Action>, SharedString)>,

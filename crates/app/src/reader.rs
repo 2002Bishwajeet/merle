@@ -2320,7 +2320,8 @@ impl Reader {
     }
 
     /// The bar at the reader's foot: Reply, Reply all and Forward, or Edit for a draft
-    /// (docs/DESIGN.md, "Reply"), each dispatching the window's action. A line parts it from the message only while more of that is beneath.
+    /// (docs/DESIGN.md, "Reply"), each dispatching the window's action. A line parts it from the message only while more of that
+    /// is beneath.
     fn render_reply(&self, draft: bool, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let button =

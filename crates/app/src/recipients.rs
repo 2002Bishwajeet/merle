@@ -237,6 +237,7 @@ impl RecipientInput {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let label = address.name.clone().unwrap_or_else(|| address.email.clone());
+        let remove = format!("Remove {}", address.email);
         h_flex()
             .flex_none()
             .gap(space.xs)
@@ -261,8 +262,8 @@ impl RecipientInput {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Close))
-                    .accessibility_label(format!("Remove {}", address.email))
-                    .hint(Hint::new(format!("Remove {}", address.email)), cx)
+                    .accessibility_label(remove.clone())
+                    .hint(Hint::new(remove), cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx))),
             )
     }
