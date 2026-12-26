@@ -9,7 +9,6 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{Home, Refusal, Running, account, alice, random_secret, refusing, run, wait_until};
