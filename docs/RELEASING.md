@@ -189,7 +189,7 @@ The app signs in to Gmail and Outlook with OAuth clients registered by the owner
 
 A server signs in on another device ([SERVER.md](SERVER.md#gmail-and-outlook)): by code with Microsoft, and with a pasted address with Google, whose [device flow](https://developers.google.com/identity/protocols/oauth2/limited-input-device#allowedscopes) takes no mail scope.
 
-Google's scope is `https://mail.google.com/`; Microsoft's are `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access` (`crates/engine/src/oauth.rs`). While the Google app's publishing status is Testing, sign-ins expire after 7 days. In production without Google's verification it shows a warning and takes 100 new users in all.
+Google's scopes are `https://mail.google.com/` and `https://www.googleapis.com/auth/userinfo.profile` (the account's name and photo): list both on the Google app's Data Access page. Microsoft's are `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access` (`crates/engine/src/oauth.rs`). While the Google app's publishing status is Testing, sign-ins expire after 7 days. In production without Google's verification it shows a warning and takes 100 new users in all.
 
 ## Signing updates
 

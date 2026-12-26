@@ -104,6 +104,14 @@ impl Provider {
         }
     }
 
+    /// The scope of the account's name and photo, asked for on the sign-in page beside [`Provider::scope`].
+    fn profile_scope(self) -> Option<&'static str> {
+        match self {
+            Provider::Google => Some("https://www.googleapis.com/auth/userinfo.profile"),
+            Provider::Microsoft => None,
+        }
+    }
+
     /// The OAuth client this build signs in with, from `MERLE_GOOGLE_CLIENT_ID` (and
     /// `MERLE_GOOGLE_CLIENT_SECRET`) or `MERLE_MICROSOFT_CLIENT_ID` at build time. A build made
     /// without them has none, and offers app passwords only.
@@ -129,6 +137,7 @@ impl Provider {
                 client_id,
                 client_secret,
                 scope: self.scope().into(),
+                profile_scope: self.profile_scope().map(str::to_owned),
                 // A refresh token comes only with offline access, and again on a later sign-in
                 // only when consent is asked for again.
                 extra: vec![
@@ -144,6 +153,7 @@ impl Provider {
                 client_id,
                 client_secret,
                 scope: self.scope().into(),
+                profile_scope: self.profile_scope().map(str::to_owned),
                 extra: Vec::new(),
                 // Microsoft matches `http://localhost` redirects whatever their port.
                 redirect_host: "localhost".into(),
@@ -163,7 +173,11 @@ pub struct Client {
     /// Google gives installed apps a secret that it documents as not confidential; PKCE is what
     /// protects the code.
     pub client_secret: Option<String>,
+    /// What IMAP and SMTP need.
     pub scope: String,
+    /// What the account's name and photo need. The user can refuse it and still sign in, and accounts
+    /// signed in before it was asked for lack it, so mail's access tokens never ask for it.
+    pub profile_scope: Option<String>,
     /// More parameters of the authorization request.
     pub extra: Vec<(String, String)>,
     /// `127.0.0.1` or `localhost`, as the provider's registration names the loopback redirect.
@@ -448,11 +462,13 @@ fn authorization_url(
     challenge: &str,
     email: &str,
 ) -> String {
+    let scopes = [Some(client.scope.as_str()), client.profile_scope.as_deref()];
+    let scopes = scopes.into_iter().flatten().collect::<Vec<_>>().join(" ");
     let params = [
         ("response_type", "code"),
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
-        ("scope", client.scope.as_str()),
+        ("scope", scopes.as_str()),
         ("state", state),
         ("code_challenge", challenge),
         ("code_challenge_method", "S256"),
@@ -475,7 +491,7 @@ fn authorization_url(
 /// shared by every clone, so IMAP and SMTP refresh once between them.
 #[derive(Clone)]
 pub struct Grant {
-    client: Client,
+    client: Box<Client>,
     held: Arc<Mutex<Held>>,
     keep: Option<Arc<dyn RefreshKeeper>>,
 }
@@ -508,7 +524,7 @@ impl fmt::Debug for Grant {
 impl Grant {
     pub fn new(client: Client, refresh_token: Secret) -> Grant {
         Grant {
-            client,
+            client: Box::new(client),
             held: Arc::new(Mutex::new(Held {
                 refresh_token,
                 access: None,
@@ -549,21 +565,40 @@ impl Grant {
         {
             return Ok(token.clone());
         }
+        let tokens = self.refresh(&mut held, &self.client.scope)?;
+        let token = tokens.access_token;
+        held.access = Some((token.clone(), tokens.expires_at));
+        Ok(token)
+    }
+
+    /// An access token for the account's name and photo alone, which isn't kept. [`Error::Auth`]
+    /// when the sign-in didn't give that permission. Blocks while it refreshes.
+    pub fn profile_token(&self) -> Result<Secret> {
+        let scope = self
+            .client
+            .profile_scope
+            .as_deref()
+            .ok_or_else(|| Error::Auth("the sign-in never asks for the profile".into()))?;
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(self.refresh(&mut held, scope)?.access_token)
+    }
+
+    fn refresh(&self, held: &mut Held, scope: &str) -> Result<Tokens> {
         let refresh_token = held.refresh_token.clone();
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.expose()),
-            ("scope", self.client.scope.as_str()),
+            ("scope", scope),
         ];
-        let tokens = request_tokens(&self.client, &form)?;
-        if let Some(rotated) = tokens.refresh_token.filter(|new| *new != held.refresh_token) {
+        let mut tokens = request_tokens(&self.client, &form)?;
+        let rotated = tokens.refresh_token.take();
+        if let Some(rotated) = rotated.filter(|new| *new != held.refresh_token) {
             if let Some(keep) = &self.keep {
                 keep.keep(&rotated);
             }
             held.refresh_token = rotated;
         }
-        held.access = Some((tokens.access_token.clone(), tokens.expires_at));
-        Ok(tokens.access_token)
+        Ok(tokens)
     }
 
     /// The refresh token it holds: the one it was given, or the last the provider rotated to.
@@ -664,6 +699,7 @@ fn refusal(status: u16, code: &'static str) -> Error {
             | "invalid_client"
             | "unauthorized_client"
             | "access_denied"
+            | "invalid_scope"
             | "interaction_required",
         ) => Error::Auth(format!(
             "the provider refused the sign-in ({code}); sign in again"
@@ -926,7 +962,7 @@ mod tests {
                     "prompt=consent",
                     "redirect_uri=http%3A%2F%2F127.0.0.1%3A4312%2F",
                     "response_type=code",
-                    "scope=https%3A%2F%2Fmail.google.com%2F",
+                    "scope=https%3A%2F%2Fmail.google.com%2F%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile",
                     "state=st%40te",
                 ]
             )
@@ -950,7 +986,7 @@ mod tests {
         assert_eq!(
             (
                 found,
-                Provider::Google.scope(),
+                (Provider::Google.scope(), microsoft.profile_scope.clone()),
                 microsoft.scope.split(' ').collect::<Vec<_>>(),
                 (google.device_url, microsoft.device_url.as_deref()),
                 microsoft.authorize_url.as_str(),
@@ -965,7 +1001,7 @@ mod tests {
                     Some(Provider::Microsoft),
                     None
                 ],
-                "https://mail.google.com/",
+                ("https://mail.google.com/", None),
                 vec![
                     "https://outlook.office.com/IMAP.AccessAsUser.All",
                     "https://outlook.office.com/SMTP.Send",
@@ -1341,14 +1377,16 @@ mod tests {
 
     #[test]
     fn a_refusal_names_only_the_errors_it_knows() {
-        let endpoint =
-            TokenEndpoint::start(vec![refused("invalid_scope"), refused("the refresh-1 you sent")]);
+        let endpoint = TokenEndpoint::start(vec![
+            refused("invalid_request"),
+            refused("the refresh-1 you sent"),
+        ]);
         let grant = Grant::new(test_client(&endpoint), "refresh-1".into());
         let why = || grant.access_token().unwrap_err().to_string();
         assert_eq!(
             [why(), why()],
             [
-                "protocol error: token endpoint answered 400 (invalid_scope)",
+                "protocol error: token endpoint answered 400 (invalid_request)",
                 "protocol error: token endpoint answered 400 (no known error code)"
             ]
         );
@@ -1450,6 +1488,38 @@ mod tests {
         assert!(interaction.to_string().contains("interaction_required"));
         assert!(matches!(unavailable, Error::Network(_)), "{unavailable:?}");
         assert!(!revoked.to_string().contains("revoked-refresh"));
+    }
+
+    #[test]
+    fn mail_and_the_profile_are_refreshed_apart() {
+        let endpoint = TokenEndpoint::start(vec![
+            (400, r#"{"error":"invalid_scope"}"#.into()),
+            (200, TokenEndpoint::tokens("mail-1", None, 3600)),
+            (200, TokenEndpoint::tokens("profile-1", None, 3600)),
+        ]);
+        let mut client = test_client(&endpoint);
+        let without = Grant::new(client.clone(), "r".into()).profile_token();
+        client.profile_scope = Some("profile".into());
+        let grant = Grant::new(client, "r".into());
+        let ungranted = grant.profile_token();
+        let mail = grant.access_token().unwrap();
+        let profile = grant.profile_token().unwrap();
+        let mail_again = grant.access_token().unwrap();
+        let scopes: Vec<Option<String>> = endpoint
+            .requests()
+            .iter()
+            .map(|request| TokenEndpoint::field(request, "scope"))
+            .collect();
+        assert!(matches!(without, Err(Error::Auth(_))), "{without:?}");
+        assert!(matches!(ungranted, Err(Error::Auth(_))), "{ungranted:?}");
+        assert_eq!(
+            [&mail, &profile, &mail_again].map(Secret::expose),
+            ["mail-1", "profile-1", "mail-1"]
+        );
+        assert_eq!(
+            scopes,
+            ["profile", "mail", "profile"].map(|scope| Some(scope.to_owned()))
+        );
     }
 
     #[test]

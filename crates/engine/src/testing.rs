@@ -1178,6 +1178,7 @@ pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
         client_id: "test-client".into(),
         client_secret: None,
         scope: "mail".into(),
+        profile_scope: None,
         extra: Vec::new(),
         redirect_host: "127.0.0.1".into(),
     }

@@ -43,6 +43,7 @@ pub(crate) fn client(provider: Provider) -> Option<Client> {
         client_id: "test-client".into(),
         client_secret: words.next(),
         scope: provider.scope().into(),
+        profile_scope: None,
         extra: Vec::new(),
         redirect_host: "127.0.0.1".into(),
     })

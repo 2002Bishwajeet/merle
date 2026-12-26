@@ -3598,10 +3598,11 @@ async fn the_body_starts_under_the_subject_at_most_640_px_wide_over_the_reply_bu
 #[gpui_kit::test]
 async fn the_note_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    let [bar, load, always, views] = [
+    let [bar, load, always, setting, views] = [
         "note-bar",
         "toggle-remote-content",
         "always-load-remote-content",
+        "pictures-setting",
         "body-view",
     ]
     .map(|id| bounds_of(cx, *window, id));
@@ -3617,12 +3618,13 @@ async fn the_note_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
     );
     assert!(
         load.right() < always.left()
-            && always.right() <= views.left()
+            && always.right() <= setting.left()
+            && setting.right() <= views.left()
             && views.right() <= bar.right()
-            && [always, views]
+            && [always, setting, views]
                 .iter()
                 .all(|part| (part.center().y - bar.center().y).abs() < px(1.)),
-        "one line: load {load:?}, always {always:?}, views {views:?} in {bar:?}"
+        "one line: load {load:?}, always {always:?}, setting {setting:?}, views {views:?} in {bar:?}"
     );
 }
 

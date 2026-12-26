@@ -3,6 +3,7 @@
 
 mod agent;
 mod build;
+mod colour;
 mod decode;
 mod files;
 mod parse;
