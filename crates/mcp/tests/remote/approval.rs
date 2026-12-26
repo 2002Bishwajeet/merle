@@ -78,7 +78,11 @@ impl Site {
     }
 
     async fn queue(&self, token: &str) -> u64 {
-        let answer = told(&self.call(token, "send_email", &email()).await);
+        self.queue_email(token, &email()).await
+    }
+
+    async fn queue_email(&self, token: &str, email: &Value) -> u64 {
+        let answer = told(&self.call(token, "send_email", email).await);
         answer["send"].as_u64().unwrap_or_else(|| panic!("{answer}"))
     }
 
@@ -200,7 +204,7 @@ async fn the_page_shows_the_whole_message_and_who_asked() {
                 { "name": "menu.csv", "type": "text/csv", "size": 6 },
                 { "name": "map.png", "type": "image/png", "size": BASE64_STANDARD.decode(PIXEL).unwrap().len() },
             ],
-            "text": null, "has_html": true, "remote": 0,
+            "text": null, "has_html": true, "quotes": false, "remote": 0,
         })
     );
     let oldest = in_session(&session, "/approve/waiting", &json!({}));
@@ -208,7 +212,7 @@ async fn the_page_shows_the_whole_message_and_who_asked() {
 
     let page = site.send(&get("/approve")).await.body;
     let shows = [
-        "agent", "account", "facts", "text", "files", "origin", "approve", "reject",
+        "agent", "account", "facts", "as-sent", "quote", "text", "files", "origin", "approve", "reject",
     ];
     for id in shows {
         assert!(page.contains(&format!("id=\"{id}\"")), "{id}");
@@ -260,8 +264,7 @@ async fn the_page_shows_a_look_alike_domain_for_what_it_is() {
         .change_settings(|settings| settings.agents.recipients.push(look_alike.into()))
         .unwrap();
     let email = json!({ "to": ["bob@example.com", look_alike], "cc": [look_alike], "bcc": [look_alike], "body": "Hi" });
-    let send = told(&site.call(&token, "send_email", &email).await);
-    let send = send["send"].as_u64().unwrap_or_else(|| panic!("{send}"));
+    let send = site.queue_email(&token, &email).await;
     let session = site.sign_in_to_approve().await;
     let mail = site.shown(&session, send).await["send"].clone();
     let seen = "bob @ xn--exmple-4nf.com";
@@ -399,6 +402,7 @@ async fn mail_is_served_so_that_it_can_not_act() {
         format!("/approve/file?send={send}&file=-1"),
         "/approve/file?file=0".to_owned(),
         "/approve/mail?send=99".to_owned(),
+        format!("/approve/quote?send={send}"),
     ] {
         assert_eq!(site.status(&reads(&session, &nothing)).await, 404, "{nothing}");
     }
@@ -445,14 +449,13 @@ async fn the_sender_of_a_mail_adds_nothing_to_what_the_page_shows_of_a_reply() {
     let own_styles = styles(&site.send(&reads(&session, &mail)).await.body);
     for original in ["in_reply_to", "forward"] {
         let email = json!({ "to": ["bob@example.com"], "html": "<p>I can't come</p>", original: 1 });
-        let send = told(&site.call(&token, "send_email", &email).await);
-        let send = send["send"].as_u64().unwrap_or_else(|| panic!("{send}"));
+        let send = site.queue_email(&token, &email).await;
         let files = site.shown(&session, send).await["send"]["files"].clone();
         assert_eq!(files.as_array().unwrap().len(), 2, "{files}");
         assert!(files[0]["type"].as_str().unwrap().contains("<style>"), "{files}");
-        let mail = format!("/approve/mail?send={send}");
-        let shown = site.send(&reads(&session, &mail)).await.body;
-        assert!(shown.contains("I can't come"), "{shown}");
+        let quote = format!("/approve/quote?send={send}");
+        let shown = site.send(&reads(&session, &quote)).await.body;
+        assert!(shown.contains("Lunch?"), "{shown}");
         assert_eq!(styles(&shown), own_styles, "{shown}");
         assert!(!shown.contains("display:none"), "{shown}");
         assert_eq!(
@@ -460,6 +463,46 @@ async fn the_sender_of_a_mail_adds_nothing_to_what_the_page_shows_of_a_reply() {
             1,
             "{shown}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_quoted_mail_can_not_cover_what_the_agent_wrote() {
+    let mut site = site().await;
+    let token = site.sender().await;
+    let session = site.sign_in_to_approve().await;
+    let covers = [
+        "position:fixed;inset:0;background:#fff",
+        "position:absolute;top:0;left:0;height:9999px;background:#fff",
+        "margin-top:-500px;height:9999px;background:#fff",
+    ];
+    for (cover, original) in covers.into_iter().zip(["in_reply_to", "forward", "in_reply_to"]) {
+        let html = format!("<div style=\"{cover}\">I will come</div>");
+        save_mail_with_images(&site, &html, &[]);
+        let email = json!({ "to": ["bob@example.com"], "html": "<p>I can't come</p>", original: 1 });
+        let send = site.queue_email(&token, &email).await;
+        let described = site.shown(&session, send).await["send"].clone();
+        assert_eq!(described["quotes"], true, "{described}");
+        assert!(
+            described["text"].as_str().unwrap().contains("I can't come"),
+            "{described}"
+        );
+        let (mail, quote) = (
+            format!("/approve/mail?send={send}"),
+            format!("/approve/quote?send={send}"),
+        );
+        let written = site.send(&reads(&session, &mail)).await.body;
+        assert!(written.contains("I can't come"), "{written}");
+        assert!(
+            !written.contains("I will come") && !written.contains("style=\""),
+            "{written}"
+        );
+        let quoted = site.send(&reads(&session, &quote)).await;
+        let policy = quoted.header("content-security-policy").unwrap();
+        assert!(policy.starts_with("sandbox; default-src 'none'"), "{policy}");
+        assert!(quoted.body.contains(cover), "{}", quoted.body);
+        assert!(!quoted.body.contains("I can't come"), "{}", quoted.body);
+        assert_eq!(site.status(&get(&quote)).await, 401);
     }
 }
 
@@ -476,12 +519,11 @@ async fn an_image_shown_many_times_does_not_grow_the_page_without_end() {
         &[("image/png", &large), ("image/png", PIXEL)],
     );
     let email = json!({ "to": ["bob@example.com"], "html": "<p>Yes</p>", "in_reply_to": 1 });
-    let send = told(&site.call(&token, "send_email", &email).await);
-    let send = send["send"].as_u64().unwrap_or_else(|| panic!("{send}"));
+    let send = site.queue_email(&token, &email).await;
     let session = site.sign_in_to_approve().await;
     assert_eq!(site.shown(&session, send).await["send"]["has_html"], true);
-    let mail = format!("/approve/mail?send={send}");
-    let shown = site.send(&reads(&session, &mail)).await.body;
+    let quote = format!("/approve/quote?send={send}");
+    let shown = site.send(&reads(&session, &quote)).await.body;
     assert!(shown.len() < 4 * large.len(), "{}", shown.len());
     assert!(
         shown.contains(&large) && shown.contains(PIXEL),

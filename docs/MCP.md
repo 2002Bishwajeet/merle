@@ -486,7 +486,8 @@ from `merle.conf` and never from a request.
 account it leaves from, every recipient with Bcc, the subject, the `alt` text of each picture, the email as it goes
 out and its plain text, the attachments and every picture in it, however small it is drawn, which agent asked, from
 which address, and when. A domain that isn't plain ASCII is shown as punycode (`bob @ xn--...`), so that a look-alike
-can't pass for one you know. The email is shown without pictures from the web, without those that aren't PNG, JPEG,
+can't pass for one you know. An email it quotes is shown in a frame of its own, below what the agent wrote, since its
+sender chose how it looks and could otherwise cover the agent's words. The email is shown without pictures from the web, without those that aren't PNG, JPEG,
 GIF or WebP, and without the same picture over and over; every picture it carries is still in the list of files.
 Reject it, or approve it with your passkey once more. That signature is for this one email as you read it: if
 anything in it changes, it isn't sent. Signing in lasts 10 minutes. An approved email leaves within 10 seconds or so,

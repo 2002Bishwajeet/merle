@@ -36,6 +36,7 @@ pub(super) use crate::server::APPROVAL_PAGE as PAGE;
 /// How long the owner reads and rejects after signing in, whatever they do meanwhile.
 const SESSION_LASTS: Duration = Duration::from_secs(10 * 60);
 pub(super) const MAIL: &str = "/approve/mail";
+pub(super) const QUOTE: &str = "/approve/quote";
 pub(super) const FILE: &str = "/approve/file";
 const SESSION: &str = "__Host-merle-approvals";
 const PAGE_TOKEN: HeaderName = HeaderName::from_static("x-merle-token");
@@ -87,7 +88,7 @@ impl Approvals {
 /// The method each of the page's own paths takes.
 pub(super) fn method(path: &str) -> Option<Method> {
     match path {
-        PAGE | "/approve.js" | MAIL | FILE => Some(Method::GET),
+        PAGE | "/approve.js" | MAIL | QUOTE | FILE => Some(Method::GET),
         "/approve/sign-in" | "/approve/sign-out" | "/approve/waiting" | "/approve/challenge"
         | "/approve/decide" => Some(Method::POST),
         _ => None,
@@ -102,7 +103,7 @@ impl Authorization {
         Ok(under(APPROVE_POLICY, page))
     }
 
-    /// The mail or a file of a send that waits. Reading it changes nothing.
+    /// The mail, the one it quotes or a file of a send that waits. Reading it changes nothing.
     pub(super) fn show_part(
         &self,
         path: &str,
@@ -123,9 +124,16 @@ impl Authorization {
         let Some(Waiting { send, built, .. }) = send.transpose()?.flatten() else {
             return Ok(nothing());
         };
-        if path == MAIL {
-            log_read(&mut store, &send, "ok", source)?;
-            let html = shown_html(built).unwrap_or_default();
+        if path != FILE {
+            let (part, outcome) = if path == MAIL {
+                (without_quote(built), "ok")
+            } else if quotes(&built) {
+                (only_quote(built), "ok, quote")
+            } else {
+                return Ok(nothing());
+            };
+            log_read(&mut store, &send, outcome, source)?;
+            let html = shown_html(part).unwrap_or_default();
             return Ok(under(MAIL_POLICY, sent(HTML, html)));
         }
         let index = number("file").and_then(|index| usize::try_from(index).ok());
@@ -442,6 +450,30 @@ fn written(built: Draft) -> Vec<u8> {
     })
 }
 
+/// Whether the HTML of `built` ends in another mail.
+fn quotes(built: &Draft) -> bool {
+    built.rich && !(built.quoted.is_empty() && built.quoted_html.is_empty())
+}
+
+/// What the agent wrote. The mail it quotes keeps the styles of its sender, which could cover these words, so the
+/// page shows the two in separate frames.
+fn without_quote(built: Draft) -> Draft {
+    Draft {
+        quoted: String::new(),
+        quoted_html: String::new(),
+        ..built
+    }
+}
+
+fn only_quote(built: Draft) -> Draft {
+    Draft {
+        text: String::new(),
+        written_html: String::new(),
+        signature: String::new(),
+        ..built
+    }
+}
+
 /// The HTML of `built` with its own images in it. Their sources are made of nothing the mail says, since its sender
 /// names their types. Each is shown once, and again until the repeats are as long as the whole message.
 fn shown_html(built: Draft) -> Option<String> {
@@ -513,6 +545,7 @@ fn described(store: &Store, waiting: Waiting) -> mail_store::Result<Value> {
         "sign": draft.sign,
         "encrypt": draft.encrypt,
         "files": files.collect::<Vec<_>>(),
+        "quotes": quotes(&built),
     });
     let message = parse(&written(built));
     let html = message.html.as_deref();

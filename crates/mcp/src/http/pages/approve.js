@@ -42,9 +42,11 @@ function read(shown) {
       ]),
   );
   at("text").textContent = mail.text;
-  at("as-text").open = !mail.has_html;
+  at("as-text").open = !mail.has_html || mail.quotes;
   at("as-sent").hidden = !mail.has_html;
   at("as-sent").src = mail.has_html ? `/approve/mail?send=${mail.id}` : "about:blank";
+  at("with-quote").hidden = !mail.quotes;
+  at("quote").src = mail.quotes ? `/approve/quote?send=${mail.id}` : "about:blank";
   at("remote").hidden = !mail.remote;
   at("remote").textContent = `It also loads things from the web, which this page leaves out: ${mail.remote}.`;
   at("with-files").hidden = mail.files.length === 0;
@@ -70,7 +72,7 @@ function read(shown) {
 
 function done(outcome, waiting) {
   mail = undefined;
-  at("as-sent").src = "about:blank";
+  at("as-sent").src = at("quote").src = "about:blank";
   main.classList.remove("wide");
   at("outcome").textContent = outcome;
   at("left").textContent =
