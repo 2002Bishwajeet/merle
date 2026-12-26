@@ -1,35 +1,37 @@
 #!/usr/bin/env bash
-# Appends generated messages to bob's Inbox: fill.sh <count>. Every third is HTML and all are unread. seed.sh removes
-# them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server refuses
-# thousands of APPENDs a minute, and one of over 50 MB.
+# Appends generated messages to bob's Inbox: fill.sh <count>. They are unread, in threads of up to eight, with the long
+# header lines and recipient lists of real mail; a first sync doesn't read their bodies, so those are short. seed.sh
+# removes them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server
+# refuses thousands of APPENDs a minute, and one of over 50 MB.
 source "$(dirname "$0")/lib.sh"
 
 # messages <first> <last> <count>: the command that appends those of the <count> messages.
 messages() {
-  awk -v first_message="$1" -v last_message="$2" -v count="$3" -v now="$(date +%s)" -v domain="$DOMAIN" -v stories="${FILL_STORIES:-40}" '
+  awk -v first="$1" -v last="$2" -v count="$3" -v now="$(date +%s)" -v domain="$DOMAIN" '
+    function person(n) {
+      return given[n % givens + 1] " " family[n % families + 1] " <" tolower(given[n % givens + 1]) "." n % 400 "@mail.example.org>"
+    }
+    function id(n) { return "<" n * 7919 "." n "." n * 104729 ".fill@outbound.mail.example.org>" }
     BEGIN {
-      split("Ada Grace Alan Katherine Margaret Dennis Barbara Ken Frances Donald Radia Edsger", first, " ")
-      people = split("Lovelace Hopper Turing Johnson Hamilton Ritchie Liskov Thompson Allen Knuth Perlman", last, " ")
+      givens = split("Ada Grace Alan Katherine Margaret Dennis Barbara Ken Frances Donald Radia Edsger", given, " ")
+      families = split("Lovelace Hopper Turing Johnson Hamilton Ritchie Liskov Thompson Allen Knuth Perlman", family, " ")
       words = split("the plan for a train to Bergen on Tuesday was moved because our slides need one more review " \
         "before the invoice goes out and nobody has booked rooms or answered the question about lunch yet", word, " ")
       printf "b APPEND INBOX"
-      for (n = first_message; n <= last_message; n++) {
-        name = first[n % 12 + 1] " " last[n % people + 1]
-        body = ""
-        parts = n % 3 ? 2 + n % 4 : 1 + n * 13 % stories
-        for (part = 0; part < parts; part++) {
-          text = ""
-          for (w = 0; w < 80; w++) text = text word[(n * (part + 3) + w * 11) % words + 1] (w % 12 == 11 ? "\r\n" : " ")
-          body = body (n % 3 ? text "\r\n\r\n" : \
-            "<table width=\"600\" style=\"background:#fafafa\"><tr><td style=\"padding:12px;font-family:Arial\">\r\n" \
-            "<a href=\"https://example.org/story/" n "-" part "\" style=\"color:#1a5fb4\">Story " part "</a>\r\n<p>" \
-            text "</p></td></tr></table>\r\n")
+      for (n = first; n <= last; n++) {
+        start = n - n % 8
+        subject = start
+        for (w = 0; w < 6 + start % 7; w++) subject = subject " " word[(start + w * 11) % words + 1]
+        cc = person(n + 3)
+        for (c = 1; c < n % 6; c++) cc = cc ",\r\n " person(n + c * 37)
+        message = "From: " person(n) "\r\nTo: Bob <bob@" domain ">\r\nCc: " cc "\r\n" \
+          "Subject: " (n > start ? "Re: " : "") subject "\r\nMessage-ID: " id(n) "\r\n" \
+          "Date: " strftime("%a, %d %b %Y %H:%M:%S +0000", now - (count - n) * 1800, 1) "\r\n"
+        if (n > start) {
+          message = message "In-Reply-To: " id(n - 1) "\r\nReferences:"
+          for (r = start; r < n; r++) message = message " " id(r) "\r\n"
         }
-        message = "From: " name " <" tolower(first[n % 12 + 1]) n % 200 "@example.org>\r\n" \
-          "To: Bob <bob@" domain ">\r\nSubject: " word[n % words + 1] " " word[n * 5 % words + 1] " " n "\r\n" \
-          "Date: " strftime("%a, %d %b %Y %H:%M:%S +0000", now - (count - n) * 1800, 1) "\r\n" \
-          "Message-ID: <fill-" n "@example.org>\r\nMIME-Version: 1.0\r\n" \
-          "Content-Type: text/" (n % 3 ? "plain" : "html") "; charset=utf-8\r\n\r\n" body
+        message = message "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" subject "\r\n"
         printf " {%d+}\r\n%s", length(message), message
       }
       printf "\r\n"
