@@ -76,8 +76,9 @@ pub(crate) fn kept(conn: &Connection) -> Result<Vec<Tab>> {
             learn,
         }))
     })?;
-    let tabs: Vec<Option<Tab>> = rows.collect::<rusqlite::Result<_>>()?;
-    Ok(tabs.into_iter().flatten().collect())
+    Ok(rows
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Keeps the name and the switches of each of `tabs` that is still there.
@@ -132,8 +133,9 @@ fn rules_of(conn: &Connection, tab: u32) -> Result<Vec<TabRule>> {
             _ => None,
         })
     })?;
-    let rules: Vec<Option<TabRule>> = rows.collect::<rusqlite::Result<_>>()?;
-    Ok(rules.into_iter().flatten().collect())
+    Ok(rows
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Has [`file_due`](engine::CategoryStore::file_due) go through every Inbox again, from its newest
@@ -144,6 +146,12 @@ fn file_again(tx: &Transaction) -> Result<()> {
          ON CONFLICT (account_id) DO UPDATE SET round = round + 1, below = ?1",
         [i64::MAX],
     )?;
+    Ok(())
+}
+
+/// Makes a step of filing again that judged its messages before this change judge them once more.
+fn redo_steps_under_way(tx: &Transaction) -> Result<()> {
+    tx.execute("UPDATE category_refiling SET round = round + 1", [])?;
     Ok(())
 }
 
@@ -264,8 +272,7 @@ impl Store {
             [],
         )?;
         tx.execute("DELETE FROM category_tabs WHERE id = ?1", [id])?;
-        // A step under way judged its messages while the tab was there, so it has to do them again.
-        tx.execute("UPDATE category_refiling SET round = round + 1", [])?;
+        redo_steps_under_way(&tx)?;
         tx.commit()?;
         Ok(())
     }

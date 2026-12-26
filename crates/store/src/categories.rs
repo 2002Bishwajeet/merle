@@ -456,9 +456,9 @@ fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header
     let known = wrote_to_sender(conn, envelope)?;
     let by_header = category_by_rules(envelope, known, None);
     let by_header_alone = by_header.filter(|&category| category != Category::Promotions);
-    // The body can only make it Updates, so a tab over that too takes the message without it.
+    let whatever_the_body = by_header_alone.is_some() || own(Some(Category::Updates)).is_some();
     if let Some((place, rule)) = own(by_header)
-        && (by_header_alone.is_some() || own(Some(Category::Updates)).is_some())
+        && whatever_the_body
     {
         return is(tabs.at(*place), found, Some(rule.clone()));
     }

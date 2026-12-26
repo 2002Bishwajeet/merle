@@ -35,6 +35,7 @@ CREATE TABLE category_words (
     seen INTEGER NOT NULL,
     PRIMARY KEY (account_id, token, tab)
 ) WITHOUT ROWID;
+CREATE INDEX category_words_tab ON category_words (tab);
 
 -- The accounts whose Inbox is being filed again, newest first, since the tabs changed: the messages with
 -- an id under `below` are still to come. `round` is a new one each time it starts over.
