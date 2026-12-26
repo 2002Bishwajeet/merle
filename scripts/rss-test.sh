@@ -139,6 +139,15 @@ check wakeups "counts each thread's wake-ups over a minute" 0 \
   " 0.05 tokio worker (8)" \
   " 2 threads started or ended meanwhile and are not listed" \
   -- --gpu "$pid"
+# A GPU client without memory counts only when lavapipe isn't loaded.
+rm -rf "$proc/fdinfo"
+fdinfo 3 5
+check drivers "doubts a client without memory when lavapipe is loaded" 0 \
+  "software renderer: in use (no GPU is held by the process)" -- --gpu "$pid"
+cp "$proc/smaps" "$tmp/smaps"
+sed -i 's/libvulkan_lvp/libvulkan_radeon/' "$proc/smaps"
+check drivers "takes a client without memory for a GPU without lavapipe" 0 "software renderer: not in use" -- --gpu "$pid"
+cp "$tmp/smaps" "$proc/smaps"
 # Intel's drivers have no drm-memory-* lines.
 rm -rf "$proc/fdinfo"
 fdinfo 3 5 "drm-total-system0: 999999 KiB" "drm-resident-system0: 4096 KiB"
@@ -147,8 +156,12 @@ check gpu "reads what is resident where a driver has no drm-memory lines" 0 " sy
 rm -rf "$proc/fdinfo"
 mkdir -p "$proc/fd"
 ln -s /dev/nvidia0 "$proc/fd/3"
-check drivers "takes NVIDIA's device for a GPU" 0 "GPU memory: none reported by the driver" "software renderer: not in use" \
-  -- --gpu "$pid"
+check drivers "takes NVIDIA's device for a GPU" 0 "GPU memory: none reported by the driver" \
+  "software renderer: not in use (NVIDIA's device alone says so, and lavapipe is loaded too)" -- --gpu "$pid"
+printf 'HOME=/root\0VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json\0' >"$proc/environ"
+check drivers "believes a process set to use only lavapipe over NVIDIA's device" 0 \
+  "software renderer: in use (the process is set to use only lavapipe)" -- --gpu "$pid"
+rm "$proc/environ"
 rm -rf "$proc/fd"
 check software "runs without a GPU and says so" 0 \
   "software renderer: in use (no GPU is held by the process)" \

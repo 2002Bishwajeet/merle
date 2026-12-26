@@ -118,12 +118,17 @@ files=$(for p in $pids; do cat "$root/proc/$p/smaps" 2>/dev/null; done |
   awk -v graphics="$graphics" '/^[0-9a-f]+-[0-9a-f]+ / && $0 ~ graphics { sub(/.*\//, ""); print }' | sort -u | xargs)
 echo "graphics driver files: ${files:-none}"
 # Lavapipe can stay loaded next to a real driver, so what the process holds of a GPU decides: a DRM client, which must
-# have memory when lavapipe is loaded, or a device of NVIDIA's own driver, which reports nothing.
+# have memory when lavapipe is loaded, or a device of NVIDIA's own driver, which reports nothing. NVIDIA's device is
+# also held through GL alone, so a process set to use only lavapipe draws with it whatever it holds.
 held=$(for p in $pids; do
   cat "$root/proc/$p/fdinfo/"* 2>/dev/null | grep '^drm-client-id:'
   readlink "$root/proc/$p/fd/"* | grep '^/dev/nvidia[0-9]'
 done)
-if [[ $held = */dev/nvidia* ]] || [[ $memory =~ \ [1-9] ]] || { [ -n "$held" ] && [[ $files != *libvulkan_lvp* ]]; }; then
+if tr '\0' '\n' 2>/dev/null <"$root/proc/$pid/environ" | grep -qE '^VK_(ICD_FILENAMES|DRIVER_FILES)=[^:]*lvp_icd[^:]*$'; then
+  echo "software renderer: in use (the process is set to use only lavapipe)"
+elif [[ $held = */dev/nvidia* && $files = *libvulkan_lvp* ]]; then
+  echo "software renderer: not in use (NVIDIA's device alone says so, and lavapipe is loaded too)"
+elif [[ $held = */dev/nvidia* ]] || [[ $memory =~ \ [1-9] ]] || { [ -n "$held" ] && [[ $files != *libvulkan_lvp* ]]; }; then
   echo "software renderer: not in use"
 else
   echo "software renderer: in use (no GPU is held by the process)"
