@@ -255,6 +255,7 @@ pub(crate) mod testing {
             Client {
                 authorize_url: "https://login.invalid/authorize".into(),
                 token_url: format!("{}/token", self.base),
+                device_url: None,
                 client_id: "test-client".into(),
                 client_secret: None,
                 scope: "mail".into(),

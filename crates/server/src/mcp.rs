@@ -11,6 +11,8 @@ use mail_store::{Passwords, Store, account_credential};
 use rustls::ClientConfig;
 use tokio::sync::oneshot;
 
+use crate::oauth;
+
 const THREAD: &str = "merle-mcp";
 const WORKERS: usize = 2;
 
@@ -41,7 +43,7 @@ impl Endpoint {
             if std::env::var_os("MERLE_TEST_CRASH_CALL").is_some() {
                 panic!("crashed signing in to {account:?}");
             }
-            account_credential(passwords.clone(), account)
+            account_credential(passwords.clone(), account, account.oauth.and_then(oauth::client))
         });
         let server = MailServer::new(store, connect);
         let failed = |error| Failed::Port(port, error);

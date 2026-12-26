@@ -488,6 +488,7 @@ fn demo_client() -> Client {
     Client {
         authorize_url: "https://oauth.invalid/authorize".into(),
         token_url: "https://oauth.invalid/token".into(),
+        device_url: None,
         client_id: "demo".into(),
         client_secret: None,
         scope: String::new(),

@@ -56,6 +56,7 @@ fn help_lists_every_command() {
         "--pop3 <host:port>",
         "--smtp <host:port>",
         "--tls <",
+        "--oauth ",
         "  account list ",
         "  account remove <id> ",
         "  agents on ",

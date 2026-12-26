@@ -1,8 +1,10 @@
 //! OAuth 2.0 sign-in for Gmail and Microsoft 365, as an installed app (RFC 8252): the
 //! authorization code with PKCE (RFC 7636) in the system browser, received on a loopback
 //! redirect, and the access tokens IMAP and SMTP sign in with, refreshed before they expire and
-//! after a refusal. The refresh token is the account's secret: it is kept where a password would
-//! be, in the OS keyring, never in the store, and never logged or shown by `Debug`.
+//! after a refusal. On a server, which has no browser, the owner signs in on another device: with a
+//! [`DeviceSignIn`], or a [`PastedSignIn`] where the provider doesn't offer that for mail. The
+//! refresh token is the account's secret: it is kept where a password would be, never in clear in
+//! the store, and never logged or shown by `Debug`.
 //!
 //! The redirect's checks and the loopback listener are ported from Overlook (MIT),
 //! `overlook-provider/src/oauth.rs` and `overlook-app/src/loopback.rs`.
@@ -11,12 +13,13 @@ use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
+use zeroize::Zeroizing;
 
 use crate::{Error, Result, Secret};
 
@@ -27,6 +30,25 @@ const EARLY: Duration = Duration::from_secs(300);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Token responses are a few hundred bytes.
 const MAX_RESPONSE: u64 = 64 * 1024;
+/// What `slow_down` adds to the pause between two polls (RFC 8628 §3.5).
+const SLOWER: Duration = Duration::from_secs(5);
+/// The errors of RFC 6749 §5.2 and RFC 8628 §3.5, and Microsoft's own: two for the device flow, and
+/// `interaction_required` when a refresh needs the owner to sign in again.
+const KNOWN_ERRORS: [&str; 13] = [
+    "invalid_request",
+    "invalid_client",
+    "invalid_grant",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "invalid_scope",
+    "access_denied",
+    "authorization_pending",
+    "slow_down",
+    "expired_token",
+    "authorization_declined",
+    "bad_verification_code",
+    "interaction_required",
+];
 
 /// A mail provider whose servers take OAuth 2.0 access tokens instead of passwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +133,7 @@ impl Provider {
             Provider::Google => Client {
                 authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
                 token_url: "https://oauth2.googleapis.com/token".into(),
+                device_url: None,
                 client_id,
                 client_secret,
                 scope: self.scope().into(),
@@ -126,6 +149,7 @@ impl Provider {
             Provider::Microsoft => Client {
                 authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize".into(),
                 token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token".into(),
+                device_url: Some("https://login.microsoftonline.com/common/oauth2/v2.0/devicecode".into()),
                 client_id,
                 client_secret,
                 scope: self.scope().into(),
@@ -143,6 +167,8 @@ impl Provider {
 pub struct Client {
     pub authorize_url: String,
     pub token_url: String,
+    /// Where a [`DeviceSignIn`] starts. `None` for Google, whose device flow has no scope for mail.
+    pub device_url: Option<String>,
     pub client_id: String,
     /// Google gives installed apps a secret that it documents as not confidential; PKCE is what
     /// protects the code.
@@ -169,26 +195,18 @@ impl fmt::Debug for Client {
 
 /// What a token endpoint answered: an access token, when it expires, and the refresh token when
 /// it issued one.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Tokens {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tokens {
+    access_token: Secret,
+    refresh_token: Option<Secret>,
     /// Seconds since the Unix epoch.
-    pub expires_at: u64,
-}
-
-impl fmt::Debug for Tokens {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Tokens")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
+    expires_at: u64,
 }
 
 /// A PKCE verifier and its S256 challenge (RFC 7636 §4.1, §4.2).
 #[derive(Clone, PartialEq, Eq)]
 struct Pkce {
-    verifier: String,
+    verifier: Secret,
     challenge: String,
 }
 
@@ -196,7 +214,10 @@ impl Pkce {
     fn from_random(random: &[u8]) -> Pkce {
         let verifier = URL_SAFE_NO_PAD.encode(random);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        Pkce { verifier, challenge }
+        Pkce {
+            verifier: verifier.into(),
+            challenge,
+        }
     }
 }
 
@@ -206,14 +227,51 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-/// A browser sign-in waiting for its redirect: the URL to open, and the loopback listener that
-/// will receive the code.
-pub struct SignIn {
+/// One request for an authorization code, and what trades that code for tokens. The trade takes it
+/// apart, so its `state` and its PKCE verifier serve once.
+struct CodeRequest {
     client: Client,
     url: String,
     redirect: Redirect,
     redirect_uri: String,
-    verifier: String,
+    verifier: Secret,
+}
+
+impl CodeRequest {
+    /// Asks for `email`'s consent, with the answer sent to `port` of the browser's own machine.
+    fn new(client: Client, port: u16, email: &str) -> Result<CodeRequest> {
+        let pkce = Pkce::from_random(&random_bytes::<32>()?);
+        let state = URL_SAFE_NO_PAD.encode(random_bytes::<16>()?);
+        let authority = format!("{}:{port}", client.redirect_host);
+        let redirect_uri = format!("http://{authority}/");
+        let url = authorization_url(&client, &redirect_uri, &state, &pkce.challenge, email);
+        Ok(CodeRequest {
+            redirect: Redirect { authority, state },
+            client,
+            url,
+            redirect_uri,
+            verifier: pkce.verifier,
+        })
+    }
+
+    fn trade(self, code: &Secret) -> Result<Grant> {
+        let tokens = request_tokens(
+            &self.client,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code.expose()),
+                ("code_verifier", self.verifier.expose()),
+                ("redirect_uri", self.redirect_uri.as_str()),
+            ],
+        )?;
+        Grant::from_tokens(self.client, tokens)
+    }
+}
+
+/// A browser sign-in waiting for its redirect: the URL to open, and the loopback listener that
+/// will receive the code.
+pub struct SignIn {
+    request: CodeRequest,
     listeners: Vec<TcpListener>,
     cancelled: Arc<AtomicBool>,
 }
@@ -232,7 +290,7 @@ impl CancelSignIn {
 impl fmt::Debug for SignIn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignIn")
-            .field("redirect_uri", &self.redirect_uri)
+            .field("redirect_uri", &self.request.redirect_uri)
             .finish_non_exhaustive()
     }
 }
@@ -241,19 +299,8 @@ impl SignIn {
     /// Opens the loopback listener and builds the authorization request for `email`.
     pub fn start(client: Client, email: &str) -> Result<SignIn> {
         let (listeners, port) = bind(client.redirect_host == "localhost")?;
-        let pkce = Pkce::from_random(&random_bytes::<32>()?);
-        let state = URL_SAFE_NO_PAD.encode(random_bytes::<16>()?);
-        let redirect_uri = format!("http://{}:{port}/", client.redirect_host);
-        let url = authorization_url(&client, &redirect_uri, &state, &pkce.challenge, email);
         Ok(SignIn {
-            redirect: Redirect {
-                authority: format!("{}:{port}", client.redirect_host),
-                state,
-            },
-            client,
-            url,
-            redirect_uri,
-            verifier: pkce.verifier,
+            request: CodeRequest::new(client, port, email)?,
             listeners,
             cancelled: Arc::default(),
         })
@@ -266,26 +313,146 @@ impl SignIn {
 
     /// The URL to open in the system browser.
     pub fn url(&self) -> &str {
-        &self.url
+        &self.request.url
     }
 
-    /// Waits up to `timeout` for the browser's redirect, then trades its code for tokens, which
-    /// include a refresh token. Blocks.
-    pub fn finish(self, timeout: Duration) -> Result<Tokens> {
-        let code = wait_for_code(&self.listeners, &self.redirect, timeout, &self.cancelled)?;
+    /// Waits up to `timeout` for the browser's redirect, then trades its code for a grant. Blocks.
+    pub fn finish(self, timeout: Duration) -> Result<Grant> {
+        let code = wait_for_code(&self.listeners, &self.request.redirect, timeout, &self.cancelled)?;
         drop(self.listeners);
-        let mut form = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code.as_str()),
-            ("code_verifier", self.verifier.as_str()),
-            ("redirect_uri", self.redirect_uri.as_str()),
-        ];
-        let tokens = request_tokens(&self.client, &mut form)?;
-        if tokens.refresh_token.is_none() {
-            return Err(Error::Protocol("the sign-in gave no refresh token".into()));
-        }
-        Ok(tokens)
+        self.request.trade(&code)
     }
+}
+
+/// A sign-in in a browser on another device, which nothing on this machine waits for: after the
+/// consent that browser goes to a port of its own machine, where the page fails to load, and its
+/// address holds the code.
+pub struct PastedSignIn(CodeRequest);
+
+impl PastedSignIn {
+    pub fn start(client: Client, email: &str) -> Result<PastedSignIn> {
+        // One of the ports no service is assigned (RFC 6335 §6), so the browser finds nobody there.
+        let port = 0xc000 | u16::from_be_bytes(random_bytes()?);
+        CodeRequest::new(client, port, email).map(PastedSignIn)
+    }
+
+    /// The URL to open on any device.
+    pub fn url(&self) -> &str {
+        &self.0.url
+    }
+
+    /// Trades the code in `address`, the one the browser ended on, for a grant. An address that
+    /// this sign-in's URL didn't lead to is refused, and ends the sign-in too. Blocks.
+    pub fn finish(self, address: &str) -> Result<Grant> {
+        let code = self.code(address).ok_or_else(|| {
+            Error::Protocol(
+                "the address is not the one this sign-in ends on. Start again, and copy all of it".into(),
+            )
+        })??;
+        self.0.trade(&code)
+    }
+
+    fn code(&self, address: &str) -> Option<Result<Secret>> {
+        let query = address
+            .trim()
+            .strip_prefix(&self.0.redirect_uri)?
+            .strip_prefix('?')?;
+        let query = query.split_once('#').map_or(query, |(query, _)| query);
+        callback_code(query, &self.0.redirect.state)
+    }
+}
+
+/// A sign-in by a short code the owner types on another device (RFC 8628).
+pub struct DeviceSignIn {
+    client: Client,
+    device_code: Secret,
+    user_code: String,
+    verification_uri: String,
+    interval: Duration,
+    expires_in: Duration,
+}
+
+impl DeviceSignIn {
+    /// Asks the provider for a code. Blocks.
+    pub fn start(client: Client) -> Result<DeviceSignIn> {
+        let Some(url) = &client.device_url else {
+            return Err(Error::Protocol("the provider has no sign-in by code".into()));
+        };
+        let (status, body) = post(&client, url, &[("scope", client.scope.as_str())])?;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        if status != 200 {
+            return Err(refusal(status, error_code(&json)));
+        }
+        let seconds = |name: &str| json.get(name).and_then(serde_json::Value::as_u64);
+        let (Some(device_code), Some(user_code), Some(verification_uri), Some(expires_in)) = (
+            text(&json, "device_code"),
+            text(&json, "user_code"),
+            text(&json, "verification_uri"),
+            seconds("expires_in"),
+        ) else {
+            return Err(Error::Protocol("the provider gave no code to type".into()));
+        };
+        Ok(DeviceSignIn {
+            device_code: device_code.into(),
+            user_code: user_code.to_owned(),
+            verification_uri: verification_uri.to_owned(),
+            interval: Duration::from_secs(seconds("interval").unwrap_or(5).max(1)),
+            expires_in: Duration::from_secs(expires_in),
+            client,
+        })
+    }
+
+    /// The page to open on any device.
+    pub fn verification_uri(&self) -> &str {
+        &self.verification_uri
+    }
+
+    /// What to type there.
+    pub fn user_code(&self) -> &str {
+        &self.user_code
+    }
+
+    /// Asks again and again until the code was typed and the sign-in is done, declined or expired.
+    /// Blocks.
+    pub fn finish(self) -> Result<Grant> {
+        self.poll(std::thread::sleep)
+    }
+
+    fn poll(self, mut sleep: impl FnMut(Duration)) -> Result<Grant> {
+        let form = [
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", self.device_code.expose()),
+        ];
+        let (mut interval, mut left) = (self.interval, self.expires_in);
+        while let Some(after) = left.checked_sub(interval) {
+            left = after;
+            sleep(interval);
+            let asked = unix_now();
+            let (status, body) = match post(&self.client, &self.client.token_url, &form) {
+                Ok(answer) => answer,
+                Err(Error::Network(_)) => {
+                    interval = interval.saturating_mul(2);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            match (status, error_code(&json)) {
+                (200, _) => return Grant::from_tokens(self.client, tokens_from(status, &json, asked)?),
+                (_, "authorization_pending") => {}
+                (_, "slow_down") => interval = interval.saturating_add(SLOWER),
+                (_, "expired_token") => break,
+                (_, "access_denied" | "authorization_declined") => return Err(declined()),
+                (500.., _) => interval = interval.saturating_mul(2),
+                (_, code) => return Err(refusal(status, code)),
+            }
+        }
+        Err(Error::Auth("the code expired before the sign-in was done".into()))
+    }
+}
+
+fn declined() -> Error {
+    Error::Auth("the sign-in was declined in the browser".into())
 }
 
 fn authorization_url(
@@ -324,7 +491,7 @@ fn authorization_url(
 /// shared by every clone, so IMAP and SMTP refresh once between them.
 #[derive(Clone)]
 pub struct Grant {
-    client: Client,
+    client: Box<Client>,
     held: Arc<Mutex<Held>>,
     keep: Option<Arc<dyn RefreshKeeper>>,
 }
@@ -357,13 +524,27 @@ impl fmt::Debug for Grant {
 impl Grant {
     pub fn new(client: Client, refresh_token: Secret) -> Grant {
         Grant {
-            client,
+            client: Box::new(client),
             held: Arc::new(Mutex::new(Held {
                 refresh_token,
                 access: None,
             })),
             keep: None,
         }
+    }
+
+    /// The grant of a sign-in, which has to come with a refresh token.
+    fn from_tokens(client: Client, tokens: Tokens) -> Result<Grant> {
+        let refresh_token = tokens
+            .refresh_token
+            .ok_or_else(|| Error::Protocol("the sign-in gave no refresh token".into()))?;
+        let grant = Grant::new(client, refresh_token);
+        grant.held().access = Some((tokens.access_token, tokens.expires_at));
+        Ok(grant)
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Hands `keeper` every new refresh token the provider issues in a refresh (Microsoft
@@ -378,14 +559,14 @@ impl Grant {
     /// expire. A refresh the provider refuses, as for a revoked grant, is [`Error::Auth`]: the
     /// user signs in again. Blocks while it refreshes.
     pub fn access_token(&self) -> Result<Secret> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held();
         if let Some((token, expires_at)) = &held.access
             && unix_now() + EARLY.as_secs() < *expires_at
         {
             return Ok(token.clone());
         }
         let tokens = self.refresh(&mut held, &self.client.scope)?;
-        let token = Secret::from(tokens.access_token);
+        let token = tokens.access_token;
         held.access = Some((token.clone(), tokens.expires_at));
         Ok(token)
     }
@@ -399,18 +580,18 @@ impl Grant {
             .as_deref()
             .ok_or_else(|| Error::Auth("the sign-in never asks for the profile".into()))?;
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(self.refresh(&mut held, scope)?.access_token.into())
+        Ok(self.refresh(&mut held, scope)?.access_token)
     }
 
     fn refresh(&self, held: &mut Held, scope: &str) -> Result<Tokens> {
         let refresh_token = held.refresh_token.clone();
-        let mut form = vec![
+        let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.expose()),
             ("scope", scope),
         ];
-        let mut tokens = request_tokens(&self.client, &mut form)?;
-        let rotated = tokens.refresh_token.take().map(Secret::from);
+        let mut tokens = request_tokens(&self.client, &form)?;
+        let rotated = tokens.refresh_token.take();
         if let Some(rotated) = rotated.filter(|new| *new != held.refresh_token) {
             if let Some(keep) = &self.keep {
                 keep.keep(&rotated);
@@ -422,16 +603,12 @@ impl Grant {
 
     /// The refresh token it holds: the one it was given, or the last the provider rotated to.
     pub fn refresh_token(&self) -> Secret {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .refresh_token
-            .clone()
+        self.held().refresh_token.clone()
     }
 
     /// Forgets the access token a server refused, so the next one is refreshed.
     pub fn refused(&self) {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).access = None;
+        self.held().access = None;
     }
 }
 
@@ -462,27 +639,26 @@ impl fmt::Debug for Credential {
     }
 }
 
-/// Posts `form` with the client's id (and secret) to its token endpoint, which must be HTTPS
-/// unless it is on this machine.
-fn request_tokens<'a>(client: &'a Client, form: &mut Vec<(&'a str, &'a str)>) -> Result<Tokens> {
-    let local = client.token_url.starts_with("http://127.0.0.1:");
-    if !client.token_url.starts_with("https://") && !local {
+/// Posts `form` with the client's id (and secret) to `url`, one of its endpoints, which must be
+/// HTTPS unless it is on this machine. Returns the answer's status and body.
+fn post(client: &Client, url: &str, form: &[(&str, &str)]) -> Result<(u16, Zeroizing<String>)> {
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
         return Err(Error::Protocol("the token endpoint is not HTTPS".into()));
     }
-    form.push(("client_id", client.client_id.as_str()));
-    if let Some(secret) = &client.client_secret {
-        form.push(("client_secret", secret.as_str()));
-    }
+    let id = ("client_id", client.client_id.as_str());
+    let secret = client
+        .client_secret
+        .as_deref()
+        .map(|secret| ("client_secret", secret));
     let agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(TOKEN_TIMEOUT))
         .build()
         .new_agent();
-    let asked = unix_now();
     let mut response = agent
-        .post(&client.token_url)
-        .send_form(form.iter().copied())
+        .post(url)
+        .send_form(form.iter().copied().chain([id]).chain(secret))
         .map_err(|e| Error::Network(format!("token endpoint: {e}")))?;
     let status = response.status().as_u16();
     let body = response
@@ -491,41 +667,62 @@ fn request_tokens<'a>(client: &'a Client, form: &mut Vec<(&'a str, &'a str)>) ->
         .limit(MAX_RESPONSE)
         .read_to_string()
         .map_err(|e| Error::Network(format!("token endpoint: {e}")))?;
-    tokens_from(status, &body, asked)
+    Ok((status, Zeroizing::new(body)))
 }
 
-/// The tokens in a token endpoint's answer (RFC 6749 §5.1), or why it refused (§5.2). Only the
-/// error code is kept from a refusal; nothing of a token is ever put in an error.
-fn tokens_from(status: u16, body: &str, asked: u64) -> Result<Tokens> {
-    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let text = |name: &str| json.get(name).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
-    if status != 200 {
-        let code = text("error").unwrap_or("no error code");
-        return Err(match (status, code) {
-            (
-                _,
-                "invalid_grant"
-                | "invalid_client"
-                | "unauthorized_client"
-                | "access_denied"
-                | "invalid_scope",
-            ) => Error::Auth(format!(
-                "the provider refused the sign-in ({code}); sign in again"
-            )),
-            (500.., _) => Error::Network(format!("token endpoint answered {status}")),
-            _ => Error::Protocol(format!("token endpoint answered {status} ({code})")),
-        });
+fn request_tokens(client: &Client, form: &[(&str, &str)]) -> Result<Tokens> {
+    let asked = unix_now();
+    let (status, body) = post(client, &client.token_url, form)?;
+    tokens_from(status, &serde_json::from_str(&body).unwrap_or_default(), asked)
+}
+
+fn text<'a>(json: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    json.get(name)?.as_str().filter(|value| !value.is_empty())
+}
+
+/// The error an endpoint named. One it isn't known to use is never repeated, as it could quote
+/// what it was sent.
+fn error_code(json: &serde_json::Value) -> &'static str {
+    let named = text(json, "error");
+    let mut known = KNOWN_ERRORS.into_iter();
+    known
+        .find(|code| Some(*code) == named)
+        .unwrap_or("no known error code")
+}
+
+/// What an endpoint's refusal means (RFC 6749 §5.2).
+fn refusal(status: u16, code: &'static str) -> Error {
+    match (status, code) {
+        (
+            _,
+            "invalid_grant"
+            | "invalid_client"
+            | "unauthorized_client"
+            | "access_denied"
+            | "invalid_scope"
+            | "interaction_required",
+        ) => Error::Auth(format!(
+            "the provider refused the sign-in ({code}); sign in again"
+        )),
+        (500.., _) => Error::Network(format!("token endpoint answered {status}")),
+        _ => Error::Protocol(format!("token endpoint answered {status} ({code})")),
     }
-    let access_token = text("access_token")
-        .ok_or_else(|| Error::Protocol("the token endpoint gave no access token".into()))?
-        .to_owned();
+}
+
+/// The tokens in a token endpoint's answer (RFC 6749 §5.1), or why it refused.
+fn tokens_from(status: u16, json: &serde_json::Value, asked: u64) -> Result<Tokens> {
+    if status != 200 {
+        return Err(refusal(status, error_code(json)));
+    }
+    let access_token = text(json, "access_token")
+        .ok_or_else(|| Error::Protocol("the token endpoint gave no access token".into()))?;
     let expires_in = json
         .get("expires_in")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(3600);
     Ok(Tokens {
-        access_token,
-        refresh_token: text("refresh_token").map(str::to_owned),
+        access_token: access_token.into(),
+        refresh_token: text(json, "refresh_token").map(Secret::from),
         expires_at: asked.saturating_add(expires_in),
     })
 }
@@ -570,7 +767,7 @@ fn wait_for_code(
     redirect: &Redirect,
     timeout: Duration,
     cancelled: &AtomicBool,
-) -> Result<String> {
+) -> Result<Secret> {
     let started = Instant::now();
     while started.elapsed() < timeout {
         if cancelled.load(Ordering::Relaxed) {
@@ -600,7 +797,7 @@ fn wait_for_code(
 
 /// Reads one request and, when it is the redirect, sends the browser on to a page of merle.email
 /// and returns its code, or the refusal it carries. The website gets neither.
-fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<String>> {
+fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<Secret>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = [0; 8192];
@@ -632,7 +829,7 @@ fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<
 /// `Host` header naming the listener and the request's `state`. A query with the state that
 /// carries an error instead is the user declining, reported as [`Error::Auth`] without
 /// reflecting what it says.
-fn redirected_code(request: &str, redirect: &Redirect) -> Option<Result<String>> {
+fn redirected_code(request: &str, redirect: &Redirect) -> Option<Result<Secret>> {
     let mut words = request.lines().next()?.split_whitespace();
     if words.next()? != "GET" {
         return None;
@@ -659,7 +856,7 @@ fn redirected_code(request: &str, redirect: &Redirect) -> Option<Result<String>>
 /// The code in a redirect's query whose `state` is `state`. A repeated `code`, `state` or
 /// `error`, or a code beside an error, is refused, so a polluted redirect can't slip in another
 /// code.
-fn callback_code(query: &str, state: &str) -> Option<Result<String>> {
+fn callback_code(query: &str, state: &str) -> Option<Result<Secret>> {
     let (mut code, mut given, mut error) = (None, None, None);
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -674,8 +871,8 @@ fn callback_code(query: &str, state: &str) -> Option<Result<String>> {
         }
     }
     match (given.as_deref() == Some(state), code, error) {
-        (true, Some(code), None) if !code.is_empty() => Some(Ok(code)),
-        (true, None, Some(_)) => Some(Err(Error::Auth("the sign-in was declined in the browser".into()))),
+        (true, Some(code), None) if !code.is_empty() => Some(Ok(code.into())),
+        (true, None, Some(_)) => Some(Err(declined())),
         _ => None,
     }
 }
@@ -729,7 +926,7 @@ mod tests {
         ];
         let pkce = Pkce::from_random(&random);
         assert_eq!(
-            (pkce.verifier.as_str(), pkce.challenge.as_str()),
+            (pkce.verifier.expose(), pkce.challenge.as_str()),
             (
                 "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
                 "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
@@ -784,12 +981,14 @@ mod tests {
         .into_iter()
         .map(Provider::for_host)
         .collect();
-        let microsoft = Provider::Microsoft.client_from(Some("ms-id"), None).unwrap();
+        let [google, microsoft] = [Provider::Google, Provider::Microsoft]
+            .map(|provider| provider.client_from(Some("id"), None).unwrap());
         assert_eq!(
             (
                 found,
                 (Provider::Google.scope(), microsoft.profile_scope.clone()),
                 microsoft.scope.split(' ').collect::<Vec<_>>(),
+                (google.device_url, microsoft.device_url.as_deref()),
                 microsoft.authorize_url.as_str(),
                 microsoft.redirect_host.as_str(),
                 Provider::from_key(Provider::Microsoft.key()),
@@ -808,6 +1007,10 @@ mod tests {
                     "https://outlook.office.com/SMTP.Send",
                     "offline_access"
                 ],
+                (
+                    None,
+                    Some("https://login.microsoftonline.com/common/oauth2/v2.0/devicecode")
+                ),
                 "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
                 "localhost",
                 Some(Provider::Microsoft),
@@ -879,7 +1082,7 @@ mod tests {
             port,
             &format!("GET /?code=c0de&state={state} HTTP/1.1\r\n{host}\r\n\r\n"),
         );
-        let tokens = waiting.join().unwrap().unwrap();
+        let grant = waiting.join().unwrap().unwrap();
         assert_eq!(
             (
                 refused,
@@ -888,7 +1091,7 @@ mod tests {
                     && answered.contains("\r\nReferrer-Policy: no-referrer\r\n")
                     && !answered.contains("c0de")
                     && !answered.contains(&state),
-                tokens.access_token.as_str(),
+                grant.access_token().unwrap().expose(),
                 endpoint.requests().len()
             ),
             ([true; 5], true, "at", 1)
@@ -914,7 +1117,7 @@ mod tests {
             port,
             &format!("GET /?state={state}&code=4%2Fc0de&scope=x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
         );
-        let tokens = waiting.join().unwrap().unwrap();
+        let grant = waiting.join().unwrap().unwrap();
         let request = &endpoint.requests()[0];
         let field = |name: &str| TokenEndpoint::field(request, name);
         let verifier = field("code_verifier").unwrap();
@@ -925,8 +1128,8 @@ mod tests {
                 field("redirect_uri"),
                 field("client_id").as_deref(),
                 URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
-                tokens.access_token.as_str(),
-                tokens.refresh_token.as_deref(),
+                grant.access_token().unwrap().expose(),
+                grant.refresh_token().expose(),
             ),
             (
                 Some("authorization_code"),
@@ -935,7 +1138,7 @@ mod tests {
                 Some("test-client"),
                 challenge,
                 "access-1",
-                Some("refresh-1"),
+                "refresh-1",
             )
         );
     }
@@ -959,10 +1162,241 @@ mod tests {
         assert!(endpoint.requests().is_empty());
     }
 
+    fn refused(code: &str) -> (u16, String) {
+        (400, format!(r#"{{"error":"{code}"}}"#))
+    }
+
+    /// The provider's answer to a [`DeviceSignIn`], with a code that lasts `expires_in` seconds.
+    fn device_code(expires_in: u64) -> (u16, String) {
+        let answer = serde_json::json!({
+            "device_code": "dev/ice", "user_code": "ABC-DEF", "interval": 5, "expires_in": expires_in,
+            "verification_uri": "https://login.invalid/device", "message": "Type it there."
+        });
+        (200, answer.to_string())
+    }
+
+    /// Goes through a device sign-in against `replies`, without the pauses, and returns them.
+    fn device_sign_in(
+        expires_in: u64,
+        replies: Vec<(u16, String)>,
+    ) -> (Result<Grant>, Vec<u64>, TokenEndpoint) {
+        let endpoint = TokenEndpoint::start([vec![device_code(expires_in)], replies].concat());
+        let sign_in = DeviceSignIn::start(test_client(&endpoint)).unwrap();
+        assert_eq!(
+            (sign_in.verification_uri(), sign_in.user_code()),
+            ("https://login.invalid/device", "ABC-DEF")
+        );
+        let mut pauses = Vec::new();
+        let grant = sign_in.poll(|pause| pauses.push(pause.as_secs()));
+        (grant, pauses, endpoint)
+    }
+
+    #[test]
+    fn a_device_sign_in_polls_no_faster_than_it_is_told_until_the_code_is_entered() {
+        let (grant, pauses, endpoint) = device_sign_in(
+            900,
+            vec![
+                refused("authorization_pending"),
+                refused("slow_down"),
+                refused("authorization_pending"),
+                (503, String::new()),
+                (200, TokenEndpoint::tokens("access", Some("refresh"), 3600)),
+            ],
+        );
+        let grant = grant.unwrap();
+        assert_eq!(pauses, [5, 5, 10, 10, 20]);
+        assert_eq!(
+            (
+                grant.access_token().unwrap().expose(),
+                grant.refresh_token().expose()
+            ),
+            ("access", "refresh")
+        );
+        let requests = endpoint.requests();
+        let fields = |form: &str| {
+            ["client_id", "scope", "grant_type", "device_code"].map(|name| TokenEndpoint::field(form, name))
+        };
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            fields(&requests[0]),
+            [some("test-client"), some("mail"), None, None]
+        );
+        let polled = [
+            some("test-client"),
+            None,
+            some("urn:ietf:params:oauth:grant-type:device_code"),
+            some("dev/ice"),
+        ];
+        assert_eq!(requests.len(), 6);
+        assert!(requests[1..].iter().all(|form| fields(form) == polled));
+    }
+
+    #[test]
+    fn a_device_sign_in_ends_when_it_is_declined_or_its_code_expires() {
+        let expired = "authentication failed: the code expired before the sign-in was done";
+        for (expires_in, answer, why, polls) in [
+            (
+                900,
+                "access_denied",
+                "authentication failed: the sign-in was declined in the browser",
+                1,
+            ),
+            (
+                900,
+                "authorization_declined",
+                "authentication failed: the sign-in was declined in the browser",
+                1,
+            ),
+            (900, "expired_token", expired, 1),
+            (
+                900,
+                "bad_verification_code",
+                "protocol error: token endpoint answered 400 (bad_verification_code)",
+                1,
+            ),
+            (12, "authorization_pending", expired, 2),
+        ] {
+            let (grant, pauses, endpoint) = device_sign_in(expires_in, vec![refused(answer); 9]);
+            assert_eq!(
+                (
+                    grant.map(drop).map_err(|error| error.to_string()),
+                    pauses.len(),
+                    endpoint.requests().len()
+                ),
+                (Err(why.to_owned()), polls, polls + 1),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_sign_in_needs_a_provider_that_offers_one() {
+        let start = |replies| {
+            let endpoint = TokenEndpoint::start(replies);
+            DeviceSignIn::start(test_client(&endpoint)).err()
+        };
+        assert!(matches!(
+            start(vec![refused("unauthorized_client")]),
+            Some(Error::Auth(_))
+        ));
+        assert!(matches!(
+            start(vec![(200, r#"{"user_code":"ABC-DEF"}"#.into())]),
+            Some(Error::Protocol(_))
+        ));
+        let google = Provider::Google.client_from(Some("id"), None).unwrap();
+        assert!(matches!(
+            DeviceSignIn::start(google).err(),
+            Some(Error::Protocol(_))
+        ));
+    }
+
+    #[test]
+    fn a_pasted_address_trades_its_code_with_the_verifier_of_its_link() {
+        let endpoint = TokenEndpoint::start(vec![(200, TokenEndpoint::tokens("at", Some("rt"), 3600))]);
+        let sign_in = PastedSignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
+        let url = sign_in.url().to_owned();
+        let (port, state) = redirect_parts(&url);
+        let address = format!(" http://127.0.0.1:{port}/?state={state}&code=4%2Fc0de&scope=mail#\n");
+        let grant = sign_in.finish(&address).unwrap();
+        let request = &endpoint.requests()[0];
+        let field = |name: &str| TokenEndpoint::field(request, name).unwrap();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(field("code_verifier").as_bytes()));
+        assert!(url.contains(&format!(
+            "&code_challenge={challenge}&code_challenge_method=S256&"
+        )));
+        assert_eq!(
+            (
+                field("grant_type").as_str(),
+                field("code").as_str(),
+                field("redirect_uri"),
+                grant.refresh_token().expose(),
+            ),
+            (
+                "authorization_code",
+                "4/c0de",
+                format!("http://127.0.0.1:{port}/"),
+                "rt"
+            )
+        );
+    }
+
+    #[test]
+    fn a_mismatched_or_replayed_address_is_refused_and_nothing_is_asked() {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let start = || PastedSignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
+        let used = {
+            let (port, state) = redirect_parts(start().url());
+            format!("http://127.0.0.1:{port}/?code=c&state={state}")
+        };
+        for change in [
+            |_, _| String::new(),
+            |port, _| format!("http://127.0.0.1:{port}/?code=c"),
+            |port, _| format!("http://127.0.0.1:{port}/?code=c&state=other"),
+            |port, state| format!("http://127.0.0.1:{port}/?code=c&code=d&state={state}"),
+            |port, state| format!("http://127.0.0.1:{port}/?code=c&state={state}&state={state}"),
+            |port, state| format!("http://127.0.0.1:{port}/?code=c&error=e&state={state}"),
+            |port, state| format!("http://127.0.0.1:{port}/?code=&state={state}"),
+            |port, state| format!("http://127.0.0.1:{port}/callback?code=c&state={state}"),
+            |port, state| format!("http://127.0.0.1:{port}1/?code=c&state={state}"),
+            |port, state| format!("http://127.0.0.1:{port}@evil.example/?code=c&state={state}"),
+            |port, state| format!("https://127.0.0.1:{port}/?code=c&state={state}"),
+            |port, state| format!("http://localhost:{port}/?code=c&state={state}"),
+            |_, state| format!("code=c&state={state}"),
+        ] as [fn(u16, String) -> String; 13]
+        {
+            let sign_in = start();
+            let (port, state) = redirect_parts(sign_in.url());
+            let address = change(port, state);
+            let refused = sign_in.finish(&address).err();
+            assert!(
+                matches!(refused, Some(Error::Protocol(_))),
+                "{address}: {refused:?}"
+            );
+        }
+        let replayed = start().finish(&used).err();
+        assert!(matches!(replayed, Some(Error::Protocol(_))), "{replayed:?}");
+        let sign_in = start();
+        let (port, state) = redirect_parts(sign_in.url());
+        let declined = sign_in.finish(&format!(
+            "http://127.0.0.1:{port}/?error=access_denied&state={state}"
+        ));
+        assert!(matches!(declined.err(), Some(Error::Auth(_))));
+        assert_eq!(endpoint.requests(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_pasted_sign_in_opens_no_port() {
+        let google = Provider::Google.client_from(Some("id"), None).unwrap();
+        let sign_in = PastedSignIn::start(google, "ada@example.org").unwrap();
+        let (port, _) = redirect_parts(sign_in.url());
+        assert!(port >= 0xc000, "{port}");
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(TcpStream::connect(("::1", port)).is_err());
+        drop(sign_in);
+    }
+
+    #[test]
+    fn a_refusal_names_only_the_errors_it_knows() {
+        let endpoint = TokenEndpoint::start(vec![
+            refused("invalid_request"),
+            refused("the refresh-1 you sent"),
+        ]);
+        let grant = Grant::new(test_client(&endpoint), "refresh-1".into());
+        let why = || grant.access_token().unwrap_err().to_string();
+        assert_eq!(
+            [why(), why()],
+            [
+                "protocol error: token endpoint answered 400 (invalid_request)",
+                "protocol error: token endpoint answered 400 (no known error code)"
+            ]
+        );
+    }
+
     #[test]
     fn the_expiry_is_a_unix_timestamp() {
         let before = unix_now();
-        let tokens = tokens_from(200, r#"{"access_token":"a","expires_in":120}"#, before).unwrap();
+        let json = serde_json::json!({"access_token": "a", "expires_in": 120});
+        let tokens = tokens_from(200, &json, before).unwrap();
         assert_eq!(tokens.expires_at, before + 120);
         assert!(before > 1_700_000_000);
     }
@@ -1042,12 +1476,16 @@ mod tests {
                 r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#
                     .into(),
             ),
+            (400, r#"{"error":"interaction_required"}"#.into()),
             (503, String::new()),
         ]);
         let grant = Grant::new(test_client(&endpoint), "revoked-refresh".into());
         let revoked = grant.access_token().unwrap_err();
+        let interaction = grant.access_token().unwrap_err();
         let unavailable = grant.access_token().unwrap_err();
         assert!(matches!(revoked, Error::Auth(_)), "{revoked:?}");
+        assert!(matches!(interaction, Error::Auth(_)), "{interaction:?}");
+        assert!(interaction.to_string().contains("interaction_required"));
         assert!(matches!(unavailable, Error::Network(_)), "{unavailable:?}");
         assert!(!revoked.to_string().contains("revoked-refresh"));
     }

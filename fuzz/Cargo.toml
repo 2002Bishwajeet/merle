@@ -12,6 +12,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+engine = { path = "../crates/engine" }
 html5ever = "0.40"
 imap = { path = "../crates/imap", features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
@@ -36,6 +37,13 @@ bench = false
 [[bin]]
 name = "mime"
 path = "fuzz_targets/mime.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth"
+path = "fuzz_targets/oauth.rs"
 test = false
 doc = false
 bench = false

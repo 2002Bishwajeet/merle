@@ -35,6 +35,7 @@ It writes its result to `.harness/gate.json`.
 - `attachments`: a file through the readers agents are given attachments by: text, HTML, PDF, DOCX, ODT and images;
 - `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
 - `mime`: a raw message through `crates/mime`'s parser and decoders;
+- `oauth`: the address pasted to end a sign-in on a server;
 - `pgp`: a raw message through `crates/pgp`, as a protected message and as each form of key;
 - `sanitize`: HTML through the sanitiser. Its output, parsed again, must hold no script, event handler or fetchable URL.
 

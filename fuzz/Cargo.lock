@@ -1797,6 +1797,7 @@ dependencies = [
 name = "fuzz"
 version = "0.0.0"
 dependencies = [
+ "engine",
  "html5ever",
  "imap",
  "libfuzzer-sys",

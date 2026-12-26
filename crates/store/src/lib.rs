@@ -196,6 +196,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0050_agent_grants.sql"),
     include_str!("../migrations/0051_google_photo.sql"),
     include_str!("../migrations/0052_agent_agreement.sql"),
+    include_str!("../migrations/0053_login_refused.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

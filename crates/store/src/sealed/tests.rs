@@ -11,7 +11,7 @@ use zeroize::ZeroizeOnDrop;
 
 use super::*;
 use crate::key::tests::account as mail_account;
-use crate::key::{credential_in, open_backend_in, rotate_in};
+use crate::key::{account_credential, open_backend_in, rotate_in};
 use crate::passphrase::derive;
 use crate::{
     Backend, DATABASE, HOME_VARIABLE, Holder, Passwords, RootKeyExport, ServerConfig, SyncLock,
@@ -192,7 +192,8 @@ fn refresh(passwords: &Passwords, token: &str) -> Option<String> {
     let client = test_client(&endpoint);
     let mut account = mail_account(1);
     account.oauth = Some(Provider::Google);
-    let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap() else {
+    let Credential::OAuth(grant) = account_credential(passwords.clone(), &account, Some(client)).unwrap()
+    else {
         panic!("an OAuth account signs in with a grant");
     };
     grant.access_token().unwrap();
@@ -527,9 +528,9 @@ fn a_sealed_password_signs_its_account_in() {
     let server = Server::new();
     let passwords = server.passwords();
     let account = mail_account(7);
-    let refused = credential_in(passwords.clone(), &account, None).unwrap_err();
+    let refused = account_credential(passwords.clone(), &account, None).unwrap_err();
     passwords.set(HOST, "ada", "hunter2").unwrap();
-    let credential = credential_in(passwords, &account, None).unwrap();
+    let credential = account_credential(passwords, &account, None).unwrap();
     assert_eq!(
         (refused, credential.secret().expose()),
         (Error::NoSuchSecret(7), "hunter2")
@@ -544,7 +545,7 @@ fn a_sealed_refresh_token_cannot_sign_in_without_this_builds_client() {
     let mut account = mail_account(1);
     account.oauth = Some(Provider::Microsoft);
     assert!(matches!(
-        credential_in(passwords, &account, None),
+        account_credential(passwords, &account, None),
         Err(Error::Key(_))
     ));
 }
@@ -557,7 +558,7 @@ fn a_store_that_fails_to_read_save_or_remove_a_sealed_password_says_which() {
     passwords.set(HOST, "ada", "one").unwrap();
     opened.store.conn.execute_batch("DROP TABLE credentials").unwrap();
     let read = passwords.get(HOST, "ada");
-    let sign_in = credential_in(passwords.clone(), &mail_account(1), None).unwrap_err();
+    let sign_in = account_credential(passwords.clone(), &mail_account(1), None).unwrap_err();
     let saved = passwords.set(HOST, "ada", "two");
     let removed = passwords.delete(HOST, "ada");
     assert!(
@@ -732,7 +733,9 @@ fn log_everything_fail_and_crash() {
     );
     let mut stranger = mail_account(9);
     stranger.username = "nobody".into();
-    let error = credential_in(passwords.clone(), &stranger, None).err().unwrap();
+    let error = account_credential(passwords.clone(), &stranger, None)
+        .err()
+        .unwrap();
     log::error!("{error} {error:?}");
 
     write_credentials(&credentials, &root[..31], PINNED_SRK);

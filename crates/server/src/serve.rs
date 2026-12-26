@@ -18,8 +18,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
-use crate::keys;
 use crate::mcp::{self, Endpoint};
+use crate::{keys, oauth};
 
 /// How long mail that is on its way when the server is told to stop has to get out. What doesn't stays
 /// queued for the next start.
@@ -155,13 +155,30 @@ struct Syncing {
     failing_since: Option<SystemTime>,
 }
 
+impl Syncing {
+    /// Whether its server refused how it signed in, and `passwords` has something else by now.
+    fn signed_in_again(&self, passwords: &Passwords) -> bool {
+        let Some(worker) = self
+            .worker
+            .as_ref()
+            .filter(|_| self.status == Status::LoginRefused)
+        else {
+            return false;
+        };
+        let saved = passwords.get(&self.account.host, &self.account.username);
+        matches!(saved, Ok(Some(secret)) if secret != worker.login().credential.secret())
+    }
+}
+
 impl Server<'_> {
-    /// Stops the accounts that were removed, or saved differently, and starts those that are new.
+    /// Stops the accounts that were removed, saved differently or signed in again, and starts those that
+    /// are new, or changed.
     async fn look_for_accounts(&mut self) -> Result<(), mail_store::Error> {
         let saved = self.store.accounts()?;
+        let passwords = &self.passwords;
         let gone: Vec<Syncing> = self
             .accounts
-            .extract_if(|_, syncing| !saved.contains(&syncing.account))
+            .extract_if(|_, syncing| !saved.contains(&syncing.account) || syncing.signed_in_again(passwords))
             .map(|(_, syncing)| syncing)
             .collect();
         for syncing in gone {
@@ -170,7 +187,11 @@ impl Server<'_> {
             {
                 log::warn!("an account didn't stop in time and is cut off");
             }
-            log::info!("account {} was removed or changed", syncing.account.id.0);
+            let id = syncing.account.id.0;
+            match saved.contains(&syncing.account) {
+                true => log::info!("account {id} was signed in again"),
+                false => log::info!("account {id} was removed or changed"),
+            }
         }
         for account in saved {
             if !self.accounts.contains_key(&account.id) {
@@ -183,7 +204,8 @@ impl Server<'_> {
     fn start(&mut self, account: Account) -> Result<(), mail_store::Error> {
         let id = account.id;
         let failing_since = self.store.failing_since(id)?;
-        let (worker, status) = match account_credential(self.passwords.clone(), &account) {
+        let client = account.oauth.and_then(oauth::client);
+        let (worker, status) = match account_credential(self.passwords.clone(), &account, client) {
             Ok(credential) => {
                 let login = Login::new(&account, credential, self.tls.clone());
                 let (opened_from, reporter) = (self.opened_from.clone(), self.reporter.clone());
@@ -364,6 +386,7 @@ impl Server<'_> {
         };
         let since = status.failing_since(syncing.failing_since);
         let id = account.0;
+        let refused = status == Status::LoginRefused && syncing.status != status;
         if syncing.status != status {
             match &status {
                 Status::Syncing | Status::NoPassword => {}
@@ -371,6 +394,11 @@ impl Server<'_> {
                 Status::Offline => log::warn!("account {id} can't reach its server and tries again"),
                 Status::Untrusted => log::warn!("account {id}: its server's certificate is refused"),
                 Status::InUse => log::warn!("account {id}: another app reads its mailbox"),
+                Status::LoginRefused if syncing.account.oauth.is_some() => {
+                    log::error!(
+                        "account {id} needs signing in again: run `account add --oauth` with its address"
+                    );
+                }
                 Status::LoginRefused => {
                     log::error!(
                         "account {id}: its server refused the sign-in, so it stops until the next start"
@@ -381,6 +409,9 @@ impl Server<'_> {
             syncing.status = status;
         }
         self.set_failing_since(account, since);
+        if refused && let Err(error) = self.store.set_login_refused(account) {
+            log::warn!("can't save that account {id} needs signing in again: {error}");
+        }
     }
 
     /// Keeps when `account`'s trouble started, for whoever opens the profile next.
