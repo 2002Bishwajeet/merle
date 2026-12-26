@@ -732,9 +732,18 @@ async fn an_idle_session_expires() {
         .await
         .map_err(|answer| answer.body)
         .unwrap();
-    sleep(Duration::from_secs(2)).await;
     let late = request("POST", here, &in_session(&token, &session), &searching());
-    assert_eq!(send(here, &late).await.status, 404);
+    // Asking keeps the session, so each wait is longer than the last.
+    let mut idle = Duration::from_millis(400);
+    loop {
+        sleep(idle).await;
+        let status = send(here, &late).await.status;
+        if status == 404 {
+            break;
+        }
+        assert!(status == 200 && idle < PATIENCE, "{status} after {idle:?}");
+        idle *= 2;
+    }
 }
 
 #[tokio::test]

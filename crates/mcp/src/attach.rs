@@ -204,46 +204,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refusals_of_a_program_point_to_settings() {
-        assert_eq!(
-            checked("setup.exe", "application/octet-stream", b"MZ\x90", false),
-            Err(Refused::Executable("setup.exe".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_of_a_program_lift_when_the_user_allows_them() {
-        assert_eq!(
-            checked("setup.exe", "application/octet-stream", b"MZ\x90", true),
-            Ok("setup.exe".into())
-        );
-    }
-
-    #[test]
-    fn refusals_catch_a_program_by_its_bytes() {
-        assert_eq!(
-            checked("invoice.pdf", "application/pdf", b"MZ\x90", false),
-            Err(Refused::Executable("invoice.pdf".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_catch_a_type_the_bytes_contradict() {
-        assert_eq!(
-            checked("photo.png", "image/png", b"%PDF-1.7", false),
-            Err(Refused::WrongType {
-                name: "photo.png".into(),
-                content_type: "image/png".into()
-            })
-        );
-    }
-
-    #[test]
-    fn refusals_catch_parameters_in_the_type() {
-        assert_eq!(
-            checked("a.txt", "text/plain; name=b.exe", b"hi", false),
-            Err(Refused::NotAType("text/plain; name=b.exe".into()))
-        );
+    fn a_file_is_refused_for_what_its_name_type_and_bytes_say() {
+        let program = |name: &str| Err(Refused::Executable(name.into()));
+        for (name, content_type, bytes, programs_allowed, expected) in [
+            (
+                "setup.exe",
+                "application/octet-stream",
+                &b"MZ\x90"[..],
+                false,
+                program("setup.exe"),
+            ),
+            (
+                "setup.exe",
+                "application/octet-stream",
+                b"MZ\x90",
+                true,
+                Ok("setup.exe".into()),
+            ),
+            (
+                "invoice.pdf",
+                "application/pdf",
+                b"MZ\x90",
+                false,
+                program("invoice.pdf"),
+            ),
+            (
+                "photo.png",
+                "image/png",
+                b"%PDF-1.7",
+                false,
+                Err(Refused::WrongType {
+                    name: "photo.png".into(),
+                    content_type: "image/png".into(),
+                }),
+            ),
+            (
+                "a.txt",
+                "text/plain; name=b.exe",
+                b"hi",
+                false,
+                Err(Refused::NotAType("text/plain; name=b.exe".into())),
+            ),
+            (
+                "q1/re\u{7}port.pdf",
+                "application/pdf",
+                b"%PDF-1.7",
+                false,
+                Ok("q1_report.pdf".into()),
+            ),
+        ] {
+            assert_eq!(
+                checked(name, content_type, bytes, programs_allowed),
+                expected,
+                "{name:?} as {content_type}"
+            );
+        }
     }
 
     #[test]
@@ -274,58 +289,26 @@ mod tests {
     }
 
     #[test]
-    fn refusals_of_an_inline_image_need_it_shown() {
-        assert_eq!(
-            check_inline(&[inline("chart@x")], &draft("<p>no image</p>")),
-            Err(Refused::NotShown("chart@x".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_of_an_inline_image_take_a_clean_content_id() {
-        assert_eq!(
-            check_inline(&[inline("a\"><b")], &draft("cid:a\"><b")),
-            Err(Refused::BadContentId("a\"><b".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_of_an_inline_image_catch_a_repeated_content_id() {
-        assert_eq!(
-            check_inline(&[inline("a"), inline("a")], &draft("cid:a")),
-            Err(Refused::ContentIdTwice("a".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_of_an_inline_image_catch_one_only_the_text_names() {
-        assert_eq!(
-            check_inline(&[inline("chart@x")], &draft("<p>See cid:chart@x</p>")),
-            Err(Refused::NotShown("chart@x".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_catch_an_image_nothing_attached_is() {
-        assert_eq!(
-            check_inline(&[inline("a")], &draft("<img src=\"cid:a\"><img src=\"cid:ab\">")),
-            Err(Refused::NoSuchImage("ab".into()))
-        );
-    }
-
-    #[test]
-    fn refusals_leave_a_shown_inline_image_alone() {
-        assert_eq!(
-            check_inline(&[inline("chart@x")], &draft("<img src=\"cid:chart@x\">")),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn refusals_leave_a_clean_name_alone() {
-        assert_eq!(
-            checked("q1/re\u{7}port.pdf", "application/pdf", b"%PDF-1.7", false),
-            Ok("q1_report.pdf".into())
-        );
+    fn an_inline_image_is_refused_unless_the_html_shows_it_once_by_a_clean_content_id() {
+        let not_shown = || Err(Refused::NotShown("chart@x".into()));
+        for (given, html, expected) in [
+            (&["chart@x"][..], "<img src=\"cid:chart@x\">", Ok(())),
+            (&["chart@x"], "<p>no image</p>", not_shown()),
+            (&["chart@x"], "<p>See cid:chart@x</p>", not_shown()),
+            (
+                &["a\"><b"],
+                "cid:a\"><b",
+                Err(Refused::BadContentId("a\"><b".into())),
+            ),
+            (&["a", "a"], "cid:a", Err(Refused::ContentIdTwice("a".into()))),
+            (
+                &["a"],
+                "<img src=\"cid:a\"><img src=\"cid:ab\">",
+                Err(Refused::NoSuchImage("ab".into())),
+            ),
+        ] {
+            let given: Vec<Attachment> = given.iter().map(|id| inline(id)).collect();
+            assert_eq!(check_inline(&given, &draft(html)), expected, "{html}");
+        }
     }
 }
