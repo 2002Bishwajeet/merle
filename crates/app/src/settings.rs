@@ -625,6 +625,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_inbox_area_asks_for_pictures_or_always_loads_them(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        let choices = ["pictures-ask", "pictures-always"];
+        let chosen = |cx: &mut TestAppContext| {
+            choices.map(|id| opened.find(id, cx).expect("the choice shows").checked() == Some(true))
+        };
+        let said = choices.map(|id| opened.find(id, cx).unwrap().label().map(str::to_owned));
+        let before = (chosen(cx), opened.stored(cx).load_pictures);
+        opened.click("pictures-always", cx);
+        let after = (chosen(cx), opened.stored(cx).load_pictures);
+        assert_eq!(
+            said.each_ref().map(Option::as_deref),
+            [
+                Some(
+                    "Ask for each message. Senders can't see that you opened their mail. This is how Merle comes."
+                ),
+                Some("Always load. Senders can see when you open their mail, and your IP address."),
+            ]
+        );
+        assert_eq!((before, after), (([true, false], false), ([false, true], true)));
+    }
+
+    #[gpui_kit::test]
     async fn the_inbox_area_renames_categories_and_turns_them_off(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::Inbox, cx);

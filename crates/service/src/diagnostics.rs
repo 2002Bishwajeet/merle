@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use env_logger::{Env, Target};
 use jiff::Timestamp;
-use log::{LevelFilter, Log, Metadata, Record};
+use log::{Level, LevelFilter, Log, Metadata, Record};
 use mail_store::create_private;
 
 /// The workspace's crates, which log no payload at any level: of an error that can quote a mail server,
@@ -35,6 +35,10 @@ const OURS: [&str; 13] = [
 /// key's user IDs and packets, `lopdf` the objects of an attached PDF, `rmcp` the ids of sessions, and GPUI's
 /// text view, in a debug build, the mail it shows.
 const QUOTE_PAYLOADS: [&str; 4] = ["pgp", "lopdf", "rmcp", "gpui_base::text"];
+
+/// A library whose every warning says that it mended a server's answer, which nobody can act on: it warns
+/// about once a second while Gmail syncs. Its errors are logged.
+const RECTIFIES: &str = "imap_codec";
 
 /// The log and those before it, newest first. Every program that has the profile open writes to them.
 const LOGS: [&str; 3] = ["merle.log", "merle.1.log", "merle.2.log"];
@@ -159,7 +163,8 @@ fn drop_old_reports(directory: &Path) -> io::Result<()> {
 }
 
 /// A logger that hears other libraries from `info` up only, whatever its filter says: below that, some log
-/// the bytes they send and receive, which hold passwords, tokens and mail. It never hears [`QUOTE_PAYLOADS`].
+/// the bytes they send and receive, which hold passwords, tokens and mail. It never hears [`QUOTE_PAYLOADS`],
+/// or the warnings of [`RECTIFIES`].
 struct Capped<L>(L);
 
 impl<L: Log> Log for Capped<L> {
@@ -184,7 +189,9 @@ fn may_log(metadata: &Metadata) -> bool {
         let rest = target.strip_prefix(module);
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
     };
-    !QUOTE_PAYLOADS.iter().any(is_in) && (metadata.level() <= LevelFilter::Info || OURS.iter().any(is_in))
+    !QUOTE_PAYLOADS.iter().any(is_in)
+        && !(metadata.level() == Level::Warn && is_in(&RECTIFIES))
+        && (metadata.level() <= LevelFilter::Info || OURS.iter().any(is_in))
 }
 
 /// Escapes control characters, so text from elsewhere can't start a line of its own or steer a terminal.
@@ -209,7 +216,6 @@ mod tests {
 
     use engine::oauth::Grant;
     use engine::testing::{TokenEndpoint, test_client};
-    use log::Level;
     use mail_pgp::PublicKey;
     use mail_pgp::testing::TestKey;
     use mail_store::{Key, Store};
@@ -285,6 +291,22 @@ mod tests {
         }
         let expected = "ERROR gpui_base::dock: \nINFO gpui_base::dock: \nERROR mail_pgp::keys: \n\
                         INFO mail_pgp::keys: \nTRACE mail_pgp::keys: \n";
+        assert_eq!(capture.text(), expected);
+    }
+
+    #[test]
+    fn the_imap_parsers_warnings_are_never_logged() {
+        let capture = Capture::default();
+        let logger = Capped(capture.clone());
+        for target in ["imap_codec", "imap_codec::response", "imap::session"] {
+            for level in [Level::Error, Level::Warn, Level::Info] {
+                let metadata = Metadata::builder().level(level).target(target).build();
+                logger.log(&Record::builder().metadata(metadata).build());
+            }
+        }
+        let expected = "ERROR imap_codec: \nINFO imap_codec: \nERROR imap_codec::response: \n\
+                        INFO imap_codec::response: \nERROR imap::session: \nWARN imap::session: \n\
+                        INFO imap::session: \n";
         assert_eq!(capture.text(), expected);
     }
 

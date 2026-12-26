@@ -29,6 +29,19 @@ pub(crate) struct Gravatar {
     via: Option<String>,
 }
 
+/// Makes requests that each end within `timeout`, over HTTPS only if `https_only`, follow no redirects and
+/// say nothing of the user but the app's name.
+pub(crate) fn agent(https_only: bool, timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .https_only(https_only)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent("Merle")
+        .build()
+        .into()
+}
+
 impl Default for Gravatar {
     fn default() -> Self {
         Self::new(None, TIMEOUT)
@@ -37,15 +50,8 @@ impl Default for Gravatar {
 
 impl Gravatar {
     fn new(via: Option<String>, timeout: Duration) -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .https_only(via.is_none())
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .user_agent("Merle")
-            .build();
         Self {
-            agent: config.into(),
+            agent: agent(via.is_none(), timeout),
             via,
         }
     }
