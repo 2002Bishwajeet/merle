@@ -834,9 +834,13 @@ impl Mail {
         })
     }
 
-    /// Generates a key for `owner`, keeping its secret key in the store.
+    /// Generates a key for `owner`, keeping its secret key in the store. Their mail uses it from now
+    /// on, even when an older key that can't be used is extended later.
     pub fn generate_key(&mut self, owner: &Address) -> Result<PublicKey, String> {
-        mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(|error| error.to_string())
+        let key =
+            mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(|error| error.to_string())?;
+        self.put_key_first(&key.fingerprint())?;
+        Ok(key)
     }
 
     /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
@@ -5587,6 +5591,34 @@ pub(crate) mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert!(armored.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended(cx: &mut TestAppContext) {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let (_directory, mail) = open(cx);
+        let ada = Address {
+            name: None,
+            email: "ada@example.org".into(),
+        };
+        let (old, new, extending) = mail.update(cx, |mail, cx| {
+            let old = TestKey::new(&[&ada.email])
+                .bind(Subkey::Encryption, 1, Some(10))
+                .save(&mut Keys(&mut mail.store))
+                .fingerprint();
+            let new = mail.generate_key(&ada).unwrap().fingerprint();
+            let extending = mail.set_key_expiry(old.clone(), None, cx);
+            (old, new, extending)
+        });
+        extending.await.unwrap();
+        let keys = mail.update(cx, |mail, _| mail.public_keys()).unwrap();
+        let now = SystemTime::now();
+        let used = [mail_pgp::own_signing_key, mail_pgp::own_encryption_key]
+            .map(|used| used(&keys, &ada.email, now).map(PublicKey::fingerprint));
+        let usable = keys
+            .iter()
+            .any(|key| key.fingerprint() == old && key.encrypts_for(&ada.email, now));
+        assert_eq!((used, usable), ([Some(new.clone()), Some(new)], true));
     }
 
     #[gpui_kit::test]
