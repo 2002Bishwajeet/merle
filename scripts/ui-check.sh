@@ -5,10 +5,10 @@
 # fixture that doesn't start fails the check), after the first-launch/ ones, which each start from an empty profile.
 # The others share one profile, which holds a demo account of 10,000 messages next to the fixture's. Last, with the
 # fixture, it measures the memory of the real window under Xvfb after a first sync of 10,000 messages, closed to the
-# tray and after a restart, and its CPU time and wake-ups at rest (scripts/ui/memory.sh, which holds the budgets). From seeding the fixture to the end it
-# holds the host-wide lock the fixture_* tests take (crates/fixture), so it never resets the server under another
-# worktree's tests; the fixture starts and seeds while the app builds. Renders with Mesa lavapipe when it is
-# installed, so local and CI numbers compare. Exits non-zero on any failure.
+# tray and after a restart, and its CPU time and wake-ups at rest (scripts/ui/memory.sh, which holds the budgets). From
+# seeding the fixture to the end it holds the host-wide lock the fixture_* tests take (crates/fixture), so it never
+# resets the server under another worktree's tests; the fixture starts and seeds while the app builds. Renders with
+# Mesa lavapipe when it is installed, so local and CI numbers compare. Exits non-zero on any failure.
 #   scripts/ui-check.sh
 #   EVIDENCE_DIR=evidence/13 scripts/ui-check.sh
 set -uo pipefail

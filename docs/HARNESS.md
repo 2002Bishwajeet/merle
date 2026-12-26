@@ -50,7 +50,7 @@ It needs nightly Rust and cargo-fuzz: `rustup toolchain install nightly --profil
 UI changes are verified headlessly:
 - GPUI test contexts for interaction;
 - the app's driver under `xvfb-run` for scripted flows that end in screenshots (`scripts/ui-check.sh`, `scripts/ui/*.txt`);
-- `scripts/ui/memory.sh` for memory, which reads it with `scripts/rss.sh` (below).
+- `scripts/ui/memory.sh` for memory, CPU time and wake-ups at rest, which it reads with `scripts/rss.sh` (below).
 
 On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
@@ -69,6 +69,19 @@ The check also fails when the first sync leaves over 25 MB more private memory t
 CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle.
 
 Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
+
+### CPU at rest
+
+`scripts/ui/memory.sh` also watches the app for 60 seconds twice, when all mail is synced and nothing is focused, with `scripts/rss.sh --idle`. That prints the CPU time used, the wake-ups a second in all and for each thread, and the bytes read and written outside sockets. A thread wakes once for each time it waited. After each reading a message arrives, and has to show within seconds: so the account was connected and in IDLE all along.
+
+| Reading | Budget | Goal |
+|---|---|---|
+| the window closed to the tray | not measured yet | under 0.1% of one core and under 2 wake-ups a second |
+| the window open, after a restart | not measured yet | under 0.2% of one core |
+
+The budgets are what CI's release build measured plus 20%, and change like the memory ones.
+
+On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
 

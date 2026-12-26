@@ -11,7 +11,8 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
 synced_budget=222 closed_budget=138 restart_budget=207
-tray_cpu=0.1 tray_wakes=2 open_cpu=100 open_wakes=1000
+# 0 until CI has measured them (#740).
+tray_cpu=0 tray_wakes=0 open_cpu=0 open_wakes=0
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
