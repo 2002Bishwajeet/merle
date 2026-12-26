@@ -43,6 +43,7 @@ use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
 use crate::components::{Avatar, BodyNotice, EmptyState, ReaderHeader, Trust, loading_bar};
+use crate::launch;
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -1692,7 +1693,7 @@ impl Reader {
                 }
                 match written {
                     _ if transfer.cancelled() => {}
-                    Ok(()) if open => cx.open_with_system(&to),
+                    Ok(()) if open => launch::file(&to, cx),
                     Ok(()) => window.push_notification(format!("Saved {name}."), cx),
                     Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
                 }
@@ -2420,6 +2421,7 @@ impl Reader {
                         .child(
                             TextView::markdown(("markdown", id), markdown)
                                 .selectable(true)
+                                .on_link_click(|url, event, _, cx| launch::link(url, event, cx))
                                 .link(|link, _| {
                                     mail_render::opens_externally(&link.url).then(|| link.clone())
                                 }),
@@ -2784,7 +2786,7 @@ fn render_page_element(
                 .on_click(move |event, _, cx| {
                     if !matches!(event, ClickEvent::Keyboard(click) if click.button == KeyboardButton::Space)
                     {
-                        cx.open_url(&href);
+                        launch::url(&href, cx);
                     }
                 })
         });
