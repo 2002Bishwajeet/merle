@@ -7326,9 +7326,9 @@ mod tests {
 
     /// The rows each category lists.
     fn listed_by_category(demo: &Demo, cx: &mut TestAppContext) -> Vec<usize> {
-        Category::ALL
-            .iter()
-            .map(|&category| {
+        Category::BUILT_IN
+            .into_iter()
+            .map(|category| {
                 demo.run(cx, &move |inbox, window, cx| {
                     inbox.show_category(category, window, cx);
                 })
@@ -7416,7 +7416,7 @@ mod tests {
         demo.mail.update(cx, |mail, cx| {
             crate::demo::categorise(mail.store_mut()).unwrap();
             let turn_off = |settings: &mut engine::Settings| {
-                for &category in Category::ALL {
+                for category in Category::BUILT_IN {
                     settings.categories.turn_on(category, false);
                 }
             };
@@ -7438,7 +7438,7 @@ mod tests {
     #[test]
     fn the_categories_flow_shoots_every_view_in_light_and_dark() {
         let flow = include_str!("../../../scripts/ui/categories.txt");
-        for category in Category::ALL.iter().map(|category| category.key()) {
+        for category in Category::BUILT_IN.map(Category::key) {
             for appearance in ["light", "dark"] {
                 let shot = format!("-{category}-{appearance}.png");
                 assert!(

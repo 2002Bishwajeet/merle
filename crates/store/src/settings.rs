@@ -2,16 +2,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Accent, Acceptance, AccountAccess, AccountId, AgentAccess, AgentTool, Agents, Appearance, Categories,
-    Category, ComposeCorner, ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH,
-    MIN_LIST_WIDTH, MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace,
-    SenderPhotos, Settings, TextSize, ToolAccess, UpdateChannel,
+    ComposeCorner, ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
+    MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings,
+    TextSize, ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 use zeroize::Zeroizing;
 
 use crate::messages::unix_seconds;
 use crate::sealed::{SECRET_KEYS, SMIME_KEYS};
-use crate::{Result, Store};
+use crate::{Result, Store, tabs};
 
 const APPEARANCE: &str = "appearance";
 const DENSITY: &str = "density";
@@ -90,11 +90,6 @@ fn notify_mail_setting(account: AccountId) -> String {
     format!("{NOTIFY_MAIL}{}", account.0)
 }
 
-/// The settings that turn `category` off and name it.
-fn category_settings(category: Category) -> [String; 2] {
-    ["category_off", "category_name"].map(|setting| format!("{setting}_{}", category.key()))
-}
-
 impl Store {
     /// The saved settings; the default for any never saved, or saved by a newer version.
     pub fn settings(&self) -> Result<Settings> {
@@ -157,15 +152,10 @@ impl Store {
             junk.set_filter(account, filter);
             junk.trust_server(account, trusted);
         }
-        let mut categories = Categories {
+        let categories = Categories {
+            tabs: tabs::kept(conn)?,
             on_server: flag(CATEGORIES_ON_SERVER, defaults.categories.on_server),
-            ..Categories::default()
         };
-        for &category in Category::ALL {
-            let [off, name] = category_settings(category);
-            categories.turn_on(category, !flag(&off, false));
-            categories.rename(category, value(&name).unwrap_or_default());
-        }
         let mut mailboxes = conn.prepare(
             "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
         )?;
@@ -280,15 +270,6 @@ impl Store {
             .to_string();
         let quiet_from = settings.quiet_from.to_string();
         let quiet_to = settings.quiet_to.to_string();
-        let categories = &settings.categories;
-        let by_category = Category::ALL.iter().flat_map(|&category| {
-            let [off, name] = category_settings(category);
-            let renamed = categories.names.iter().find(|(named, _)| *named == category);
-            [
-                (off, flag(!categories.is_on(category))),
-                (name, renamed.map_or("", |(_, name)| name)),
-            ]
-        });
         let values = [
             (APPEARANCE, settings.appearance.key()),
             (DENSITY, settings.density.key()),
@@ -320,7 +301,7 @@ impl Store {
             (COMPANY_LOGOS, flag(settings.company_logos)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
-            (CATEGORIES_ON_SERVER, flag(categories.on_server)),
+            (CATEGORIES_ON_SERVER, flag(settings.categories.on_server)),
         ];
         let values = values.map(|(name, value)| (name.to_owned(), value));
         let notify = &settings.notify_accounts;
@@ -331,13 +312,14 @@ impl Store {
             "DELETE FROM settings WHERE name GLOB ?1",
             [format!("{NOTIFY_MAIL}*")],
         )?;
-        for (name, value) in values.into_iter().chain(by_category).chain(by_account) {
+        for (name, value) in values.into_iter().chain(by_account) {
             tx.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = ?2",
                 params![name, value],
             )?;
         }
+        tabs::keep(tx, &settings.categories.tabs)?;
         tx.execute("DELETE FROM junk_accounts", [])?;
         let mut accounts = settings.junk.unfiltered_accounts.clone();
         accounts.extend(&settings.junk.trusting_accounts);
