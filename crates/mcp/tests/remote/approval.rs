@@ -411,6 +411,84 @@ async fn mail_is_served_so_that_it_can_not_act() {
     );
 }
 
+/// The mail of account 1 becomes one that shows its own images: `html`, and the type and the base64 of each.
+fn save_mail_with_images(site: &Site, html: &str, images: &[(&str, &str)]) {
+    let images = images.iter().enumerate().map(|(n, (content_type, data))| {
+        format!(
+            "--r\r\nContent-Type: {content_type}\r\nContent-ID: <{n}@bob>\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
+        )
+    });
+    let raw = format!(
+        "From: bob@example.com\r\nSubject: Lunch\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+         --r\r\nContent-Type: text/html\r\n\r\n{html}\r\n{}--r--\r\n",
+        images.collect::<String>()
+    );
+    site.store().save_body(MessageId(1), raw.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn the_sender_of_a_mail_adds_nothing_to_what_the_page_shows_of_a_reply() {
+    let mut site = site().await;
+    let token = site.sender().await;
+    let injected = "image/png\"><style>body{display:none}</style><i title=\"";
+    save_mail_with_images(
+        &site,
+        "<p>Lunch? <img src=\"cid:0@bob\"><img src=\"cid:1@bob\"></p>",
+        &[(injected, PIXEL), ("image/png", PIXEL)],
+    );
+    let session = site.sign_in_to_approve().await;
+    let plain = site.queue(&token).await;
+    let styles = |body: &str| body.to_ascii_lowercase().matches("<style").count();
+    let mail = format!("/approve/mail?send={plain}");
+    let own_styles = styles(&site.send(&reads(&session, &mail)).await.body);
+    for original in ["in_reply_to", "forward"] {
+        let email = json!({ "to": ["bob@example.com"], "html": "<p>I can't come</p>", original: 1 });
+        let send = told(&site.call(&token, "send_email", &email).await);
+        let send = send["send"].as_u64().unwrap_or_else(|| panic!("{send}"));
+        let files = site.shown(&session, send).await["send"]["files"].clone();
+        assert_eq!(files.as_array().unwrap().len(), 2, "{files}");
+        assert!(files[0]["type"].as_str().unwrap().contains("<style>"), "{files}");
+        let mail = format!("/approve/mail?send={send}");
+        let shown = site.send(&reads(&session, &mail)).await.body;
+        assert!(shown.contains("I can't come"), "{shown}");
+        assert_eq!(styles(&shown), own_styles, "{shown}");
+        assert!(!shown.contains("display:none"), "{shown}");
+        assert_eq!(
+            shown.matches("src=\"data:image/png;base64,").count(),
+            1,
+            "{shown}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_image_shown_many_times_does_not_grow_the_page_without_end() {
+    const TIMES: usize = 400;
+    let mut site = site().await;
+    let token = site.sender().await;
+    let large = BASE64_STANDARD.encode(vec![7; 300_000]);
+    let repeated = "<img src=\"cid:0@bob\">".repeat(TIMES);
+    save_mail_with_images(
+        &site,
+        &format!("<p>Lunch? {repeated}<img src=\"cid:1@bob\"></p>"),
+        &[("image/png", &large), ("image/png", PIXEL)],
+    );
+    let email = json!({ "to": ["bob@example.com"], "html": "<p>Yes</p>", "in_reply_to": 1 });
+    let send = told(&site.call(&token, "send_email", &email).await);
+    let send = send["send"].as_u64().unwrap_or_else(|| panic!("{send}"));
+    let session = site.sign_in_to_approve().await;
+    assert_eq!(site.shown(&session, send).await["send"]["has_html"], true);
+    let mail = format!("/approve/mail?send={send}");
+    let shown = site.send(&reads(&session, &mail)).await.body;
+    assert!(shown.len() < 4 * large.len(), "{}", shown.len());
+    assert!(
+        shown.contains(&large) && shown.contains(PIXEL),
+        "each is shown once"
+    );
+}
+
 #[tokio::test]
 async fn only_an_assertion_made_for_this_send_approves_it() {
     let mut site = site().await;

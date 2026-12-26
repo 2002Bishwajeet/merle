@@ -29,6 +29,6 @@ pub use parse::{
 pub use quote::{html_quote_start, text_quote_start};
 pub use rich::{markdown_to_html, markdown_to_text};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html, written_text};
-pub use unpainted::{image_content_ids, image_texts};
+pub use unpainted::{image_content_ids, image_texts, with_image_sources};
 pub use unsubscribe::Unsubscribe;
 pub use written::{MAX_AGENT_HTML_BYTES, TAGS as AGENT_HTML_TAGS, sanitize_agent_html};

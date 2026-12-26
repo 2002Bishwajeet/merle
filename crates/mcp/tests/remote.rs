@@ -15,7 +15,8 @@ use common::token_key;
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountAccess, AccountId, Address, AgentAccess, AgentTool, Agents, Connect, Envelope, Flags,
-    Identities, Identity, ImapSession, Mailbox, MessageSummary, Protocol, TlsMode, ToolAccess, Uid,
+    Identities, Identity, ImapSession, Mailbox, MessageId, MessageSummary, Protocol, TlsMode, ToolAccess,
+    Uid,
 };
 use mail_mcp::testing::{Asked, Passkey, challenge};
 use mail_mcp::{Documents, HttpEndpoint, MailServer};

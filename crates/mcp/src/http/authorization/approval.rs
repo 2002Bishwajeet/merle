@@ -2,17 +2,21 @@
 //! AGENT-5). Signing in opens a short session that reads and rejects. Approving takes a passkey once more, over a
 //! challenge made from everything that one send sends.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
-use engine::{Address, LocalDraft};
+use engine::{Address, INLINE_TYPES, LocalDraft};
 use hyper::header::{
     CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
 };
 use hyper::{Method, StatusCode};
-use mail_mime::{Draft, build_message, image_texts, parse, part_content, sanitize_html, shown_address};
+use mail_mime::{
+    Draft, build_message, image_texts, parse, sanitize_html, shown_address, with_image_sources,
+    with_part_contents,
+};
 use mail_service::approval;
 use mail_store::{AgentSendState, QueuedSend, SendDigest, Store, new_secret};
 use ring::digest::{Context, SHA256};
@@ -121,7 +125,7 @@ impl Authorization {
         };
         if path == MAIL {
             log_read(&mut store, &send, "ok", source)?;
-            let html = said(built).html.unwrap_or_default();
+            let html = shown_html(built).unwrap_or_default();
             return Ok(under(MAIL_POLICY, sent(HTML, html)));
         }
         let index = number("file").and_then(|index| usize::try_from(index).ok());
@@ -430,44 +434,46 @@ fn files(built: &Draft) -> impl Iterator<Item = File<'_>> {
     attached.chain(inline)
 }
 
-/// What a message says.
-struct Said {
-    text: String,
-    /// With its own images in it.
-    html: Option<String>,
-    /// How much of the web's its HTML would load, which is left out.
-    remote: usize,
-}
-
-fn said(built: Draft) -> Said {
-    let raw = build_message(&Draft {
+/// What `built` says as it goes out, without its attachments.
+fn written(built: Draft) -> Vec<u8> {
+    build_message(&Draft {
         attachments: Vec::new(),
         ..built
-    });
+    })
+}
+
+/// The HTML of `built` with its own images in it. Their sources are made of nothing the mail says, since its sender
+/// names their types. Each is shown once, and again until the repeats are as long as the whole message.
+fn shown_html(built: Draft) -> Option<String> {
+    let raw = written(built);
     let message = parse(&raw);
-    let text = message.plain_text();
-    let Some(html) = &message.html else {
-        return Said {
-            text,
-            html: None,
-            remote: 0,
-        };
-    };
-    let clean = sanitize_html(html, &message.attachments);
-    let mut html = format!("{MAIL_START}{}", clean.html);
-    for index in clean.inline {
-        let image = &message.attachments[index];
-        if let Some(data) = part_content(&raw, &image.part) {
-            let data = BASE64_STANDARD.encode(data);
-            let own = format!("src=\"data:{};base64,{data}\"", image.content_type);
-            html = html.replace(&format!("src=\"attachment:{index}\""), &own);
+    let clean = sanitize_html(message.html.as_deref()?, &message.attachments);
+    let own = clean.inline.iter().filter_map(|&index| {
+        let image = message.attachments.get(index)?;
+        let known = INLINE_TYPES
+            .into_iter()
+            .find(|known| *known == image.content_type)?;
+        Some((index, known, image.part.as_slice()))
+    });
+    let own: Vec<_> = own.collect();
+    let paths: Vec<&[u32]> = own.iter().map(|(.., part)| *part).collect();
+    let mut sources = HashMap::new();
+    let mut places = own.iter();
+    with_part_contents(&raw, &paths, |data| {
+        if let (Some((index, known, _)), Some(data)) = (places.next(), data) {
+            let source = format!("data:{known};base64,{}", BASE64_STANDARD.encode(data));
+            sources.insert(*index, source);
         }
-    }
-    Said {
-        text,
-        html: Some(html),
-        remote: clean.remote_resources.len(),
-    }
+    });
+    let (mut shown, mut room) = (HashSet::new(), raw.len());
+    let html = with_image_sources(&clean.html, |index| {
+        let source = sources.get(&index)?;
+        if !shown.insert(index) {
+            room = room.checked_sub(source.len())?;
+        }
+        Some(source)
+    });
+    Some(format!("{MAIL_START}{html}"))
 }
 
 /// Everything of a send that the owner decides on (AGENT-5).
@@ -508,8 +514,13 @@ fn described(store: &Store, waiting: Waiting) -> mail_store::Result<Value> {
         "encrypt": draft.encrypt,
         "files": files.collect::<Vec<_>>(),
     });
-    let Said { text, html, remote } = said(built);
-    described["text"] = text.into();
+    let message = parse(&written(built));
+    let html = message.html.as_deref();
+    // How much of the web's its HTML would load, which is left out.
+    let remote = html.map_or(0, |html| {
+        sanitize_html(html, &message.attachments).remote_resources.len()
+    });
+    described["text"] = message.plain_text().into();
     described["has_html"] = html.is_some().into();
     described["remote"] = remote.into();
     Ok(described)
