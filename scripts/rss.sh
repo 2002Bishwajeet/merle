@@ -45,7 +45,7 @@ if [ "$1" = --idle ]; then
     END {
       for (id in thread) wakes += woken[id]
       cpu = sum["cpu:"] / seconds / 1e7
-      printf "idle %sfor %d s: %.3f%% of one core%s, %.2f wake-ups a second%s\n", what, seconds, cpu, budget(cpu_budget, "%"), wakes / seconds, budget(wakes_budget)
+      printf "idle %sfor %d s: %.4f%% of one core%s, %.2f wake-ups a second%s\n", what, seconds, cpu, budget(cpu_budget, "%"), wakes / seconds, budget(wakes_budget)
       printf "  CPU time %.1f ms\n", sum["cpu:"] / 1e6
       printf "  read %.0f bytes, %.0f of them from disk\n", sum["rchar:"], sum["read_bytes:"]
       printf "  wrote %.0f bytes, %.0f of them to disk\n", sum["wchar:"], sum["write_bytes:"]

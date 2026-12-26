@@ -70,19 +70,6 @@ CI draws in software, so these budgets catch regressions and say nothing about w
 
 Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
-### CPU at rest
-
-`scripts/ui/memory.sh` also watches the app for 60 seconds twice, when all mail is synced and nothing is focused, with `scripts/rss.sh --idle`. That prints the CPU time used, the wake-ups a second in all and for each thread, and the bytes read and written outside sockets. A thread wakes once for each time it waited. After each reading a message arrives, and has to show within seconds: so the account was connected and in IDLE all along.
-
-| Reading | Budget | Goal |
-|---|---|---|
-| the window closed to the tray | not measured yet | under 0.1% of one core and under 2 wake-ups a second |
-| the window open, after a restart | not measured yet | under 0.2% of one core |
-
-The budgets are what CI's release build measured plus 20%, and change like the memory ones.
-
-On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget.
-
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
 
 #### A public number
@@ -98,6 +85,19 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
 
 AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.
+
+### CPU at rest
+
+`scripts/ui/memory.sh` also watches the app for 60 seconds twice, when all mail is synced and nothing is focused, with `scripts/rss.sh --idle`. That prints the CPU time used, the wake-ups a second in all and for each thread, and the bytes read and written outside sockets. A thread wakes once for each time it waited. After each reading a message arrives, and has to show within seconds: so the account was connected and in IDLE all along.
+
+| Reading | Budget | Goal |
+|---|---|---|
+| the window closed to the tray | 0.0035% of one core, 0.6 wake-ups a second | under 0.1% of one core and under 2 wake-ups a second |
+| the window open, after a restart | 0.34% of one core, 75.7 wake-ups a second | under 0.2% of one core |
+
+The budgets are what CI's release build measured plus 20%, and change like the memory ones. With the window open, CI is still over the goal: under X11, GPUI wakes the main thread at the display's refresh rate, about 62 times a second, whether or not anything changed (`start_refresh_loop` in gpui-pre-linux's `src/linux/x11/client.rs`).
+
+On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget.
 
 ## Landing
 

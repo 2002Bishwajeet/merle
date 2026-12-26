@@ -11,8 +11,7 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
 synced_budget=222 closed_budget=138 restart_budget=207
-# 0 until CI has measured them (#740).
-tray_cpu=0 tray_wakes=0 open_cpu=0 open_wakes=0
+tray_cpu=0.0035 tray_wakes=0.6 open_cpu=0.34 open_wakes=75.7
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
@@ -64,7 +63,6 @@ measure() {
 # rest <CPU budget> <wake-ups budget> <when>: watches the app at rest, then has a message arrive, which shows within
 # seconds only when the account was connected and in IDLE: without it, sync looks for mail every 5 minutes.
 rest() {
-  scripts/rss.sh --idle "$pid"; scripts/rss.sh --idle "$pid"
   scripts/rss.sh --idle "$pid" "$1" "$2" "$3" || { echo "FAIL busy at rest $3"; fail=1; }
   scripts/fixture/fill.sh 1 >/dev/null || stop "the fixture took no message"
   messages=$((messages + 1))
