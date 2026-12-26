@@ -78,25 +78,14 @@ mod tests {
     use super::base_subject;
 
     #[test]
-    fn strips_stacked_reply_and_forward_prefixes() {
-        assert_eq!(
-            base_subject("Re: FWD:  re[2]: Lunch  plans"),
-            ("lunch plans".into(), true)
-        );
-    }
-
-    #[test]
-    fn plain_subject_is_not_a_reply() {
-        assert_eq!(base_subject("Lunch plans"), ("lunch plans".into(), false));
-    }
-
-    #[test]
-    fn colon_inside_a_subject_is_kept() {
-        assert_eq!(base_subject("Agenda: Monday"), ("agenda: monday".into(), false));
-    }
-
-    #[test]
-    fn word_that_starts_like_a_prefix_is_kept() {
-        assert_eq!(base_subject("Release: 1.0"), ("release: 1.0".into(), false));
+    fn only_reply_and_forward_prefixes_are_stripped_from_a_subject() {
+        for (subject, base, reply) in [
+            ("Re: FWD:  re[2]: Lunch  plans", "lunch plans", true),
+            ("Lunch plans", "lunch plans", false),
+            ("Agenda: Monday", "agenda: monday", false),
+            ("Release: 1.0", "release: 1.0", false),
+        ] {
+            assert_eq!(base_subject(subject), (base.into(), reply), "{subject}");
+        }
     }
 }

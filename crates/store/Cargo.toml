@@ -38,6 +38,8 @@ fixture = { path = "../fixture" }
 imap = { path = "../imap" }
 mail-pgp = { path = "../pgp", features = ["testing"] }
 mail-pop3 = { path = "../pop3" }
+# `Store::open_new`, for the tests in `tests/`.
+mail-store = { path = ".", features = ["testing"] }
 proptest.workspace = true
 # Reads the database decrypted, page by page.
 rusqlite = { version = "0.43", default-features = false, features = ["serialize"] }

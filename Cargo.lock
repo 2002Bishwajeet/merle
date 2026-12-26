@@ -6478,6 +6478,7 @@ dependencies = [
  "mail-mime",
  "mail-pgp",
  "mail-pop3",
+ "mail-store",
  "miniz_oxide 0.9.1",
  "proptest",
  "rusqlite",

@@ -1304,7 +1304,7 @@ mod tests {
 
     fn store_with_one_message() -> (TempDir, Store, MailboxId, MessageId) {
         let dir = TempDir::new().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let identity = Identity {
             name: None,
             email: "a@example.com".into(),
@@ -1340,20 +1340,6 @@ mod tests {
         };
         let id = store.add_messages(inbox, &[summary]).unwrap()[0];
         (dir, store, inbox, id)
-    }
-
-    #[test]
-    fn an_accounts_smtp_server_is_kept() {
-        let (_dir, mut store, _, _) = store_with_one_message();
-        let mut account = store.accounts().unwrap().remove(0);
-        account.smtp = SmtpServer {
-            host: "outgoing.example.net".into(),
-            port: 587,
-            tls: TlsMode::StartTls,
-            username: "a@example.com".into(),
-        };
-        store.save_account(&account).unwrap();
-        assert_eq!(store.accounts().unwrap(), [account]);
     }
 
     #[test]

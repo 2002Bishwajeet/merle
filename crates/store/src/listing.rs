@@ -273,7 +273,7 @@ mod tests {
 
     fn store() -> (TempDir, Store) {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .conn
             .execute_batch(
@@ -284,7 +284,7 @@ mod tests {
         (dir, store)
     }
 
-    /// What `threads_in` returned before the `mailbox_threads` table (#426).
+    /// What `threads_in` should return, worked out without the `mailbox_threads` table.
     fn grouped(store: &Store, mailboxes: &[MailboxId]) -> Vec<(MailboxId, ThreadId)> {
         let placeholders = vec!["?"; mailboxes.len()].join(", ");
         let mut stmt = store
@@ -516,26 +516,17 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
         #[test]
-        fn the_thread_table_stays_in_step_with_every_write(ops in prop::collection::vec(op(), 1..40)) {
+        fn the_thread_table_lists_what_the_messages_say_after_every_write(ops in prop::collection::vec(op(), 1..40)) {
             let (_dir, mut store) = store();
             let mut next_uid = 0;
             for op in &ops {
                 apply(&mut store, op, &mut next_uid);
                 prop_assert_eq!(table(&store), recounted(&store), "after {:?}", op);
                 prop_assert_eq!(misfiled(&store), 0, "after {:?}", op);
-            }
-        }
-
-        #[test]
-        fn threads_in_lists_what_the_old_query_did(ops in prop::collection::vec(op(), 1..40)) {
-            let (_dir, mut store) = store();
-            let mut next_uid = 0;
-            for op in &ops {
-                apply(&mut store, op, &mut next_uid);
-                for mailbox in MAILBOXES {
-                    prop_assert_eq!(store.threads_in(&[mailbox]).unwrap(), grouped(&store, &[mailbox]));
+                for mailboxes in [&MAILBOXES[..1], &MAILBOXES[1..2], &MAILBOXES] {
+                    let listed = store.threads_in(mailboxes).unwrap();
+                    prop_assert_eq!(listed, grouped(&store, mailboxes), "after {:?}", op);
                 }
-                prop_assert_eq!(store.threads_in(&MAILBOXES).unwrap(), grouped(&store, &MAILBOXES));
             }
         }
     }
