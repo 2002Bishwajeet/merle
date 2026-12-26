@@ -20,7 +20,8 @@ use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
 use mail_store::{
-    ClientAction, OpenedProfile, PasswordError, Passwords, Store, TokenKey, profile_directory, to_journal,
+    AgentGrant, ClientAction, OpenedProfile, PasswordError, Passwords, Store, TokenKey, profile_directory,
+    to_journal,
 };
 use zeroize::Zeroizing;
 
@@ -224,9 +225,16 @@ fn create_token(store: &mut Store, key: &TokenKey, label: &str, scopes: &[String
     Ok(printed?)
 }
 
+/// The grants of local tokens, or else those of remote agents.
+fn grants(store: &Store, local: bool) -> Result<Vec<AgentGrant>, Failed> {
+    let mut grants = store.grants(SystemTime::now())?;
+    grants.retain(|grant| grant.client.is_none() == local);
+    Ok(grants)
+}
+
 fn list_tokens(store: &Store) -> Result<(), Failed> {
     let mut lines = String::new();
-    for grant in store.grants()? {
+    for grant in grants(store, true)? {
         lines += &record(&[
             &grant.id.to_string(),
             &grant.label,
@@ -239,14 +247,14 @@ fn list_tokens(store: &Store) -> Result<(), Failed> {
 }
 
 fn revoke_tokens(store: &mut Store, id: Option<u64>) -> Result<(), Failed> {
+    let there: Vec<u64> = grants(store, true)?.iter().map(|grant| grant.id).collect();
     let ids = match id {
+        Some(id) if !there.contains(&id) => return Err(Failed::NoToken(id)),
         Some(id) => vec![id],
-        None => store.grants()?.into_iter().map(|grant| grant.id).collect(),
+        None => there,
     };
     for id in ids {
-        if !store.revoke_grant(id, SystemTime::now())? {
-            return Err(Failed::NoToken(id));
-        }
+        store.revoke_grant(id, SystemTime::now())?;
         logged_token(store, id, "revoked")?;
     }
     Ok(())

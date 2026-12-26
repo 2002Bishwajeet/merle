@@ -38,7 +38,7 @@ fn a_token_opens_its_own_grant_until_it_is_revoked() {
     assert!(!store.revoke_grant(notes, at(9)).unwrap());
     assert_eq!(found(&store, &first), None);
     assert!(found(&store, &second).is_some());
-    assert_eq!(store.grants().unwrap().len(), 1);
+    assert_eq!(store.grants(at(9)).unwrap().len(), 1);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn the_id_of_a_revoked_grant_is_not_given_to_another() {
 fn a_grants_last_use_is_kept() {
     let mut store = open().store;
     let (id, _) = token(&mut store, "notes");
-    let last_use = |store: &Store| store.grants().unwrap()[0].last_used_at;
+    let last_use = |store: &Store| store.grants(at(60)).unwrap()[0].last_used_at;
     assert_eq!(last_use(&store), None);
     store.grant_used(id, at(60)).unwrap();
     assert_eq!(last_use(&store), Some(at(60)));

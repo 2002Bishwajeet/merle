@@ -17,9 +17,11 @@ mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod passkeys;
 mod passphrase;
 mod places;
 mod pop3;
+mod remote;
 mod sealed;
 mod search;
 mod settings;
@@ -45,7 +47,7 @@ pub use agent_log::{
 };
 pub use categories::FormerCategory;
 pub use client_log::ClientAction;
-pub use config::ServerConfig;
+pub use config::{PublicEndpoint, ServerConfig};
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 pub use grants::{Agent, AgentGrant, AuthRefused, GrantName, TokenKey};
@@ -62,8 +64,10 @@ pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
+pub use passkeys::Passkey;
 pub use passphrase::{AskPassphrase, Passphrase, RootKeyExport};
 pub use places::AttachmentPlace;
+pub use remote::{Agreement, CodeTrade, Tokens, Traded};
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
@@ -194,6 +198,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0048_key_dates.sql"),
     include_str!("../migrations/0049_agent_access.sql"),
     include_str!("../migrations/0050_agent_grants.sql"),
+    include_str!("../migrations/0051_remote_grants.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

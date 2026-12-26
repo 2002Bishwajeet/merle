@@ -210,7 +210,8 @@ impl Server<'_> {
         let Some(port) = self.mcp_port else {
             return Ok(());
         };
-        let wanted = !self.store.grants()?.is_empty();
+        let grants = self.store.grants(SystemTime::now())?;
+        let wanted = grants.iter().any(|grant| grant.client.is_none());
         if self.mcp.as_ref().is_some_and(|mcp| !wanted || !mcp.is_running()) {
             self.mcp = None;
             log::info!("the endpoint for agents is closed");

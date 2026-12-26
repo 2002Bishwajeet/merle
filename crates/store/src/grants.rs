@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use engine::Secret;
+use engine::{AccountId, Secret};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use rusqlite::{OptionalExtension, Row, ToSql, params};
@@ -50,6 +50,19 @@ impl TokenKey {
         hmac.update(token.as_bytes());
         Ok(hmac)
     }
+
+    /// What the store keeps of `token`.
+    pub(crate) fn hash(&self, token: &str) -> Result<[u8; 32]> {
+        Ok(self.hmac(token)?.finalize().into_bytes().into())
+    }
+}
+
+/// A new secret of 256 random bits, after `prefix`.
+pub(crate) fn new_secret(prefix: &str) -> Result<Secret> {
+    let mut random = Zeroizing::new([0; KEY_LEN]);
+    getrandom::fill(&mut *random).map_err(|error| Error::Key(error.to_string()))?;
+    let secret = Zeroizing::new(BASE64_URL_SAFE_NO_PAD.encode(*random));
+    Ok(Secret::from([prefix, &secret].concat()))
 }
 
 /// Who an agent is: its grant, or without one the name it gives itself, as over stdio.
@@ -103,6 +116,11 @@ pub struct AgentGrant {
     pub id: u64,
     pub label: String,
     pub scopes: Vec<String>,
+    /// The accounts it is for, or every one that is open to agents.
+    pub accounts: Option<Vec<AccountId>>,
+    /// The id of the OAuth client it was given to, unless its agent is on this machine.
+    pub client: Option<String>,
+    pub expires_at: Option<SystemTime>,
     pub created_at: SystemTime,
     pub last_used_at: Option<SystemTime>,
 }
@@ -125,10 +143,7 @@ impl Store {
         key: &TokenKey,
         now: SystemTime,
     ) -> Result<(u64, Secret)> {
-        let mut random = Zeroizing::new([0; KEY_LEN]);
-        getrandom::fill(&mut *random).map_err(|error| Error::Key(error.to_string()))?;
-        let secret = Zeroizing::new(BASE64_URL_SAFE_NO_PAD.encode(*random));
-        let token = Secret::from([LOCAL_TOKEN, &secret].concat());
+        let token = new_secret(LOCAL_TOKEN)?;
         let id = self.keep_token(label, scopes, token.expose(), key, now)?;
         Ok((id, token))
     }
@@ -153,12 +168,7 @@ impl Store {
     ) -> Result<u64> {
         self.conn.execute(
             "INSERT INTO agent_grants (label, scopes, token, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                label,
-                scopes.join(" "),
-                key.hmac(token)?.finalize().into_bytes().as_slice(),
-                unix_seconds(now),
-            ],
+            params![label, scopes.join(" "), key.hash(token)?, unix_seconds(now),],
         )?;
         Ok(self.conn.last_insert_rowid().cast_unsigned())
     }
@@ -169,13 +179,12 @@ impl Store {
             return Ok(None);
         }
         let hmac = key.hmac(token)?;
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, label, scopes, created_at, last_used_at, token FROM agent_grants
-             WHERE revoked_at IS NULL",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {GRANT}, token FROM agent_grants g WHERE revoked_at IS NULL AND client_id IS NULL"
+        ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            let kept: Vec<u8> = row.get(5)?;
+            let kept: Vec<u8> = row.get("token")?;
             if hmac.clone().verify_slice(&kept).is_ok() {
                 return Ok(Some(grant(row)?));
             }
@@ -183,13 +192,12 @@ impl Store {
         Ok(None)
     }
 
-    /// The grants that are not revoked, oldest first.
-    pub fn grants(&self) -> Result<Vec<AgentGrant>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, label, scopes, created_at, last_used_at FROM agent_grants
-             WHERE revoked_at IS NULL ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], grant)?;
+    /// The grants that are neither revoked nor expired at `now`, oldest first.
+    pub fn grants(&self, now: SystemTime) -> Result<Vec<AgentGrant>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {GRANT} FROM agent_grants g WHERE {LIVE} ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([unix_seconds(now)], grant)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -262,6 +270,17 @@ impl Store {
             locked_now: locks,
         }))
     }
+
+    /// How long `source` is still locked out after `now`.
+    pub fn locked_out(&self, source: &str, now: SystemTime) -> Result<Option<Duration>> {
+        let now = unix_seconds(now);
+        let until: Option<u64> = self
+            .conn
+            .prepare_cached("SELECT locked_until FROM auth_failures WHERE source = ?1 AND locked_until > ?2")?
+            .query_row(params![source, now], |row| row.get(0))
+            .optional()?;
+        Ok(until.map(|until| Duration::from_secs(until - now)))
+    }
 }
 
 pub(crate) fn revoke_all(conn: &rusqlite::Connection, now: SystemTime) -> Result<()> {
@@ -272,14 +291,33 @@ pub(crate) fn revoke_all(conn: &rusqlite::Connection, now: SystemTime) -> Result
     Ok(())
 }
 
-fn grant(row: &Row) -> rusqlite::Result<AgentGrant> {
-    let time = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
+/// What [`grant`] reads of a row of `agent_grants g`.
+pub(crate) const GRANT: &str =
+    "g.id, g.label, g.scopes, g.created_at, g.last_used_at, g.accounts, g.client_id, g.expires_at";
+/// Whether the grant `g` holds at the time `?1`.
+pub(crate) const LIVE: &str = "g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > ?1)";
+
+pub(crate) fn grant(row: &Row) -> rusqlite::Result<AgentGrant> {
     let scopes: String = row.get(2)?;
+    let accounts: Option<String> = row.get(5)?;
+    let ids = |ids: String| {
+        ids.split_whitespace()
+            .filter_map(|id| id.parse().ok())
+            .map(AccountId)
+            .collect()
+    };
     Ok(AgentGrant {
         id: row.get(0)?,
         label: row.get(1)?,
         scopes: scopes.split_whitespace().map(str::to_owned).collect(),
+        accounts: accounts.map(ids),
+        client: row.get(6)?,
+        expires_at: row.get::<_, Option<u64>>(7)?.map(time),
         created_at: time(row.get(3)?),
         last_used_at: row.get::<_, Option<u64>>(4)?.map(time),
     })
+}
+
+pub(crate) fn time(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds)
 }

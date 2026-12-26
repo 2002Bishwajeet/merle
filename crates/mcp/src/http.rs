@@ -446,7 +446,7 @@ impl<C: Connect> Door<C> {
 
     /// Ends the streams and sessions of every grant that was revoked (REQ-16).
     async fn close_revoked(&self) {
-        let live: Vec<u64> = match self.store.lock().grants() {
+        let live: Vec<u64> = match self.store.lock().grants(SystemTime::now()) {
             Ok(grants) => grants.into_iter().map(|grant| grant.id).collect(),
             Err(error) => {
                 log::error!("the agents' connections are closed, as their tokens can't be checked: {error}");
