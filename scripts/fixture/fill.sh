@@ -5,7 +5,7 @@
 source "$(dirname "$0")/lib.sh"
 
 messages() {
-  awk -v count="$1" -v now="$(date +%s)" -v domain="$DOMAIN" '
+  awk -v count="$1" -v now="$(date +%s)" -v domain="$DOMAIN" -v stories="${FILL_STORIES:-40}" '
     BEGIN {
       split("Ada Grace Alan Katherine Margaret Dennis Barbara Ken Frances Donald Radia Edsger", first, " ")
       people = split("Lovelace Hopper Turing Johnson Hamilton Ritchie Liskov Thompson Allen Knuth Perlman", last, " ")
@@ -15,10 +15,14 @@ messages() {
       for (n = 1; n <= count; n++) {
         name = first[n % 12 + 1] " " last[n % people + 1]
         body = ""
-        for (paragraph = 0; paragraph < 2 + n % 4; paragraph++) {
+        parts = n % 3 ? 2 + n % 4 : 1 + n * 13 % stories
+        for (part = 0; part < parts; part++) {
           text = ""
-          for (w = 0; w < 80; w++) text = text word[(n * (paragraph + 3) + w * 7) % words + 1] (w % 12 == 11 ? "\r\n" : " ")
-          body = body (n % 3 ? text "\r\n\r\n" : "<p>" text "</p>\r\n")
+          for (w = 0; w < 80; w++) text = text word[(n * (part + 3) + w * 7) % words + 1] (w % 12 == 11 ? "\r\n" : " ")
+          body = body (n % 3 ? text "\r\n\r\n" : \
+            "<table width=\"600\" style=\"background:#fafafa\"><tr><td style=\"padding:12px;font-family:Arial\">\r\n" \
+            "<a href=\"https://example.org/story/" n "-" part "\" style=\"color:#1a5fb4\">Story " part "</a>\r\n<p>" \
+            text "</p></td></tr></table>\r\n")
         }
         message = "From: " name " <" tolower(first[n % 12 + 1]) n % 200 "@example.org>\r\n" \
           "To: Bob <bob@" domain ">\r\nSubject: " word[n % words + 1] " " word[n * 5 % words + 1] " " n "\r\n" \
