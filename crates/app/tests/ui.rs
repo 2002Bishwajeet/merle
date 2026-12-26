@@ -3473,13 +3473,8 @@ async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mu
     );
 }
 
-#[gpui_kit::test]
-async fn at_900_px_every_toolbar_button_is_an_icon_with_its_name_and_a_tooltip(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_inbox(cx).await;
-    resize(cx, *window, 900., 700.);
-    press(cx, *window, "enter");
-    settle(cx, *window);
-    let buttons = toolbar_buttons(cx, *window);
+fn check_toolbar_icons(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    let buttons = toolbar_buttons(cx, window);
     let sizes: Vec<_> = buttons.iter().map(|button| button.bounds().size).collect();
     assert!(
         sizes.iter().all(|button| *button == size(px(32.), px(32.))),
@@ -3488,7 +3483,27 @@ async fn at_900_px_every_toolbar_button_is_an_icon_with_its_name_and_a_tooltip(c
     let names: Vec<_> = buttons.iter().map(ElementSnapshot::label).collect();
     let tooltips: Vec<_> = buttons.iter().map(ElementSnapshot::description).collect();
     assert_eq!(names, tooltips);
+    assert_eq!(names[0], Some("Archive"));
     assert!(names.iter().all(Option::is_some), "{names:?}");
+}
+
+#[gpui_kit::test]
+async fn below_1200_px_every_button_of_the_reader_toolbar_is_an_icon_with_its_name_and_a_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 1100., 800.);
+    check_toolbar_icons(cx, *window);
+}
+
+/// One pane has room for the icons alone beside the count of checked rows.
+#[gpui_kit::test]
+async fn at_900_px_every_toolbar_button_is_an_icon_with_its_name_and_a_tooltip(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    press(cx, *window, "x");
+    settle(cx, *window);
+    check_toolbar_icons(cx, *window);
 }
 
 /// Turns `Show keys on buttons` on or off, as another window of the app would.
@@ -3608,9 +3623,6 @@ fn check_tooltips(
 async fn tooltips_buttons_and_the_search_field_show_keys_only_with_the_setting_on(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
     let window = opened.window;
-    // The open message is marked as read by itself, which renames a button.
-    cx.executor().advance_clock(Duration::from_secs(5));
-    settle(cx, window);
     check_tooltips(
         cx,
         opened,

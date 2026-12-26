@@ -3,7 +3,9 @@
 # and dark; the buttons of the row under the pointer; its comfortable rows, two of them checked with
 # the cursor on the third (#252) and the reader listing both; then
 # a message 5,000 rows down, opened as a notification opens it, in light and dark; the list at
-# 900x700; then compact rows.
+# 900x700; then the tooltip of an icon-only button, and all of it with keys on buttons (#669): a
+# labelled button's tooltip, Compose, the search field, compose's bar and the undo toast; then
+# compact rows without them.
 seed 10000
 wait-idle
 resize 1280x800
@@ -42,8 +44,41 @@ appearance dark
 screenshot inbox-900x700-dark.png
 resize 1280x800
 wait-idle
+hover junk
+wait 1000
+appearance light
+screenshot inbox-tooltip-light.png
+appearance dark
+screenshot inbox-tooltip-dark.png
 key ctrl-,
 click settings/Appearance
+click show-keys
+key escape
+wait-idle
+expect-gone settings-title
+hover archive
+wait 1000
+appearance light
+screenshot inbox-keys-light.png
+appearance dark
+screenshot inbox-keys-dark.png
+key e
+wait 500
+expect undo
+key c
+wait-idle
+hover compose-attach
+wait 1000
+screenshot inbox-keys-compose-dark.png
+appearance light
+screenshot inbox-keys-compose-light.png
+key escape
+wait-idle
+# The toast leaves.
+wait 6000
+key ctrl-,
+click settings/Appearance
+click show-keys
 click density-compact
 key escape
 wait-idle
