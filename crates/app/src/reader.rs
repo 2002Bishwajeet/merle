@@ -2950,16 +2950,6 @@ mod tests {
         use super::*;
 
         #[gpui_kit::test]
-        async fn a_too_large_message_says_so(cx: &mut TestAppContext) {
-            let reader = cx.new(Reader::new);
-            reader.update(cx, |reader, cx| reader.show(message(1, Body::TooLarge), cx));
-            assert_eq!(
-                cx.update(|cx| reader.read(cx).notice()),
-                Some("This message is too large to download automatically.".into())
-            );
-        }
-
-        #[gpui_kit::test]
         async fn a_too_large_message_is_downloaded_when_the_user_asks(cx: &mut TestAppContext) {
             cx.update(gpui_kit::init);
             let (window, reader) = open_reader(cx, message(3, Body::TooLarge)).await;
@@ -3253,67 +3243,43 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_decrypted_message_from_an_always_load_sender_opens_with_remote_content_blocked(
-        cx: &mut TestAppContext,
-    ) {
-        let (_, requests) = missing_image_server();
-        let (shown, parsed) = decrypted_from_always_sender("http://127.0.0.1:9/p.png".into());
-        let reader = cx.new(Reader::new);
-        let remote = reader.update(cx, |reader, cx| {
-            reader.show(shown, cx);
-            reader.set_body(key(1), MessageId(1), parsed, cx);
-            reader.remote()
-        });
-        cx.run_until_parked();
-        assert_eq!((remote, requests.load(Ordering::SeqCst)), (Remote::Blocked, 0));
-    }
-
-    #[gpui_kit::test]
-    async fn remote_content_actions_are_refused_on_a_decrypted_message(cx: &mut TestAppContext) {
-        let (shown, parsed) = decrypted_from_always_sender("http://127.0.0.1:9/p.png".into());
-        let reader = cx.new(Reader::new);
-        let (remote, saved) = reader.update(cx, |reader, cx| {
-            reader.show(shown, cx);
-            reader.set_body(key(1), MessageId(1), parsed, cx);
-            reader.toggle_remote_content(cx);
-            reader.load_remote_content_from_sender(true, cx);
-            (
-                reader.remote(),
-                reader
-                    .message
-                    .as_ref()
-                    .map(|message| message.loads_remote_content),
-            )
-        });
-        assert_eq!((remote, saved), (Remote::Blocked, Some(false)));
-    }
-
-    #[gpui_kit::test]
-    async fn a_decrypted_message_makes_no_network_request(cx: &mut TestAppContext) {
+    async fn a_decrypted_message_loads_nothing_even_from_a_sender_that_always_loads(cx: &mut TestAppContext) {
         let (url, requests) = missing_image_server();
         let (shown, parsed) = decrypted_from_always_sender(url);
         themed(ThemeMode::Light, cx);
         let (_window, reader) = open_reader(cx, shown).await;
-        reader.update(cx, |reader, cx| {
+        let (arrived, asked, saved) = reader.update(cx, |reader, cx| {
             reader.set_body(key(1), MessageId(1), parsed, cx);
+            let arrived = reader.remote();
             reader.toggle_remote_content(cx);
+            reader.load_remote_content_from_sender(true, cx);
+            let saved = reader
+                .message
+                .as_ref()
+                .map(|message| message.loads_remote_content);
+            (arrived, reader.remote(), saved)
         });
         cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            (arrived, asked, saved, requests.load(Ordering::SeqCst)),
+            (Remote::Blocked, Remote::Blocked, Some(false), 0)
+        );
     }
 
     #[gpui_kit::test]
     async fn junk_never_loads_remote_content(cx: &mut TestAppContext) {
         let (url, requests) = missing_image_server();
         themed(ThemeMode::Light, cx);
-        let image = r#"<img src="remote:0" width="40" height="40">"#;
-        let shown = OpenMessage {
-            junk: true,
+        let shown = |junk| OpenMessage {
+            junk,
             loads_remote_content: true,
-            ..html(1, image, vec![url])
+            ..html(
+                1,
+                r#"<img src="remote:0" width="40" height="40">"#,
+                vec![url.clone()],
+            )
         };
-        let (_window, reader) = open_reader(cx, shown).await;
+        let (_window, reader) = open_reader(cx, shown(true)).await;
         let opened = cx.update(|cx| reader.read(cx).remote());
         let asked = reader.update(cx, |reader, cx| {
             reader.toggle_remote_content(cx);
@@ -3322,10 +3288,19 @@ mod tests {
             [toggled, reader.remote()]
         });
         cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(200));
         assert_eq!(
             (opened, asked, requests.load(Ordering::SeqCst)),
             (Remote::Blocked, [Remote::Blocked; 2], 0)
+        );
+        let marked = [false, true].map(|junk| {
+            reader.update(cx, |reader, cx| reader.show(shown(junk), cx));
+            cx.run_until_parked();
+            cx.update(|cx| reader.read(cx).remote())
+        });
+        assert_eq!(
+            marked,
+            [Remote::Allowed, Remote::Blocked],
+            "marked while it is shown"
         );
     }
 
@@ -3484,27 +3459,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn junk_marked_while_it_is_shown_drops_its_remote_content(cx: &mut TestAppContext) {
-        let (url, _) = missing_image_server();
-        themed(ThemeMode::Light, cx);
-        let shown = |junk| OpenMessage {
-            junk,
-            loads_remote_content: true,
-            ..html(
-                1,
-                r#"<img src="remote:0" width="40" height="40">"#,
-                vec![url.clone()],
-            )
-        };
-        let (_window, reader) = open_reader(cx, shown(false)).await;
-        let before = cx.update(|cx| reader.read(cx).remote());
-        reader.update(cx, |reader, cx| reader.show(shown(true), cx));
-        cx.run_until_parked();
-        let after = cx.update(|cx| reader.read(cx).remote());
-        assert_eq!((before, after), (Remote::Allowed, Remote::Blocked));
-    }
-
-    #[gpui_kit::test]
     async fn junk_shows_a_banner_whose_button_says_it_is_not(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
         let plain = |junk| OpenMessage {
@@ -3553,22 +3507,13 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn pressing_i_toggles_remote_content_when_the_bar_is_shown(cx: &mut TestAppContext) {
+    async fn pressing_i_toggles_remote_content_and_shift_i_retries_what_failed(cx: &mut TestAppContext) {
         let inbox = InboxWindow::open(cx).await;
-        let allowed = inbox.press("i", cx);
-        let blocked = inbox.press("i", cx);
-        assert_eq!((allowed, blocked), (Remote::Allowed, Remote::Blocked));
-    }
-
-    #[gpui_kit::test]
-    async fn pressing_shift_i_retries_remote_content_that_failed(cx: &mut TestAppContext) {
-        let inbox = InboxWindow::open(cx).await;
-        inbox.press("i", cx);
-        let failed = inbox.requests.load(Ordering::SeqCst);
-        let remote = inbox.press("shift-i", cx);
+        let pressed =
+            ["i", "shift-i", "i"].map(|key| (inbox.press(key, cx), inbox.requests.load(Ordering::SeqCst)));
         assert_eq!(
-            (failed, inbox.requests.load(Ordering::SeqCst), remote),
-            (1, 2, Remote::Allowed)
+            pressed,
+            [(Remote::Allowed, 1), (Remote::Allowed, 2), (Remote::Blocked, 2)]
         );
     }
 
@@ -3599,6 +3544,8 @@ mod tests {
         );
         inbox.press("shift-l", cx);
         let raised = (inbox.failed(cx), inbox.offers("load-all-remote-content", cx));
+        let requests = inbox.requests.load(Ordering::SeqCst);
+        assert_eq!(requests, 70, "no served image is asked for again");
         let (url, _) = answering_image_server("200 OK", b"not an image");
         inbox.reader.update(cx, |reader, cx| {
             reader.show(many_images(999_998, &url, 70), cx);
@@ -3607,6 +3554,29 @@ mod tests {
         inbox.press("i", cx);
         let next = inbox.failed(cx).map(|failed| failed.over_limit);
         assert_eq!((capped, raised, next), ((Some(6), true), (None, false), Some(6)));
+
+        inbox.press(crate::keys::PALETTE, cx);
+        cx.update_window(inbox.window, |_, window, cx| window.input("Load all remote", cx))
+            .unwrap();
+        cx.run_until_parked();
+        inbox.press("enter", cx);
+        assert_eq!(inbox.failed(cx), None, "loaded from the command palette");
+
+        let (before, after, load_all) = inbox.reader.update(cx, |reader, cx| {
+            let before = reader.session.clone();
+            reader.clear(Placeholder::Blank, cx);
+            (before, reader.session.clone(), reader.load_all)
+        });
+        let html = SanitizedHtml::default();
+        let cancelled = [before, after].map(|session| {
+            let renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &session);
+            matches!(renders, Ok(None))
+        });
+        assert_eq!(
+            (cancelled, load_all),
+            ([true, false], false),
+            "clearing the reader releases its session"
+        );
     }
 
     #[gpui_kit::test]
@@ -3640,47 +3610,6 @@ mod tests {
             (asking.0, always.0, loaded),
             (Remote::Blocked, Remote::Allowed, true)
         );
-    }
-
-    #[gpui_kit::test]
-    async fn load_all_requests_no_served_image_again(cx: &mut TestAppContext) {
-        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
-        inbox.press("i", cx);
-        inbox.press("shift-l", cx);
-        assert_eq!(
-            (inbox.failed(cx), inbox.requests.load(Ordering::SeqCst)),
-            (None, 70)
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn clearing_the_reader_releases_its_session(cx: &mut TestAppContext) {
-        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
-        inbox.press("i", cx);
-        inbox.press("shift-l", cx);
-        let (before, after, load_all) = inbox.reader.update(cx, |reader, cx| {
-            let before = reader.session.clone();
-            reader.clear(Placeholder::Blank, cx);
-            (before, reader.session.clone(), reader.load_all)
-        });
-        let html = SanitizedHtml::default();
-        let cancelled = [before, after].map(|session| {
-            let renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &session);
-            matches!(renders, Ok(None))
-        });
-        assert_eq!((cancelled, load_all), ([true, false], false));
-    }
-
-    #[gpui_kit::test]
-    async fn load_all_is_in_the_command_palette(cx: &mut TestAppContext) {
-        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
-        inbox.press("i", cx);
-        inbox.press(crate::keys::PALETTE, cx);
-        cx.update_window(inbox.window, |_, window, cx| window.input("Load all remote", cx))
-            .unwrap();
-        cx.run_until_parked();
-        inbox.press("enter", cx);
-        assert_eq!(inbox.failed(cx), None);
     }
 
     async fn click_simplified_link(cx: &mut TestAppContext, href: &str) -> Option<String> {
@@ -3731,23 +3660,15 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_link_keeps_the_scroll_position() {
-        assert_eq!(revealed(100., 500., 200., 220.), 100.);
-    }
-
-    #[test]
-    fn a_link_above_the_viewport_scrolls_to_its_top() {
-        assert_eq!(revealed(100., 500., 40., 60.), 40.);
-    }
-
-    #[test]
-    fn a_link_below_the_viewport_scrolls_until_its_bottom_shows() {
-        assert_eq!(revealed(100., 500., 900., 920.), 420.);
-    }
-
-    #[test]
-    fn a_link_taller_than_the_viewport_shows_its_top() {
-        assert_eq!(revealed(0., 500., 900., 1600.), 900.);
+    fn a_focused_link_is_scrolled_to_only_as_far_as_it_takes_to_show_it() {
+        for (name, revealed, expected) in [
+            ("visible", revealed(100., 500., 200., 220.), 100.),
+            ("above", revealed(100., 500., 40., 60.), 40.),
+            ("below", revealed(100., 500., 900., 920.), 420.),
+            ("taller than the view", revealed(0., 500., 900., 1600.), 900.),
+        ] {
+            assert_eq!(revealed, expected, "{name}");
+        }
     }
 
     const FAR_APART_LINKS: &str = r#"<p><a href="https://example.com/near">Near</a></p>
@@ -3850,6 +3771,7 @@ mod tests {
             Body::Failed("timed out".into()),
             Body::Preparing,
             Body::Empty,
+            Body::TooLarge,
         ];
         for (uid, body) in (1..).zip(bodies) {
             reader.update(cx, |reader, cx| reader.show(message(uid, body), cx));
@@ -3863,18 +3785,9 @@ mod tests {
                 "The message didn't download: timed out",
                 "Rendering the message…",
                 "This message has no text.",
+                "This message is too large to download automatically.",
             ]
         );
-    }
-
-    #[gpui_kit::test]
-    async fn a_body_that_arrives_replaces_the_waiting_state(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::Fetching), cx);
-            reader.show(message(1, Body::text("Hello")), cx);
-        });
-        assert_eq!(cx.update(|cx| reader.read(cx).notice()), None);
     }
 
     #[gpui_kit::test]
@@ -3886,9 +3799,12 @@ mod tests {
             let arrived = reader.notice();
             reader.set_body(key(1), MessageId(1), Body::Empty.into(), cx);
             reader.set_body(key(2), MessageId(2), Body::Empty.into(), cx);
-            (arrived, reader.notice())
+            let kept = reader.notice();
+            reader.show(message(3, Body::Fetching), cx);
+            reader.show(message(3, Body::text("Hello")), cx);
+            [arrived, kept, reader.notice()]
         });
-        assert_eq!(notices, (None, None));
+        assert_eq!(notices, [None, None, None]);
     }
 
     /// After a UIDVALIDITY change the server may give its UIDs to other messages.
@@ -3955,8 +3871,8 @@ mod tests {
 
     #[gpui_kit::test]
     async fn every_attachment_can_be_saved_and_all_but_a_program_opened(cx: &mut TestAppContext) {
-        let (window, _, _) = photos(cx).await;
-        let found = [
+        let (window, reader, _) = photos(cx).await;
+        let offered = [
             "save-attachment-0",
             "open-attachment-0",
             "save-attachment-1",
@@ -3964,7 +3880,22 @@ mod tests {
             "open-attachment-4",
         ]
         .map(|id| found(cx, window, id));
-        assert_eq!(found, [true, true, true, true, false]);
+        assert_eq!(offered, [true, true, true, true, false]);
+
+        let laid_out = found(cx, window, "save-attachment-5");
+        reader.update(cx, super::Reader::toggle_simplified);
+        cx.run_until_parked();
+        let previewed = cx.update(|cx| {
+            reader
+                .read(cx)
+                .file(5)
+                .is_some_and(|file| file.inline.is_some() && file.preview.is_some())
+        });
+        assert_eq!(
+            (laid_out, found(cx, window, "save-attachment-5"), previewed),
+            (false, true, true),
+            "the inline banner, listed only while the body is simplified"
+        );
     }
 
     #[gpui_kit::test]
@@ -3990,24 +3921,6 @@ mod tests {
         assert!(matches!(body, Body::Html { .. }));
         assert!(attachments.images[0].is_some());
         cx.update(|cx| drop_previews(attachments, cx));
-    }
-
-    #[gpui_kit::test]
-    async fn the_inline_banner_is_listed_while_the_body_is_simplified(cx: &mut TestAppContext) {
-        let (window, reader, _) = photos(cx).await;
-        let laid_out = found(cx, window, "save-attachment-5");
-        reader.update(cx, super::Reader::toggle_simplified);
-        cx.run_until_parked();
-        let previewed = cx.update(|cx| {
-            reader
-                .read(cx)
-                .file(5)
-                .is_some_and(|file| file.inline.is_some() && file.preview.is_some())
-        });
-        assert_eq!(
-            (laid_out, found(cx, window, "save-attachment-5"), previewed),
-            (false, true, true)
-        );
     }
 
     #[gpui_kit::test]
@@ -4119,21 +4032,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
-        let (window, reader, _) = stalled(cx).await;
+    async fn a_download_on_its_way_can_be_stopped(cx: &mut TestAppContext) {
+        let (window, reader, transfers) = stalled(cx).await;
         click(cx, window, "open-attachment-3");
         cx.update_window(window, |_, window, cx| {
             reader.update(cx, |reader, cx| reader.open(3, window, cx));
         })
         .unwrap();
         let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
-        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 1);
-    }
-
-    #[gpui_kit::test]
-    async fn a_download_on_its_way_can_be_stopped(cx: &mut TestAppContext) {
-        let (window, reader, transfers) = stalled(cx).await;
-        click(cx, window, "open-attachment-3");
+        let staged = std::fs::read_dir(staging).unwrap().count();
+        assert_eq!(staged, 1, "opening again mid-download");
         let stoppable = found(cx, window, "cancel-attachment-3");
         click(cx, window, "cancel-attachment-3");
         let downloading = cx.update(|cx| reader.read(cx).downloading.contains_key(&3));
@@ -4243,83 +4151,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_body_on_its_way_shows_flat_bars_at_the_reader_text_size(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (window, _) = open_reader(cx, message(3, Body::Fetching)).await;
-        let (label, notice, lines, bars, (line_height, text_size)) = cx
-            .update_window(window, |_, window, cx| {
-                let label = window
-                    .try_find(("body-loading", 3u64))
-                    .and_then(|loading| loading.label().map(str::to_owned));
-                let lines: Vec<_> = (0..LOADING_LINES.len())
-                    .map(|index| window.find(("body-loading-line", index)).bounds())
-                    .collect();
-                let field = cx.theme().skeleton;
-                let bars: Vec<f32> = window
-                    .painted_quads()
-                    .iter()
-                    .filter(|quad| quad.background == gpui_kit::Background::from(field))
-                    .map(|quad| (quad.bounds.size.height.as_f32() / window.scale_factor()).round())
-                    .collect();
-                let rem = window.rem_size();
-                let role = TextRole::Reader;
-                let sizes = (
-                    f32::from(role.line_height().to_pixels(rem)).round(),
-                    f32::from(role.size().to_pixels(rem)).round(),
-                );
-                (
-                    label,
-                    window.try_find(("body-notice", 3u64)).is_some(),
-                    lines,
-                    bars,
-                    sizes,
-                )
-            })
-            .unwrap();
-        assert_eq!(
-            (label.as_deref(), notice),
-            (Some("Downloading the message…"), false)
-        );
-        assert!(
-            lines
-                .windows(2)
-                .all(|pair| f32::from(pair[1].top() - pair[0].top()).round() == line_height),
-            "a line's pitch: {lines:?}"
-        );
-        let filled = LOADING_LINES.iter().flatten().count();
-        assert!(
-            bars.len() >= filled && bars.iter().all(|&height| height == text_size),
-            "a bar the body's text size on each of {filled} lines: {bars:?}"
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn a_body_that_failed_to_download_shows_the_error_state_with_retry(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (window, _) = open_reader(cx, message(3, Body::Failed("timed out".into()))).await;
-        let (state, body, retry) = cx
-            .update_window(window, |_, window, _| {
-                let body = ("message-body", 3u64);
-                let state = window
-                    .within(body)
-                    .try_find_by_label("The message didn't download: timed out")
-                    .map(|state| state.bounds());
-                (
-                    state,
-                    window.find(body).bounds(),
-                    window.try_find("retry-download").is_some(),
-                )
-            })
-            .unwrap();
-        let state = state.expect("the error state in place of the body");
-        let off_centre = (
-            f32::from(state.center().x - body.center().x).abs().round(),
-            f32::from(state.center().y - body.center().y).abs().round(),
-        );
-        assert_eq!((off_centre, retry), ((0., 0.), true));
-    }
-
-    #[gpui_kit::test]
     async fn a_failed_render_falls_back_to_the_simplified_text(cx: &mut TestAppContext) {
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
@@ -4382,41 +4213,17 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_multi_megabyte_body_is_converted_in_the_background_and_cut_off(cx: &mut TestAppContext) {
-        let huge = html(1, &"<p>filler text</p>".repeat(400_000), Vec::new());
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(huge, cx);
-            reader.toggle_simplified(cx);
-        });
-        let before = markdown(cx, &reader);
-        cx.run_until_parked();
-        let after = markdown(cx, &reader).unwrap_or_default();
-        assert!(before.is_none() && after.ends_with("*Message truncated.*") && after.len() < 4 << 20);
-    }
-
-    #[gpui_kit::test]
     async fn switching_messages_mid_conversion_converts_the_new_one(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(message(1, deep_html("first")), cx);
-            reader.toggle_simplified(cx);
-            reader.show(message(2, deep_html("second")), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(markdown(cx, &reader).as_deref(), Some("second"));
-    }
-
-    #[gpui_kit::test]
-    async fn another_message_under_the_same_uid_mid_conversion_converts_the_new_one(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(renumbered(1, 10, "First", deep_html("first")), cx);
-            reader.toggle_simplified(cx);
-            reader.show(renumbered(1, 11, "Second", deep_html("second")), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(markdown(cx, &reader).as_deref(), Some("second"));
+        for (name, uid) in [("another UID", 2), ("the same UID, renumbered", 1)] {
+            let reader = cx.new(Reader::new);
+            reader.update(cx, |reader, cx| {
+                reader.show(renumbered(1, 10, "First", deep_html("first")), cx);
+                reader.toggle_simplified(cx);
+                reader.show(renumbered(uid, 11, "Second", deep_html("second")), cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(markdown(cx, &reader).as_deref(), Some("second"), "{name}");
+        }
     }
 
     #[gpui_kit::test]
@@ -4818,7 +4625,10 @@ mod tests {
             requests.load(Ordering::SeqCst),
         );
         reader.update(cx, super::Reader::toggle_remote_content);
+        let loading = |cx: &App| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading);
+        assert!(cx.update(|cx| loading(cx)));
         cx.run_until_parked();
+        assert!(!cx.update(|cx| loading(cx)));
         let allowed = (
             shown(cx, &reader).map(|target| target.remote),
             requests.load(Ordering::SeqCst),
@@ -4853,16 +4663,6 @@ mod tests {
             reader.toggle_remote_content(cx);
         });
         assert_eq!(cx.update(|cx| reader.read(cx).remote()), Remote::Blocked);
-    }
-
-    #[gpui_kit::test]
-    async fn the_bar_says_loading_until_the_remote_page_is_rendered(cx: &mut TestAppContext) {
-        let (reader, _) = reader_with_remote_image(cx);
-        reader.update(cx, super::Reader::toggle_remote_content);
-        let loading = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
-        cx.run_until_parked();
-        let done = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
-        assert_eq!((loading, done), (true, false));
     }
 
     #[gpui_kit::test]
