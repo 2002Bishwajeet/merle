@@ -97,7 +97,7 @@ impl Drop for Endpoint {
         self.stop = None;
         match self.running.recv_timeout(2 * STOP) {
             Err(RecvTimeoutError::Timeout) => {
-                log::warn!("the endpoint for agents didn't stop in time and is cut off")
+                log::warn!("the endpoint for agents didn't stop in time and is cut off");
             }
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 if let Some(thread) = self.thread.take() {
