@@ -629,7 +629,7 @@ impl Mail {
             Ok(sign_in) => sign_in,
             Err(error) => return Task::ready(Err(error.to_string())),
         };
-        cx.open_url(sign_in.url());
+        crate::launch::url(sign_in.url(), cx);
         let cancel = CancelOnDrop(sign_in.canceller());
         let (done, received) = async_channel::bounded(1);
         std::thread::spawn(move || drop(done.try_send(sign_in.finish(oauth::SIGN_IN_TIMEOUT))));

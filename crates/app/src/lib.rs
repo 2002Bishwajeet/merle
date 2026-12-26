@@ -26,6 +26,7 @@ mod inbox;
 mod keys;
 mod labels;
 mod later;
+mod launch;
 pub mod mail;
 mod markup;
 pub mod memory;
