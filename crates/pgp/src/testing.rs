@@ -62,15 +62,20 @@ impl TestKey {
     /// A key for `emails` whose primary key signs, with an encryption subkey, as
     /// [`crate::generate_key`] makes them.
     pub fn new(emails: &[&str]) -> TestKey {
-        TestKey::make(emails, false)
+        TestKey::make(emails, KeyType::ECDH(ECCCurve::Curve25519Legacy), false)
+    }
+
+    /// As [`TestKey::new`], with an RSA encryption subkey, as many older keys have.
+    pub fn with_rsa_subkey(emails: &[&str]) -> TestKey {
+        TestKey::make(emails, KeyType::Rsa(2048), false)
     }
 
     /// A key for `emails` whose primary key only certifies, with subkeys to encrypt and to sign.
     pub fn with_signing_subkey(emails: &[&str]) -> TestKey {
-        TestKey::make(emails, true)
+        TestKey::make(emails, KeyType::ECDH(ECCCurve::Curve25519Legacy), true)
     }
 
-    fn make(emails: &[&str], signing_subkey: bool) -> TestKey {
+    fn make(emails: &[&str], encryption: KeyType, signing_subkey: bool) -> TestKey {
         let subkey = |key_type| {
             SubkeyParamsBuilder::default()
                 .key_type(key_type)
@@ -79,7 +84,7 @@ impl TestKey {
                 .build()
                 .expect("subkey parameters")
         };
-        let mut subkeys = vec![subkey(KeyType::ECDH(ECCCurve::Curve25519Legacy))];
+        let mut subkeys = vec![subkey(encryption)];
         if signing_subkey {
             subkeys.push(subkey(KeyType::Ed25519Legacy));
         }

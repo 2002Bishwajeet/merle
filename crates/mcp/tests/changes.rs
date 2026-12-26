@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Client, call, connect, failed, text};
+use common::{Client, call, connect, failed, sending_is_off, text};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, AgentAccess, AgentTool, Agents, Connect, Flags, Identities, Identity, ImapSession,
@@ -538,7 +538,7 @@ async fn drafted(client: &Client, account: AccountId) -> u64 {
 async fn each_level_allows_its_tools_on_its_own_account_only() {
     let expected = |access: AgentAccess| {
         let (read, draft) = (access >= AgentAccess::Read, access >= AgentAccess::Draft);
-        let send = access == AgentAccess::Send;
+        let send = access == AgentAccess::Send && !sending_is_off();
         [read, draft, false, draft, draft, send, read]
     };
     let levels = AgentAccess::ALL.iter();
@@ -609,13 +609,14 @@ async fn only_tools_an_account_allows_are_listed() {
         names.sort();
         names
     };
+    let sends: &[&str] = if sending_is_off() { &[] } else { &["send_email"] };
     assert_eq!(
         tools,
         [
             expected(&[]),
             expected(&[&READING]),
             expected(&[&READING, &DRAFTING]),
-            expected(&[&READING, &DRAFTING, &["send_email"]]),
+            expected(&[&READING, &DRAFTING, sends]),
             expected(&[])
         ]
     );
@@ -666,6 +667,7 @@ async fn the_server_threat_model_names_the_boundary_of_every_tool() {
     let mut offered: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
     named.sort_unstable();
     offered.sort_unstable();
+    named.retain(|tool| *tool != "send_email" || !sending_is_off());
     assert_eq!(named, offered);
 }
 

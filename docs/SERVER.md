@@ -58,6 +58,12 @@ This changes nothing yet. It prints the command to run, which puts the store key
 
 If it is cut short at any point, the credential in `/etc` still opens everything, and running the command again finishes it. The old root key stops working once the server has started with the new one. It still opens a backup made before, together with the export from then, so keep the two together or delete both.
 
+Every token for an agent stops working with the old root key. Make new ones, as [MCP.md](MCP.md#on-a-server-over-http) says.
+
+## Agents on this machine
+
+Agents that run on the server reach their mail over HTTP, on this machine only. [MCP.md](MCP.md#on-a-server-over-http) says how to open the endpoint with `mcp-port` in `merle.conf`, and how to make, list and revoke tokens. Never let a gateway forward to its port.
+
 ## A passphrase instead of the TPM
 
 By default, whoever takes the whole machine can start it and read the mail. The server can instead ask for a passphrase after each start, so that no key is on the disk. Nothing syncs until you type it. A cleared TPM and a board swap then lose nothing, and after an OS reinstall a backup of the profile and the passphrase are enough.

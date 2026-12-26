@@ -17,6 +17,9 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 dirs = "6"
 engine = { path = "../engine" }
 getrandom = "0.4"
+# Hash agents' tokens under a key derived from a server's root key (ADR-0009, section 6).
+hkdf = "0.12"
+hmac = "0.12"
 keyring = "4"
 # Account passwords in a store of our choosing: the OS keyring, or memory for tests and scripted runs.
 keyring-core = "1"

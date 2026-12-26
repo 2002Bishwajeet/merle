@@ -3320,6 +3320,7 @@ pub(crate) mod tests {
                 .log_agent_call(&mail_store::AgentCall {
                     at: SystemTime::now(),
                     client: Some("claude-code".into()),
+                    grant: None,
                     tool: "search".into(),
                     arguments: r#"{"query":"notes"}"#.into(),
                     outcome: "ok".into(),

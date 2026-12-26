@@ -287,7 +287,7 @@ fn the_passphrase_is_asked_for_only_when_device_unlock_is_configured() {
     running.stop("TERM").cleanly();
 
     configure(&home, "unlock = keyring\n");
-    ran(serve()).refused("it takes one line, unlock = tpm2 or unlock = device-unlock");
+    ran(serve()).refused("unlock is tpm2 or device-unlock");
     configure(&home, "unlock = device-unlock\n");
     ran(serve()).refused("no passphrase unlocks this profile yet");
     assert!(!home.directory().join("asked").exists());

@@ -14,8 +14,9 @@ use crate::key::tests::account as mail_account;
 use crate::key::{credential_in, open_backend_in, rotate_in};
 use crate::passphrase::derive;
 use crate::{
-    Backend, DATABASE, HOME_VARIABLE, Holder, Passwords, RootKeyExport, SyncLock, WithPasswords,
-    export_root_key, import_root_key, open_profile, open_profile_asking, profile_directory, rotate_root_key,
+    Backend, DATABASE, HOME_VARIABLE, Holder, Passwords, RootKeyExport, ServerConfig, SyncLock,
+    WithPasswords, export_root_key, import_root_key, open_profile, open_profile_asking, profile_directory,
+    rotate_root_key,
 };
 
 const HOST: &str = "imap.example.com";
@@ -217,11 +218,12 @@ fn only_keyring_tpm2_and_device_unlock_are_backends() {
 fn a_server_uses_the_tpm2_unless_its_configuration_names_device_unlock_alone() {
     let server = Server::new();
     fs::create_dir(server.profile()).unwrap();
+    let unlock = |server: &Server| ServerConfig::read(&server.profile()).map(|config| config.unlock);
     let configured = |text: &str| {
         fs::write(server.profile().join("merle.conf"), text).unwrap();
-        Backend::of_server(&server.profile()).ok()
+        unlock(&server).ok()
     };
-    assert_eq!(Backend::of_server(&server.profile()), Ok(Backend::Tpm2));
+    assert_eq!(unlock(&server), Ok(Backend::Tpm2));
     assert_eq!(
         [
             "",
@@ -243,6 +245,25 @@ fn a_server_uses_the_tpm2_unless_its_configuration_names_device_unlock_alone() {
     ] {
         assert_eq!(configured(text), None, "{text}");
     }
+}
+
+#[test]
+fn a_new_root_key_revokes_every_token() {
+    let server = Server::new();
+    let make = |label| {
+        let (profile, passwords) = server.open(true).unwrap();
+        let (mut store, key) = (profile.store, passwords.unwrap().token_key().unwrap());
+        let (_, token) = store
+            .create_local_token(label, &["read"], &key, SystemTime::now())
+            .unwrap();
+        assert!(store.grant_of(token.expose(), &key).unwrap().is_some());
+        store
+    };
+    let store = make("before");
+    let new = server.rotate().unwrap();
+    assert!(store.grants().unwrap().is_empty());
+    server.give(&new);
+    assert_eq!(make("after").grants().unwrap().len(), 1);
 }
 
 #[test]
