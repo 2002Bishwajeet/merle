@@ -96,7 +96,6 @@ async function decided(outcome) {
 at("use-passkey").addEventListener("click", () =>
   run(async () => {
     ({ token } = await ask("/approve/sign-in", { passkey: await passkeyFor(main.dataset) }));
-    // An address decides only which email is shown first.
     const asked = Number(new URLSearchParams(location.search).get("send"));
     await next(Number.isSafeInteger(asked) && asked > 0 ? asked : undefined);
   }),

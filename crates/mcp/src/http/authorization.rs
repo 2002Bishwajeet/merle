@@ -163,7 +163,6 @@ impl Authorization {
         let answer = answer.map_err(|refused| self.count(refused, source));
         let own_page = |mut answer: Answer| {
             let headers = answer.headers_mut();
-            // What shows mail has a policy of its own.
             headers
                 .entry(CONTENT_SECURITY_POLICY)
                 .or_insert(HeaderValue::from_static(PAGE_POLICY));

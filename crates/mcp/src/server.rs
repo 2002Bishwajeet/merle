@@ -1893,15 +1893,17 @@ fn access_off(access: AgentAccess) -> &'static str {
 
 /// Ported from the owner's mcp-gateway mail server (`tools.ts`), without sending.
 fn instructions(is_server: bool, has_page: bool) -> String {
-    let sending = if is_server && !has_page {
-        ""
-    } else if is_server {
-        " In accounts where the user allows it, send_email queues an email for them to approve: they see the \
-         whole message on Merle's own page and approve or reject it there, and send_status tells you what \
-         became of it. No answer in this chat approves a send."
-    } else {
-        " In accounts where the user allows it, send_email asks them to send an email: they see the whole \
-         message in the app and approve or reject it there."
+    let sending = match (is_server, has_page) {
+        (true, false) => "",
+        (true, true) => {
+            " In accounts where the user allows it, send_email queues an email for them to approve: they see the \
+             whole message on Merle's own page and approve or reject it there, and send_status tells you what \
+             became of it. No answer in this chat approves a send."
+        }
+        (false, _) => {
+            " In accounts where the user allows it, send_email asks them to send an email: they see the whole \
+             message in the app and approve or reject it there."
+        }
     };
     format!(
         "Mail reads the user's mail from the Merle app's local store. The user sets how far you may go \

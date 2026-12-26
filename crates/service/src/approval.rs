@@ -18,7 +18,6 @@ pub fn built(store: &Store, draft: &LocalDraft) -> Result<Draft, String> {
 /// A digest of everything that is sent of `built`, made from `draft`: from which account, to whom, and each part of
 /// the message. Its date and its Message-ID are new with each building and are left out.
 pub fn digest(built: &Draft, draft: &LocalDraft) -> SendDigest {
-    // Named one by one, so that a new field of a message can't be forgotten here.
     let Draft {
         from,
         to,

@@ -14,7 +14,7 @@ use hyper::header::{
 use hyper::{Method, StatusCode};
 use mail_mime::{Draft, build_message, display_address, parse, part_content, sanitize_html};
 use mail_service::approval;
-use mail_store::{AgentSendState, ClientAction, QueuedSend, SendDigest, Store, new_secret};
+use mail_store::{AgentSendState, QueuedSend, SendDigest, Store, new_secret};
 use ring::digest::{Context, SHA256};
 use ring::hmac;
 use serde::Deserialize;
@@ -152,8 +152,7 @@ impl Authorization {
         let session = self.owner(headers)?;
         let token = only(headers, PAGE_TOKEN).and_then(|token| BASE64_URL_SAFE_NO_PAD.decode(token).ok());
         let is_the_pages = token.is_some_and(|token| {
-            let key = hmac::Key::new(hmac::HMAC_SHA256, session.as_bytes());
-            hmac::verify(&key, PAGE_TOKEN.as_str().as_bytes(), &token).is_ok()
+            hmac::verify(&page_key(session), PAGE_TOKEN.as_str().as_bytes(), &token).is_ok()
         });
         if !is_the_pages {
             let refusal = says(StatusCode::FORBIDDEN, "Only a page of this server may ask this.");
@@ -189,8 +188,8 @@ impl Authorization {
             sessions.take(before, now);
         }
         let session = sessions.give(source, passkey, now)?;
-        let key = hmac::Key::new(hmac::HMAC_SHA256, session.expose().as_bytes());
-        let token = BASE64_URL_SAFE_NO_PAD.encode(hmac::sign(&key, PAGE_TOKEN.as_str().as_bytes()));
+        let signed = hmac::sign(&page_key(session.expose()), PAGE_TOKEN.as_str().as_bytes());
+        let token = BASE64_URL_SAFE_NO_PAD.encode(signed);
         let answer = json(StatusCode::OK, &json!({ "token": token }));
         Ok(with_session(session.expose(), SESSION_LASTS, answer))
     }
@@ -282,14 +281,14 @@ impl Authorization {
                 return Ok(problem(StatusCode::CONFLICT, DECIDED));
             }
             log::info!("the owner rejected send {id} of the grant {}", send.grant.id);
-            self.log_send("send.reject", &send, &format!("ok, send {id}"), source);
+            self.log_action(&send.client_action("send.reject", "ok", source));
             return Ok(json(StatusCode::OK, &json!({})));
         }
         let shown = decision.passkey.as_ref();
         let Some((passkey, digest)) = shown.map(|shown| self.approves(id, shown)).transpose()?.flatten()
         else {
             log::warn!("send {id} was not approved: no passkey signed it");
-            self.log_send("send.approve", &send, &format!("refused, send {id}"), source);
+            self.log_action(&send.client_action("send.approve", "refused", source));
             return Err(Refused::Wrong(problem(StatusCode::FORBIDDEN, NOT_APPROVED)));
         };
         let approved = {
@@ -301,15 +300,15 @@ impl Authorization {
             }
         };
         if let Err(why) = approved {
-            self.log_send("send.approve", &send, &format!("refused, send {id}"), source);
+            self.log_action(&send.client_action("send.approve", "refused", source));
             return Ok(problem(StatusCode::CONFLICT, why));
         }
         log::info!(
             "the owner approved send {id} of the grant {} with passkey {passkey}",
             send.grant.id
         );
-        let outcome = format!("ok, passkey {passkey}, send {id}");
-        self.log_send("send.approve", &send, &outcome, source);
+        let outcome = format!("ok, passkey {passkey}");
+        self.log_action(&send.client_action("send.approve", &outcome, source));
         Ok(json(StatusCode::OK, &json!({})))
     }
 
@@ -324,25 +323,17 @@ impl Authorization {
         };
         Ok(self.passkey_of(&answer)?.map(|passkey| (passkey, digest)))
     }
-
-    fn log_send(&self, action: &str, send: &QueuedSend, outcome: &str, source: &str) {
-        self.log_action(&ClientAction {
-            at: SystemTime::now(),
-            action: action.to_owned(),
-            account: Some(send.account),
-            mailbox: None,
-            grant: Some(send.grant.id),
-            outcome: outcome.to_owned(),
-            source: source.to_owned(),
-            count: 1,
-        });
-    }
 }
 
 fn under(policy: &'static str, mut answer: Answer) -> Answer {
     let policy = HeaderValue::from_static(policy);
     answer.headers_mut().insert(CONTENT_SECURITY_POLICY, policy);
     answer
+}
+
+/// What makes the token that only a page of `session` has.
+fn page_key(session: &str) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, session.as_bytes())
 }
 
 /// The only session `headers` carry.

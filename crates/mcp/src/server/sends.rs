@@ -131,7 +131,6 @@ impl<C: Connect> MailServer<C> {
             .peer
             .send_cancellable_request(offer, PeerRequestOptions::no_options());
         match offered.await {
-            // Whatever it answers.
             Ok(offered) => drop(timeout(OFFER_LEAVES, offered.await_response()).await),
             Err(error) => log::warn!("the page for send {send} wasn't offered: {error}"),
         }

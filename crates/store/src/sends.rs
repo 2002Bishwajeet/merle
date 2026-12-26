@@ -13,7 +13,7 @@ use crate::agent_log::{
 };
 use crate::grants::GrantName;
 use crate::messages::unix_seconds;
-use crate::{Result, Store};
+use crate::{ClientAction, Result, Store};
 
 /// How long a send waits for the owner (docs/MCP.md).
 pub const SEND_WAITS: Duration = Duration::from_secs(24 * 60 * 60);
@@ -46,6 +46,22 @@ pub struct QueuedSend {
     pub asked_at: SystemTime,
     pub expires_at: SystemTime,
     pub state: AgentSendState,
+}
+
+impl QueuedSend {
+    /// The line of the client log that says what `source` did with this send (LOG-2).
+    pub fn client_action(&self, action: &str, outcome: &str, source: &str) -> ClientAction {
+        ClientAction {
+            at: SystemTime::now(),
+            action: action.to_owned(),
+            account: Some(self.account),
+            mailbox: None,
+            grant: Some(self.grant.id),
+            outcome: format!("{outcome}, send {}", self.id),
+            source: source.to_owned(),
+            count: 1,
+        }
+    }
 }
 
 /// Whether a draft may leave.

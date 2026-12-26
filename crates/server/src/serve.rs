@@ -10,8 +10,8 @@ use mail_service::{
 };
 use mail_smtp::Smtp;
 use mail_store::{
-    AgentSendState, ClientAction, Holder, Key, OpenedProfile, PasswordError, Passwords, QueuedSend, Store,
-    SyncLock, account_credential, profile_directory,
+    AgentSendState, Holder, Key, OpenedProfile, PasswordError, Passwords, QueuedSend, Store, SyncLock,
+    account_credential, profile_directory,
 };
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
@@ -308,16 +308,8 @@ impl Server<'_> {
 
     /// Logs what became of a send that the grant of an agent asked for (LOG-2).
     fn log_send(&mut self, action: &str, send: &QueuedSend, outcome: &str) {
-        let logged = self.store.log_client_action(&ClientAction {
-            at: SystemTime::now(),
-            action: action.to_owned(),
-            account: Some(send.account),
-            mailbox: None,
-            grant: Some(send.grant.id),
-            outcome: format!("{outcome}, send {}", send.id),
-            source: SOURCE.to_owned(),
-            count: 1,
-        });
+        let line = send.client_action(action, outcome, SOURCE);
+        let logged = self.store.log_client_action(&line);
         if let Err(error) = logged {
             log::error!("{action} of send {} is not in the client log: {error}", send.id);
         }
