@@ -43,6 +43,7 @@ Why: the published crate runs a timer at the display's refresh rate for as long 
 - `src/linux/x11/window.rs`: `frame_waker`, and input counts as demand.
 - `src/linux/x11.rs`: the new module. `// guard:` comments mark published lint exceptions for our gate.
 - `Cargo.toml`: a test target for `frame_demand.rs`. The crate's own unit tests are off.
+- Every file with published unit tests: they are cut out. They would not run, and our gate takes them for new tests of ours.
 
 `scripts/ui/memory.sh` checks the wake-ups at rest.
 
