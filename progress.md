@@ -2,6 +2,13 @@
 
 Done: the GPU context goes with the last window on Wayland and X11; the reopen check in scripts/ui-check.sh; README, notices, HARNESS.md. Checks round 1 fixed. CI passed on 390ee22b. Checks round 2: the numbers are now in the PR body; no code changed.
 
+Merge round (8e44a102): main with #807 merged. `scripts/ui-check.sh` keeps main's `memory.sh` step, and `--reopen 10` runs before it, because `memory.sh` resets the fixture.
+
+Next, when CI run 51917099582 is done:
+1. In its ui job's log read "memory with the window closed: N MB PSS". Main without this change: 129 MB (run 51915911498), budget 138.
+2. If N is lower, set `closed_budget` in `scripts/ui/memory.sh` to about N x 1.1, commit, and start CI again. Lower the other two budgets only if their readings dropped too.
+3. Add that run's `--reopen 10` figures and N to the PR body's CI table, and drop "(current head)" from run 51914324609, which measured 390ee22b.
+
 The PR body's section "Memory with the window closed" holds the numbers two acceptance criteria ask for. Whoever rewrites the body must keep it word for word; the copy is below.
 
 ## Memory with the window closed
