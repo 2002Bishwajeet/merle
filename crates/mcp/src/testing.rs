@@ -1,4 +1,4 @@
-//! A passkey in software, which tests sign in with as a browser would.
+//! What tests sign in with, in place of a browser and an OAuth client: a passkey in software, and a PKCE challenge.
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
@@ -10,6 +10,11 @@ use serde_json::{Value, json};
 const PRESENT: u8 = 1 << 0;
 const VERIFIED: u8 = 1 << 2;
 const HAS_KEY: u8 = 1 << 6;
+
+/// The PKCE challenge of a client's `verifier`.
+pub fn challenge(verifier: &str) -> String {
+    BASE64_URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()))
+}
 
 pub struct Passkey {
     key: EcdsaKeyPair,

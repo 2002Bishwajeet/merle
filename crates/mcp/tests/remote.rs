@@ -9,18 +9,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use base64::Engine as _;
-use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use common::token_key;
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountAccess, AccountId, Address, AgentAccess, AgentTool, Agents, Connect, Envelope, Flags,
     Identities, Identity, ImapSession, Mailbox, MessageSummary, Protocol, TlsMode, ToolAccess, Uid,
 };
-use mail_mcp::testing::{Asked, Passkey};
+use mail_mcp::testing::{Asked, Passkey, challenge};
 use mail_mcp::{Documents, HttpEndpoint, MailServer};
 use mail_store::{Agreement, CodeTrade, Key, PublicEndpoint, Store, Tokens, Traded};
-use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -290,7 +287,7 @@ fn searches<'a>(token: &str) -> Request<'a> {
 
 /// The query of an authorization request, with `changed` in place of its usual fields; an empty one is left out.
 fn asks(changed: &[(&str, &str)]) -> String {
-    let challenge = BASE64_URL_SAFE_NO_PAD.encode(digest(&SHA256, VERIFIER.as_bytes()));
+    let challenge = challenge(VERIFIER);
     let usual = [
         ("response_type", "code"),
         ("client_id", CLIENT),
@@ -451,7 +448,7 @@ impl Site {
             client_id: CLIENT.into(),
             resource: resource.into(),
             redirect_uri: CALLBACK.into(),
-            challenge: BASE64_URL_SAFE_NO_PAD.encode(digest(&SHA256, VERIFIER.as_bytes())),
+            challenge: challenge(VERIFIER),
         };
         let mut store = self.store();
         let (_, code) = store.agree(&agreement, &token_key(), then).unwrap();
