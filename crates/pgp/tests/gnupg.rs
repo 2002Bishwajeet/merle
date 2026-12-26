@@ -85,6 +85,9 @@ impl GnuPg {
             socket.display()
         );
         let gpg = GnuPg(home);
+        // Without it the agent times this machine first, to make guessing a passphrase slow. That takes seconds
+        // of CPU, and on a busy machine the key it then writes sometimes fails with "Corrupted protection".
+        gpg.write("gpg-agent.conf", b"s2k-count 65536\n");
         let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
         let import = gpg.run(&["--import", &key]);
         assert!(import.status.success(), "{import:?}");
