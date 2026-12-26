@@ -597,6 +597,10 @@ mod tests {
         let mut tall = crate::theme::window_size();
         tall.height *= 4.;
         cx.simulate_window_resize(window, tall);
+        // A field says that it was left only in the active window.
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
         Opened {
             _directory: directory,
             window,

@@ -53,25 +53,25 @@ impl Store {
 
     /// Whether the user chose `account`'s photo, or chose to have none.
     pub fn photo_is_chosen(&self, account: AccountId) -> Result<bool> {
-        self.photo_flag("photo_chosen", account)
+        self.account_flag("photo_chosen", account)
     }
 
     /// Whether Google gave Merle the permission to ask for `account`'s photo, as far as is known.
     pub fn may_ask_google(&self, account: AccountId) -> Result<bool> {
-        self.photo_flag("google_asked_at IS NOT NULL", account)
+        self.account_flag("google_asked_at IS NOT NULL", account)
     }
 
     /// Whether Google may be asked again for `account`'s photo: it was a day ago, and the user chose none.
     pub fn google_photo_is_due(&self, account: AccountId, now: SystemTime) -> Result<bool> {
         let before = unix_seconds(now).saturating_sub(ASK_GOOGLE_EVERY);
-        self.photo_flag(
+        self.account_flag(
             &format!("NOT photo_chosen AND coalesce(google_asked_at <= {before}, FALSE)"),
             account,
         )
     }
 
     /// Whether `condition` holds for `account`; not for one that was removed.
-    fn photo_flag(&self, condition: &str, account: AccountId) -> Result<bool> {
+    fn account_flag(&self, condition: &str, account: AccountId) -> Result<bool> {
         let sql = format!("SELECT {condition} FROM accounts WHERE id = ?1");
         let holds = self
             .conn
@@ -85,6 +85,19 @@ impl Store {
         self.conn.execute(
             "UPDATE accounts SET google_asked_at = ?2 WHERE id = ?1",
             params![account.0, at.map(unix_seconds)],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the name Google has was offered for `account`'s empty one, so an empty one is the user's choice.
+    pub fn google_name_offered(&self, account: AccountId) -> Result<bool> {
+        self.account_flag("google_name_offered", account)
+    }
+
+    pub fn set_google_name_offered(&mut self, account: AccountId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET google_name_offered = TRUE WHERE id = ?1",
+            [account.0],
         )?;
         Ok(())
     }
@@ -183,5 +196,26 @@ mod tests {
         let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
         let chosen = [1, 2].map(|id| store.photo_is_chosen(AccountId(id)).unwrap());
         assert_eq!(chosen, [true, false]);
+    }
+
+    #[test]
+    fn an_account_google_was_asked_about_before_counts_as_offered_its_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.db");
+        let old = store::old_profile(&path, store::migrations_before("google_name_offered"));
+        for (id, asked) in [(1, Some(1_796_925_600)), (2, None)] {
+            old.execute(
+                "INSERT INTO accounts (id, host, port, tls, username, google_asked_at) \
+                 VALUES (?1, 'imap.example.org', 993, 'implicit', ?1, ?2)",
+                params![id, asked],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let mut store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        let offered = |store: &Store| [1, 2].map(|id| store.google_name_offered(AccountId(id)).unwrap());
+        let before = offered(&store);
+        store.set_google_name_offered(AccountId(2)).unwrap();
+        assert_eq!((before, offered(&store)), ([true, false], [true; 2]));
     }
 }

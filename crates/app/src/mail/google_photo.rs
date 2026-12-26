@@ -14,8 +14,8 @@ use crate::photo::{Photo, Picture, encode};
 /// Why Google is asked, which says what its answer may change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask {
-    /// The user just signed in: its name fills an empty one, unless it answered for the account before and
-    /// the user emptied it since, and its photo shows unless the user chose one or none.
+    /// The user just signed in: its photo shows unless the user chose one or none, and its first answer to
+    /// this fills an empty name.
     SignedIn,
     /// The photo from Google may have changed there.
     Again,
@@ -139,7 +139,6 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Option<Task<Answer>> {
         let grant = self.google_grant(account)?;
-        let with_name = why == Ask::SignedIn && !self.store.may_ask_google(account).unwrap_or(true);
         self.record_google_asked(account, Some(SystemTime::now()));
         let with_photo = why == Ask::Instead || !self.photo_is_chosen(account);
         let google = self.profile.google.clone();
@@ -150,7 +149,7 @@ impl Mail {
                 let png = middle_png(&google.picture(&at).ok()?).ok()?;
                 Photo::decode(&png).map(|photo| (png, photo))
             });
-            Ok((name.filter(|_| with_name), photo))
+            Ok((name, photo))
         }))
     }
 
@@ -173,15 +172,8 @@ impl Mail {
                 return !refused;
             }
         };
-        let unnamed = self.account(account).is_some_and(|account| {
-            let sender = account.identities.default_identity().name;
-            account.name.is_none() && sender.is_none_or(|name| name.is_empty())
-        });
-        if unnamed
-            && let Some(name) = name
-            && let Err(error) = self.rename_account(account, &name, cx)
-        {
-            log::warn!("the account's name from Google wasn't kept: {error}");
+        if why == Ask::SignedIn {
+            self.offer_name(account, name, cx);
         }
         if let Some((png, photo)) = photo {
             match self.store.set_google_photo(account, &png, why == Ask::Instead) {
@@ -191,6 +183,28 @@ impl Mail {
             }
         }
         true
+    }
+
+    /// Fills `account`'s empty name with the one Google has, the first time only: one that is empty after
+    /// that is so because the user emptied it.
+    fn offer_name(&mut self, account: AccountId, name: Option<String>, cx: &mut Context<Self>) {
+        if self.store.google_name_offered(account).unwrap_or(true) {
+            return;
+        }
+        let unnamed = self.account(account).is_some_and(|account| {
+            let sender = account.identities.default_identity().name;
+            account.name.is_none() && sender.is_none_or(|name| name.is_empty())
+        });
+        if unnamed
+            && let Some(name) = name
+            && let Err(error) = self.rename_account(account, &name, cx)
+        {
+            log::warn!("the account's name from Google wasn't kept: {error}");
+            return;
+        }
+        if let Err(error) = self.store.set_google_name_offered(account) {
+            log::warn!("that Google's name was offered can't be recorded: {error}");
+        }
     }
 
     /// The sign-in `account` syncs with, if it is with Google.
@@ -431,6 +445,21 @@ mod tests {
             mail.identities(ADA).unwrap().default_identity().name
         });
         assert_eq!(sender, None);
+    }
+
+    #[gpui_kit::test]
+    async fn googles_name_comes_with_the_first_sign_in_it_answers(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, vec![Answer::failure(ABOUT, 500)]);
+        opened.sign_in(cx, PERMITTED).await;
+        assert_eq!(opened.shown(cx), (String::new(), None));
+        let working = Server::start(ada());
+        opened.mail.update(cx, |mail, _| {
+            mail.profile.google = Google::via(&working.base);
+        });
+        Mail::use_google_photo(opened.mail.downgrade(), ADA, &mut cx.to_async()).await;
+        assert_eq!(opened.shown(cx), (String::new(), Some((SIDE, BLUE))));
+        opened.sign_in(cx, PERMITTED).await;
+        assert_eq!(opened.shown(cx).0, "Ada Lovelace");
     }
 
     #[gpui_kit::test]
