@@ -4,7 +4,9 @@
 mod attach;
 mod attachment;
 mod fence;
+mod http;
 mod run;
+mod scope;
 mod server;
 mod shared;
 
@@ -13,7 +15,11 @@ use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{RoleServer, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-pub use run::run_default;
+#[cfg(feature = "fuzzing")]
+pub use attachment::read_any;
+pub use http::{HttpEndpoint, Times};
+pub use run::{KeyringConnect, run_default};
+pub use scope::{DEFAULT_SCOPE, ScopeError, check_scope};
 pub use server::MailServer;
 
 /// The longest message the server reads: a call carrying 20 MB of attachments as base64, with

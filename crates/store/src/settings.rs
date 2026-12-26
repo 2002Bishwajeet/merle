@@ -38,6 +38,7 @@ const QUIET_HOURS: &str = "quiet_hours";
 const QUIET_FROM: &str = "quiet_from";
 const QUIET_TO: &str = "quiet_to";
 const QUIET_WEEKENDS: &str = "quiet_weekends";
+const LOAD_PICTURES: &str = "load_pictures";
 const SENDER_PHOTOS: &str = "sender_photos";
 const COMPANY_LOGOS: &str = "company_logos";
 pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
@@ -233,6 +234,7 @@ impl Store {
             quiet_from: minutes(QUIET_FROM, defaults.quiet_from),
             quiet_to: minutes(QUIET_TO, defaults.quiet_to),
             quiet_weekends: flag(QUIET_WEEKENDS, defaults.quiet_weekends),
+            load_pictures: flag(LOAD_PICTURES, defaults.load_pictures),
             sender_photos: value(SENDER_PHOTOS)
                 .and_then(SenderPhotos::from_key)
                 .unwrap_or(defaults.sender_photos),
@@ -308,6 +310,7 @@ impl Store {
             (QUIET_FROM, quiet_from.as_str()),
             (QUIET_TO, quiet_to.as_str()),
             (QUIET_WEEKENDS, flag(settings.quiet_weekends)),
+            (LOAD_PICTURES, flag(settings.load_pictures)),
             (SENDER_PHOTOS, settings.sender_photos.key()),
             (COMPANY_LOGOS, flag(settings.company_logos)),
             (AGENTS, flag(agents.enabled)),

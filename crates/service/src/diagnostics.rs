@@ -32,9 +32,9 @@ const OURS: [&str; 13] = [
 ];
 
 /// Where other libraries quote what they read, even in a warning, so no record of theirs is logged: rPGP a
-/// key's user IDs and packets, `lopdf` the objects of an attached PDF, and GPUI's text view, in a debug
-/// build, the mail it shows.
-const QUOTE_MAIL: [&str; 3] = ["pgp", "lopdf", "gpui_base::text"];
+/// key's user IDs and packets, `lopdf` the objects of an attached PDF, `rmcp` the ids of sessions, and GPUI's
+/// text view, in a debug build, the mail it shows.
+const QUOTE_PAYLOADS: [&str; 4] = ["pgp", "lopdf", "rmcp", "gpui_base::text"];
 
 /// The log and those before it, newest first. Every program that has the profile open writes to them.
 const LOGS: [&str; 3] = ["merle.log", "merle.1.log", "merle.2.log"];
@@ -159,7 +159,7 @@ fn drop_old_reports(directory: &Path) -> io::Result<()> {
 }
 
 /// A logger that hears other libraries from `info` up only, whatever its filter says: below that, some log
-/// the bytes they send and receive, which hold passwords, tokens and mail. It never hears [`QUOTE_MAIL`].
+/// the bytes they send and receive, which hold passwords, tokens and mail. It never hears [`QUOTE_PAYLOADS`].
 struct Capped<L>(L);
 
 impl<L: Log> Log for Capped<L> {
@@ -184,7 +184,7 @@ fn may_log(metadata: &Metadata) -> bool {
         let rest = target.strip_prefix(module);
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
     };
-    !QUOTE_MAIL.iter().any(is_in) && (metadata.level() <= LevelFilter::Info || OURS.iter().any(is_in))
+    !QUOTE_PAYLOADS.iter().any(is_in) && (metadata.level() <= LevelFilter::Info || OURS.iter().any(is_in))
 }
 
 /// Escapes control characters, so text from elsewhere can't start a line of its own or steer a terminal.
@@ -250,7 +250,6 @@ mod tests {
             "io_imap::login",
             "ureq_proto",
             "rustls::client",
-            "rmcp::service",
             "imap",
             "app::mail",
             "mail_mcp::run",
@@ -261,19 +260,20 @@ mod tests {
             }
         }
         let expected = "INFO io_imap::login: \nINFO ureq_proto: \nINFO rustls::client: \n\
-                        INFO rmcp::service: \nINFO imap: \nTRACE imap: \nINFO app::mail: \n\
-                        TRACE app::mail: \nINFO mail_mcp::run: \nTRACE mail_mcp::run: \n";
+                        INFO imap: \nTRACE imap: \nINFO app::mail: \nTRACE app::mail: \n\
+                        INFO mail_mcp::run: \nTRACE mail_mcp::run: \n";
         assert_eq!(capture.text(), expected);
     }
 
     #[test]
-    fn libraries_that_quote_mail_are_never_logged() {
+    fn libraries_that_quote_payloads_are_never_logged() {
         let capture = Capture::default();
         let logger = Capped(capture.clone());
         for target in [
             "pgp",
             "pgp::composed::signed_key::shared",
             "lopdf::object",
+            "rmcp::transport::streamable_http_server::session::local",
             "gpui_base::text::format::markdown",
             "gpui_base::dock",
             "mail_pgp::keys",

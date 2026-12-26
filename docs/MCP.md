@@ -5,7 +5,8 @@ same encrypted store as the app (`$RUST_MAIL_HOME`, else `rust-mail` in the plat
 directory, file `mail.db`) with the key from the OS keyring, and exits when the client closes
 stdin. Start the app and add an account first: the server refuses to create a store.
 
-It has no network endpoint. What MCP over HTTP must do before `merle serve` offers it, and which
+`merle-mcp` has no network endpoint. On a server, `merle-server serve` offers the same tools over
+HTTP to agents on that machine ([On a server](#on-a-server-over-http)). What it must do, and which
 boundary protects each tool, is in [SECURITY-SERVER.md](SECURITY-SERVER.md).
 
 Agent access is off until you turn it on in the app's Settings. Until then no tool is listed, and
@@ -26,6 +27,16 @@ from the server and one whose mailbox was rebuilt come back with an empty body a
 `body_skipped` reason. So does every message without a body when the download itself fails
 (server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
 exits, so a stale password is tried once.
+
+A body, in replies, search and snippets, is the text of the HTML part without what a person can't
+see: what inline styles hide by `display:none`, `visibility:hidden`, `opacity:0` or `font-size:0`,
+and text in the colour of its own background. That is an inline `color`, or a `<font color>`,
+with a contrast below 1.1 to 1 against the nearest `bgcolor`, `background-color` or plain
+`background` around it (white when there is none), links and captions included. Text over a
+background image or gradient, and in a colour that can't be read, is kept, and so is a child with
+a readable colour of its own. `<style>` blocks are not applied: what only they hide gets through,
+and white text on a background that only they paint is left out. Like the fence, this is a signal
+and not a boundary. What you see in the app does not change.
 
 ## What agents may do
 
@@ -256,3 +267,95 @@ claude mcp add merle -- merle-mcp
 ```
 
 Claude Desktop reads the configuration above from `claude_desktop_config.json`.
+
+## On a server, over HTTP
+
+`merle-server serve` can answer agents that run on the same machine, at `http://127.0.0.1:<port>/mcp`
+(MCP's Streamable HTTP). It is off until you name a port and make a token.
+
+**Never forward this endpoint through a gateway**, a tunnel, a proxy or a published container port. It
+is for programs on the server's own machine, it has no TLS, and its tokens never expire. It listens on
+127.0.0.1 only, and no setting changes that. It refuses a request that a gateway marked as forwarded,
+but not every gateway marks them.
+
+1. Put a port of your choice in `merle.conf` in the profile, `/var/lib/merle/merle.conf` for the packaged
+   server, and restart the server:
+
+   ```
+   mcp-port = 8025
+   ```
+
+2. Turn agent access on, open each account that agents may read, and make a token for each agent. As root:
+
+   ```sh
+   merle-ctl agents on
+   merle-ctl account list
+   merle-ctl agents show <id>
+   merle-ctl token create notes
+   ```
+
+   Every account starts closed to agents, also one added later. Until `agents show <id>` opens one, with its id
+   from the list, an agent with a valid token is offered no tools.
+
+   The last command prints `token`, the token's id and the token itself, this once. Merle keeps only its HMAC. The server
+   opens the port within 10 seconds of the first token, and closes it after the last one is revoked.
+
+3. Give the agent the address and the token, as the header `Authorization: Bearer <token>`. Most agents
+   take a configuration like this one:
+
+   ```json
+   {
+     "mcpServers": {
+       "merle": {
+         "type": "http",
+         "url": "http://127.0.0.1:8025/mcp",
+         "headers": { "Authorization": "Bearer <token>" }
+       }
+     }
+   }
+   ```
+
+   Some have a command for it. In Claude Code:
+
+   ```sh
+   claude mcp add --transport http merle http://127.0.0.1:8025/mcp --header "Authorization: Bearer <token>"
+   ```
+
+   Whoever has the token has what it opens, so keep it where only the agent's user can read it.
+
+**What a token opens.** `--scopes` names it, with commas between:
+
+| Scope | Tools |
+|---|---|
+| `read` (the default) | `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment` |
+| `draft` | `create_draft`, `revise_draft`, `discard_draft` |
+| `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword`, `move`, `trash`, `undo_action` | The tool of that name |
+
+An agent neither sees nor can call a tool outside its token's scopes. A scope adds to the agent settings and
+never replaces them: a tool that changes mail also has to be switched on for the account. No token can send mail.
+`send_email` is not offered on a server until it has an approval page of its own
+([#664](https://github.com/2002Bishwajeet/merle/issues/664)).
+
+**For now only `read` is of use on a server.** `merle-ctl` opens an account to Read and no further, and
+has no command yet to switch on a tool that changes mail. Until it has, a token's agent is offered neither the
+draft tools nor the tools that change mail, whatever its scopes.
+
+**Which agent is which.** Over HTTP the token says who an agent is, not the name the agent gives. Its drafts,
+the changes it can undo and the limits above go by the token, and the log names both. A new token
+inherits nothing from an old one, even with the same label. All tokens together may do twice what one may.
+
+`merle-ctl token list` prints each token's id, label, scopes, when it was made and when it was last used.
+`merle-ctl token revoke <id>` ends one, and `merle-ctl token revoke all` every one: its next request is
+refused, and what it has open is closed within a second or two. Replacing the root key ends all tokens.
+
+**Limits of the endpoint.** A request has at most 32 MiB, two larger than 1 MiB at a time, and a minute to
+arrive. 64 connections with a token may be open. The protocol revision 2026-07-28 has no sessions; an agent that speaks an
+older one gets a session, which its token alone can use and which ends when the agent ends it or after
+5 minutes without a request. At most 32 sessions exist, and one more gets 503. A session keeps no answer it
+has sent. After 10 wrong tokens in a minute the next gets 429, and 20 in ten minutes lock wrong tokens out for
+an hour. A valid token keeps working through that. A page in a browser can't use the endpoint: a request with
+an `Origin`, or for another host, is refused.
+
+A message encrypted to an RSA key, or to any OpenPGP key that is not Curve25519, is not decrypted over HTTP,
+whatever the settings say: the time that takes could tell a caller about the key. The keys Merle makes are
+Curve25519.

@@ -1,5 +1,5 @@
-//! Settings › Inbox: the categories of Inbox mail, how junk is told from good mail, and what waits
-//! before it is downloaded.
+//! Settings › Inbox: the categories of Inbox mail, whether pictures load, how junk is told from good
+//! mail, and what waits before it is downloaded.
 
 use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
 use gpui_kit::component::input::InputState;
@@ -21,10 +21,34 @@ const SIZES: [u64; 4] = [10 * MIB, DEFAULT_MAX_BODY, 200 * MIB, u64::MAX];
 
 impl SettingsScreen {
     pub(super) fn inbox(&self, window: &Window, cx: &Context<Self>) -> Vec<Group> {
-        let mut groups = vec![self.categories(window, cx)];
+        let mut groups = vec![self.categories(window, cx), self.pictures(cx)];
         groups.extend(self.junk(cx));
         groups.push(Group::default().child(self.downloads(cx)));
         groups
+    }
+
+    /// Whether remote content loads by itself in the reader.
+    fn pictures(&self, cx: &Context<Self>) -> Group {
+        self.radio_setting(
+            ("pictures", "Pictures in mail"),
+            self.mail.read(cx).settings().load_pictures,
+            &[
+                (
+                    false,
+                    "ask",
+                    "Ask for each message",
+                    "Senders can't see that you opened their mail. This is how Merle comes.",
+                ),
+                (
+                    true,
+                    "always",
+                    "Always load",
+                    "Senders can see when you open their mail, and your IP address.",
+                ),
+            ],
+            |settings, load| settings.load_pictures = load,
+            cx,
+        )
     }
 
     fn downloads(&self, cx: &Context<Self>) -> Row {
