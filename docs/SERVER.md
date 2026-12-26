@@ -4,6 +4,23 @@
 
 Don't make it reachable from outside the machine until [#378](https://github.com/2002Bishwajeet/merle/issues/378) is closed. [SECURITY-SERVER.md](SECURITY-SERVER.md) says what the server, its unit and the gateway in front of it must do, and holds the penetration test to run before you switch over.
 
+## Gmail and Outlook
+
+The server has no browser, so you sign in on another device, such as your phone. As root on the server:
+
+```sh
+merle-ctl account add --oauth you@gmail.com
+```
+
+- **Outlook and Microsoft 365** use a code. The command prints `device`, a page and a code. Open the page on any device, type the code and sign in. The command waits, and goes on by itself.
+- **Gmail** uses a link, because Google's sign-in by code doesn't cover mail. The command prints `browser` and a link. Open it on any device and sign in. The browser then goes to an address that starts with `http://127.0.0.1:` and says it can't open the page. That is expected: copy the whole address and paste it at the prompt, which doesn't show it. Each link works for one paste. If that fails, run the command again.
+
+The server opens no port for either. It signs in to the mail servers once to check, and keeps the refresh token as it keeps passwords, sealed under the root key.
+
+An account whose sign-in has ended, because you revoked it, changed your password or it expired, shows as `needs-sign-in` in `merle-ctl account list`, and the server's log says so. Run the same command again. The account keeps its mail, and a running server goes on within seconds.
+
+Both need a build that was given the client ids of [RELEASING.md](RELEASING.md#signing-in-to-google-and-microsoft).
+
 ## The root key
 
 One root key opens everything the server keeps: the mail store and the passwords of your accounts ([ADR-0009](adr/0009-merle-server.md), section 2). By default it is in `/etc/credstore.encrypted/merle-root-key`, sealed to this machine: only its TPM2 and its installation of the operating system, together, can open that file. So the key is gone when either is gone.
@@ -57,6 +74,12 @@ merle-ctl key rotate
 This changes nothing yet. It prints the command to run, which puts the store key, every saved password and every OpenPGP and S/MIME private key under a new root key and seals that one. Then start the server, and make a new export: the old one no longer opens this profile.
 
 If it is cut short at any point, the credential in `/etc` still opens everything, and running the command again finishes it. The old root key stops working once the server has started with the new one. It still opens a backup made before, together with the export from then, so keep the two together or delete both.
+
+Every token for an agent stops working with the old root key. Make new ones, as [MCP.md](MCP.md#on-a-server-over-http) says.
+
+## Agents on this machine
+
+Agents that run on the server reach their mail over HTTP, on this machine only. [MCP.md](MCP.md#on-a-server-over-http) says how to open the endpoint with `mcp-port` in `merle.conf`, and how to make, list and revoke tokens. Never let a gateway forward to its port.
 
 ## A passphrase instead of the TPM
 

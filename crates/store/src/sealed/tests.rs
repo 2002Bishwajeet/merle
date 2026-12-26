@@ -11,11 +11,12 @@ use zeroize::ZeroizeOnDrop;
 
 use super::*;
 use crate::key::tests::account as mail_account;
-use crate::key::{credential_in, open_backend_in, rotate_in};
+use crate::key::{account_credential, open_backend_in, rotate_in};
 use crate::passphrase::derive;
 use crate::{
-    Backend, DATABASE, HOME_VARIABLE, Holder, Passwords, RootKeyExport, SyncLock, WithPasswords,
-    export_root_key, import_root_key, open_profile, open_profile_asking, profile_directory, rotate_root_key,
+    Backend, DATABASE, HOME_VARIABLE, Holder, Passwords, RootKeyExport, ServerConfig, SyncLock,
+    WithPasswords, export_root_key, import_root_key, open_profile, open_profile_asking, profile_directory,
+    rotate_root_key,
 };
 
 const HOST: &str = "imap.example.com";
@@ -191,7 +192,8 @@ fn refresh(passwords: &Passwords, token: &str) -> Option<String> {
     let client = test_client(&endpoint);
     let mut account = mail_account(1);
     account.oauth = Some(Provider::Google);
-    let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap() else {
+    let Credential::OAuth(grant) = account_credential(passwords.clone(), &account, Some(client)).unwrap()
+    else {
         panic!("an OAuth account signs in with a grant");
     };
     grant.access_token().unwrap();
@@ -217,11 +219,12 @@ fn only_keyring_tpm2_and_device_unlock_are_backends() {
 fn a_server_uses_the_tpm2_unless_its_configuration_names_device_unlock_alone() {
     let server = Server::new();
     fs::create_dir(server.profile()).unwrap();
+    let unlock = |server: &Server| ServerConfig::read(&server.profile()).map(|config| config.unlock);
     let configured = |text: &str| {
         fs::write(server.profile().join("merle.conf"), text).unwrap();
-        Backend::of_server(&server.profile()).ok()
+        unlock(&server).ok()
     };
-    assert_eq!(Backend::of_server(&server.profile()), Ok(Backend::Tpm2));
+    assert_eq!(unlock(&server), Ok(Backend::Tpm2));
     assert_eq!(
         [
             "",
@@ -243,6 +246,25 @@ fn a_server_uses_the_tpm2_unless_its_configuration_names_device_unlock_alone() {
     ] {
         assert_eq!(configured(text), None, "{text}");
     }
+}
+
+#[test]
+fn a_new_root_key_revokes_every_token() {
+    let server = Server::new();
+    let make = |label| {
+        let (profile, passwords) = server.open(true).unwrap();
+        let (mut store, key) = (profile.store, passwords.unwrap().token_key().unwrap());
+        let (_, token) = store
+            .create_local_token(label, &["read"], &key, SystemTime::now())
+            .unwrap();
+        assert!(store.grant_of(token.expose(), &key).unwrap().is_some());
+        store
+    };
+    let store = make("before");
+    let new = server.rotate().unwrap();
+    assert!(store.grants().unwrap().is_empty());
+    server.give(&new);
+    assert_eq!(make("after").grants().unwrap().len(), 1);
 }
 
 #[test]
@@ -506,9 +528,9 @@ fn a_sealed_password_signs_its_account_in() {
     let server = Server::new();
     let passwords = server.passwords();
     let account = mail_account(7);
-    let refused = credential_in(passwords.clone(), &account, None).unwrap_err();
+    let refused = account_credential(passwords.clone(), &account, None).unwrap_err();
     passwords.set(HOST, "ada", "hunter2").unwrap();
-    let credential = credential_in(passwords, &account, None).unwrap();
+    let credential = account_credential(passwords, &account, None).unwrap();
     assert_eq!(
         (refused, credential.secret().expose()),
         (Error::NoSuchSecret(7), "hunter2")
@@ -523,7 +545,7 @@ fn a_sealed_refresh_token_cannot_sign_in_without_this_builds_client() {
     let mut account = mail_account(1);
     account.oauth = Some(Provider::Microsoft);
     assert!(matches!(
-        credential_in(passwords, &account, None),
+        account_credential(passwords, &account, None),
         Err(Error::Key(_))
     ));
 }
@@ -536,7 +558,7 @@ fn a_store_that_fails_to_read_save_or_remove_a_sealed_password_says_which() {
     passwords.set(HOST, "ada", "one").unwrap();
     opened.store.conn.execute_batch("DROP TABLE credentials").unwrap();
     let read = passwords.get(HOST, "ada");
-    let sign_in = credential_in(passwords.clone(), &mail_account(1), None).unwrap_err();
+    let sign_in = account_credential(passwords.clone(), &mail_account(1), None).unwrap_err();
     let saved = passwords.set(HOST, "ada", "two");
     let removed = passwords.delete(HOST, "ada");
     assert!(
@@ -711,7 +733,9 @@ fn log_everything_fail_and_crash() {
     );
     let mut stranger = mail_account(9);
     stranger.username = "nobody".into();
-    let error = credential_in(passwords.clone(), &stranger, None).err().unwrap();
+    let error = account_credential(passwords.clone(), &stranger, None)
+        .err()
+        .unwrap();
     log::error!("{error} {error:?}");
 
     write_credentials(&credentials, &root[..31], PINNED_SRK);

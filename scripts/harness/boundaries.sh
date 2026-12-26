@@ -19,7 +19,7 @@ ALLOWED = {
     "mail-render": {"engine", "mail-mime"},
     "mail-service": {"engine", "imap", "mail-mime", "mail-pgp", "mail-pop3", "mail-smime", "mail-smtp", "mail-store"},
     "mail-mcp": {"engine", "mail-mime", "mail-pgp", "mail-store", "imap", "mail-smtp", "mail-service"},
-    "mail-server": {"engine", "imap", "mail-service", "mail-smtp", "mail-store", "fixture"},
+    "mail-server": {"engine", "imap", "mail-mcp", "mail-service", "mail-smtp", "mail-store", "fixture"},
     "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-service", "mail-smime", "mail-smtp", "mail-store", "fixture"},
 }
 WHY = {

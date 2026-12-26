@@ -12,7 +12,10 @@ use pgp::packet::{
     SubpacketData,
 };
 use pgp::ser::Serialize;
-use pgp::types::{ExpirationDuration, KeyDetails, Password, SigningKey, Timestamp};
+use pgp::types::{
+    EcdhPublicParams, EddsaLegacyPublicParams, ExpirationDuration, KeyDetails, Password, PublicParams,
+    SigningKey, Timestamp,
+};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{Error, Result};
@@ -372,6 +375,33 @@ impl SecretKeyStore for ReadOnlyKeys {
     fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
         Ok(self.0.clone())
     }
+}
+
+/// The secret keys in `store` that are Curve25519 in every part, to decrypt for someone who can time it. rPGP
+/// 0.22 decrypts with RSA, and with its other curves, in a time that can tell about the key (RUSTSEC-2023-0071,
+/// RUSTSEC-2026-0387).
+pub fn curve25519_only(store: &dyn SecretKeyStore) -> Result<ReadOnlyKeys> {
+    let on_curve25519 = |params: &PublicParams| {
+        matches!(
+            params,
+            PublicParams::Ed25519(_)
+                | PublicParams::X25519(_)
+                | PublicParams::EdDSALegacy(EddsaLegacyPublicParams::Ed25519 { .. })
+                | PublicParams::ECDH(EcdhPublicParams::Curve25519Legacy { .. })
+        )
+    };
+    let all = ReadOnlyKeys(store.secret_keys()?);
+    let mut kept = ReadOnlyKeys(Vec::new());
+    for bytes in &all.0 {
+        let key = SignedSecretKey::from_bytes(bytes.as_slice())?;
+        let mut subkeys = key.secret_subkeys.iter();
+        if on_curve25519(key.primary_key.public_params())
+            && subkeys.all(|subkey| on_curve25519(subkey.key.public_params()))
+        {
+            kept.0.push(bytes.clone());
+        }
+    }
+    Ok(kept)
 }
 
 pub(crate) fn secret_keys(store: &dyn SecretKeyStore) -> Result<Vec<SignedSecretKey>> {

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
-use engine::{Account, AccountId, Connect, Credential, Secret};
+use engine::{Account, AccountId, Connect, Credential, Provider, Secret};
 use mail_store::{Backend, OpenedProfile, open_profile, profile_directory};
 use rustls::ClientConfig;
 
@@ -54,7 +54,8 @@ fn serve(backend: Backend) -> Result<(), String> {
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), move |account| {
-            mail_store::account_credential(passwords.clone()?, account)
+            let client = account.oauth.and_then(Provider::client);
+            mail_store::account_credential(passwords.clone()?, account, client)
         }),
     );
     tokio::runtime::Builder::new_current_thread()
@@ -67,13 +68,13 @@ fn serve(backend: Backend) -> Result<(), String> {
 
 type ReadCredential = dyn Fn(&Account) -> mail_store::Result<Credential> + Send + Sync;
 
-/// Signs in with the account's password, or OAuth refresh token, read from the OS keyring on
-/// every connection, so a password the owner changed is the one sent. Only an OAuth grant is
+/// Signs in with the account's password, or OAuth refresh token, read from where
+/// they are kept on every connection, so a password the owner changed is the one sent. Only an OAuth grant is
 /// kept, by host and username, so its access token serves every connection until it nears
 /// expiry. A refused sign-in is remembered, with the secret that was refused, until the keyring
 /// holds another, because retrying a refused password risks locking the account.
 #[derive(Clone)]
-struct KeyringConnect {
+pub struct KeyringConnect {
     tls: Arc<ClientConfig>,
     credential: Arc<ReadCredential>,
     grants: Arc<Mutex<HashMap<(String, String), Grant>>>,
@@ -81,7 +82,7 @@ struct KeyringConnect {
 }
 
 impl KeyringConnect {
-    fn new(
+    pub fn new(
         tls: Arc<ClientConfig>,
         credential: impl Fn(&Account) -> mail_store::Result<Credential> + Send + Sync + 'static,
     ) -> Self {
@@ -223,9 +224,11 @@ mod tests {
         let client = engine::oauth::Client {
             authorize_url: "https://login.invalid/authorize".into(),
             token_url: "http://127.0.0.1:1/".into(),
+            device_url: None,
             client_id: "id".into(),
             client_secret: None,
             scope: "mail".into(),
+            profile_scope: None,
             extra: Vec::new(),
             redirect_host: "127.0.0.1".into(),
         };

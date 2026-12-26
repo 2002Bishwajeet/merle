@@ -33,6 +33,7 @@
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
+//! google etching      have the last account signed in with Google, with that picture as its photo (or `none`)
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -273,6 +274,7 @@ enum Command {
     Status(Status),
     FailingFor(Duration),
     Photo(&'static [u8]),
+    Google(Option<&'static [u8]>),
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
@@ -419,6 +421,11 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "text" => b"Not a picture.",
             _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
+        "google" => Command::Google(match argument {
+            "etching" => Some(Print::PontAuChange.jpeg(false)),
+            "none" => None,
+            _ => return Err(format!("google: expected etching or none, got {argument:?}")),
+        }),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
             "failed" => Waiting::Failed,
@@ -481,9 +488,11 @@ fn demo_client() -> Client {
     Client {
         authorize_url: "https://oauth.invalid/authorize".into(),
         token_url: "https://oauth.invalid/token".into(),
+        device_url: None,
         client_id: "demo".into(),
         client_secret: None,
         scope: String::new(),
+        profile_scope: None,
         extra: Vec::new(),
         redirect_host: "127.0.0.1".into(),
     }
@@ -757,6 +766,18 @@ impl Driver {
                 self.on_window(|window, cx| drop_file(window, "photo-circle", file.path().to_owned(), cx))?;
                 Ok(String::new())
             }
+            Command::Google(picture) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("google: seed a demo account first")?;
+                        mail.show_google_account(account, picture, cx)
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
             Command::Body(waiting) => {
                 let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
                 let body = match waiting {
@@ -785,11 +806,12 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
-                self.leave_history(&mailbox, done < total)?;
+                self.leave_history(Some(&mailbox), u32::try_from(total).ok().filter(|_| done < total))?;
                 self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
             Command::Synced => {
+                self.leave_history(None, None)?;
                 self.report_sync(SyncEvent::Watching)?;
                 Ok(String::new())
             }
@@ -1016,19 +1038,28 @@ impl Driver {
             .ok_or_else(|| format!("{command}: the list has no row {row}"))
     }
 
-    /// Stores whether sync has older mail of the newest account's `mailbox` still to fetch.
-    fn leave_history(&mut self, mailbox: &str, left: bool) -> Result<(), String> {
+    /// Has the server hold `total` messages of the newest account's `mailbox`, or of any without
+    /// one, the older ones still to fetch. Without a total none are left.
+    fn leave_history(&mut self, mailbox: Option<&str>, total: Option<u32>) -> Result<(), String> {
         let mail = self.mail.clone();
         self.cx.update(|cx| {
             mail.update(cx, |mail, cx| {
                 let account = mail.accounts().last().map(|state| state.account.id);
+                let account = account.ok_or("there is no account")?;
                 let store = mail.store_mut();
-                let mailboxes = store.mailboxes(account.ok_or("there is no account")?);
-                for (id, stored) in mailboxes.map_err(|error| error.to_string())? {
-                    if stored.name == mailbox {
-                        engine::LocalStore::set_history_below(store, id, Uid::new(1).filter(|_| left))
+                let below = Uid::new(1).filter(|_| total.is_some());
+                for (id, mut stored) in store.mailboxes(account).map_err(|error| error.to_string())? {
+                    if mailbox.is_some_and(|mailbox| stored.name != mailbox) {
+                        continue;
+                    }
+                    if let (Some(sync), Some(total)) = (&mut stored.sync, total) {
+                        sync.message_count = total;
+                        store
+                            .save_mailbox(account, &stored)
                             .map_err(|error| error.to_string())?;
                     }
+                    engine::LocalStore::set_history_below(store, id, below)
+                        .map_err(|error| error.to_string())?;
                 }
                 mail.reload(cx);
                 Ok(())
@@ -1036,7 +1067,7 @@ impl Driver {
         })
     }
 
-    /// Reports `event` for the newest account, as its sync does.
+    /// Reports `event` for the newest account, as its sync does, and lets the list take it in.
     fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
         let mail = self.mail.clone();
         self.cx.update(|cx| {
@@ -1050,6 +1081,7 @@ impl Driver {
                 Ok::<_, String>(())
             })
         })?;
+        self.cx.advance_clock(crate::mail::REPORTS_APART);
         self.cx.run_until_parked();
         Ok(())
     }
@@ -1090,6 +1122,18 @@ mod tests {
             Ok(Some(Command::Photo(Print::PontAuChange.jpeg(false))))
         );
         for refused in ["failing-for yesterday", "photo", "photo /home/ada.png"] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn google_takes_a_built_in_picture_or_none() {
+        assert_eq!(
+            parse("google etching"),
+            Ok(Some(Command::Google(Some(Print::PontAuChange.jpeg(false)))))
+        );
+        assert_eq!(parse("google none"), Ok(Some(Command::Google(None))));
+        for refused in ["google", "google ada@gmail.com"] {
             assert!(parse(refused).is_err(), "{refused}");
         }
     }

@@ -38,6 +38,7 @@ fn changed() -> Settings {
         quiet_from: 0,
         quiet_to: 1439,
         quiet_weekends: true,
+        load_pictures: true,
         sender_photos: SenderPhotos::Everyone,
         company_logos: true,
         junk: Junk {
@@ -56,6 +57,7 @@ fn changed() -> Settings {
                 account: AccountId(1),
                 access: AgentAccess::Send,
             }],
+            agreed_accounts: vec![AccountId(1), AccountId(2)],
             decrypt_accounts: vec![AccountId(1)],
             mailboxes: vec![MailboxAccess {
                 account: AccountId(1),
@@ -1215,6 +1217,21 @@ fn nobody_is_asked_about_senders_until_the_user_chooses_it() {
         (settings.sender_photos, settings.company_logos),
         (SenderPhotos::KeysOnly, false)
     );
+}
+
+#[test]
+fn a_new_and_an_updated_profile_ask_before_loading_pictures() {
+    let mut fixture = open();
+    let new = fixture.store.settings().unwrap().load_pictures;
+    let used = Settings {
+        density: Density::Compact,
+        ..Settings::default()
+    };
+    fixture.store.save_settings(&used).unwrap();
+    common::database(&fixture)
+        .execute("DELETE FROM settings WHERE name = 'load_pictures'", [])
+        .unwrap();
+    assert_eq!((new, fixture.store.settings().unwrap()), (false, used));
 }
 
 #[test]

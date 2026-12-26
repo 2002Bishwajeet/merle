@@ -50,11 +50,11 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
+    Avatar, Count, EmptyState, FetchBar, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
     status_toast, toast_text, undo_toast, with_offer,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
-use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status};
+use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
@@ -296,8 +296,8 @@ struct MailboxEntry {
     spare_role: Option<MailboxRole>,
     delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
-    /// Whether sync has yet to fetch some of its older messages.
-    history_left: bool,
+    /// How much of it is here while sync has older messages of it to fetch ([`Mail::history`]).
+    history: Option<SyncProgress>,
     unread: usize,
     /// Every message it holds and every draft kept only here, counted for Drafts alone.
     total: usize,
@@ -317,6 +317,11 @@ impl MailboxEntry {
 
     fn icon(&self) -> IconName {
         role_icon(self.role)
+    }
+
+    /// Its [`MailboxEntry::history`], once the server said how much it holds.
+    fn history_count(&self) -> Option<&SyncProgress> {
+        self.history.as_ref().filter(|history| history.total > 0)
     }
 
     fn order(&self) -> (usize, String) {
@@ -513,6 +518,7 @@ impl Inbox {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
         let subscriptions = vec![
             cx.subscribe_in(&mail, window, Self::on_mail_event),
+            cx.observe(&mail, |inbox, _, cx| inbox.follow_sync(cx)),
             cx.subscribe_in(&list, window, Self::on_list_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
             cx.subscribe_in(&reader, window, Self::on_reader_event),
@@ -521,7 +527,18 @@ impl Inbox {
                 cx.notify();
             }),
             theme::follow_system_appearance(window, cx),
+            cx.observe_window_activation(window, |inbox, window, cx| {
+                if window.is_window_active() {
+                    // So a send that waits for approval is there when the user looks.
+                    inbox.mail.read(cx).look_for_agents();
+                    let now = SystemTime::now();
+                    inbox
+                        .mail
+                        .update(cx, |mail, cx| mail.refresh_google_photos(now, cx));
+                }
+            }),
         ];
+        mail.read(cx).look_for_agents();
         let mut inbox = Self {
             mail,
             mailboxes: Vec::new(),
@@ -715,18 +732,13 @@ impl Inbox {
             self.onboarding = None;
             self.list.update(cx, |list, cx| list.focus(window, cx));
         }
-        self.mailboxes = mailboxes(self.mail.read(cx));
+        self.mailboxes = self.mail.update(cx, |mail, _| mailboxes(mail));
         let mail = self.mail.read(cx);
         self.local_drafts = self
             .accounts_without_drafts_mailbox(mail)
             .map(|account| mail.store().count_drafts_kept_here(account).unwrap_or_default())
             .sum();
-        self.retrying = self.retrying.take().filter(|(account, _)| {
-            let mut accounts = self.mail.read(cx).accounts().iter();
-            accounts.any(|state| {
-                state.account.id == *account && state.status == Status::Syncing && state.progress.is_none()
-            })
-        });
+        self.end_retry(cx);
         if let Some(account) = self.awaited_inbox.filter(|_| self.shows_mail()) {
             self.show_inbox_of(account, window, cx);
         }
@@ -744,6 +756,46 @@ impl Inbox {
                 .map(|mailbox| Place::Mailbox(mailbox.id));
         }
         self.refresh(window, cx);
+    }
+
+    /// Shows how far sync is at once, ahead of the reload that lists what it stored: whether a
+    /// retry still runs, and what a list without rows says.
+    fn follow_sync(&mut self, cx: &mut Context<Self>) {
+        self.end_retry(cx);
+        if self.row_count(cx) > 0 {
+            return;
+        }
+        // Mail stored but not listed yet is no empty folder: the reload settles it.
+        if let Listing::Place(place, _) = self.listing
+            && self
+                .mailboxes
+                .iter()
+                .any(|mailbox| place.lists(mailbox) && self.holds_mail(mailbox, cx))
+        {
+            return;
+        }
+        let empty = self.empty(&self.listing, cx);
+        if self.list.read(cx).delegate().empty != empty {
+            self.list.update(cx, |list, cx| {
+                list.delegate_mut().empty = empty;
+                cx.notify();
+            });
+        }
+    }
+
+    fn holds_mail(&self, mailbox: &MailboxEntry, cx: &App) -> bool {
+        let count = self.mail.read(cx).store().message_count(mailbox.id);
+        count.is_ok_and(|count| count > 0)
+    }
+
+    /// Forgets the retry the user asked for once its account got through or failed again.
+    fn end_retry(&mut self, cx: &App) {
+        self.retrying = self.retrying.take().filter(|(account, _)| {
+            let mut accounts = self.mail.read(cx).accounts().iter();
+            accounts.any(|state| {
+                state.account.id == *account && state.status == Status::Syncing && state.progress.is_none()
+            })
+        });
     }
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -971,7 +1023,7 @@ impl Inbox {
             mailbox.account == state.account.id
                 && place.lists(mailbox)
                 && (mailbox.uid_validity.is_none()
-                    || mailbox.history_left
+                    || mailbox.history.is_some()
                     || fetching == Some(mailbox.name.as_str()))
         })
     }
@@ -1016,11 +1068,7 @@ impl Inbox {
         if listed().any(unfetched) {
             return Empty::Quiet(Quiet::Unfetched);
         }
-        let holds_mail = |mailbox: &MailboxEntry| {
-            mail.store()
-                .message_count(mailbox.id)
-                .is_ok_and(|count| count > 0)
-        };
+        let holds_mail = |mailbox: &MailboxEntry| self.holds_mail(mailbox, cx);
         if let Listing::Place(_, Some(category)) = listing
             && listed().any(holds_mail)
         {
@@ -1049,30 +1097,73 @@ impl Inbox {
         }
     }
 
-    /// How far the first fetch of the mailbox shown is, in words and percent: only that one, as
-    /// the few new letters of a later sync would make the list jump.
-    fn first_fetch(&self, cx: &App) -> Option<(String, f32)> {
+    /// How far the first fetch of the mailbox shown is, in words and as a bar: only that one, as
+    /// the few new letters of a later sync would make the list jump. While history is left its
+    /// count stays, whatever else is fetched meanwhile.
+    fn first_fetch(&self, cx: &App) -> Option<(String, FetchBar)> {
         let Listing::Place(place, _) = self.listing else {
             return None;
         };
-        let accounts = self.mail.read(cx).accounts();
-        let state = accounts
-            .iter()
-            .find(|state| self.fetches_listed(&self.listing, state))?;
         let loading = self.row_count(cx) == 0;
-        let Some(progress) = &state.progress else {
-            return loading.then(|| (state.status_line().unwrap_or_default(), 0.));
+        let shown = |account| {
+            let mailboxes = self.mailboxes.iter();
+            mailboxes.filter(move |mailbox| mailbox.account == account && place.lists(mailbox))
         };
-        let first = self.mailboxes.iter().any(|mailbox| {
-            place.lists(mailbox)
-                && mailbox.account == state.account.id
-                && mailbox.name == progress.mailbox
-                && (mailbox.history_left || mailbox.uid_validity.is_none())
+        let accounts = self.mail.read(cx).accounts();
+        let state = accounts.iter().find(|state| {
+            let pauses = !loading && state.status == Status::UpToDate;
+            self.fetches_listed(&self.listing, state)
+                || pauses && shown(state.account.id).any(|mailbox| mailbox.history.is_some())
+        })?;
+        let account = state.account.id;
+        let counted = shown(account).find_map(MailboxEntry::history_count);
+        let Some(progress) = &state.progress else {
+            return match counted {
+                Some(count) if !loading => Some((count.readable(), FetchBar::At(count.percent()))),
+                _ => loading.then(|| (state.status_line().unwrap_or_default(), FetchBar::Waiting)),
+            };
+        };
+        let first = shown(account).any(|mailbox| {
+            mailbox.name == progress.mailbox && (mailbox.history.is_some() || mailbox.uid_validity.is_none())
         });
-        match (loading, first) {
-            (true, _) => Some((progress.line(), progress.percent())),
-            (false, true) => Some((progress.readable(), progress.percent())),
-            (false, false) => None,
+        let count = counted.unwrap_or(progress);
+        let line = match (first, loading, counted) {
+            (true, false, _) => count.readable(),
+            (false, _, Some(count)) => count.waiting_for(&self.folder_name(account, &progress.mailbox)),
+            (_, true, _) => count.line(),
+            (false, false, None) => return None,
+        };
+        Some((line, FetchBar::At(count.percent())))
+    }
+
+    /// What the sidebar calls `account`'s mailbox `name`.
+    fn folder_name(&self, account: AccountId, name: &str) -> String {
+        let mut mailboxes = self.mailboxes.iter();
+        mailboxes
+            .find(|mailbox| mailbox.account == account && mailbox.name == name)
+            .map_or_else(|| name.to_owned(), MailboxEntry::label)
+    }
+
+    /// The line under an account's name: what its sync does, and until its first sync has fetched
+    /// every mailbox, that this goes on or what stopped it.
+    fn sync_line(&self, state: &AccountState) -> Option<String> {
+        let account = state.account.id;
+        let mut mailboxes = self
+            .mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.account == account)
+            .peekable();
+        let unlisted = mailboxes.peek().is_none();
+        let left = mailboxes.find_map(MailboxEntry::history_count);
+        match state.status {
+            Status::Syncing => state.sync_line().or_else(|| match left {
+                Some(_) if self.tries_again(account) => state.status_line(),
+                Some(left) => Some(left.line()),
+                None => unlisted.then(|| "Looking for your folders…".to_owned()),
+            }),
+            Status::UpToDate => left.map(SyncProgress::counts),
+            _ if left.is_some() || unlisted => Trouble::of(state).map(|trouble| trouble.brief.to_string()),
+            _ => None,
         }
     }
 
@@ -1200,6 +1291,7 @@ impl Inbox {
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
+            load_pictures: self.mail.read(cx).settings().load_pictures,
             junk,
             draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
@@ -1807,6 +1899,7 @@ impl Inbox {
                 }
             }
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
+            ReaderEvent::PicturesSetting => self.show_settings_at(Area::Inbox, window, cx),
         }
     }
 
@@ -3821,7 +3914,7 @@ impl Inbox {
                     state.account.id,
                     state.email(),
                     state.label(),
-                    (trouble, state.sync_line()),
+                    (trouble, self.sync_line(state)),
                 )
             })
             .collect();
@@ -4304,7 +4397,7 @@ impl Inbox {
                 )
             })
             .children(self.render_categories(cx))
-            .children(fetch.map(|(line, percent)| FetchLine::new(line, percent)))
+            .children(fetch.map(|(line, bar)| FetchLine::new(line, bar)))
             .children(strip)
             .child(
                 div()
@@ -5686,32 +5779,34 @@ impl SidebarItem for SidebarBlock {
     }
 }
 
-fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
-    let store = mail.store();
+fn mailboxes(mail: &mut Mail) -> Vec<MailboxEntry> {
+    let accounts: Vec<_> = mail.accounts().iter().map(|state| state.account.id).collect();
     let mut entries = Vec::new();
-    for state in mail.accounts() {
-        let account = state.account.id;
-        let mut mailboxes: Vec<_> = store
-            .mailboxes_with_unread(account)
-            .unwrap_or_default()
+    for account in accounts {
+        let listed = mail.store().mailboxes_with_unread(account).unwrap_or_default();
+        let mut mailboxes: Vec<_> = listed
             .into_iter()
-            .map(|(id, mailbox, unread)| MailboxEntry {
-                account,
-                id,
-                role: mailbox.role,
-                spare_role: mailbox.spare_role,
-                delimiter: mailbox.delimiter,
-                uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
-                history_left: store.history_below(id).is_ok_and(|below| below.is_some()),
-                unread,
-                total: match mailbox.role {
-                    Some(MailboxRole::Drafts) => {
-                        store.message_count(id).unwrap_or_default()
-                            + store.count_drafts_kept_here(account).unwrap_or_default()
-                    }
-                    _ => 0,
-                },
-                name: mailbox.name,
+            .map(|(id, mailbox, unread)| {
+                let history = mail.history(account, id, &mailbox, None);
+                let store = mail.store();
+                MailboxEntry {
+                    account,
+                    id,
+                    role: mailbox.role,
+                    spare_role: mailbox.spare_role,
+                    delimiter: mailbox.delimiter,
+                    uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
+                    history,
+                    unread,
+                    total: match mailbox.role {
+                        Some(MailboxRole::Drafts) => {
+                            store.message_count(id).unwrap_or_default()
+                                + store.count_drafts_kept_here(account).unwrap_or_default()
+                        }
+                        _ => 0,
+                    },
+                    name: mailbox.name,
+                }
             })
             .collect();
         mailboxes.sort_by_key(MailboxEntry::order);
@@ -7557,6 +7652,181 @@ mod tests {
         assert_eq!(demo.held(cx, INBOX_AND_JUNK), [inbox + 1, junk - 1]);
     }
 
+    /// Stores a new message about `subject` in the Inbox, as sync does.
+    fn store_new(demo: &Demo, cx: &mut TestAppContext, subject: &str) {
+        let raw = format!(
+            "From: Grace <grace@example.org>\r\nMessage-ID: <{subject}@example.org>\r\n\
+             Subject: {subject}\r\n\r\nNoon?\r\n"
+        );
+        let delivered = demo.mail.update(cx, |mail, _| {
+            crate::demo::deliver(mail.store_mut(), raw.as_bytes())
+        });
+        assert!(delivered.unwrap().is_some());
+    }
+
+    /// Reports that a sync stored messages, as its worker does after each batch.
+    fn report_batch(demo: &Demo, cx: &mut TestAppContext) {
+        let progress = SyncEvent::Progress {
+            mailbox: "INBOX".into(),
+            done: 1,
+            total: 40,
+        };
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.report_sync(account, progress, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn listed(demo: &Demo, cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| demo.inbox.read(cx).row_count(cx))
+    }
+
+    #[gpui_kit::test]
+    async fn what_sync_and_filing_report_lists_mail_at_most_four_times_a_second_and_all_of_it_in_the_end(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 1).await;
+        let before = listed(&demo, cx);
+        let reloads = Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            let reloads = reloads.clone();
+            cx.subscribe(&demo.mail, move |_, event: &MailEvent, _| {
+                reloads.update(|reloads| reloads + usize::from(*event == MailEvent::Changed));
+            })
+            .detach();
+        });
+        for second in 0..3 {
+            for batch in 0..10 {
+                store_new(&demo, cx, &format!("letter-{second}-{batch}"));
+                report_batch(&demo, cx);
+                demo.mail.update(cx, |mail, cx| {
+                    mail.receive(vec![mail_service::Report::Filtered], cx);
+                });
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+            let reloads = reloads.take();
+            assert!((1..=4).contains(&reloads), "{reloads} reloads in second {second}");
+        }
+        cx.executor().advance_clock(crate::mail::REPORTS_APART);
+        cx.run_until_parked();
+        assert_eq!(listed(&demo, cx), before + 30);
+        reloads.take();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(reloads.take(), 0, "nothing more was reported");
+    }
+
+    #[gpui_kit::test]
+    async fn new_mail_is_listed_within_half_a_second_of_being_stored_while_a_sync_goes_on(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 1).await;
+        let before = listed(&demo, cx);
+        report_batch(&demo, cx);
+        store_new(&demo, cx, "lunch");
+        report_batch(&demo, cx);
+        let waits = listed(&demo, cx);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!((waits, listed(&demo, cx)), (before, before + 1));
+    }
+
+    #[gpui_kit::test]
+    async fn a_folder_is_not_said_to_be_empty_while_its_first_mail_waits_to_be_listed(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 0).await;
+        let archive = demo.mailbox(cx, MailboxRole::Archive);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(archive), window, cx);
+        });
+        let account = cx.update(|cx| demo.mail.read(cx).accounts()[0].account.id);
+        let fetching = SyncEvent::Progress {
+            mailbox: "Archive".into(),
+            done: 0,
+            total: 1,
+        };
+        demo.mail
+            .update(cx, |mail, cx| mail.report_sync(account, fetching, cx));
+        cx.run_until_parked();
+        demo.mail.update(cx, |mail, cx| {
+            let fetched = engine::MessageSummary {
+                uid: Uid::new(1).unwrap(),
+                flags: Flags::default(),
+                envelope: engine::Envelope {
+                    date: Some(SystemTime::now()),
+                    ..engine::Envelope::default()
+                },
+                modseq: None,
+            };
+            mail.store_mut().add_messages(archive, &[fetched]).unwrap();
+            mail.report_sync(account, SyncEvent::Watching, cx);
+        });
+        cx.run_until_parked();
+        let shown = |cx: &mut TestAppContext| {
+            let quiet = cx.update(|cx| demo.inbox.read(cx).quiet(cx));
+            (listed(&demo, cx), quiet)
+        };
+        let waiting = shown(cx);
+        cx.executor().advance_clock(crate::mail::REPORTS_APART);
+        cx.run_until_parked();
+        assert_eq!([waiting, shown(cx)], [(0, None), (1, None)]);
+    }
+
+    #[gpui_kit::test]
+    async fn what_the_user_does_shows_in_the_next_frame_while_a_sync_goes_on(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let archive = demo.mailbox(cx, MailboxRole::Archive);
+        let trash = demo.mailbox(cx, MailboxRole::Trash);
+        report_batch(&demo, cx);
+        store_new(&demo, cx, "zebra");
+        report_batch(&demo, cx);
+        let unread = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let mailboxes = &demo.inbox.read(cx).mailboxes;
+                let inbox = mailboxes
+                    .iter()
+                    .find(|mailbox| mailbox.role == Some(MailboxRole::Inbox));
+                inbox.unwrap().unread
+            })
+        };
+        let waiting = listed(&demo, cx);
+        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.toggle_read(&ToggleRead, window, cx);
+        });
+        let all = listed(&demo, cx);
+        assert_eq!(
+            all,
+            waiting + 1,
+            "a reload for the user lists what sync stored too"
+        );
+        let before = unread(cx);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.toggle_read(&ToggleRead, window, cx);
+        });
+        assert_eq!(unread(cx).abs_diff(before), 1);
+        let archived = demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        let undone = demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        let moved = demo.run(cx, &|inbox, window, cx| {
+            inbox.move_selection_to(trash, window, cx);
+        });
+        assert_eq!([archived, undone, moved], [all - 1, all, all - 1]);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.search.update(cx, |search, cx| search.focus(window, cx));
+        });
+        cx.update_window(demo.window, |_, window, cx| window.input("zebra", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let found = listed(&demo, cx);
+        let switched = demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(archive), window, cx);
+        });
+        assert_eq!((found, switched), (1, 0));
+    }
+
     #[gpui_kit::test]
     async fn a_syncing_account_shows_its_progress_over_its_folders_and_a_glyph_only_in_trouble(
         cx: &mut TestAppContext,
@@ -7965,6 +8235,183 @@ mod tests {
     ) {
         let shown = loading_rows_during_and_after_sync(cx, Some(listed_state(0)), None).await;
         assert_eq!(shown, (false, false));
+    }
+
+    /// Has the server hold `count` messages of the demo account's `mailbox`, the older ones still to
+    /// fetch, or none left.
+    fn leave_history(demo: &Demo, cx: &mut TestAppContext, mailbox: &str, count: Option<u32>) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let mut mailboxes = store.mailboxes(account).unwrap().into_iter();
+            let (id, mut stored) = mailboxes.find(|(_, stored)| stored.name == mailbox).unwrap();
+            if let (Some(sync), Some(count)) = (&mut stored.sync, count) {
+                sync.message_count = count;
+            }
+            store.save_mailbox(account, &stored).unwrap();
+            let below = Uid::new(1).filter(|_| count.is_some());
+            engine::LocalStore::set_history_below(store, id, below).unwrap();
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn fetched(mailbox: &str, done: usize, total: usize) -> SyncEvent {
+        SyncEvent::Progress {
+            mailbox: mailbox.into(),
+            done,
+            total,
+        }
+    }
+
+    /// Reports `event` for the demo account, then answers with the label of the element `id`.
+    fn label_after(
+        demo: &Demo,
+        cx: &mut TestAppContext,
+        event: SyncEvent,
+        id: &'static str,
+    ) -> Option<String> {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.report_sync(account, event, cx);
+        });
+        cx.run_until_parked();
+        label_of(demo, cx, id)
+    }
+
+    fn label_of(demo: &Demo, cx: &mut TestAppContext, id: &'static str) -> Option<String> {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id)?.label().map(str::to_owned)
+        })
+        .unwrap()
+    }
+
+    fn connection_lost() -> SyncEvent {
+        SyncEvent::Retrying {
+            after: Duration::from_secs(60),
+            error: engine::Error::Network("down".into()),
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_folder_shown_keeps_its_count_while_another_is_fetched(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 20).await;
+        leave_history(&demo, cx, "INBOX", Some(5040));
+        leave_history(&demo, cx, "Archive", Some(900));
+        let skipped = SyncEvent::Failed {
+            mailbox: "Archive".into(),
+            error: engine::Error::Protocol("nonsense".into()),
+        };
+        let events = [
+            fetched("INBOX", 2000, 5040),
+            fetched("Archive", 200, 900),
+            skipped,
+            fetched("INBOX", 1, 1),
+            fetched("Archive", 400, 900),
+            SyncEvent::Watching,
+        ];
+        let shown = events.map(|event| {
+            let line = label_after(&demo, cx, event, "fetch-line");
+            let fetch = cx.update(|cx| demo.inbox.read(cx).first_fetch(cx));
+            (line, fetch.map(|(_, bar)| bar))
+        });
+        let read = "2,000 of 5,040, you can start reading";
+        let waits = "2,000 of 5,040, getting Archive first";
+        assert_eq!(
+            shown,
+            [read, waits, waits, read, waits, read]
+                .map(|line| (Some(line.to_owned()), Some(FetchBar::At(39.6))))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_sidebar_says_a_first_sync_goes_on_in_every_folder_until_its_history_is_here(
+        cx: &mut TestAppContext,
+    ) {
+        const LINE: &str = "sync-line/demo1@example.org";
+        let demo = Demo::open(cx, 20).await;
+        leave_history(&demo, cx, "INBOX", Some(5040));
+        leave_history(&demo, cx, "Archive", Some(900));
+        set_status(&demo, cx, Status::Syncing);
+        let connecting = label_of(&demo, cx, LINE);
+        let first = label_after(&demo, cx, fetched("Archive", 200, 900), LINE);
+        let folders = [MailboxRole::Sent, MailboxRole::Archive, MailboxRole::Inbox].map(|role| {
+            demo.run(cx, &move |inbox, window, cx| {
+                inbox.select(role_place(inbox, role), window, cx);
+            });
+            label_of(&demo, cx, LINE)
+        });
+        let new_mail = label_after(&demo, cx, fetched("INBOX", 1, 1), LINE);
+        let paused = label_after(&demo, cx, SyncEvent::Watching, LINE);
+        for mailbox in ["INBOX", "Archive"] {
+            leave_history(&demo, cx, mailbox, None);
+        }
+        let here = label_after(&demo, cx, SyncEvent::Watching, LINE);
+        let said = |line: &str| Some(line.to_owned());
+        let inbox = said("Fetching Inbox · 25 of 5,040");
+        let archive = said("Fetching Archive · 200 of 900");
+        assert_eq!(
+            [connecting, first, new_mail, paused, here],
+            [
+                inbox.clone(),
+                archive.clone(),
+                inbox,
+                said("Inbox · 25 of 5,040"),
+                None
+            ]
+        );
+        assert_eq!(folders, [archive.clone(), archive.clone(), archive]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_sidebar_says_the_folders_of_a_new_account_are_looked_for(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 1).unwrap();
+            let added = crate::demo::seed(store, 0).unwrap();
+            for (id, _) in store.mailboxes(added).unwrap() {
+                store.remove_mailbox(id).unwrap();
+            }
+        })
+        .await;
+        demo.mail.update(cx, |mail, cx| {
+            let added = mail.accounts()[1].account.id;
+            mail.set_status(added, Status::Syncing);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            label_of(&demo, cx, "sync-line/demo2@example.org"),
+            Some("Looking for your folders…".to_owned())
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_first_sync_that_stops_says_so_instead_of_its_count(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 20).await;
+        let shown = |cx: &mut TestAppContext| {
+            ["sync-line/demo1@example.org", "sync-strip", "fetch-line"].map(|id| label_of(&demo, cx, id))
+        };
+        leave_history(&demo, cx, "INBOX", Some(5040));
+        label_after(&demo, cx, fetched("INBOX", 2000, 5040), "fetch-line").expect("a count");
+        label_after(&demo, cx, connection_lost(), "fetch-line");
+        let offline = shown(cx);
+        set_status(&demo, cx, Status::LoginRefused);
+        let refused = shown(cx);
+        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        let stopped = shown(cx);
+        leave_history(&demo, cx, "INBOX", None);
+        let all_here = shown(cx);
+        let said = |line: &str, strip: &str| [Some(line.to_owned()), Some(strip.to_owned()), None];
+        assert_eq!(
+            [offline, refused, stopped, all_here],
+            [
+                said("Can't reach the server", "Offline. Your changes are kept."),
+                said("Password refused", "The server refused the password"),
+                said("Sync stopped", "Sync stopped: disk full"),
+                [None, Some("Sync stopped: disk full".to_owned()), None],
+            ]
+        );
     }
 
     #[gpui_kit::test]
@@ -9073,6 +9520,105 @@ mod tests {
         );
     }
 
+    /// A window whose Inbox has a message with a picture from each of `senders`, and their keys.
+    async fn pictures_from<const N: usize>(
+        cx: &mut TestAppContext,
+        senders: [&str; N],
+    ) -> (Demo, [MailKey; N]) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            for sender in senders {
+                let raw = format!(
+                    "From: {sender}\r\nTo: demo@example.org\r\nSubject: From {sender}\r\n\
+                     Content-Type: text/html\r\n\r\n\
+                     <p>Hello</p><img src=\"http://127.0.0.1:9/a.png\" width=\"40\" height=\"40\">\r\n"
+                );
+                crate::demo::deliver(store, raw.as_bytes()).unwrap();
+            }
+        })
+        .await;
+        let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
+        let keys = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let account = mail.accounts()[0].account.id;
+            let uids = mail.store().uids(mailbox).unwrap();
+            let delivered: [Uid; N] = *uids.last_chunk().unwrap();
+            delivered.map(|uid| MailKey {
+                account,
+                mailbox,
+                uid,
+            })
+        });
+        (demo, keys)
+    }
+
+    /// Whether the message at `key` loads its pictures by itself when it is opened.
+    fn loads_when_opened(demo: &Demo, cx: &mut TestAppContext, key: MailKey) -> bool {
+        demo.run(cx, &move |inbox, window, cx| inbox.open_message(key, window, cx));
+        loads_pictures(demo, cx, key)
+    }
+
+    fn loads_pictures(demo: &Demo, cx: &mut TestAppContext, key: MailKey) -> bool {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let reader = demo.inbox.read(cx).reader().read(cx);
+            assert_eq!(reader.key(), Some(key));
+            reader.remote() == mail_render::Remote::Allowed
+        })
+    }
+
+    fn always_load_pictures(demo: &Demo, cx: &mut TestAppContext, load: bool) {
+        demo.mail
+            .update(cx, |mail, cx| {
+                mail.change_settings(|settings| settings.load_pictures = load, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn senders_allowed_before_keep_loading_once_merle_asks_again(cx: &mut TestAppContext) {
+        let (demo, keys) = pictures_from(cx, ["news@lists.example", "ada@example.org"]).await;
+        demo.mail
+            .update(cx, |mail, _| {
+                mail.set_loads_remote_content("news@lists.example", true)
+            })
+            .unwrap();
+        let opened = |cx: &mut TestAppContext| keys.map(|key| loads_when_opened(&demo, cx, key));
+        let asking = opened(cx);
+        always_load_pictures(&demo, cx, true);
+        let always = opened(cx);
+        always_load_pictures(&demo, cx, false);
+        assert_eq!(
+            [asking, always, opened(cx)],
+            [[true, false], [true, true], [true, false]]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn changing_pictures_in_mail_applies_to_the_open_message(cx: &mut TestAppContext) {
+        let (demo, [key]) = pictures_from(cx, ["ada@example.org"]).await;
+        let mut loads = vec![loads_when_opened(&demo, cx, key)];
+        for load in [true, false] {
+            always_load_pictures(&demo, cx, load);
+            loads.push(loads_pictures(&demo, cx, key));
+        }
+        assert_eq!(loads, [false, true, false]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_remote_content_bar_leads_to_pictures_in_mail(cx: &mut TestAppContext) {
+        let (demo, [key]) = pictures_from(cx, ["ada@example.org"]).await;
+        loads_when_opened(&demo, cx, key);
+        click(&demo, cx, "pictures-setting");
+        click(&demo, cx, "pictures-always");
+        let area = cx.update(|cx| {
+            let settings = demo.inbox.read(cx).settings();
+            settings.map(|settings| settings.read(cx).area())
+        });
+        assert_eq!((area, loads_pictures(&demo, cx, key)), (Some(Area::Inbox), true));
+    }
+
     /// A window over two demo accounts, with a message to an alias of the second newer than any
     /// other, which it returns, and the unified Inbox shown.
     async fn unified_inbox(
@@ -9554,7 +10100,7 @@ mod tests {
             spare_role: None,
             delimiter: Some('/'),
             uid_validity: None,
-            history_left: false,
+            history: None,
             unread: 0,
             total: 0,
         }

@@ -20,6 +20,7 @@ pub mod driver;
 mod fake_smtp;
 #[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
+mod google;
 mod gravatar;
 mod inbox;
 mod keys;
@@ -123,12 +124,14 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
         MailEvent::Changed => {
             desktop::set_unread(mail.read(cx).icon_number(), cx);
             desktop::mail_filed(cx);
+            desktop::ask_permission(cx);
         }
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
         MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent | MailEvent::Queued => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));
+    desktop::ask_permission(cx);
 }
 
 /// What the Inbox window shows once it is up.

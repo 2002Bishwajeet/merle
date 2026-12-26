@@ -2,7 +2,7 @@
 
 The threat model and the requirements `merle serve` must meet before it can be reached from another machine (#378, epic #371). The decisions come from [ADR-0009](adr/0009-merle-server.md) (server, secrets, authentication) and [ADR-0008](adr/0008-agent-threat-model.md) (agents). This page turns them into numbered requirements. "Must" is a condition for exposure. Each requirement has an id, so an issue or a review can point at it.
 
-`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail, and listens on no port. It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
+`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail. It listens on one port at most, the local MCP endpoint of #379 (`crates/mcp/src/http.rs`), and only once the owner has named the port and made a token. It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
 
 | Stage | Reachable from | Starts when |
 |---|---|---|
@@ -169,7 +169,7 @@ RestrictSUIDSGID=yes
 
 - **SEC-1. ADR-0009 section 2 holds**: one root key from one configured mode, everything else sealed under it (OpenPGP and S/MIME private keys too), no plaintext fallback, and an error when the key is missing. A store whose key is gone is refused, and no new key is made over it. The desktop did make one until this review (see below).
 - **SEC-2. No secret in logs, `Debug` output, argv, environment variables, error messages, API answers or crash output**, at any log level, on the paths that fail as well as those that work. What a mail server says when it refuses can repeat the password, so a log line names the kind of failure (`engine::Error::kind`) and never quotes the server.
-- **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. So the one logger of the server, the app and `merle-mcp` (`crates/service/src/diagnostics.rs`) hears every library but Merle's own crates from `info` up only. Some quote what they read even in a warning, so the logger drops them at every level: `pgp` (a key's user IDs, with names and addresses, and at debug level a secret key it reads, in hex), `lopdf` (the objects of an attached PDF) and `gpui_base::text` (the mail shown, in a debug build).
+- **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. So the one logger of the server, the app and `merle-mcp` (`crates/service/src/diagnostics.rs`) hears every library but Merle's own crates from `info` up only. Some quote what they read even in a warning, so the logger drops them at every level: `pgp` (a key's user IDs, with names and addresses, and at debug level a secret key it reads, in hex), `lopdf` (the objects of an attached PDF), `rmcp` (the ids of MCP sessions, which it logs at `info` in a build where `tracing` has its `log` feature, as one of the whole workspace does) and `gpui_base::text` (the mail shown, in a debug build).
 - **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. The server logs where it panicked and never the message, which could show a secret or mail. So do the app and `merle-mcp`, in the log and the crash reports they keep in the profile.
 - **SEC-5. Secrets are zeroised on drop**, in the types that hold them: the store's `Key` and `RootKey`, and the engine's `Secret`, which `Credential`, `Grant` and `Passwords::get` hold passwords and tokens in. Whoever reads a private key from the store wipes its bytes after use.
 - **SEC-6. A backup of the profile holds only ciphertext** and public metadata (the key file's, and the counts of REQ-4), and the export that moves a store to new hardware asks for a passphrase. A root key itself leaves the process only through a pipe, to the `systemd-creds` that seals it (`key import` and `key rotate`).
@@ -260,21 +260,24 @@ jobs:
 
 The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so outside the gate.
 
-**Before #379 lands, check the ignored advisories in `deny.toml` again.** It is the first to let a caller cause an OpenPGP decryption. RUSTSEC-2023-0071 (timing of RSA decryption) is ignored because decryption is local. On the server that reason no longer holds: a client can time how long a decryption takes. The same goes for RUSTSEC-2026-0387.
+**The ignored advisories in `deny.toml` were checked again for #379**, the first to let a caller cause an OpenPGP decryption. RUSTSEC-2023-0071 (timing of RSA decryption) and RUSTSEC-2026-0387 were ignored because decryption is local, and a client of the server can time it. So for a caller over HTTP Merle decrypts only with keys that are Curve25519 in every part (`curve25519_only` in `crates/pgp`), and neither code path can be reached. rPGP 0.23 depends on fixed releases of both crates. Once Merle uses it, both entries and that rule can go.
 
 ## Fuzzing
 
 #377 put it in place: `scripts/fuzz.sh` runs `cargo-fuzz` targets for IMAP responses (`imap`), MIME (`mime`) and the HTML sanitiser (`sanitize`). A run of 45 seconds each for this review found no crash (40 337, 21 649 and 7 784 inputs, at most 513 MB). POP3 responses are covered by property tests (`crates/pop3/src/fuzz.rs`).
 
-- **FUZZ-1. Each parser below has a fuzz target before it is exposed**, and the target has run for 10 minutes without a crash. None has one yet. The issue that first puts a parser in reach of a caller adds its target, unless another issue has by then:
+- **FUZZ-1. Each parser below has a fuzz target before it is exposed**, and the target has run for 10 minutes without a crash. The issue that first puts a parser in reach of a caller adds its target, unless another issue has by then:
 
-| Parser | First exposed by |
-|---|---|
-| The agents' attachment readers: PDF, DOCX and ODT, and the image decoders. An agent can point them at any attachment a stranger sent | #379 |
-| OpenPGP messages, signatures and keys, which `read_message` opens | #379 |
-| Authorization requests and client metadata documents | #380 |
-| S/MIME messages and certificates. No agent tool opens them | #388 |
-| API bodies | #388, #389 |
+| Parser | First exposed by | Target |
+|---|---|---|
+| The agents' attachment readers: PDF, DOCX and ODT, and the image decoders. An agent can point them at any attachment a stranger sent | #379 | `attachments` |
+| OpenPGP messages, signatures and keys, which `read_message` opens | #379 | `pgp` |
+| Authorization requests and client metadata documents | #380 | None yet |
+| S/MIME messages and certificates. No agent tool opens them | #388 | None yet |
+| API bodies | #388, #389 | None yet |
+| The address the owner pastes to end a sign-in with Google | #381 | `oauth` |
+
+The two targets of #379 ran for 10 minutes each on 25 December 2026 without a crash (522 975 and 805 400 inputs, at most 527 MB). A decoder that panics refuses the attachment, so `attachments` finds hangs, runaway memory and aborts.
 
 No workflow runs the fuzzer yet. [HARNESS.md](HARNESS.md#fuzzing) says how to schedule it.
 
@@ -301,7 +304,7 @@ Fixed with the server (#375), each with a test:
 
 Left for the issues that need them:
 
-- The caller's identity is still the name it gives, and the limits on calls and sends count all clients together (AUTH-9, REQ-9: #379, #380).
+- Remote grants (#380) need the identity and the limits that local tokens have since #379 (AUTH-9, REQ-9).
 - `send_email` waits for the answer (AGENT-4). The server doesn't offer it until #664 lands (AGENT-3).
 
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.
@@ -387,7 +390,7 @@ An issue isn't done until its tests cover its row. Each of these issues links he
 | #376 | AUTH-13 (from the CLI: root or the server's own user), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
 | #379 | AUTH-1, AUTH-2, AUTH-8 and AUTH-9 for local tokens, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, REQ-16 for local tokens, from the CLI, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-3, AGENT-6, AGENT-7, LOG-1 to LOG-6, FUZZ-1, and the ignored advisories checked again |
 | #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-16 for grants, REQ-18 for its own pages, REQ-14, REQ-15 and REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-1, SEC-2, SEC-7, AGENT-2, AGENT-3, AGENT-4 if a grant can carry `send` by then, LOG-1, LOG-2, LOG-4, LOG-5, FUZZ-1 |
-| #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-7, LOG-2, LOG-5. The sign-in opens no port |
+| #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-5, SEC-7, LOG-2, LOG-5, FUZZ-1. The sign-in opens no port |
 | #382 | NET-2 to NET-6, BOX-3 on the installed unit, and the whole checklist above |
 | #384 | AUTH-9, AUTH-12, AUTH-13, REQ-9, AGENT-3 to AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
 | #388 | AUTH-1, AUTH-10 to AUTH-13, REQ-1 to REQ-8, REQ-10, REQ-11, REQ-13 to REQ-18, NET-1, NET-4, NET-5, SEC-2, SEC-7, LOG-2 to LOG-6, FUZZ-1 |

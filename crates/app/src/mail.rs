@@ -14,11 +14,11 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
-    Identity, InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Protocol, Provider,
-    Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
-    is_valid_email,
+    Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages, Protocol,
+    Provider, Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode,
+    UidValidity, Undo, Wake, is_valid_email,
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, Subscription, Task};
 use image::RgbaImage;
 use mail_mime::Attachment;
 use mail_pgp::{Fingerprint, PublicKey};
@@ -40,6 +40,10 @@ use crate::photo::{self, Photo};
 use crate::profile::{Passwords, Profile};
 use crate::smime;
 
+mod google_photo;
+
+use google_photo::Ask;
+
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
 const OPENED_AGAIN: Duration = Duration::from_secs(5);
@@ -47,8 +51,15 @@ const OPENED_AGAIN: Duration = Duration::from_secs(5);
 const QUIT_SEND: Duration = Duration::from_secs(30);
 /// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
 const SNIPPETS_PER_BATCH: usize = 50;
-/// How often the store is checked for what agents did over MCP, which runs in its own process.
+/// How often the store is checked for what agents did over MCP, which runs in its own process:
+/// every [`AGENT_CHECK`] for [`AGENT_AWAKE`] after the last activity seen, else every
+/// [`AGENT_IDLE_CHECK`].
 const AGENT_CHECK: Duration = Duration::from_secs(1);
+const AGENT_IDLE_CHECK: Duration = Duration::from_secs(10);
+const AGENT_AWAKE: Duration = Duration::from_secs(5 * 60);
+/// The time between two [`MailEvent::Changed`] for what sync and filing report, each of which lists
+/// the mail shown again.
+pub(crate) const REPORTS_APART: Duration = Duration::from_millis(400);
 
 /// A page of a server search, with the search to go on with, or `None` if the mail runtime
 /// stopped before it answered.
@@ -70,11 +81,12 @@ impl SyncProgress {
 
     /// "3,120 of 5,040, you can start reading", over the mail that is already here.
     pub(crate) fn readable(&self) -> String {
-        format!(
-            "{} of {}, you can start reading",
-            grouped_digits(self.done),
-            grouped_digits(self.total)
-        )
+        format!("{}, you can start reading", self.amount())
+    }
+
+    /// "2,000 of 5,040, getting Archive first", while the sync fetches `other`.
+    pub(crate) fn waiting_for(&self, other: &str) -> String {
+        format!("{}, getting {other} first", self.amount())
     }
 
     /// "Inbox · 3,120 of 5,040 headers", as the first sync step says it.
@@ -84,12 +96,7 @@ impl SyncProgress {
 
     /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
     pub fn arrived_line(&self) -> String {
-        format!(
-            "{} of {} messages in {} are here",
-            grouped_digits(self.done),
-            grouped_digits(self.total),
-            self.mailbox_name()
-        )
+        format!("{} messages in {} are here", self.amount(), self.mailbox_name())
     }
 
     /// How much of the fetch is stored, from 0 to 100 in tenths, as a progress bar takes it.
@@ -103,12 +110,11 @@ impl SyncProgress {
 
     /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
     pub fn counts(&self) -> String {
-        format!(
-            "{} · {} of {}",
-            self.mailbox_name(),
-            grouped_digits(self.done),
-            grouped_digits(self.total)
-        )
+        format!("{} · {}", self.mailbox_name(), self.amount())
+    }
+
+    fn amount(&self) -> String {
+        format!("{} of {}", grouped_digits(self.done), grouped_digits(self.total))
     }
 
     fn mailbox_name(&self) -> &str {
@@ -137,6 +143,12 @@ pub struct AccountState {
     pub status: Status,
     /// Kept while the account syncs, from its last progress report.
     pub progress: Option<SyncProgress>,
+    /// The furthest count of each mailbox that had mail left to fetch since the sync last caught up,
+    /// and the UIDs it counts.
+    furthest: HashMap<MailboxId, (UidValidity, SyncProgress)>,
+    /// The count of a mailbox that still had older mail to fetch when the sync last caught up, as
+    /// after the server turned a batch away: of the last one fetched, if it is short.
+    pub(crate) left: Option<SyncProgress>,
     /// Looking for new mail because the user asked, until the sync catches up or fails.
     checking: bool,
     /// When its sync last caught up with the server, since the app started.
@@ -144,6 +156,9 @@ pub struct AccountState {
     /// When its sync first failed after it last worked, in this run or an earlier one.
     pub failing_since: Option<SystemTime>,
     pub photo: Option<Photo>,
+    pub(crate) photo_from_google: bool,
+    /// The user went to Google to change the photo there and hasn't come back yet.
+    photo_changing: bool,
     worker: Option<Worker>,
     /// Waiting for the keyring to give the password that starts its stopped sync again.
     restarting: bool,
@@ -152,6 +167,18 @@ pub struct AccountState {
 }
 
 impl AccountState {
+    /// The further of `here` and the count of `mailbox` kept before, which it keeps until it is full.
+    fn furthest(&mut self, mailbox: MailboxId, uids: UidValidity, here: SyncProgress) -> SyncProgress {
+        let furthest = match self.furthest.remove(&mailbox) {
+            Some((counts, kept)) if counts == uids && kept.percent() > here.percent() => kept,
+            _ => here,
+        };
+        if furthest.done < furthest.total {
+            self.furthest.insert(mailbox, (uids, furthest.clone()));
+        }
+        furthest
+    }
+
     /// The account's address.
     pub fn email(&self) -> String {
         self.account.identities.default_identity().email
@@ -422,11 +449,17 @@ pub struct Mail {
     #[cfg(test)]
     pub(crate) fake_imap: Option<engine::testing::FakeServer>,
     _listening: Task<()>,
+    /// Runs for [`REPORTS_APART`] after a report was announced.
+    announced_report: Option<Task<()>>,
+    /// Whether more was reported meanwhile.
+    owes_report: bool,
     _quitting: Subscription,
     /// Wakes the snoozed mail next due.
     waking: Option<Task<()>>,
     /// Gives memory back once the mail is quiet.
     giving_back: Option<Task<()>>,
+    /// A window closed to the tray and the program's code wasn't handed back for it yet.
+    pub(crate) code_unused: bool,
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
@@ -434,6 +467,8 @@ pub struct Mail {
     /// The files the waiting send carries, once all are read.
     pending_files: Option<Vec<ApprovalFile>>,
     loading_files: Option<Task<()>>,
+    /// Makes the agent watcher check now.
+    look_for_agents: async_channel::Sender<()>,
     _watching_agents: Task<()>,
     _syncing: SyncLock,
 }
@@ -470,7 +505,8 @@ impl Mail {
                 key: profile.key.clone(),
                 store: Arc::default(),
             };
-            let watching = watch_agents(&profile, cx);
+            let (look_for_agents, asked_to_look) = async_channel::bounded(1);
+            let watching = watch_agents(&profile, asked_to_look, cx);
             let mut mail = Mail {
                 profile,
                 store,
@@ -490,14 +526,19 @@ impl Mail {
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
                 waking: None,
                 giving_back: None,
+                code_unused: false,
+                announced_report: None,
+                owes_report: false,
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: None,
                 loading_files: None,
+                look_for_agents,
                 _watching_agents: watching,
                 _syncing: syncing,
             };
             mail.load_accounts();
+            mail.refresh_google_photos(SystemTime::now(), cx);
             if let Err(error) = mail.store.forget_trashed_drafts() {
                 log::warn!("drafts moved to Trash weren't removed: {error}");
             }
@@ -546,6 +587,7 @@ impl Mail {
         }
         if settings.categories != self.settings.categories
             || settings.icon_number != self.settings.icon_number
+            || settings.load_pictures != self.settings.load_pictures
         {
             cx.emit(MailEvent::Changed);
         }
@@ -598,10 +640,9 @@ impl Mail {
         std::thread::spawn(move || drop(done.try_send(sign_in.finish(oauth::SIGN_IN_TIMEOUT))));
         cx.background_spawn(async move {
             let _cancel = cancel;
-            let tokens = received.recv().await.map_err(|error| error.to_string())?;
-            match tokens.map(|tokens| tokens.refresh_token) {
-                Ok(Some(refresh_token)) => Ok(refresh_token),
-                Ok(None) => Err(format!("{} gave no lasting sign-in.", provider.name())),
+            let grant = received.recv().await.map_err(|error| error.to_string())?;
+            match grant {
+                Ok(grant) => Ok(grant.refresh_token().expose().to_owned()),
                 Err(Error::Auth(detail)) => {
                     Err(format!("The sign-in with {} stopped: {detail}.", provider.name()))
                 }
@@ -865,12 +906,14 @@ impl Mail {
         Some(unread)
     }
 
-    /// Whether a sync, a body download, a send or an account's removal is under way.
+    /// Whether a sync, a body download, a send or an account's removal is under way, or something
+    /// reported isn't announced yet.
     pub fn busy(&self) -> bool {
         self.accounts.iter().any(|state| state.status == Status::Syncing)
             || self.fetches.values().any(|fetch| matches!(fetch, Fetch::Pending))
             || !self.sending.is_empty()
             || !self.removing.is_empty()
+            || self.owes_report
     }
 
     /// Picks up accounts saved in the store since it was opened.
@@ -891,14 +934,19 @@ impl Mail {
             let id = account.id;
             let password = self.profile.passwords.get(&account.host, &account.username);
             let photo = self.store.account_photo(id).ok().flatten();
+            let photo = photo.and_then(|png| Photo::decode(&png));
             self.accounts.push(AccountState {
                 account,
                 status: Status::NoPassword,
                 progress: None,
+                furthest: HashMap::new(),
+                left: None,
                 checking: false,
                 synced_at: None,
                 failing_since: self.store.failing_since(id).ok().flatten(),
-                photo: photo.and_then(|png| Photo::decode(&png)),
+                photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
+                photo_changing: false,
+                photo,
                 worker: None,
                 restarting: false,
                 opened: HashMap::new(),
@@ -1353,15 +1401,26 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 release_page_cache(&mail.store);
                 let bodies = mail.bodies();
+                let code_unused = std::mem::take(&mut mail.code_unused)
+                    && cx.windows().is_empty()
+                    && !matches!(cx.try_global(), Some(crate::MainWindow::Opening(_)));
                 cx.background_spawn(async move {
                     bodies.release_page_cache();
                     memory::give_back();
+                    if code_unused {
+                        memory::give_code_back();
+                    }
                 })
                 .detach();
                 mail.giving_back = None;
             })
             .ok();
         }));
+    }
+
+    /// Has the agent watcher check at once, rather than when it next would.
+    pub(crate) fn look_for_agents(&self) {
+        let _ = self.look_for_agents.try_send(());
     }
 
     /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.
@@ -1897,7 +1956,7 @@ impl Mail {
             let message = format!("This account is already here over {there}. Remove it first to use {new}.");
             return Task::ready(Err(message.into()));
         }
-        self.check_and_save(account, new.password.into(), smtp_anyway, None, cx)
+        self.check_and_save(account, new.password.into(), smtp_anyway, None, true, cx)
     }
 
     /// Checks and saves `account` with what the user changed. An empty password keeps the saved
@@ -1923,6 +1982,7 @@ impl Mail {
             return Task::ready(Err(String::from("The account was removed.").into()));
         };
         let smtp = smtp_server(&edited);
+        let signed_in = !edited.password.is_empty();
         let password = match edited.password.is_empty() {
             true if previous.oauth != edited.oauth => Ok(None),
             true => self.profile.passwords.get(&previous.host, &previous.username),
@@ -1957,15 +2017,18 @@ impl Mail {
             identities,
             oauth: edited.oauth,
         };
-        self.check_and_save(account, password, smtp_anyway, Some(previous), cx)
+        self.check_and_save(account, password, smtp_anyway, Some(previous), signed_in, cx)
     }
 
+    /// Saves `account` once its servers take `password`. After a new sign-in (`signed_in`), Google is
+    /// asked for its photo and name.
     fn check_and_save(
         &mut self,
         account: Account,
         password: Secret,
         smtp_anyway: bool,
         previous: Option<Account>,
+        signed_in: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
         let credential = match self.credential(&account, password) {
@@ -2003,9 +2066,14 @@ impl Mail {
             if moved && let Some(worker) = this.update(cx, |mail, _| mail.stop(account.id)).map_err(closed)? {
                 worker.stop().await;
             }
-            this.update(cx, |mail, cx| mail.save_account(account, password, cx))
-                .map_err(closed)?
-                .map_err(AccountError::from)
+            this.update(cx, |mail, cx| {
+                let account = mail.save_account(account, password, cx)?;
+                if signed_in {
+                    mail.ask_google(account, Ask::SignedIn, cx);
+                }
+                Ok(())
+            })
+            .map_err(closed)?
         })
     }
 
@@ -2153,9 +2221,11 @@ impl Mail {
     }
 
     fn show_photo(&mut self, account: AccountId, photo: Option<Photo>, cx: &mut Context<Self>) {
+        let from_google = photo.is_some() && !self.photo_is_chosen(account);
         let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) else {
             return;
         };
+        state.photo_from_google = from_google;
         if let Some(old) = std::mem::replace(&mut state.photo, photo) {
             old.drop_images(cx);
         }
@@ -2300,7 +2370,7 @@ impl Mail {
         mut account: Account,
         password: Secret,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<AccountId, String> {
         let existing = self
             .accounts
             .iter()
@@ -2339,6 +2409,7 @@ impl Mail {
         self.store
             .save_account(&account)
             .map_err(|error| error.to_string())?;
+        let id = account.id;
         let index = match existing {
             Some(index) => {
                 self.set_failing_since(account.id, None);
@@ -2359,10 +2430,14 @@ impl Mail {
                     account,
                     status: Status::NoPassword,
                     progress: None,
+                    furthest: HashMap::new(),
+                    left: None,
                     checking: false,
                     synced_at: None,
                     failing_since: None,
                     photo: None,
+                    photo_from_google: false,
+                    photo_changing: false,
                     worker: None,
                     restarting: false,
                     opened: HashMap::new(),
@@ -2373,21 +2448,22 @@ impl Mail {
         self.start(index, password);
         cx.emit(MailEvent::Changed);
         cx.notify();
-        Ok(())
+        Ok(id)
     }
 
     pub(crate) fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut changed = false;
+        let mut reported = false;
         let mut in_step = false;
         for report in reports {
             match report {
                 Report::Sync(account, event) => {
-                    changed = true;
+                    reported = true;
                     let mut progress = None;
                     let status = Status::after(&event, self.is_pop3(account));
                     match event {
                         SyncEvent::Progress { mailbox, done, total } => {
-                            progress = Some(SyncProgress { mailbox, done, total });
+                            progress = Some(self.counted(account, SyncProgress { mailbox, done, total }));
                         }
                         SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
                         SyncEvent::Refused { action, error, .. } => {
@@ -2421,6 +2497,7 @@ impl Mail {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                         self.save_drafts_back_from_trash(cx);
                     }
+                    let left = caught_up.then(|| self.left(account)).flatten();
                     self.set_status(account, status);
                     if progress.is_some() {
                         self.set_failing_since(account, None);
@@ -2430,17 +2507,20 @@ impl Mail {
                             state.progress = Some(progress);
                         }
                         if caught_up {
+                            let short = |id| matches!(self.store.history_below(id), Ok(Some(_)));
+                            state.furthest.retain(|id, _| short(*id));
+                            state.left = left;
                             state.synced_at = Some(SystemTime::now());
                         }
                     }
                 }
                 Report::Checking(account) => {
-                    changed = true;
+                    reported = true;
                     self.set_status(account, Status::Syncing);
                     self.show_checking(account);
                 }
                 Report::Stopped(account, status) => {
-                    changed = true;
+                    reported = true;
                     self.set_status(account, status);
                 }
                 Report::Body(account, message, result) => {
@@ -2459,7 +2539,8 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
-                Report::Filtered | Report::Delivering => changed = true,
+                Report::Filtered => reported = true,
+                Report::Delivering => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;
                     for (draft, outcome) in outcomes {
@@ -2470,11 +2551,116 @@ impl Mail {
         }
         if changed {
             cx.emit(MailEvent::Changed);
+        } else if reported {
+            self.announce_report(cx);
         }
         if in_step || self.giving_back.is_some() {
             self.give_memory_back_soon(cx);
         }
         cx.notify();
+    }
+
+    /// Says that the mail changed, now or [`REPORTS_APART`] after it was last said here.
+    fn announce_report(&mut self, cx: &mut Context<Self>) {
+        if self.announced_report.is_some() {
+            self.owes_report = true;
+            return;
+        }
+        cx.emit(MailEvent::Changed);
+        self.announced_report = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REPORTS_APART).await;
+            this.update(cx, |mail, cx| {
+                mail.announced_report = None;
+                if std::mem::take(&mut mail.owes_report) {
+                    mail.announce_report(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// `reported` as part of its mailbox's [`Mail::history`]: all of it once none is left, until the
+    /// sync has caught up. A POP3 session reports only what was missing when it began, so what is
+    /// still missing counts on top of what the store holds.
+    fn counted(&mut self, account: AccountId, reported: SyncProgress) -> SyncProgress {
+        let mailboxes = self.store.mailboxes(account).unwrap_or_default();
+        let mut mailboxes = mailboxes.iter();
+        let Some((id, mailbox)) = mailboxes.find(|(_, mailbox)| mailbox.name == reported.mailbox) else {
+            return reported;
+        };
+        if let Some(count) = self.history(account, *id, mailbox, Some(&reported)) {
+            return count;
+        }
+        let pop3 = self.is_pop3(account);
+        let state = self.accounts.iter_mut().find(|state| state.account.id == account);
+        let (Some(state), Some(sync)) = (state, mailbox.sync) else {
+            return reported;
+        };
+        if pop3 {
+            let done = self.store.message_count(*id).unwrap_or_default();
+            let here = SyncProgress {
+                done,
+                total: done + reported.total.saturating_sub(reported.done),
+                ..reported
+            };
+            return state.furthest(*id, sync.uid_validity, here);
+        }
+        match state.furthest.get(id) {
+            Some((counts, kept)) if *counts == sync.uid_validity => SyncProgress {
+                done: kept.total,
+                ..kept.clone()
+            },
+            _ => reported,
+        }
+    }
+
+    /// The [`Mail::history`] of the mailbox of `account` fetched last, else of the Inbox, else of any
+    /// that has a count.
+    fn left(&mut self, account: AccountId) -> Option<SyncProgress> {
+        let state = self.accounts.iter().find(|state| state.account.id == account)?;
+        let last = state.progress.as_ref().or(state.left.as_ref());
+        let last = last.map(|progress| progress.mailbox.clone());
+        let mut mailboxes = self.store.mailboxes(account).unwrap_or_default();
+        mailboxes.sort_by_key(|(_, mailbox)| {
+            let fetched_last = last.as_ref() == Some(&mailbox.name);
+            (!fetched_last, mailbox.role != Some(MailboxRole::Inbox))
+        });
+        let mut counts = mailboxes
+            .iter()
+            .filter_map(|(id, mailbox)| self.history(account, *id, mailbox, None));
+        counts.find(|count| count.total > 0)
+    }
+
+    /// How much of `mailbox` is here while sync has older mail of it left to fetch. A total of 0
+    /// means the server hasn't said how much it holds.
+    ///
+    /// Sync reports a fetch it takes up again from 0 of what was missing then, and new mail on its
+    /// own, so the mailbox's count is the larger of what is `reported` and what the store holds.
+    /// It never goes back, even when mail is deleted meanwhile, unless it was full: then the
+    /// server holds more than it had said.
+    pub(crate) fn history(
+        &mut self,
+        account: AccountId,
+        id: MailboxId,
+        mailbox: &Mailbox,
+        reported: Option<&SyncProgress>,
+    ) -> Option<SyncProgress> {
+        let state = self
+            .accounts
+            .iter_mut()
+            .find(|state| state.account.id == account)?;
+        let left = matches!(self.store.history_below(id), Ok(Some(_)));
+        let sync = mailbox.sync.filter(|_| left)?;
+        let stored = self.store.message_count(id).unwrap_or_default();
+        let on_server = usize::try_from(sync.message_count).unwrap_or(usize::MAX);
+        let (done, total) = reported.map_or((0, 0), |reported| (reported.done, reported.total));
+        let total = total.max(on_server);
+        let here = SyncProgress {
+            mailbox: mailbox.name.clone(),
+            done: done.max(stored).min(total),
+            total,
+        };
+        Some(state.furthest(id, sync.uid_validity, here))
     }
 
     pub(crate) fn sent_or_not(
@@ -2628,6 +2814,11 @@ fn protocol_name(account: &Account) -> &'static str {
 }
 
 /// Where `new` submits mail: the server in the form, else one named like the incoming server.
+/// The address the browser sign-in is asked for: `username` when it is one, else `email`.
+pub(crate) fn login_hint<'a>(username: &'a str, email: &'a str) -> &'a str {
+    if username.contains('@') { username } else { email }
+}
+
 fn smtp_server(new: &NewAccount) -> SmtpServer {
     new.smtp
         .clone()
@@ -2782,9 +2973,13 @@ fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivi
     })
 }
 
-/// Looks for agent activity every [`AGENT_CHECK`] on a store connection of its own, off the UI
-/// thread, and applies what it finds.
-fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
+/// Looks for agent activity on a store connection of its own, off the UI thread, and applies what
+/// it finds: often while an agent is at work, seldom otherwise, and at once when `asked_to_look`.
+fn watch_agents(
+    profile: &Profile,
+    asked_to_look: async_channel::Receiver<()>,
+    cx: &mut Context<Mail>,
+) -> Task<()> {
     let (database, key) = (profile.database.clone(), profile.key.clone());
     let (found, changes) = async_channel::bounded(1);
     let polling = cx.background_spawn({
@@ -2794,13 +2989,26 @@ fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
                 return;
             };
             let mut seen = (0, None);
+            let mut active_at = None;
+            let mut only_history = true;
             loop {
-                timers.timer(AGENT_CHECK).await;
+                #[cfg(test)]
+                tests::AGENT_CHECKS.with(|checks| checks.set(checks.get() + 1));
                 if let Some(activity) = agent_activity(&store, seen) {
                     seen = (activity.end, activity.waiting);
+                    if !only_history || activity.waiting.is_some() {
+                        active_at = Some(timers.now());
+                    }
                     if found.send(activity).await.is_err() {
                         return;
                     }
+                }
+                only_history = false;
+                let awake = active_at.is_some_and(|at| timers.now().duration_since(at) < AGENT_AWAKE);
+                let wait = if awake { AGENT_CHECK } else { AGENT_IDLE_CHECK };
+                let asked = asked_to_look.recv().with_timeout(wait, &timers).await;
+                if let Ok(Err(async_channel::RecvError)) = asked {
+                    return;
                 }
             }
         }
@@ -2825,9 +3033,14 @@ pub(crate) mod tests {
 
     use engine::UidValidity;
     use engine::testing::{FakeServer, TokenEndpoint};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, WindowOptions};
 
     use super::*;
+
+    thread_local! {
+        /// How often the agent watcher has looked, on the test executor's one thread.
+        pub(super) static AGENT_CHECKS: Cell<usize> = const { Cell::new(0) };
+    }
 
     pub(crate) fn summary(uid: u32, envelope: engine::Envelope) -> engine::MessageSummary {
         engine::MessageSummary {
@@ -2910,6 +3123,105 @@ pub(crate) mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn a_folders_count_never_goes_back(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let counts = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 15).unwrap();
+            mail.reload(cx);
+            let mailboxes = mail.store.mailboxes(account).unwrap();
+            let is_inbox = |(_, mailbox): &(MailboxId, Mailbox)| mailbox.name == "INBOX";
+            let (id, mut inbox) = mailboxes.into_iter().find(is_inbox).unwrap();
+            let left = |mail: &mut Mail, below| {
+                engine::LocalStore::set_history_below(&mut mail.store, id, below).unwrap();
+            };
+            left(mail, engine::Uid::new(1));
+            let full = mail.history(account, id, &inbox, None).unwrap();
+            assert_eq!((full.done, full.total), (20, 20));
+            if let Some(sync) = &mut inbox.sync {
+                sync.message_count = 40;
+            }
+            mail.store.save_mailbox(account, &inbox).unwrap();
+            let reported = |mail: &mut Mail, cx: &mut Context<Mail>, done, total| {
+                let mailbox = "INBOX".to_owned();
+                mail.report_sync(account, SyncEvent::Progress { mailbox, done, total }, cx);
+                let progress = mail.accounts[0].progress.clone().unwrap();
+                (progress.done, progress.total)
+            };
+            let taken_up_again = reported(mail, cx, 1, 21);
+            let further = reported(mail, cx, 30, 40);
+            let new_mail = reported(mail, cx, 1, 1);
+            mail.accounts[0].progress = None;
+            let restarted = reported(mail, cx, 2, 10);
+            let shown = mail.history(account, id, &inbox, None).unwrap();
+            left(mail, None);
+            let gone = mail.history(account, id, &inbox, None).is_none();
+            assert!(gone, "no history is left");
+            let last_of_what_was_missing = reported(mail, cx, 9, 10);
+            mail.report_sync(account, SyncEvent::Watching, cx);
+            let later_mail = reported(mail, cx, 1, 2);
+            [
+                taken_up_again,
+                further,
+                new_mail,
+                restarted,
+                (shown.done, shown.total),
+                last_of_what_was_missing,
+                later_mail,
+            ]
+        });
+        let part = (30, 40);
+        assert_eq!(counts, [(20, 40), part, part, part, part, (40, 40), (1, 2)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_pop3_inboxs_count_never_goes_back_between_sessions(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = pop3(silent_account(&server));
+        let counts = mail.update(cx, |mail, cx| {
+            mail.store.save_account(&account).unwrap();
+            mail.reload(cx);
+            let mut number = 0;
+            let mut stored = |mail: &mut Mail, messages| {
+                for _ in 0..messages {
+                    number += 1;
+                    let listed = engine::Listed {
+                        number,
+                        uidl: number.to_string(),
+                        size: 20,
+                    };
+                    let raw = b"Subject: Hello\r\n\r\nHello\r\n";
+                    mail.store.save_download(account.id, &listed, raw).unwrap();
+                }
+            };
+            let reported = |mail: &mut Mail, cx: &mut Context<Mail>, done, total| {
+                let mailbox = "INBOX".to_owned();
+                mail.report_sync(account.id, SyncEvent::Progress { mailbox, done, total }, cx);
+                let progress = mail.accounts[0].progress.clone().unwrap();
+                (progress.done, progress.total)
+            };
+            stored(mail, 5);
+            let first_session = reported(mail, cx, 5, 20);
+            stored(mail, 1);
+            let second_session = reported(mail, cx, 1, 15);
+            let more_arrived = reported(mail, cx, 0, 30);
+            stored(mail, 14);
+            let last_session = reported(mail, cx, 14, 14);
+            mail.report_sync(account.id, SyncEvent::Watching, cx);
+            stored(mail, 1);
+            let later_mail = reported(mail, cx, 1, 1);
+            [
+                first_session,
+                second_session,
+                more_arrived,
+                last_session,
+                later_mail,
+            ]
+        });
+        assert_eq!(counts, [(5, 20), (6, 20), (6, 20), (20, 20), (21, 21)]);
+    }
+
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>) {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
@@ -2955,6 +3267,124 @@ pub(crate) mod tests {
             send
         });
         (directory, mail, send)
+    }
+
+    /// Moves the test clock on `seconds`, one at a time, so every timer due on the way fires.
+    fn wait_seconds(cx: &mut TestAppContext, seconds: u64) {
+        for _ in 0..seconds {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    }
+
+    fn checks_over(cx: &mut TestAppContext, seconds: u64) -> usize {
+        let before = AGENT_CHECKS.get();
+        wait_seconds(cx, seconds);
+        AGENT_CHECKS.get() - before
+    }
+
+    fn log_call(mail: &Entity<Mail>, cx: &mut TestAppContext) -> u64 {
+        mail.update(cx, |mail, _| {
+            mail.store_mut()
+                .log_agent_call(&mail_store::AgentCall {
+                    at: SystemTime::now(),
+                    client: Some("claude-code".into()),
+                    grant: None,
+                    tool: "search".into(),
+                    arguments: r#"{"query":"notes"}"#.into(),
+                    outcome: "ok".into(),
+                    account: None,
+                    draft: None,
+                    message_id: None,
+                    send: None,
+                    uid: None,
+                })
+                .unwrap();
+            mail.store().agent_log_end().unwrap()
+        })
+    }
+
+    fn seen_end(mail: &Entity<Mail>, cx: &mut TestAppContext) -> u64 {
+        cx.update(|cx| mail.read(cx).agent_log_end)
+    }
+
+    #[gpui_kit::test]
+    async fn the_agent_watch_checks_every_second_for_five_minutes_after_activity_else_every_ten(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        cx.run_until_parked();
+        let at_rest = checks_over(cx, 60);
+        log_call(&mail, cx);
+        wait_seconds(cx, 3 * 60);
+        log_call(&mail, cx);
+        // Seen here: the five minutes count from this check.
+        wait_seconds(cx, 1);
+        wait_seconds(cx, 4 * 60 + 49);
+        let awake = checks_over(cx, 10);
+        wait_seconds(cx, 2);
+        let asleep = checks_over(cx, 60);
+        assert_eq!((at_rest, awake, asleep), (6, 10, 6));
+    }
+
+    #[gpui_kit::test]
+    async fn the_first_agent_activity_after_a_quiet_time_shows_within_ten_seconds_and_the_next_within_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        cx.run_until_parked();
+        wait_seconds(cx, 6 * 60 + 1);
+        let first = log_call(&mail, cx);
+        wait_seconds(cx, 10);
+        let first_shown = seen_end(&mail, cx);
+        let next = log_call(&mail, cx);
+        wait_seconds(cx, 1);
+        assert_eq!((first_shown, seen_end(&mail, cx)), (first, next));
+    }
+
+    #[gpui_kit::test]
+    async fn a_window_that_opens_or_becomes_active_looks_for_agents_at_once(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_directory, mail) = open(cx);
+        cx.run_until_parked();
+        let asked = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, _| {
+                crate::agents::ask_for_demo_send(mail.store_mut()).unwrap()
+            })
+        };
+        let shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| mail.read(cx).pending_agent_send().map(|(send, _)| send.id))
+        };
+        mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+        });
+        let first = asked(cx);
+        let unseen = shown(cx);
+        let shared = mail.clone();
+        let (window, _inbox) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| crate::Inbox::new(shared, window, cx))
+                })
+            })
+            .await
+            .unwrap();
+        let on_opening = shown(cx);
+        let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+        visual.deactivate_window();
+        mail.update(cx, |mail, cx| mail.reject_agent_send(first, cx))
+            .unwrap();
+        let second = asked(cx);
+        let while_away = shown(cx);
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        assert_eq!(
+            (unseen, on_opening, while_away, shown(cx)),
+            (None, Some(first), None, Some(second))
+        );
     }
 
     #[gpui_kit::test]
@@ -3116,6 +3546,7 @@ pub(crate) mod tests {
                 .log_agent_call(&mail_store::AgentCall {
                     at: SystemTime::now(),
                     client: Some("claude-code".into()),
+                    grant: None,
                     tool: "search".into(),
                     arguments: r#"{"query":"notes"}"#.into(),
                     outcome: "ok".into(),

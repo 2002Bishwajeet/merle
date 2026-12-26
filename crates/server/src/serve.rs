@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -17,7 +18,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
-use crate::keys;
+use crate::mcp::{self, Endpoint};
+use crate::{keys, oauth};
 
 /// How long mail that is on its way when the server is told to stop has to get out. What doesn't stays
 /// queued for the next start.
@@ -27,7 +29,8 @@ const STOP: Duration = Duration::from_secs(2);
 /// How long between two looks for snoozed mail that is due, when none is known to be.
 const LOOK: Duration = Duration::from_secs(60);
 const SHORTEST_LOOK: Duration = Duration::from_secs(1);
-/// How often the server looks for accounts added or removed on the command line (`admin.rs`).
+/// How often the server looks for what the command line (`admin.rs`) or agents did: accounts added or removed,
+/// tokens made or revoked, and mail changed.
 const LOOK_FOR_ACCOUNTS: Duration = Duration::from_secs(10);
 /// How often the logs let go of what they need not keep.
 const CLEAN_UP: Duration = Duration::from_secs(24 * 60 * 60);
@@ -45,8 +48,8 @@ pub(crate) enum Failed {
 /// Syncs every account of the profile in `directory`, by default the user's, and sends its mail, until
 /// SIGTERM or SIGINT.
 pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
-    let directory = directory.or_else(profile_directory);
-    let (OpenedProfile { database, key, store }, passwords) = keys::open(directory, true)?;
+    let (directory, config) = keys::configured(directory.or_else(profile_directory))?;
+    let (OpenedProfile { database, key, store }, passwords) = keys::open(Some(directory), true)?;
     let _syncing = SyncLock::take(&database, Holder::Server)?;
     let runtime = runtime();
     let stop = {
@@ -64,8 +67,13 @@ pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
         smtp,
         reporter,
         accounts: HashMap::new(),
+        mcp_port: config.mcp_port,
+        mcp: None,
+        mcp_failed: false,
+        agent_log_end: 0,
     };
     server.store.forget_trashed_drafts()?;
+    server.agent_log_end = server.store.agent_log_end()?;
     runtime.block_on(async {
         server.look_for_accounts().await?;
         server.save_owed_drafts();
@@ -130,6 +138,13 @@ struct Server<'a> {
     smtp: SmtpLogin,
     reporter: UnboundedSender<Report>,
     accounts: HashMap<AccountId, Syncing>,
+    mcp_port: Option<NonZeroU16>,
+    /// The endpoint for agents, while there is a token for it.
+    mcp: Option<Endpoint>,
+    /// Whether it failed to start and the log says so already.
+    mcp_failed: bool,
+    /// The newest agent's call whose changes the accounts were woken for.
+    agent_log_end: u64,
 }
 
 struct Syncing {
@@ -140,13 +155,30 @@ struct Syncing {
     failing_since: Option<SystemTime>,
 }
 
+impl Syncing {
+    /// Whether its server refused how it signed in, and `passwords` has something else by now.
+    fn signed_in_again(&self, passwords: &Passwords) -> bool {
+        let Some(worker) = self
+            .worker
+            .as_ref()
+            .filter(|_| self.status == Status::LoginRefused)
+        else {
+            return false;
+        };
+        let saved = passwords.get(&self.account.host, &self.account.username);
+        matches!(saved, Ok(Some(secret)) if secret != worker.login().credential.secret())
+    }
+}
+
 impl Server<'_> {
-    /// Stops the accounts that were removed, or saved differently, and starts those that are new.
+    /// Stops the accounts that were removed, saved differently or signed in again, and starts those that
+    /// are new, or changed.
     async fn look_for_accounts(&mut self) -> Result<(), mail_store::Error> {
         let saved = self.store.accounts()?;
+        let passwords = &self.passwords;
         let gone: Vec<Syncing> = self
             .accounts
-            .extract_if(|_, syncing| !saved.contains(&syncing.account))
+            .extract_if(|_, syncing| !saved.contains(&syncing.account) || syncing.signed_in_again(passwords))
             .map(|(_, syncing)| syncing)
             .collect();
         for syncing in gone {
@@ -155,7 +187,11 @@ impl Server<'_> {
             {
                 log::warn!("an account didn't stop in time and is cut off");
             }
-            log::info!("account {} was removed or changed", syncing.account.id.0);
+            let id = syncing.account.id.0;
+            match saved.contains(&syncing.account) {
+                true => log::info!("account {id} was signed in again"),
+                false => log::info!("account {id} was removed or changed"),
+            }
         }
         for account in saved {
             if !self.accounts.contains_key(&account.id) {
@@ -168,7 +204,8 @@ impl Server<'_> {
     fn start(&mut self, account: Account) -> Result<(), mail_store::Error> {
         let id = account.id;
         let failing_since = self.store.failing_since(id)?;
-        let (worker, status) = match account_credential(self.passwords.clone(), &account) {
+        let client = account.oauth.and_then(oauth::client);
+        let (worker, status) = match account_credential(self.passwords.clone(), &account, client) {
             Ok(credential) => {
                 let login = Login::new(&account, credential, self.tls.clone());
                 let (opened_from, reporter) = (self.opened_from.clone(), self.reporter.clone());
@@ -190,6 +227,52 @@ impl Server<'_> {
         Ok(())
     }
 
+    /// Opens the endpoint for agents once a token can be used on it, and closes it with the last one (AUTH-1).
+    fn look_for_tokens(&mut self) -> Result<(), mail_store::Error> {
+        let Some(port) = self.mcp_port else {
+            return Ok(());
+        };
+        let wanted = !self.store.grants()?.is_empty();
+        if self.mcp.as_ref().is_some_and(|mcp| !wanted || !mcp.is_running()) {
+            self.mcp = None;
+            log::info!("the endpoint for agents is closed");
+        }
+        if !wanted || self.mcp.is_some() {
+            return Ok(());
+        }
+        match self.open_to_agents(port) {
+            Ok(endpoint) => {
+                self.mcp = Some(endpoint);
+                self.mcp_failed = false;
+                log::info!("agents with a token reach their mail at http://127.0.0.1:{port}/mcp");
+            }
+            Err(error) if !std::mem::replace(&mut self.mcp_failed, true) => {
+                log::error!("agents can't reach their mail, and this is tried again: {error}");
+            }
+            Err(_) => {}
+        }
+        Ok(())
+    }
+
+    fn open_to_agents(&self, port: NonZeroU16) -> Result<Endpoint, mcp::Failed> {
+        let (database, key) = &self.opened_from;
+        let store = Store::open(database, key)?;
+        Endpoint::start(store, self.passwords.clone(), self.tls.clone(), port)
+    }
+
+    /// Has the accounts carry out what agents did since the last look.
+    fn look_for_changes(&mut self) -> Result<(), mail_store::Error> {
+        let end = self.store.agent_log_end()?;
+        if std::mem::replace(&mut self.agent_log_end, end) != end {
+            for syncing in self.accounts.values() {
+                if let Some(worker) = &syncing.worker {
+                    worker.wake();
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn run(mut self, mut reports: UnboundedReceiver<Report>, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         let (mut look_at, mut clean_up_at) = (Instant::now(), Instant::now());
@@ -201,6 +284,9 @@ impl Server<'_> {
                 _ = look_for_accounts.tick() => {
                     if let Err(error) = self.look_for_accounts().await {
                         log::warn!("the accounts weren't read: {error}");
+                    }
+                    if let Err(error) = self.look_for_tokens().and_then(|()| self.look_for_changes()) {
+                        log::warn!("what agents may do and did wasn't read: {error}");
                     }
                 }
                 () = sleep_until(look_at) => {
@@ -218,6 +304,7 @@ impl Server<'_> {
 
     /// Lets the mail being sent get out, stops every account and settles what their last reports say.
     async fn stop(mut self, mut reports: UnboundedReceiver<Report>) {
+        self.mcp = None;
         let workers: Vec<_> = self
             .accounts
             .values_mut()
@@ -299,6 +386,7 @@ impl Server<'_> {
         };
         let since = status.failing_since(syncing.failing_since);
         let id = account.0;
+        let refused = status == Status::LoginRefused && syncing.status != status;
         if syncing.status != status {
             match &status {
                 Status::Syncing | Status::NoPassword => {}
@@ -306,6 +394,11 @@ impl Server<'_> {
                 Status::Offline => log::warn!("account {id} can't reach its server and tries again"),
                 Status::Untrusted => log::warn!("account {id}: its server's certificate is refused"),
                 Status::InUse => log::warn!("account {id}: another app reads its mailbox"),
+                Status::LoginRefused if syncing.account.oauth.is_some() => {
+                    log::error!(
+                        "account {id} needs signing in again: run `account add --oauth` with its address"
+                    );
+                }
                 Status::LoginRefused => {
                     log::error!(
                         "account {id}: its server refused the sign-in, so it stops until the next start"
@@ -316,6 +409,9 @@ impl Server<'_> {
             syncing.status = status;
         }
         self.set_failing_since(account, since);
+        if refused && let Err(error) = self.store.set_login_refused(account) {
+            log::warn!("can't save that account {id} needs signing in again: {error}");
+        }
     }
 
     /// Keeps when `account`'s trouble started, for whoever opens the profile next.

@@ -4,13 +4,13 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use engine::oauth::{Client, Grant, RefreshKeeper};
-use engine::{Credential, Provider, Secret};
+use engine::{Credential, Secret};
 use keyring_core::CredentialStore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::passphrase::{AskPassphrase, Passphrase, RootKeyExport, Wrapped};
 use crate::sealed::{KeyFile, RootKey, Sealed};
-use crate::{Error, Holder, Result, Store, SyncLock};
+use crate::{Error, Holder, Result, Store, SyncLock, TokenKey};
 
 pub(crate) const KEY_LEN: usize = 32;
 /// The keyring service of the database key and the account passwords.
@@ -23,8 +23,6 @@ pub const DATABASE: &str = "mail.db";
 pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
 /// Where systemd puts a unit's credentials: a path, and never a secret itself.
 const CREDENTIALS_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
-/// The file in a server's profile that says how its root key is unlocked.
-const CONFIG: &str = "merle.conf";
 
 /// The directory the user's profile lives in: `$RUST_MAIL_HOME`, else `rust-mail` in the
 /// platform's data directory.
@@ -138,35 +136,6 @@ impl FromStr for Backend {
 }
 
 impl Backend {
-    /// How the server profile in `directory` is unlocked: as the one line of its `merle.conf` says, such as
-    /// `unlock = device-unlock`, and with the TPM2 when it says nothing.
-    pub fn of_server(directory: &Path) -> Result<Backend> {
-        let path = directory.join(CONFIG);
-        let refused = |why: &str| Error::Config(format!("{}: {why}", path.display()));
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Backend::Tpm2),
-            Err(error) => return Err(refused(&error.to_string())),
-        };
-        let mut lines = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'));
-        let Some(line) = lines.next() else {
-            return Ok(Backend::Tpm2);
-        };
-        let unlock = line
-            .split_once('=')
-            .filter(|(name, _)| name.trim() == "unlock" && lines.next().is_none())
-            .and_then(|(_, how)| how.trim().parse().ok());
-        match unlock {
-            Some(how @ (Backend::Tpm2 | Backend::DeviceUnlock)) => Ok(how),
-            _ => Err(refused(
-                "it takes one line, unlock = tpm2 or unlock = device-unlock",
-            )),
-        }
-    }
-
     /// Always refuses, and says how it is done: only root can seal a root key to the TPM2.
     pub fn set_root_key(self, _key: &Key) -> Result<()> {
         Err(Error::RootKeySetOutside)
@@ -450,6 +419,14 @@ impl Passwords {
         Passwords(Keeper::Sealed(Arc::new(sealed)))
     }
 
+    /// The key for agents' tokens, which only a server has.
+    pub fn token_key(&self) -> Result<TokenKey> {
+        match &self.0 {
+            Keeper::Keyring(_) => Err(Error::Unavailable("only a server has one".into())),
+            Keeper::Sealed(sealed) => TokenKey::of_root(&sealed.root().0),
+        }
+    }
+
     /// The password saved for `username` at `host`, or `None` if there is none.
     pub fn get(&self, host: &str, username: &str) -> std::result::Result<Option<Secret>, PasswordError> {
         let store = match &self.0 {
@@ -507,13 +484,9 @@ fn entry(
 }
 
 /// How `account` signs in, from the secret saved in `passwords` at sign-in: its password, or the
-/// refresh token of its OAuth grant, with this build's client.
-pub fn account_credential(passwords: Passwords, account: &engine::Account) -> Result<Credential> {
-    credential_in(passwords, account, account.oauth.and_then(Provider::client))
-}
-
-/// A refresh token the provider rotates replaces the one in `passwords`.
-pub(crate) fn credential_in(
+/// refresh token of its OAuth grant with `client`, which this build may not have. A refresh token
+/// the provider rotates replaces the one in `passwords`.
+pub fn account_credential(
     passwords: Passwords,
     account: &engine::Account,
     client: Option<Client>,
@@ -602,6 +575,8 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use engine::Provider;
+
     use super::*;
 
     #[cfg(windows)]
@@ -668,7 +643,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_account_whose_keyring_has_no_password_is_told_there_is_no_such_secret() {
-        let error = credential_in(Passwords::in_memory(), &account(7), None).unwrap_err();
+        let error = account_credential(Passwords::in_memory(), &account(7), None).unwrap_err();
         assert_eq!(error, Error::NoSuchSecret(7));
     }
 
@@ -693,7 +668,7 @@ pub(crate) mod tests {
     fn an_account_signs_in_with_the_password_the_app_saved() {
         let passwords = Passwords::in_memory();
         passwords.set("imap.example.com", "ada", "hunter2").unwrap();
-        let credential = credential_in(passwords, &account(1), None).unwrap();
+        let credential = account_credential(passwords, &account(1), None).unwrap();
         assert_eq!(credential.secret().expose(), "hunter2");
     }
 
@@ -705,7 +680,7 @@ pub(crate) mod tests {
         let failed = passwords.get("imap.example.com", "ada");
         assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
         passwords.fail_next("imap.example.com", "ada");
-        let refused = credential_in(passwords, &account(1), None).unwrap_err();
+        let refused = account_credential(passwords, &account(1), None).unwrap_err();
         assert!(
             matches!(refused, Error::Password(PasswordError::Read(_))),
             "{refused:?}"
@@ -805,7 +780,7 @@ pub(crate) mod tests {
         let mut account = account(1);
         account.oauth = Some(Provider::Google);
         let client = engine::testing::test_client(&endpoint);
-        let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap()
+        let Credential::OAuth(grant) = account_credential(passwords.clone(), &account, Some(client)).unwrap()
         else {
             panic!("an OAuth account signs in with a grant");
         };
@@ -828,7 +803,7 @@ pub(crate) mod tests {
         let mut account = account(1);
         account.oauth = Some(Provider::Microsoft);
         assert!(matches!(
-            credential_in(passwords, &account, None),
+            account_credential(passwords, &account, None),
             Err(Error::Key(_))
         ));
     }

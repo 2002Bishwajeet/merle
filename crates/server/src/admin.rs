@@ -14,32 +14,46 @@ use engine::{
     SmtpServer, TlsMode,
 };
 use jiff::Timestamp;
+use mail_mcp::{ScopeError, check_scope};
 use mail_service::autoconfig::HttpNet;
 use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
-use mail_store::{ClientAction, OpenedProfile, PasswordError, Passwords, Store, profile_directory};
+use mail_store::{
+    ClientAction, OpenedProfile, PasswordError, Passwords, Store, TokenKey, profile_directory, to_journal,
+};
 use zeroize::Zeroizing;
 
-use crate::keys;
 use crate::serve::trusted;
 use crate::usual_tls;
+use crate::{keys, oauth};
 
 /// The wrapper in packaging/linux/ that gives a command the server's root key.
 pub(crate) const WRAPPER: &str = "merle-ctl";
 const SOURCE: &str = "cli";
-/// Far beyond any password, and small enough to refuse a file piped in by mistake.
-const LONGEST_PASSWORD: u64 = 4096;
+/// Far beyond any password or pasted address, and small enough to refuse a file piped in by mistake.
+const LONGEST_SECRET: u64 = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    Add(String, NewServers),
+    Add(String, NewServers, SignInWith),
     List,
     Remove(AccountId),
     LetAgents(bool),
     /// Opens an account to agents, to read, or closes it; or shows or hides one of its mailboxes.
     ShowAgents(AccountId, Option<String>, bool),
     ListAgents,
+    /// A label and scopes.
+    CreateToken(String, Vec<String>),
+    ListTokens,
+    /// One token, or all of them.
+    RevokeTokens(Option<u64>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignInWith {
+    Password,
+    OAuth,
 }
 
 /// The servers named on the command line, over the ones autoconfig finds. At most one of `imap` and `pop3`.
@@ -71,20 +85,33 @@ pub(crate) enum Failed {
         "these servers were found in a way that someone on the network could forge. If they are right, name them: {0}"
     )]
     Forgeable(String),
+    #[error("{0} signs in with a password: leave out --oauth")]
+    PasswordOnly(String),
+    #[error("this build can't sign in to {0}: it was made without a client id for it (docs/RELEASING.md)")]
+    NoClient(&'static str),
+    #[error("nothing was saved. The sign-in to {provider} stopped: {error}")]
+    OAuth {
+        provider: &'static str,
+        error: engine::Error,
+    },
     #[error("{0} would get the password in clear text, which only a server on this machine may")]
     ClearText(String),
     #[error("account {} signs in to {host} as this user already", .id.0)]
     SameLogin { id: AccountId, host: String },
     #[error("no password was given")]
     NoPassword,
-    #[error("the password can't be read: {0}")]
-    PasswordInput(io::Error),
+    #[error("what was typed can't be read: {0}")]
+    Input(io::Error),
     #[error("nothing was saved. {server}: {why}")]
     SignIn { server: String, why: &'static str },
     #[error("there is no account {}", .0.0)]
     NoAccount(AccountId),
     #[error("account {} has no mailbox {name:?}", .account.0)]
     NoMailbox { account: AccountId, name: String },
+    #[error(transparent)]
+    Scope(#[from] ScopeError),
+    #[error("there is no token {0}")]
+    NoToken(u64),
     #[error("agents can't see account {id}: open it to them first with `agents show {id}`", id = .0.0)]
     Closed(AccountId),
     #[error("it is done, but isn't in the client log: {0}")]
@@ -97,6 +124,17 @@ pub(crate) enum Failed {
     NotHandedOver(io::Error),
     #[error("what it says can't be printed: {0}")]
     Output(#[from] io::Error),
+}
+
+impl Failed {
+    /// Why a sign-in was refused, for the logs, when that is what this is.
+    fn refused_sign_in(&self) -> Option<&'static str> {
+        match self {
+            Failed::SignIn { why, .. } => Some(why),
+            Failed::OAuth { error, .. } => Some(error.kind()),
+            _ => None,
+        }
+    }
 }
 
 impl From<mail_store::Error> for Failed {
@@ -113,7 +151,7 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
     let directory = profile.or_else(profile_directory);
     let (OpenedProfile { mut store, .. }, passwords) = keys::open(directory, create)?;
     match command {
-        Command::Add(email, servers) => add(&mut store, &passwords?, &email, servers),
+        Command::Add(email, servers, with) => add(&mut store, &passwords?, &email, servers, with),
         Command::List => list(&store),
         Command::Remove(id) => remove(&mut store, &passwords?, id),
         Command::LetAgents(on) => {
@@ -127,6 +165,11 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
         }
         Command::ShowAgents(id, mailbox, visible) => show_agents(&mut store, id, mailbox.as_deref(), visible),
         Command::ListAgents => list_agents(&store),
+        Command::CreateToken(label, scopes) => {
+            create_token(&mut store, &passwords?.token_key()?, &label, &scopes)
+        }
+        Command::ListTokens => list_tokens(&store),
+        Command::RevokeTokens(id) => revoke_tokens(&mut store, id),
     }
 }
 
@@ -138,7 +181,7 @@ pub(crate) fn print(text: &str) -> io::Result<()> {
 
 /// A line of output. The names in it can come from a mail server, so none can start a line or a field of
 /// its own, or steer a terminal.
-fn record(fields: &[&str]) -> String {
+pub(crate) fn record(fields: &[&str]) -> String {
     let mut line = String::new();
     for (position, field) in fields.iter().enumerate() {
         let before = if position == 0 { "" } else { "\t" };
@@ -171,13 +214,97 @@ fn client_action(
         action: action.to_owned(),
         account,
         mailbox,
+        grant: None,
         outcome: outcome.to_owned(),
         source: SOURCE.to_owned(),
+        count: 1,
     }
 }
 
-fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers) -> Result<(), Failed> {
-    let (account, forgeable) = new_account(email, named, Arc::new(HttpNet::public_only()))?;
+/// Logs what was done with token `id`, in the journal too (LOG-5).
+fn logged_token(store: &mut Store, id: u64, done: &str) -> Result<(), Failed> {
+    let said = format!("the token {id} was {done}");
+    log::info!("{said}");
+    to_journal(6, &said);
+    let action = ClientAction {
+        grant: Some(id),
+        ..client_action(&format!("token.{done}"), None, None, "ok")
+    };
+    store.log_client_action(&action).map_err(Failed::Unlogged)
+}
+
+fn create_token(store: &mut Store, key: &TokenKey, label: &str, scopes: &[String]) -> Result<(), Failed> {
+    let mut named: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    for scope in &named {
+        check_scope(scope)?;
+    }
+    named.sort_unstable();
+    named.dedup();
+    let (id, token) = store.create_local_token(label, &named, key, SystemTime::now())?;
+    #[cfg(feature = "testing")]
+    crate::crash_if_asked(&token);
+    let logged = logged_token(store, id, "created");
+    let line = Zeroizing::new(record(&["token", &id.to_string(), token.expose()]));
+    let printed = print(&line);
+    logged?;
+    Ok(printed?)
+}
+
+fn list_tokens(store: &Store) -> Result<(), Failed> {
+    let mut lines = String::new();
+    for grant in store.grants()? {
+        lines += &record(&[
+            &grant.id.to_string(),
+            &grant.label,
+            &grant.scopes.join(","),
+            &utc(grant.created_at)?,
+            &grant.last_used_at.map_or_else(|| Ok("-".to_owned()), utc)?,
+        ]);
+    }
+    Ok(print(&lines)?)
+}
+
+fn revoke_tokens(store: &mut Store, id: Option<u64>) -> Result<(), Failed> {
+    let ids = match id {
+        Some(id) => vec![id],
+        None => store.grants()?.into_iter().map(|grant| grant.id).collect(),
+    };
+    for id in ids {
+        if !store.revoke_grant(id, SystemTime::now())? {
+            return Err(Failed::NoToken(id));
+        }
+        logged_token(store, id, "revoked")?;
+    }
+    Ok(())
+}
+
+fn add(
+    store: &mut Store,
+    passwords: &Passwords,
+    email: &str,
+    named: NewServers,
+    with: SignInWith,
+) -> Result<(), Failed> {
+    if with == SignInWith::OAuth && named == NewServers::default() {
+        let mut accounts = store.accounts()?.into_iter();
+        let there = accounts.find(|account| {
+            account.oauth.is_some()
+                && account
+                    .identities
+                    .default_identity()
+                    .email
+                    .eq_ignore_ascii_case(email)
+        });
+        if let Some(account) = there {
+            return sign_in_again(store, passwords, &account);
+        }
+    }
+    let (mut account, forgeable) = new_account(email, named, Arc::new(HttpNet::public_only()))?;
+    if with == SignInWith::OAuth {
+        let provider =
+            oauth::provider(&account.host).ok_or_else(|| Failed::PasswordOnly(account.host.clone()))?;
+        account.oauth = Some(provider);
+    }
     let incoming = (protocol_name(account.protocol), &*account.host, account.port);
     let servers = [
         (incoming, account.tls),
@@ -199,20 +326,9 @@ fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers)
         return Err(Failed::Forgeable(options_naming(&account)));
     }
 
-    let password = read_password(email)?;
-    log::info!("signing in once to check the password");
-    #[cfg(feature = "testing")]
-    crate::crash_if_asked(&password);
-    if let Err((server, error)) = sign_in(&account, &password) {
-        let why = error.kind();
-        let refused = client_action("account.add", None, None, why);
-        if let Err(error) = store.log_client_action(&refused) {
-            log::warn!("the refused sign-in isn't in the client log: {error}");
-        }
-        return Err(Failed::SignIn { server, why });
-    }
+    let secret = signed_in(&account).inspect_err(|error| refused(store, None, error))?;
     // The password first: a running server that finds the account wants it at once.
-    passwords.set(&account.host, &account.username, password.expose())?;
+    passwords.set(&account.host, &account.username, secret.expose())?;
     let id = match store.add_account(&account) {
         Ok(id) => id,
         Err(error) => {
@@ -220,10 +336,70 @@ fn add(store: &mut Store, passwords: &Passwords, email: &str, named: NewServers)
             return Err(error.into());
         }
     };
-    let logged = logged(store, "account.add", Some(id), None);
-    let printed = print(&record(&["account", &id.0.to_string()]));
+    works(store, "account.add", id)
+}
+
+/// Replaces how `account` signs in to its provider. A running server whose sign-in was refused notices.
+fn sign_in_again(store: &mut Store, passwords: &Passwords, account: &Account) -> Result<(), Failed> {
+    let id = account.id;
+    let secret = signed_in(account).inspect_err(|error| refused(store, Some(id), error))?;
+    passwords.set(&account.host, &account.username, secret.expose())?;
+    store.set_failing_since(id, None)?;
+    works(store, "account.sign_in", id)
+}
+
+/// Logs that `account` signed in, as `action`, and prints its id.
+fn works(store: &mut Store, action: &str, account: AccountId) -> Result<(), Failed> {
+    let id = account.0;
+    to_journal(
+        6,
+        &format!("{action} from the command line: account {id} signed in"),
+    );
+    let logged = logged(store, action, Some(account), None);
+    let printed = print(&record(&["account", &id.to_string()]));
     logged?;
     Ok(printed?)
+}
+
+/// Logs `error` if it is a refused sign-in, of the account that is there already or of a new one.
+fn refused(store: &mut Store, account: Option<AccountId>, error: &Failed) {
+    let Some(why) = error.refused_sign_in() else {
+        return;
+    };
+    let (action, whose) = match account {
+        Some(id) => ("account.sign_in", format!("account {}", id.0)),
+        None => ("account.add", "a new account".to_owned()),
+    };
+    to_journal(
+        4,
+        &format!("{action} from the command line: {whose} didn't sign in: {why}"),
+    );
+    if let Err(error) = store.log_client_action(&client_action(action, account, None, why)) {
+        log::warn!("the refused sign-in isn't in the client log: {error}");
+    }
+}
+
+/// Asks the owner for what signs `account` in and tries it on both its servers. Returns the secret to save.
+fn signed_in(account: &Account) -> Result<Secret, Failed> {
+    let email = account.identities.default_identity().email;
+    let credential = match account.oauth {
+        Some(provider) => Credential::OAuth(oauth::sign_in(provider, &email)?),
+        None => {
+            let password = read_secret(&format!("Password for {email}: "))?;
+            if password.expose().is_empty() {
+                return Err(Failed::NoPassword);
+            }
+            Credential::Password(password)
+        }
+    };
+    log::info!("signing in once to check it");
+    #[cfg(feature = "testing")]
+    crate::crash_if_asked(&credential.secret());
+    sign_in(account, credential.clone()).map_err(|(server, error)| Failed::SignIn {
+        server,
+        why: error.kind(),
+    })?;
+    Ok(credential.secret())
 }
 
 /// The options that name the servers of `account` on the command line.
@@ -318,9 +494,9 @@ fn new_account(email: &str, named: NewServers, net: Arc<dyn Net>) -> Result<(Acc
 }
 
 /// Signs in to both servers of `account` and out again. An error comes with the server it is about.
-fn sign_in(account: &Account, password: &Secret) -> Result<(), (String, engine::Error)> {
+fn sign_in(account: &Account, credential: Credential) -> Result<(), (String, engine::Error)> {
     let (tls, submission) = trusted();
-    let login = Login::new(account, Credential::Password(password.clone()), tls);
+    let login = Login::new(account, credential, tls);
     runtime().block_on(async {
         let incoming = |error| (address(&account.host, account.port), error);
         login.check().await.map_err(incoming)?;
@@ -329,28 +505,25 @@ fn sign_in(account: &Account, password: &Secret) -> Result<(), (String, engine::
     })
 }
 
-/// The password for `email`: typed at a prompt that doesn't show it, or the first line of a standard
-/// input that is no terminal.
-fn read_password(email: &str) -> Result<Secret, Failed> {
+/// What is typed at `prompt`, which doesn't show it, or the first line of a standard input that is no
+/// terminal.
+pub(crate) fn read_secret(prompt: &str) -> Result<Secret, Failed> {
     let input = io::stdin();
     let mut line = Zeroizing::new(String::new());
     let hidden = match input.is_terminal() {
-        true => Some(HiddenTyping::start().map_err(Failed::PasswordInput)?),
+        true => Some(HiddenTyping::start().map_err(Failed::Input)?),
         false => None,
     };
     if hidden.is_some() {
-        write!(io::stderr(), "Password for {email}: ").map_err(Failed::PasswordInput)?;
+        write!(io::stderr(), "{prompt}").map_err(Failed::Input)?;
     }
     input
         .lock()
-        .take(LONGEST_PASSWORD)
+        .take(LONGEST_SECRET)
         .read_line(&mut line)
-        .map_err(Failed::PasswordInput)?;
+        .map_err(Failed::Input)?;
     drop(hidden);
-    match line.trim_end_matches(['\r', '\n']) {
-        "" => Err(Failed::NoPassword),
-        password => Ok(password.into()),
-    }
+    Ok(line.trim_end_matches(['\r', '\n']).into())
 }
 
 /// Keeps the terminal at standard input from showing what is typed, until dropped.
@@ -413,7 +586,8 @@ fn list(store: &Store) -> Result<(), Failed> {
 /// What the store knows of how `account`'s sync goes, and since when.
 fn sync_status(store: &Store, account: &Account) -> Result<(&'static str, Option<SystemTime>), Failed> {
     if let Some(since) = store.failing_since(account.id)? {
-        return Ok(("failing", Some(since)));
+        let refused = store.login_refused(account.id)?;
+        return Ok((if refused { "needs-sign-in" } else { "failing" }, Some(since)));
     }
     let mut synced_at = None;
     for (mailbox, _) in store.mailboxes(account.id)? {
@@ -643,7 +817,7 @@ mod tests {
             .into_iter()
             .chain(options.split(' '))
             .collect();
-        let (_, named) = crate::added(&words).unwrap();
+        let (_, named, _) = crate::added(&words).unwrap();
         assert_eq!(new(named), (found, false));
     }
 

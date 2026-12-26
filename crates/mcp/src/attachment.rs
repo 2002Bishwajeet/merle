@@ -173,6 +173,25 @@ pub(crate) fn read(
     .unwrap_or(Err(Refusal::Unreadable))
 }
 
+/// The fuzz target `attachments` (`fuzz/`): `input` as the kind of attachment its first byte names, `0` to `5`.
+#[cfg(feature = "fuzzing")]
+pub fn read_any(input: &[u8]) {
+    const KINDS: [Kind; 6] = [
+        Kind::Text,
+        Kind::Html,
+        Kind::Pdf,
+        Kind::Docx,
+        Kind::Odt,
+        Kind::Image,
+    ];
+    let Some((kind, bytes)) = input.split_first() else {
+        return;
+    };
+    let kind = KINDS[usize::from(*kind) % KINDS.len()];
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    read(kind, bytes, None, TEXT_MAX_CHARS, deadline).ok();
+}
+
 /// Whether `text` could be SVG: it names the SVG namespace, has an element whose local name is
 /// `svg`, or declares entities that could expand to one.
 fn holds_svg(text: &str) -> bool {

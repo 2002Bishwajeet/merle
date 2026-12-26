@@ -1,10 +1,13 @@
 //! `merle-server`: Merle without a window, for a machine that is always on (ADR-0009). `serve` syncs
-//! every account of a profile and sends its mail until it is told to stop. It listens on no port. The
-//! other commands set up its accounts and what agents may see, also while it runs.
+//! every account of a profile and sends its mail until it is told to stop. The other commands set up its
+//! accounts and what agents may see and do, also while it runs. It listens on no port but the one its
+//! configuration opens on this machine for agents that have a token.
 
 mod admin;
 mod keys;
 mod logger;
+mod mcp;
+mod oauth;
 mod serve;
 
 use std::ffi::OsString;
@@ -12,8 +15,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use engine::{AccountId, TlsMode};
+use mail_mcp::DEFAULT_SCOPE;
 
-use crate::admin::{Command, NewServers, Server};
+use crate::admin::{Command, NewServers, Server, SignInWith};
 
 const HELP: &str = "\
 Usage: merle-server <command> [--profile <dir>]
@@ -26,6 +30,8 @@ Usage: merle-server <command> [--profile <dir>]
       --tls <implicit|starttls|none> how to encrypt to the servers named here; by default starttls on
                                      ports 110, 143 and 587 and implicit on any other. none is for
                                      servers on this machine only
+      --oauth                        sign in to Google or Microsoft, in a browser on any device, instead of
+                                     with a password. For an account that is there, sign in again
   account list                       print each account: id, address, protocol, sync status and since when
   account remove <id>                remove an account, its mail here and its saved password
   agents on                          let agents use the accounts and mailboxes they may see
@@ -37,20 +43,29 @@ Usage: merle-server <command> [--profile <dir>]
   agents show <id> <mailbox>         show it to them again
   agents show                        print what agents may do with each account (nothing, read, draft or
                                      send) and which mailboxes they may see
+  token create <label>               make a token for an agent on this machine, and print it this once
+      --scopes <scope,...>           what it is for: read (the default), draft, and each tool that changes
+                                     mail by its name: mark_read, mark_unread, flag, unflag, add_keyword,
+                                     remove_keyword, move, trash, undo_action
+  token list                         print each token's id, label, scopes, when it was made and last used
+  token revoke <id|all>              end a token, or all of them, and what their agents have open
   key export                         print the root key, sealed under a passphrase you choose
   key import <file>                  restore the root key from what `key export` printed
   key rotate                         put everything under a new root key, with the server stopped
   --help                             print this
 
-`account add` asks for the password, or reads it from standard input when that is no terminal. What a
-command prints is one record on each line, its fields separated by tabs. A command that fails says why
-on standard error and exits with 1, or with 2 when it was misspelt.
+`account add` asks for the password, or reads it from standard input when that is no terminal. With
+--oauth it prints the page to open on any device: for Microsoft with a code to type there, and for Google
+it then asks for the address of the page the browser ends on. What a command prints is one record on each
+line, its fields separated by tabs. A command that fails says why on standard error and exits with 1, or
+with 2 when it was misspelt.
 
 Only the unit merle-server.service gets the key that opens the mail, so run every command but serve
 with merle-ctl, as root: `merle-ctl account list`. On a server that a passphrase unlocks, run them as its
 user instead. docs/SERVER.md says how to keep, restore and replace the root key.
 ";
 const MISUSED: u8 = 2;
+const LONGEST_LABEL: usize = 64;
 
 /// Does what the command line `arguments` ask, without the program's name.
 pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
@@ -107,8 +122,8 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
         ["--help" | "-h" | "help", ..] | [_, "--help" | "-h"] | [_, _, "--help" | "-h"] => Asked::Help,
         ["serve"] => Asked::Serve,
         ["account", "add", ref rest @ ..] => {
-            let (email, servers) = added(rest)?;
-            Asked::Admin(Command::Add(email, servers))
+            let (email, servers, with) = added(rest)?;
+            Asked::Admin(Command::Add(email, servers, with))
         }
         ["account", "list"] => Asked::Admin(Command::List),
         ["account", "remove", id] => Asked::Admin(Command::Remove(account(id)?)),
@@ -122,6 +137,17 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
             let mailbox = Some(mailbox.to_owned());
             Asked::Admin(Command::ShowAgents(account(id)?, mailbox, shown == "show"))
         }
+        ["token", "create", label, ref scopes @ ..] => {
+            let scopes = match *scopes {
+                [] => vec![DEFAULT_SCOPE.to_owned()],
+                ["--scopes", scopes] => scopes.split(',').map(str::to_owned).collect(),
+                _ => return None,
+            };
+            Asked::Admin(Command::CreateToken(label_of(label)?, scopes))
+        }
+        ["token", "list"] => Asked::Admin(Command::ListTokens),
+        ["token", "revoke", "all"] => Asked::Admin(Command::RevokeTokens(None)),
+        ["token", "revoke", id] => Asked::Admin(Command::RevokeTokens(Some(id.parse().ok()?))),
         ["key", "export"] => Asked::Key(keys::Command::Export),
         ["key", "import", file] => Asked::Key(keys::Command::Import(file.into())),
         ["key", "rotate"] => Asked::Key(keys::Command::Rotate),
@@ -130,13 +156,21 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
     Some((asked, profile))
 }
 
+/// `label`, if it is one line that no option was forgotten before.
+fn label_of(label: &str) -> Option<String> {
+    let fits = (1..=LONGEST_LABEL).contains(&label.chars().count());
+    let plain = !label.starts_with('-') && !label.contains(char::is_control);
+    (fits && plain && !label.trim().is_empty()).then(|| label.to_owned())
+}
+
 fn account(id: &str) -> Option<AccountId> {
     id.parse().ok().map(AccountId)
 }
 
-/// The address and the servers `account add` was given.
-fn added(words: &[&str]) -> Option<(String, NewServers)> {
+/// The address, the servers and the way to sign in that `account add` was given.
+fn added(words: &[&str]) -> Option<(String, NewServers, SignInWith)> {
     let (mut email, mut tls, mut servers) = (None, None, NewServers::default());
+    let mut with = SignInWith::Password;
     let mut words = words.iter();
     while let Some(&word) = words.next() {
         let given_before = match word {
@@ -144,6 +178,7 @@ fn added(words: &[&str]) -> Option<(String, NewServers)> {
             "--pop3" => servers.pop3.replace(server(words.next()?)?).is_some(),
             "--smtp" => servers.smtp.replace(server(words.next()?)?).is_some(),
             "--tls" => tls.replace(tls_mode(words.next()?)?).is_some(),
+            "--oauth" => std::mem::replace(&mut with, SignInWith::OAuth) == SignInWith::OAuth,
             _ if word.starts_with('-') || !engine::is_valid_email(word) => return None,
             _ => email.replace(word.to_owned()).is_some(),
         };
@@ -151,7 +186,8 @@ fn added(words: &[&str]) -> Option<(String, NewServers)> {
             return None;
         }
     }
-    if servers.imap.is_some() && servers.pop3.is_some() {
+    let pop3_wants_a_password = with == SignInWith::OAuth;
+    if servers.pop3.is_some() && (servers.imap.is_some() || pop3_wants_a_password) {
         return None;
     }
     let mut named: Vec<&mut Server> = [&mut servers.imap, &mut servers.pop3, &mut servers.smtp]
@@ -164,7 +200,7 @@ fn added(words: &[&str]) -> Option<(String, NewServers)> {
         }
         named.iter_mut().for_each(|server| server.tls = tls);
     }
-    Some((email?, servers))
+    Some((email?, servers, with))
 }
 
 /// The server at `address`, a host and a port, with the encryption usual on that port.
@@ -233,7 +269,7 @@ mod tests {
 
     fn servers(line: &str) -> Option<NewServers> {
         match parsed(line)?.0 {
-            Asked::Admin(Command::Add(_, servers)) => Some(servers),
+            Asked::Admin(Command::Add(_, servers, _)) => Some(servers),
             other => panic!("{other:?}"),
         }
     }
@@ -263,6 +299,26 @@ mod tests {
     }
 
     #[test]
+    fn an_oauth_account_is_asked_for_by_address_and_never_with_its_code() {
+        let add = |with| Command::Add("ada@example.org".into(), NewServers::default(), with);
+        assert_eq!(
+            [
+                "account add ada@example.org",
+                "account add --oauth ada@example.org",
+                "account add ada@example.org --oauth",
+                "account add --oauth ada@example.org http://127.0.0.1:50000/?code=c&state=s",
+            ]
+            .map(|line| parsed(line).map(|(asked, _)| asked)),
+            [
+                Some(Asked::Admin(add(SignInWith::Password))),
+                Some(Asked::Admin(add(SignInWith::OAuth))),
+                Some(Asked::Admin(add(SignInWith::OAuth))),
+                None,
+            ]
+        );
+    }
+
+    #[test]
     fn an_account_with_options_that_make_no_sense_is_refused() {
         for line in [
             "account add",
@@ -275,8 +331,18 @@ mod tests {
             "account add ada@example.org --tls implicit",
             "account add ada@example.org --imap a.example:993 --tls yes",
             "account add ada@example.org --password secret",
+            "account add --oauth",
+            "account add --oauth --oauth ada@example.org",
+            "account add --oauth ada@example.org --pop3 a.example:995",
             "account remove ada@example.org",
             "agents hide",
+            "token create",
+            "token create --scopes read",
+            "token create notes read",
+            "token create notes --scopes",
+            "token create notes --address 0.0.0.0",
+            "token revoke",
+            "token revoke notes",
             "key",
             "key import",
             "key export backup.txt",

@@ -56,6 +56,7 @@ fn help_lists_every_command() {
         "--pop3 <host:port>",
         "--smtp <host:port>",
         "--tls <",
+        "--oauth ",
         "  account list ",
         "  account remove <id> ",
         "  agents on ",
@@ -65,6 +66,10 @@ fn help_lists_every_command() {
         "  agents hide <id> <mailbox> ",
         "  agents show <id> <mailbox> ",
         "  agents show ",
+        "  token create <label> ",
+        "--scopes <scope,...>",
+        "  token list ",
+        "  token revoke <id|all> ",
     ] {
         assert!(help.contains(command), "{command}: {help}");
     }
