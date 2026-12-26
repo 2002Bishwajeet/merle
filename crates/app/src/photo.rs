@@ -314,8 +314,8 @@ mod tests {
 
     #[test]
     fn a_photo_stays_sharp_in_settings_on_a_screen_at_twice_the_scale() {
-        let settings = f32::from(crate::theme::accounts::settings_photo().to_pixels(gpui_kit::px(16.)));
-        assert!(f32::from(u16::try_from(SIDE).unwrap()) >= settings * 2.);
+        let drawn_at_twice = crate::theme::accounts::settings_photo().0 * crate::theme::REM_SIZE * 2.;
+        assert!(f32::from(u16::try_from(SIDE).unwrap()) >= drawn_at_twice);
     }
 
     #[test]

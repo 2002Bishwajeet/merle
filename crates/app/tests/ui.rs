@@ -3196,21 +3196,15 @@ async fn an_empty_name_is_allowed_and_shows_the_address(cx: &mut TestAppContext)
         press(cx, *window, "enter");
         let row = find_in(cx, *window, "account-1").expect("the account is listed");
         let row = row.label().unwrap_or_default().to_owned();
-        let (sidebar, sender) = cx.update(|cx| {
+        let sender = cx.update(|cx| {
             let state = &inbox.read(cx).mail().read(cx).accounts()[0];
-            (state.label(), state.account.identities.default_identity().name)
+            state.account.identities.default_identity().name
         });
-        said.push((row.split(", ").next().unwrap().to_owned(), sidebar, sender));
+        said.push((row.split(", ").next().unwrap().to_owned(), sender));
     }
     let named = "Bea Moreau".to_owned();
     let address = "demo1@example.org".to_owned();
-    assert_eq!(
-        said,
-        [
-            (named.clone(), named.clone(), Some(named)),
-            (address.clone(), address, None)
-        ]
-    );
+    assert_eq!(said, [(named.clone(), Some(named)), (address, None)]);
 }
 
 #[gpui_kit::test]

@@ -1,9 +1,9 @@
 # Multiple accounts (#53) against the local mail fixture, after alice.txt and compose.txt left the
 # demo account and alice's in this profile and alice's "Lunch on Friday" in bob's Inbox: add bob's
 # account, which syncs on its own, open All inboxes and reply to bob's newest message, which comes
-# from bob; look at All sent; rename bob's account and see Settings, the sidebar and the palette
-# call it that; back in All inboxes, remove it, leaving the profile as it was for the RSS
-# measurement. Light and dark at each step.
+# from bob; look at All sent; change the name others see of bob and see it in Settings, while the
+# sidebar and the palette go on calling the account by its address; back in All inboxes, remove it,
+# leaving the profile as it was for the RSS measurement. Light and dark at each step.
 wait-idle 60000
 key ctrl-k
 type add an account
@@ -83,7 +83,7 @@ appearance light
 scroll bob@rust-mail.test/Inbox -400
 wait 500
 key ctrl-k
-type Personal
+type bob@
 # The dialog fades in.
 wait 500
 expect dialog

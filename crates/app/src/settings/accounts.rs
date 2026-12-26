@@ -250,8 +250,8 @@ impl SettingsScreen {
         let touched = std::mem::take(&mut open.touched);
         let name = open.typed(cx).trim().to_owned();
         let account = open.account;
-        let named_apart = self.mail.read(cx).named_apart(account);
-        if name == open.saved && !(touched && named_apart) {
+        let named_here = self.mail.read(cx).named_here(account);
+        if name == open.saved && !(touched && named_here) {
             return None;
         }
         let kept = self

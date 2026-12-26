@@ -1655,11 +1655,10 @@ impl Mail {
         Some(&self.account(account)?.identities)
     }
 
-    /// Whether `account` is called something else here than in the mail it sends.
-    pub(crate) fn named_apart(&self, account: AccountId) -> bool {
-        self.account(account).is_some_and(|account| {
-            account.name.is_some() && account.name != account.identities.default_identity().name
-        })
+    /// Whether `account` has a name only this computer sees.
+    pub(crate) fn named_here(&self, account: AccountId) -> bool {
+        self.account(account)
+            .is_some_and(|account| account.name.is_some())
     }
 
     fn account(&self, account: AccountId) -> Option<&Account> {
@@ -2098,8 +2097,9 @@ impl Mail {
         })
     }
 
-    /// Calls `account` `name`, here and in the mail it sends, or by its address when `name` is blank.
-    /// Sync goes on as it was.
+    /// Has `account` send its mail as `name`, or as its address when `name` is blank. A name only this
+    /// computer saw goes, so the address tells accounts apart that send as the same person. Sync goes on
+    /// as it was.
     pub fn rename_account(
         &mut self,
         account: AccountId,
@@ -2112,9 +2112,9 @@ impl Mail {
                 let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
                 let mut identity = account.identities.default_identity();
                 let email = identity.email.clone();
-                identity.name.clone_from(&name);
+                identity.name = name;
                 account.identities.replace(&email, identity);
-                account.name = name;
+                account.name = None;
                 Ok(())
             },
             cx,
@@ -2199,13 +2199,7 @@ impl Mail {
             .find(|state| state.account.id == account)
             .ok_or("The account was removed.")?;
         let mut changed = state.account.clone();
-        // An account goes by the name others see, once the user gave it that one, also when it is changed
-        // or another address becomes the default in Settings › Compose.
-        let goes_by_it = changed.name.is_some() && changed.name == changed.identities.default_identity().name;
         change(&mut changed)?;
-        if goes_by_it {
-            changed.name = changed.identities.default_identity().name;
-        }
         self.store
             .save_account(&changed)
             .map_err(|error| error.to_string())?;
@@ -3884,9 +3878,12 @@ pub(crate) mod tests {
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = silent_account(&server);
+        let personal = Account {
+            name: Some("Personal".into()),
+            ..account.clone()
+        };
         let names = mail.update(cx, |mail, cx| {
-            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-            mail.rename_account(account.id, "Personal", cx).unwrap();
+            mail.save_account(personal, "secret".into(), cx).unwrap();
             let names = |mail: &Mail| {
                 let shown = mail.accounts()[0].account.name.clone();
                 (shown, mail.store.accounts().unwrap()[0].name.clone())

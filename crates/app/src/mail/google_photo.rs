@@ -370,7 +370,8 @@ mod tests {
                     let middle = photo.get_pixel(photo.width() / 2, photo.height() / 2);
                     (photo.width(), middle.0)
                 });
-                (state.account.name.clone().unwrap_or_default(), photo)
+                let sender = state.account.identities.default_identity().name;
+                (sender.unwrap_or_default(), photo)
             })
         }
     }

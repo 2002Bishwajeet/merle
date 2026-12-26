@@ -515,7 +515,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::Arc;
 
-    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
         WindowOptions, px, size,
@@ -1541,6 +1541,37 @@ mod tests {
             }
             assert_eq!(called(&opened, cx), "demo1@example.org", "{typed_first}");
         }
+    }
+
+    #[gpui_kit::test]
+    async fn accounts_that_send_as_the_same_person_are_told_apart_by_their_address(cx: &mut TestAppContext) {
+        let (opened, accounts) = on_accounts(cx).await;
+        for account in accounts {
+            opened.click(&format!("account-{}", account.0), cx);
+            opened.click("account-name", cx);
+            opened.act(cx, |window, cx| window.input("Bea Moreau", cx));
+            opened.press("enter", cx);
+        }
+        let shown = cx.update(|cx| {
+            let mail = opened.mail.read(cx);
+            mail.accounts()
+                .iter()
+                .map(|state| (state.title(), state.label()))
+                .collect::<Vec<_>>()
+        });
+        let named = |address: &str| ("Bea Moreau".to_owned(), address.to_owned());
+        assert_eq!(shown, [named("demo1@example.org"), named("demo2@example.org")]);
+        opened.click(&format!("remove-account-{}", accounts[1].0), cx);
+        let asked = cx
+            .update_window(opened.window, |_, window, _| {
+                let dialogs = window.find_all_by_role(Role::AlertDialog);
+                dialogs.first()?.label().map(str::to_owned)
+            })
+            .unwrap();
+        assert_eq!(
+            asked.as_deref(),
+            Some("Remove \u{201c}demo2@example.org\u{201d}?")
+        );
     }
 
     #[gpui_kit::test]

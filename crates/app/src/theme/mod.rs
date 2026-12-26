@@ -927,7 +927,7 @@ const BASE_FONT_SIZE: f32 = 14.;
 /// its buttons and inputs draw their labels at 14 px (`text_sm`, 0.875 rem), the size docs/DESIGN.md
 /// gives. Kit sets the window's rem to the theme's font size, so [`RemSize`] sets it back and gives
 /// the root surface the base font size.
-const REM_SIZE: f32 = 16.;
+pub(crate) const REM_SIZE: f32 = 16.;
 
 /// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of
 /// [`REM_SIZE`] pixels.
