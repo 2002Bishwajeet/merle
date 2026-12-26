@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{AccountId, LocalDraft, Uid};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use crate::drafts::{NOT_TRASHED, write_draft};
 use crate::grants::{Agent, GrantName};
@@ -18,8 +18,8 @@ const DRAFT_IDS_END: u64 = 1 << 62;
 /// The most sends agents may ask for in an hour, and in a day (mcp-gateway `docs/MAIL.md`).
 pub const AGENT_SENDS_PER_HOUR: usize = 10;
 pub const AGENT_SENDS_PER_DAY: usize = 50;
-const HOUR: Duration = Duration::from_secs(60 * 60);
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const HOUR: Duration = Duration::from_secs(60 * 60);
+pub(crate) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One MCP tool call, as the app's agent activity log shows it (ADR-0006).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,12 @@ pub enum AgentSendState {
     Rejected,
     /// Approved, then taken back during the undo window or not sent: given back to the limits.
     Returned,
+    /// Not answered in time, on a server.
+    Expired,
+    /// Taken by the mail server, on a server.
+    Sent,
+    /// Approved on a server, and maybe sent: the mail server didn't confirm it.
+    Unconfirmed,
 }
 
 /// Why a send was not taken for approval.
@@ -69,6 +75,8 @@ pub enum AgentSendState {
 pub enum SendRefused {
     /// Another send waits for the user: one approval at a time.
     AnotherWaits,
+    /// On a server, as many wait as may.
+    TooManyWait,
     HourlyLimit,
     DailyLimit,
 }
@@ -82,12 +90,20 @@ pub struct AgentDraft {
     pub message_id: String,
 }
 
-const STATES: [(AgentSendState, &str); 4] = [
+const STATES: [(AgentSendState, &str); 7] = [
     (AgentSendState::Pending, "pending"),
     (AgentSendState::Approved, "approved"),
     (AgentSendState::Rejected, "rejected"),
     (AgentSendState::Returned, "returned"),
+    (AgentSendState::Expired, "expired"),
+    (AgentSendState::Sent, "sent"),
+    (AgentSendState::Unconfirmed, "unconfirmed"),
 ];
+
+/// The sends that count against the agents' limits.
+pub(crate) const COUNTED: &str = "state IN ('pending', 'approved', 'sent', 'unconfirmed')";
+/// The sends that wait in the app, rather than on a server's own page ([`Store::queue_send`]).
+const WAITS_IN_APP: &str = "state = 'pending' AND digest IS NULL";
 
 const LOG_COLUMNS: &str = "l.at, l.client, l.tool, l.arguments, l.outcome, l.account_id, l.draft, \
     l.message_id, l.send_id, (SELECT MAX(v.uid) FROM draft_versions v \
@@ -238,13 +254,13 @@ impl Store {
         let tx = self.write()?;
         let counted = |since: SystemTime| {
             tx.query_row(
-                "SELECT COUNT(*) FROM agent_sends WHERE asked_at > ?1 AND state IN ('pending', 'approved')",
+                &format!("SELECT COUNT(*) FROM agent_sends WHERE asked_at > ?1 AND {COUNTED}"),
                 [unix_seconds(since)],
                 |row| row.get::<_, usize>(0),
             )
         };
         let waiting: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM agent_sends WHERE state = 'pending')",
+            &format!("SELECT EXISTS (SELECT 1 FROM agent_sends WHERE {WAITS_IN_APP})"),
             [],
             |row| row.get(0),
         )?;
@@ -260,15 +276,7 @@ impl Store {
         if let Some(refused) = refused {
             return Ok(Err(refused));
         }
-        draft.id = first_free_in(&tx, AGENT_DRAFTS, DRAFT_IDS_END)?;
-        draft.sending = false;
-        tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
-        write_draft(&tx, draft)?;
-        tx.execute(
-            "INSERT INTO agent_sends (draft, account_id, client, asked_at) VALUES (?1, ?2, ?3, ?4)",
-            params![draft.id, draft.account.0, client, unix_seconds(now)],
-        )?;
-        let id = tx.last_insert_rowid().cast_unsigned();
+        let id = keep_send(&tx, draft, client, now)?;
         tx.commit()?;
         Ok(Ok(id))
     }
@@ -289,7 +297,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id FROM agent_sends WHERE state = 'pending' ORDER BY id LIMIT 1",
+                &format!("SELECT id FROM agent_sends WHERE {WAITS_IN_APP} ORDER BY id LIMIT 1"),
                 [],
                 |row| row.get(0),
             )
@@ -307,8 +315,10 @@ impl Store {
         let pending = self
             .conn
             .query_row(
-                "SELECT id, draft, account_id, client, asked_at, state FROM agent_sends
-                 WHERE state = 'pending' ORDER BY id LIMIT 1",
+                &format!(
+                    "SELECT id, draft, account_id, client, asked_at, state FROM agent_sends
+                     WHERE {WAITS_IN_APP} ORDER BY id LIMIT 1"
+                ),
                 [],
                 agent_send,
             )
@@ -319,13 +329,13 @@ impl Store {
         Ok(self.draft(pending.draft)?.map(|message| (pending, message)))
     }
 
-    /// Records the user's decision on send `id`, if it still waited. A rejected send's message
+    /// Records the user's decision in the app on send `id`, if it still waited there. A rejected send's message
     /// is dropped. Whether it waited.
     pub fn decide_agent_send(&mut self, id: u64, approved: bool) -> Result<bool> {
         let tx = self.write()?;
         let state = if approved { "approved" } else { "rejected" };
         let decided = tx.execute(
-            "UPDATE agent_sends SET state = ?2 WHERE id = ?1 AND state = 'pending'",
+            &format!("UPDATE agent_sends SET state = ?2 WHERE id = ?1 AND {WAITS_IN_APP}"),
             params![id, state],
         )? > 0;
         if decided && !approved {
@@ -337,6 +347,30 @@ impl Store {
         tx.commit()?;
         Ok(decided)
     }
+}
+
+/// Keeps `draft`, an agent's message to send, and that it waits. The id of the send.
+pub(crate) fn keep_send(
+    tx: &Transaction,
+    draft: &mut LocalDraft,
+    client: &str,
+    now: SystemTime,
+) -> Result<u64> {
+    draft.id = first_free_in(tx, AGENT_DRAFTS, DRAFT_IDS_END)?;
+    draft.sending = false;
+    tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
+    write_draft(tx, draft)?;
+    tx.execute(
+        "INSERT INTO agent_sends (draft, account_id, client, asked_at) VALUES (?1, ?2, ?3, ?4)",
+        params![draft.id, draft.account.0, client, unix_seconds(now)],
+    )?;
+    Ok(tx.last_insert_rowid().cast_unsigned())
+}
+
+/// The state named `name`; one that is not known counts as rejected.
+pub(crate) fn state_named(name: &str) -> AgentSendState {
+    let known = STATES.iter().find(|(_, known)| *known == name);
+    known.map_or(AgentSendState::Rejected, |(state, _)| *state)
 }
 
 pub(crate) fn give_back(conn: &rusqlite::Connection, draft: u64) -> Result<()> {
@@ -385,16 +419,12 @@ fn logged(row: &Row) -> rusqlite::Result<AgentCall> {
 }
 
 fn agent_send(row: &Row) -> rusqlite::Result<AgentSend> {
-    let state: String = row.get(5)?;
     Ok(AgentSend {
         id: row.get(0)?,
         draft: row.get(1)?,
         account: AccountId(row.get(2)?),
         client: row.get(3)?,
         asked_at: UNIX_EPOCH + Duration::from_secs(row.get(4)?),
-        state: STATES
-            .iter()
-            .find(|(_, name)| *name == state)
-            .map_or(AgentSendState::Rejected, |(state, _)| *state),
+        state: state_named(&row.get::<_, String>(5)?),
     })
 }

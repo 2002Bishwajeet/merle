@@ -283,6 +283,9 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
             Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
             Some(AgentSendState::Approved) => format!("Send{subject} approved"),
             Some(AgentSendState::Returned) => format!("Send{subject} approved, not sent"),
+            Some(AgentSendState::Sent) => format!("Send{subject} sent"),
+            Some(AgentSendState::Unconfirmed) => format!("Send{subject} may have gone out"),
+            Some(AgentSendState::Expired) => "Send not answered in time".to_owned(),
             Some(AgentSendState::Rejected) | None => "Send rejected".to_owned(),
         });
     }

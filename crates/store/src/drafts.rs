@@ -271,13 +271,7 @@ impl Store {
     }
 
     fn hold(&mut self, draft: u64, at: Option<SystemTime>, scheduled: bool) -> Result<()> {
-        let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
-        self.conn.execute(
-            &format!("UPDATE drafts SET sending = {HELD}, send_at = ?2, scheduled = ?3 WHERE id = ?1"),
-            params![draft, at, scheduled],
-        )?;
-        Ok(())
+        hold(&self.conn, draft, at, scheduled)
     }
 
     /// Takes `draft` back from being sent, unless the sender has it. Whether it did.
@@ -459,6 +453,16 @@ fn due() -> String {
         "account_id = ?1 AND uncertain = 0 AND (sending IN ({TAKEN}, {WAITING})
          OR (sending = {HELD} AND (send_at IS NULL OR send_at <= ?2)))"
     )
+}
+
+pub(crate) fn hold(conn: &Connection, draft: u64, at: Option<SystemTime>, scheduled: bool) -> Result<()> {
+    let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
+    conn.execute(
+        &format!("UPDATE drafts SET sending = {HELD}, send_at = ?2, scheduled = ?3 WHERE id = ?1"),
+        params![draft, at, scheduled],
+    )?;
+    Ok(())
 }
 
 /// Writes `draft`'s row and images in `tx`, in place of its earlier version.
