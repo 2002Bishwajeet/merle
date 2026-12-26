@@ -1,5 +1,5 @@
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, TestAppContext, Window};
+use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, Window};
 
 /// Draws frames until one leaves every element as the frame before drew it.
 pub fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {

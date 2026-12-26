@@ -2353,7 +2353,7 @@ async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut Tes
 
 #[gpui_kit::test]
 async fn settings_list_their_areas_in_the_sidebar_and_a_click_shows_one(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let Opened { window, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
     settle(cx, *window);
     let areas = sidebar_labels(cx, *window);
