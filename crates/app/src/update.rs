@@ -4,7 +4,7 @@
 //! before it is installed, and the manifest itself is trusted only once its own signature by that
 //! key checks out (docs/RELEASING.md, "Signing updates").
 
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -218,9 +218,10 @@ fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
         .version_comparator(|current, release| newer(&current, &release.version))
         .timeout(TIMEOUT)
         .build()?
-        .check()?;
+        .check();
     match update {
-        Some(update) if is_signed(&signed, &update) => Ok(Some(update)),
+        Ok(Some(update)) if is_signed(&signed, &update) => Ok(Some(update)),
+        Err(error) if !matches!(error, Error::ReleaseNotFound) => Err(error),
         _ => Err(Error::Network(
             "the manifest changed after its signature was checked".to_owned(),
         )),
@@ -228,7 +229,8 @@ fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
 }
 
 /// Reads `config`'s manifest and the signature the release writes beside it as `<manifest>.sig`,
-/// and returns the release it offers once the signature checks out against `config`'s key.
+/// and returns the release it offers once the signature checks out against `config`'s key. A
+/// manifest that isn't there is `ReleaseNotFound`: its channel has no release yet.
 fn signed_release(config: &Config) -> Result<RemoteRelease, Error> {
     let manifest = config.endpoints.first().ok_or(Error::EmptyEndpoints)?;
     let agent = ureq::Agent::config_builder()
@@ -247,12 +249,23 @@ fn signed_release(config: &Config) -> Result<RemoteRelease, Error> {
                     .limit(MAX_MANIFEST)
                     .read_to_vec()
             })
-            .map_err(|error| Error::Network(format!("{url}: {error}")))
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404) if url == manifest.as_str() => Error::ReleaseNotFound,
+                ureq::Error::StatusCode(_) | ureq::Error::BodyExceedsLimit(_) => {
+                    Error::Network(format!("{url}: {error}"))
+                }
+                _ => unreachable(format!("{url}: {error}")),
+            })
     };
     let bytes = get(manifest.as_str())?;
     let signature = get(&format!("{manifest}.sig"))?;
     verify(&bytes, String::from_utf8_lossy(&signature).trim(), &config.pubkey)?;
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// The error for a request that got no HTTP answer, where `Error::Network` is an answer of no use.
+fn unreachable(why: String) -> Error {
+    std::io::Error::new(ErrorKind::NotConnected, why).into()
 }
 
 fn is_signed(signed: &RemoteRelease, update: &Update) -> bool {
@@ -409,12 +422,15 @@ fn headline(state: Option<&State>) -> String {
     }
 }
 
+const NO_ANSWER: &str = "GitHub didn't answer. Check your internet connection.";
+
 /// Why `error` ended a check, a download or an install, in a sentence for the user.
 fn reason(error: &Error) -> String {
     match error {
-        Error::Network(_) | Error::Reqwest(_) | Error::Http(_) | Error::ReleaseNotFound => {
-            "GitHub gave no usable answer. Check your internet connection.".to_owned()
-        }
+        Error::Reqwest(_) => NO_ANSWER.to_owned(),
+        Error::Io(error) if error.kind() == ErrorKind::NotConnected => NO_ANSWER.to_owned(),
+        Error::ReleaseNotFound => "This channel has no version yet.".to_owned(),
+        Error::Network(_) | Error::Http(_) => "GitHub gave no usable answer.".to_owned(),
         Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
             "It isn't signed with Merle's key, so Merle didn't use it.".to_owned()
         }
@@ -757,7 +773,7 @@ pub(crate) fn pretend(state: State, cx: &mut App) {
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn pretend_checked(failed: bool, cx: &mut App) {
     let state = match failed {
-        true => State::failed(None, &Error::ReleaseNotFound),
+        true => State::failed(None, &unreachable("pretended".to_owned())),
         false => State::UpToDate(SystemTime::now()),
     };
     pretend(state, cx);
@@ -1109,6 +1125,33 @@ mod tests {
         assert_eq!(stable.as_deref(), Some("0.2.1"));
     }
 
+    #[test]
+    fn only_a_check_without_an_answer_blames_the_connection() {
+        let signer = Signer::new();
+        let unsigned = serve("0.4.0", signer.sign(PACKAGE), PACKAGE, |_| None);
+        let offline = Config {
+            endpoints: vec!["http://127.0.0.1:1/latest.json".parse().unwrap()],
+            ..unsigned.config(&signer.public_key())
+        };
+        let beta = |offers| offered("0.2.0", UpdateChannel::Beta, &all_channels(None, offers, None));
+        let why = [
+            beta(None).unwrap_err(),
+            beta(Some("0.3.0-alpha.1")).unwrap_err(),
+            find(&version("0.1.0"), unsigned.config(&signer.public_key())).unwrap_err(),
+            find(&version("0.1.0"), offline).unwrap_err(),
+        ]
+        .map(|error| reason(&error));
+        assert_eq!(
+            why,
+            [
+                "This channel has no version yet.",
+                "GitHub gave no usable answer.",
+                "GitHub gave no usable answer.",
+                "GitHub didn't answer. Check your internet connection.",
+            ]
+        );
+    }
+
     #[gpui_kit::test]
     async fn about_offers_the_beta_channel_and_saves_it(cx: &mut TestAppContext) {
         let (_directory, window, mail, _received) = open_settings(cx).await;
@@ -1199,7 +1242,7 @@ mod tests {
             UpdateChannel::Alpha,
             &channels(None, Some("0.1.9")),
         );
-        assert!(matches!(old, Err(Error::Network(_))), "{old:?}");
+        assert!(matches!(old, Err(Error::ReleaseNotFound)), "{old:?}");
         let new = offered(
             "0.2.0-alpha.3",
             UpdateChannel::Alpha,
@@ -1635,8 +1678,8 @@ mod tests {
                 true,
             ),
             (
-                Some(State::failed(None, &Error::ReleaseNotFound)),
-                "Couldn't check for updates. GitHub gave no usable answer. Check your internet connection.",
+                Some(State::failed(None, &unreachable(String::new()))),
+                "Couldn't check for updates. GitHub didn't answer. Check your internet connection.",
                 again,
                 false,
             ),
@@ -1672,7 +1715,7 @@ mod tests {
         assert_eq!(
             words,
             [
-                "Couldn't check for updates. GitHub gave no usable answer. Check your internet connection.",
+                "Couldn't check for updates. This channel has no version yet.",
                 "Merle 0.4.0 didn't download. It isn't signed with Merle's key, so Merle didn't use it.",
             ]
         );
@@ -1855,12 +1898,12 @@ mod tests {
     #[gpui_kit::test]
     async fn a_failed_check_from_the_menu_says_so(cx: &mut TestAppContext) {
         let (_directory, window, _mail, _received) = open_settings(cx).await;
-        ask_and_end(cx, window, State::failed(None, &Error::ReleaseNotFound));
+        ask_and_end(cx, window, State::failed(None, &unreachable(String::new())));
         assert_eq!(
             cx.pending_prompt(),
             Some((
                 "Couldn't check for updates".to_owned(),
-                "GitHub gave no usable answer. Check your internet connection.".to_owned()
+                "GitHub didn't answer. Check your internet connection.".to_owned()
             ))
         );
     }
