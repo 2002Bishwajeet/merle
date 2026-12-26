@@ -54,6 +54,7 @@ pub async fn join<H: ClientHandler>(
     token: &str,
     client: H,
 ) -> RunningService<RoleClient, H> {
+    fixture::give_reqwest_tls();
     let config =
         StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp")).auth_header(token);
     let transport = StreamableHttpClientTransport::from_config(config);

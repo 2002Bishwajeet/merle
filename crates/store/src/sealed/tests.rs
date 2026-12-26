@@ -262,9 +262,9 @@ fn a_new_root_key_revokes_every_token() {
     };
     let store = make("before");
     let new = server.rotate().unwrap();
-    assert!(store.grants().unwrap().is_empty());
+    assert!(store.grants(SystemTime::now()).unwrap().is_empty());
     server.give(&new);
-    assert_eq!(make("after").grants().unwrap().len(), 1);
+    assert_eq!(make("after").grants(SystemTime::now()).unwrap().len(), 1);
 }
 
 #[test]

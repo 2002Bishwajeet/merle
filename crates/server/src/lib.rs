@@ -1,7 +1,8 @@
 //! `merle-server`: Merle without a window, for a machine that is always on (ADR-0009). `serve` syncs
 //! every account of a profile and sends its mail until it is told to stop. The other commands set up its
-//! accounts and what agents may see and do, also while it runs. It listens on no port but the one its
-//! configuration opens on this machine for agents that have a token.
+//! accounts and what agents may see and do, also while it runs. It listens on no port but those its
+//! configuration opens on this machine: for agents here that have a token, and for the gateway that agents
+//! elsewhere come through.
 
 mod admin;
 mod keys;
@@ -49,6 +50,13 @@ Usage: merle-server <command> [--profile <dir>]
                                      remove_keyword, move, trash, undo_action
   token list                         print each token's id, label, scopes, when it was made and last used
   token revoke <id|all>              end a token, or all of them, and what their agents have open
+  passkey add                        print a link that adds the passkey you sign in with when an agent
+                                     elsewhere asks for your mail. It works once, for 10 minutes
+  passkey list                       print each passkey's id, when it was added and last used
+  passkey remove <id>                let a passkey sign in no more
+  grant list                         print what you gave each agent elsewhere: id, label, scopes, accounts,
+                                     client, when it was given and last used, and when it ends
+  grant revoke <id|all>              end a grant, or all of them, and what their agents have open
   key export                         print the root key, sealed under a passphrase you choose
   key import <file>                  restore the root key from what `key export` printed
   key rotate                         put everything under a new root key, with the server stopped
@@ -148,6 +156,12 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
         ["token", "list"] => Asked::Admin(Command::ListTokens),
         ["token", "revoke", "all"] => Asked::Admin(Command::RevokeTokens(None)),
         ["token", "revoke", id] => Asked::Admin(Command::RevokeTokens(Some(id.parse().ok()?))),
+        ["passkey", "add"] => Asked::Admin(Command::AddPasskey),
+        ["passkey", "list"] => Asked::Admin(Command::ListPasskeys),
+        ["passkey", "remove", id] => Asked::Admin(Command::RemovePasskey(id.parse().ok()?)),
+        ["grant", "list"] => Asked::Admin(Command::ListGrants),
+        ["grant", "revoke", "all"] => Asked::Admin(Command::RevokeGrants(None)),
+        ["grant", "revoke", id] => Asked::Admin(Command::RevokeGrants(Some(id.parse().ok()?))),
         ["key", "export"] => Asked::Key(keys::Command::Export),
         ["key", "import", file] => Asked::Key(keys::Command::Import(file.into())),
         ["key", "rotate"] => Asked::Key(keys::Command::Rotate),
@@ -343,6 +357,13 @@ mod tests {
             "token create notes --address 0.0.0.0",
             "token revoke",
             "token revoke notes",
+            "passkey",
+            "passkey add notes",
+            "passkey remove",
+            "passkey remove all",
+            "grant create notes",
+            "grant revoke",
+            "grant revoke notes",
             "key",
             "key import",
             "key export backup.txt",

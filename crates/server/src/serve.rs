@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use engine::{Account, AccountId, LocalDraft, Protocol, SyncEvent};
+use mail_mcp::{KeyringConnect, MailServer};
 use mail_service::{
     Login, Report, Sending, SmtpLogin, Status, Worker, draft_save, runtime, wait_for, wait_for_rounds,
 };
@@ -18,7 +18,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
-use crate::mcp::{self, Endpoint};
+use crate::mcp::{self, Endpoint, Place};
 use crate::{keys, oauth};
 
 /// How long mail that is on its way when the server is told to stop has to get out. What doesn't stays
@@ -58,6 +58,15 @@ pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
     };
     let (reporter, reports) = unbounded_channel();
     let (tls, smtp) = trusted();
+    let places = [
+        config.mcp_port.map(Place::Local),
+        config.public.map(Place::Public),
+    ];
+    let doors = places.into_iter().flatten().map(|place| Door {
+        place,
+        endpoint: None,
+        has_failed: false,
+    });
     let mut server = Server {
         runtime: &runtime,
         store,
@@ -67,9 +76,8 @@ pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
         smtp,
         reporter,
         accounts: HashMap::new(),
-        mcp_port: config.mcp_port,
-        mcp: None,
-        mcp_failed: false,
+        doors: doors.collect(),
+        mail_server: None,
         agent_log_end: 0,
     };
     server.store.forget_trashed_drafts()?;
@@ -138,13 +146,19 @@ struct Server<'a> {
     smtp: SmtpLogin,
     reporter: UnboundedSender<Report>,
     accounts: HashMap<AccountId, Syncing>,
-    mcp_port: Option<NonZeroU16>,
-    /// The endpoint for agents, while there is a token for it.
-    mcp: Option<Endpoint>,
-    /// Whether it failed to start and the log says so already.
-    mcp_failed: bool,
+    doors: Vec<Door>,
+    /// The mail for agents, while an endpoint is open. They share it, so that its limits are for all of them.
+    mail_server: Option<MailServer<KeyringConnect>>,
     /// The newest agent's call whose changes the accounts were woken for.
     agent_log_end: u64,
+}
+
+/// An endpoint for agents that the configuration names, open while somebody can use it.
+struct Door {
+    place: Place,
+    endpoint: Option<Endpoint>,
+    /// Whether it failed to start and the log says so already.
+    has_failed: bool,
 }
 
 struct Syncing {
@@ -227,37 +241,51 @@ impl Server<'_> {
         Ok(())
     }
 
-    /// Opens the endpoint for agents once a token can be used on it, and closes it with the last one (AUTH-1).
-    fn look_for_tokens(&mut self) -> Result<(), mail_store::Error> {
-        let Some(port) = self.mcp_port else {
-            return Ok(());
-        };
-        let wanted = !self.store.grants()?.is_empty();
-        if self.mcp.as_ref().is_some_and(|mcp| !wanted || !mcp.is_running()) {
-            self.mcp = None;
-            log::info!("the endpoint for agents is closed");
-        }
-        if !wanted || self.mcp.is_some() {
-            return Ok(());
-        }
-        match self.open_to_agents(port) {
-            Ok(endpoint) => {
-                self.mcp = Some(endpoint);
-                self.mcp_failed = false;
-                log::info!("agents with a token reach their mail at http://127.0.0.1:{port}/mcp");
+    /// Opens each endpoint for agents once somebody can use it, and closes it when nobody can any more (AUTH-1).
+    fn look_for_grants(&mut self) -> Result<(), mail_store::Error> {
+        for index in 0..self.doors.len() {
+            let door = &mut self.doors[index];
+            let wanted = door.place.is_wanted(&self.store)?;
+            let is_open = door.endpoint.as_ref().is_some_and(Endpoint::is_running);
+            if door.endpoint.is_some() && !(wanted && is_open) {
+                door.endpoint = None;
+                log::info!("the endpoint for agents at {} is closed", door.place);
             }
-            Err(error) if !std::mem::replace(&mut self.mcp_failed, true) => {
-                log::error!("agents can't reach their mail, and this is tried again: {error}");
+            if !wanted || is_open {
+                continue;
             }
-            Err(_) => {}
+            let place = door.place.clone();
+            let opened = self.open_to_agents(place);
+            let door = &mut self.doors[index];
+            match opened {
+                Ok(endpoint) => {
+                    door.endpoint = Some(endpoint);
+                    door.has_failed = false;
+                    log::info!("agents with a token reach their mail at {}", door.place);
+                }
+                Err(error) if !std::mem::replace(&mut door.has_failed, true) => {
+                    log::error!("agents can't reach their mail, and this is tried again: {error}");
+                }
+                Err(_) => {}
+            }
+        }
+        if self.doors.iter().all(|door| door.endpoint.is_none()) {
+            self.mail_server = None;
         }
         Ok(())
     }
 
-    fn open_to_agents(&self, port: NonZeroU16) -> Result<Endpoint, mcp::Failed> {
-        let (database, key) = &self.opened_from;
-        let store = Store::open(database, key)?;
-        Endpoint::start(store, self.passwords.clone(), self.tls.clone(), port)
+    fn open_to_agents(&mut self, place: Place) -> Result<Endpoint, mcp::Failed> {
+        let key = self.passwords.token_key()?;
+        let server = if let Some(server) = &self.mail_server {
+            server.clone()
+        } else {
+            let (database, store_key) = &self.opened_from;
+            let store = Store::open(database, store_key)?;
+            let server = mcp::mail_server(store, self.passwords.clone(), self.tls.clone());
+            self.mail_server.insert(server).clone()
+        };
+        Endpoint::start(server, key, place)
     }
 
     /// Has the accounts carry out what agents did since the last look.
@@ -285,7 +313,7 @@ impl Server<'_> {
                     if let Err(error) = self.look_for_accounts().await {
                         log::warn!("the accounts weren't read: {error}");
                     }
-                    if let Err(error) = self.look_for_tokens().and_then(|()| self.look_for_changes()) {
+                    if let Err(error) = self.look_for_grants().and_then(|()| self.look_for_changes()) {
                         log::warn!("what agents may do and did wasn't read: {error}");
                     }
                 }
@@ -304,7 +332,8 @@ impl Server<'_> {
 
     /// Lets the mail being sent get out, stops every account and settles what their last reports say.
     async fn stop(mut self, mut reports: UnboundedReceiver<Report>) {
-        self.mcp = None;
+        self.doors.clear();
+        self.mail_server = None;
         let workers: Vec<_> = self
             .accounts
             .values_mut()

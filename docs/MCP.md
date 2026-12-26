@@ -6,7 +6,8 @@ directory, file `mail.db`) with the key from the OS keyring, and exits when the 
 stdin. Start the app and add an account first: the server refuses to create a store.
 
 `merle-mcp` has no network endpoint. On a server, `merle-server serve` offers the same tools over
-HTTP to agents on that machine ([On a server](#on-a-server-over-http)). What it must do, and which
+HTTP to agents on that machine ([On a server](#on-a-server-over-http)) and, once you set up a gateway, to
+agents elsewhere ([From elsewhere](#from-elsewhere-through-a-gateway)). What it must do, and which
 boundary protects each tool, is in [SECURITY-SERVER.md](SECURITY-SERVER.md).
 
 Agent access is off until you turn it on in the app's Settings. Until then no tool is listed, and
@@ -278,7 +279,8 @@ Claude Desktop reads the configuration above from `claude_desktop_config.json`.
 **Never forward this endpoint through a gateway**, a tunnel, a proxy or a published container port. It
 is for programs on the server's own machine, it has no TLS, and its tokens never expire. It listens on
 127.0.0.1 only, and no setting changes that. It refuses a request that a gateway marked as forwarded,
-but not every gateway marks them.
+but not every gateway marks them. A gateway gets a port of its own, with a sign-in
+([below](#from-elsewhere-through-a-gateway)).
 
 1. Put a port of your choice in `merle.conf` in the profile, `/var/lib/merle/merle.conf` for the packaged
    server, and restart the server:
@@ -361,3 +363,90 @@ an `Origin`, or for another host, is refused.
 A message encrypted to an RSA key, or to any OpenPGP key that is not Curve25519, is not decrypted over HTTP,
 whatever the settings say: the time that takes could tell a caller about the key. The keys Merle makes are
 Curve25519.
+
+## From elsewhere, through a gateway
+
+`merle-server serve` can also answer agents that don't run on the server: those on your other computers, and
+remote connectors, which run in someone else's cloud. They reach it at an address like
+`https://mail.example.com/mcp`, through a gateway of yours that has the certificate. You give no agent a token
+by hand. It sends you to a page of Merle's, where you sign in with a passkey and choose what the agent gets.
+
+**First read [when to open the server](SERVER.md)**, and start with a gateway that only your own private
+network reaches. An agent on your devices needs no more than that. Only a remote connector needs an address on
+the internet.
+
+1. Name the address, a second port and the gateway in `merle.conf` in the profile,
+   `/var/lib/merle/merle.conf` for the packaged server, and restart the server:
+
+   ```
+   public-host = mail.example.com
+   public-port = 8026
+   gateway = 127.0.0.1
+   ```
+
+   `public-host` is the name agents use, with its port unless that is 443. A passkey works for this name alone.
+   `gateway` is the address the gateway connects from. The three go together. Merle listens on 127.0.0.1 only,
+   so the gateway runs on the same machine.
+
+2. Point the gateway at that port, never at `mcp-port`. With Caddy:
+
+   ```
+   mail.example.com {
+     header Strict-Transport-Security "max-age=31536000"
+     reverse_proxy 127.0.0.1:8026
+   }
+   ```
+
+   Any gateway will do that serves HTTPS, hands on every header as it came, `Host` and `Authorization` too, adds
+   the caller's address to `X-Forwarded-For`, and neither caches nor holds back answers. It must not ask for a
+   sign-in of its own: an agent could not complete it, and Merle takes nobody's word but its own for who calls.
+
+3. Turn agent access on, open each account that agents may read, and add your passkey. As root:
+
+   ```sh
+   merle-ctl agents on
+   merle-ctl agents show <id>
+   merle-ctl passkey add
+   ```
+
+   The last command prints a link. Open it within 10 minutes in the browser you want to sign in with. It adds one
+   passkey and then stops working. Whoever opens it first can give agents your mail, so don't send it to anyone.
+   The server opens the port within 10 seconds of the link, and keeps it open while there is a passkey or a grant.
+
+4. Give the agent the address `https://mail.example.com/mcp`, where it asks for a remote or custom connector.
+   Leave a client id and a secret empty. On the claude.ai website that is Settings, Connectors, Add custom
+   connector. Claude Code has a command, and then signs in from `/mcp`:
+
+   ```sh
+   claude mcp add --transport http merle https://mail.example.com/mcp
+   ```
+
+5. Your browser opens Merle's page. Sign in with the passkey. The page names the agent, the site that vouches for
+   that name and the site the access goes to. Choose the accounts and what it may do, and allow it.
+
+The agent has to speak OAuth 2.1 with PKCE and describe itself with a client ID metadata document, as the MCP
+revision of 28 July 2026 asks. Merle registers no clients, so an agent that can only register itself can't connect.
+
+**What a grant opens.** Each time you allow an agent it gets a grant of its own, with the name you gave it, for
+the accounts you ticked and no others. It has `read` or `draft`, or both, as in the table above. It never opens the tools that
+change mail, whatever the settings say, and no agent can send. A call that needs a scope the grant hasn't got is refused
+with 403, so the agent can ask you again.
+
+**See and end grants.**
+
+```sh
+merle-ctl grant list
+merle-ctl grant revoke <id>
+merle-ctl passkey list
+merle-ctl passkey remove <id>
+```
+
+`grant list` prints each grant's id, name, scopes, accounts, the address of the agent's document, when you gave it,
+when it was last used and when it ends. A grant ends after 30 days without use and after 90 days at the latest.
+`grant revoke <id>` ends one, and `grant revoke all` every one: the next request is refused, and what it has open
+is closed within a second or two. Removing a passkey ends no grant. Replacing the root key ends them all.
+
+**Limits.** Everything under Limits of the endpoint above holds here too, by the caller's address that the gateway
+names. The sign-in and token pages take 10 requests a minute from one address. An access token lasts an hour, and the
+agent renews it by itself. If a refresh token or a code is used a second time, Merle takes it for stolen and ends the
+grant: connect the agent again.
