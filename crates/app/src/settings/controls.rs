@@ -171,17 +171,23 @@ pub(crate) fn view_title(title: &'static str, saved: bool, cx: &App) -> Div {
                 .text_role(TextRole::ViewTitle)
                 .child(title),
         )
-        .when(saved, |header| {
-            header.child(
-                div()
-                    .id("settings-saved")
-                    .test_support()
-                    .aria_label("Saved")
-                    .text_role(TextRole::Chrome)
-                    .text_color(theme.success)
-                    .child("Saved"),
-            )
-        })
+        .children(saved.then(|| saved_stamp(cx)))
+}
+
+/// What a view says for a while after a control of it saved.
+pub(super) fn saved_stamp(cx: &App) -> impl IntoElement + use<> {
+    done("settings-saved", "Saved", cx)
+}
+
+/// `word` in `ok`, for something just done.
+pub(super) fn done(id: &'static str, word: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(word)
+        .text_role(TextRole::Chrome)
+        .text_color(cx.theme().success)
+        .child(word)
 }
 
 /// A part of a settings view: its title at 16/500 and a `mute` note, both when it has them, over its

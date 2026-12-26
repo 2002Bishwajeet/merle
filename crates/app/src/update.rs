@@ -6,7 +6,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -21,8 +21,10 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     Anchor, AnyWindowHandle, App, AsyncApp, Entity, Global, PromptButton, PromptLevel, WeakEntity, Window,
 };
+use jiff::tz::TimeZone;
 use tempfile::NamedTempFile;
 
+use crate::dates;
 use crate::mail::Mail;
 use crate::settings;
 
@@ -341,17 +343,32 @@ fn verify(bytes: &[u8], signature: &str, public_key: &str) -> Result<(), Error> 
 pub(crate) enum State {
     Idle,
     Checking,
-    UpToDate,
+    /// No newer release was out then.
+    UpToDate(SystemTime),
     Downloading(String),
     Ready(Box<Ready>),
     /// A newer release this install can't replace itself with.
     Available(String),
     Installing(String),
-    Failed,
-    InstallFailed(String),
+    /// The check failed, or the download of the version it found.
+    Failed {
+        download: Option<String>,
+        reason: String,
+    },
+    InstallFailed {
+        version: String,
+        reason: String,
+    },
 }
 
 impl State {
+    fn failed(download: Option<String>, error: &Error) -> Self {
+        Self::Failed {
+            download,
+            reason: reason(error),
+        }
+    }
+
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self,
@@ -363,24 +380,97 @@ impl State {
     fn found_out(&self) -> bool {
         matches!(
             self,
-            Self::UpToDate | Self::Ready(_) | Self::Available(_) | Self::Failed | Self::InstallFailed(_)
+            Self::UpToDate(_)
+                | Self::Ready(_)
+                | Self::Available(_)
+                | Self::Failed { .. }
+                | Self::InstallFailed { .. }
         )
     }
 }
 
-/// What the About page says about updates.
-pub(crate) fn headline(state: Option<&State>) -> String {
+/// Where the updater is, in a few words.
+fn headline(state: Option<&State>) -> String {
     match state {
         None => "This build doesn't update itself".to_owned(),
         Some(State::Idle) => "Merle hasn't checked for updates yet".to_owned(),
         Some(State::Checking) => "Checking for updates…".to_owned(),
-        Some(State::UpToDate) => "Merle is up to date".to_owned(),
+        Some(State::UpToDate(_)) => "Merle is up to date".to_owned(),
         Some(State::Downloading(version)) => format!("Downloading Merle {version}…"),
         Some(State::Ready(ready)) => format!("Merle {} is ready", ready.update.version),
         Some(State::Available(version)) => format!("Merle {version} is out"),
         Some(State::Installing(version)) => format!("Installing Merle {version}…"),
-        Some(State::Failed) => "Couldn't check for updates".to_owned(),
-        Some(State::InstallFailed(version)) => format!("Merle {version} didn't install"),
+        Some(State::Failed { download: None, .. }) => "Couldn't check for updates".to_owned(),
+        Some(State::Failed {
+            download: Some(version),
+            ..
+        }) => format!("Merle {version} didn't download"),
+        Some(State::InstallFailed { version, .. }) => format!("Merle {version} didn't install"),
+    }
+}
+
+/// Why `error` ended a check, a download or an install, in a sentence for the user.
+fn reason(error: &Error) -> String {
+    match error {
+        Error::Network(_) | Error::Reqwest(_) | Error::Http(_) | Error::ReleaseNotFound => {
+            "GitHub gave no usable answer. Check your internet connection.".to_owned()
+        }
+        Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
+            "It isn't signed with Merle's key, so Merle didn't use it.".to_owned()
+        }
+        other => format!("{}.", other.to_string().trim_end_matches('.')),
+    }
+}
+
+/// What the button on the About page does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Offer {
+    CheckNow,
+    TryAgain,
+    Restart,
+}
+
+impl Offer {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CheckNow => "Check now",
+            Self::TryAgain => "Try again",
+            Self::Restart => RESTART,
+        }
+    }
+}
+
+/// What the About page says about updates, and its one button. A build that never checks has none.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub(crate) words: String,
+    pub(crate) offer: Option<Offer>,
+    /// What the button does is under way.
+    pub(crate) busy: bool,
+}
+
+pub(crate) fn report(state: Option<&State>, now: SystemTime, zone: &TimeZone) -> Report {
+    let headline = headline(state);
+    let (words, offer) = match state {
+        None => ("This build never checks for updates".to_owned(), None),
+        Some(State::UpToDate(checked)) => (
+            format!("Up to date, checked {}", dates::checked(*checked, now, zone)),
+            Some(Offer::CheckNow),
+        ),
+        Some(State::Available(_)) => (format!("{headline}. {PACKAGE_MANAGER}."), Some(Offer::CheckNow)),
+        Some(State::Failed { reason, .. } | State::InstallFailed { reason, .. }) => {
+            (format!("{headline}. {reason}"), Some(Offer::TryAgain))
+        }
+        Some(State::Ready(_) | State::Installing(_)) => (headline, Some(Offer::Restart)),
+        Some(State::Idle | State::Checking | State::Downloading(_)) => (headline, Some(Offer::CheckNow)),
+    };
+    Report {
+        words,
+        offer,
+        busy: matches!(
+            state,
+            Some(State::Checking | State::Downloading(_) | State::Installing(_))
+        ),
     }
 }
 
@@ -505,10 +595,10 @@ async fn check(
         .await;
     let update = match found {
         Ok(Some(update)) => update,
-        Ok(None) => return State::UpToDate,
+        Ok(None) => return State::UpToDate(SystemTime::now()),
         Err(error) => {
             log::warn!("can't check for updates: {error}");
-            return State::Failed;
+            return State::failed(None, &error);
         }
     };
     let version = update.version.clone();
@@ -523,7 +613,7 @@ async fn check(
     downloaded.map_or_else(
         |error| {
             log::warn!("Merle {version} didn't download: {error}");
-            State::Failed
+            State::failed(Some(version.clone()), &error)
         },
         |ready| State::Ready(Box::new(ready)),
     )
@@ -602,8 +692,10 @@ fn tell(window: &mut Window, cx: &mut App) {
         None => "Download new versions from Merle's page on GitHub.".to_owned(),
         Some(State::Ready(_)) => "Merle restarts to install it.".to_owned(),
         Some(State::Available(_)) => format!("{PACKAGE_MANAGER}."),
-        Some(State::Failed) => "Check your internet connection and try again.".to_owned(),
-        Some(State::InstallFailed(_)) => "Check for updates to download it again.".to_owned(),
+        Some(State::Failed { reason, .. }) => reason.clone(),
+        Some(State::InstallFailed { reason, .. }) => {
+            format!("{reason} Check for updates to download it again.")
+        }
         Some(_) => format!("You have version {}.", env!("CARGO_PKG_VERSION")),
     };
     let answers = if ready {
@@ -647,12 +739,28 @@ pub(crate) fn pretend_ready(version: &str, cx: &mut App) -> Result<(), Error> {
         format: cargo_packager_updater::UpdateFormat::AppImage,
     };
     let package = tempfile::NamedTempFile::new()?;
+    pretend(State::Ready(Box::new(Ready { update, package })), cx);
+    Ok(())
+}
+
+/// Shows the updater at `state`, for the driver's screenshots. Nothing answers a check.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn pretend(state: State, cx: &mut App) {
     if !cx.has_global::<Updates>() {
         let (requests, _) = async_channel::bounded(1);
         cx.set_global(Updates::new(requests));
     }
-    set_state(State::Ready(Box::new(Ready { update, package })), cx);
-    Ok(())
+    set_state(state, cx);
+}
+
+/// Shows a check that just found no update, or that `failed`, for the driver's screenshots.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn pretend_checked(failed: bool, cx: &mut App) {
+    let state = match failed {
+        true => State::failed(None, &Error::ReleaseNotFound),
+        false => State::UpToDate(SystemTime::now()),
+    };
+    pretend(state, cx);
 }
 
 pub(crate) fn check_now(cx: &mut App) {
@@ -707,7 +815,8 @@ pub(crate) fn restart(cx: &mut App) {
             }
             Err(error) => {
                 log::warn!("the update didn't install: {error}");
-                set_state(State::InstallFailed(version), cx);
+                let reason = reason(&error);
+                set_state(State::InstallFailed { version, reason }, cx);
             }
         });
     })
@@ -1474,6 +1583,101 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_update_state_has_its_words_and_one_button() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_925_600);
+        let checked = now - Duration::from_secs((9 * 60 + 48) * 60);
+        let signer = Signer::new();
+        let ready = fetch(&release("0.4.0", signer.sign(PACKAGE), PACKAGE), &signer).unwrap();
+        let version = || "0.4.0".to_owned();
+        let install_failed = State::InstallFailed {
+            version: version(),
+            reason: "No space left.".to_owned(),
+        };
+        let (check, again, restart) = (Some("Check now"), Some("Try again"), Some("Restart to update"));
+        let states = [
+            (None, "This build never checks for updates", None, false),
+            (
+                Some(State::Idle),
+                "Merle hasn't checked for updates yet",
+                check,
+                false,
+            ),
+            (Some(State::Checking), "Checking for updates…", check, true),
+            (
+                Some(State::UpToDate(checked)),
+                "Up to date, checked today at 08:12",
+                check,
+                false,
+            ),
+            (
+                Some(State::Downloading(version())),
+                "Downloading Merle 0.4.0…",
+                check,
+                true,
+            ),
+            (
+                Some(State::Ready(Box::new(ready))),
+                "Merle 0.4.0 is ready",
+                restart,
+                false,
+            ),
+            (
+                Some(State::Available(version())),
+                "Merle 0.4.0 is out. Update with your package manager.",
+                check,
+                false,
+            ),
+            (
+                Some(State::Installing(version())),
+                "Installing Merle 0.4.0…",
+                restart,
+                true,
+            ),
+            (
+                Some(State::failed(None, &Error::ReleaseNotFound)),
+                "Couldn't check for updates. GitHub gave no usable answer. Check your internet connection.",
+                again,
+                false,
+            ),
+            (
+                Some(install_failed),
+                "Merle 0.4.0 didn't install. No space left.",
+                again,
+                false,
+            ),
+        ];
+        for (state, words, button, busy) in states {
+            let report = report(state.as_ref(), now, &TimeZone::UTC);
+            assert_eq!(
+                (report.words.as_str(), report.offer.map(Offer::label), report.busy),
+                (words, button, busy)
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_check_and_a_failed_download_say_why(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let signer = Signer::new();
+        let nothing = Server::start(|_| Vec::new());
+        let tampered = release("0.4.0", signer.sign(PACKAGE), b"Merle 0.4.0 with something added");
+        let words = [nothing, tampered].map(|server| {
+            run_once(cx, server.config(&signer.public_key()), Install::AppImage);
+            cx.update(|cx| {
+                let state = &cx.global::<Updates>().state;
+                report(Some(state), SystemTime::now(), &TimeZone::UTC).words
+            })
+        });
+        assert_eq!(
+            words,
+            [
+                "Couldn't check for updates. GitHub gave no usable answer. Check your internet connection.",
+                "Merle 0.4.0 didn't download. It isn't signed with Merle's key, so Merle didn't use it.",
+            ]
+        );
+    }
+
     #[gpui_kit::test]
     fn a_release_is_downloaded_in_the_background_once_its_manifest_checks_out(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1591,11 +1795,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_channel_and_the_daily_check_are_set_with_the_keyboard(cx: &mut TestAppContext) {
+        let (_directory, window, mail, _received) = open_settings(cx).await;
+        let beta = |settings: &mut engine::Settings| settings.update_channel = Some(UpdateChannel::Beta);
+        cx.update(|cx| mail.update(cx, |mail, cx| mail.change_settings(beta, cx)))
+            .unwrap();
+        let saved = |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).store().settings().unwrap());
+        let press = |key: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // The source, the report, Check now, then the radios, where only the chosen one is a stop.
+        for key in ["tab", "tab", "tab", "tab", "down"] {
+            press(key, cx);
+        }
+        let channel = saved(cx).update_channel;
+        press("tab", cx);
+        press("space", cx);
+        assert_eq!(
+            (channel, saved(cx).check_updates),
+            (Some(UpdateChannel::Alpha), false)
+        );
+    }
+
+    #[gpui_kit::test]
     async fn only_a_check_from_the_menu_says_merle_is_up_to_date(cx: &mut TestAppContext) {
         let (_directory, window, _mail, received) = open_settings(cx).await;
-        cx.update(|cx| set_state(State::UpToDate, cx));
+        cx.update(|cx| set_state(State::UpToDate(SystemTime::now()), cx));
         let unasked = cx.has_pending_prompt();
-        ask_and_end(cx, window, State::UpToDate);
+        ask_and_end(cx, window, State::UpToDate(SystemTime::now()));
         assert_eq!(
             (unasked, received.try_recv().ok(), cx.pending_prompt()),
             (
@@ -1608,7 +1840,7 @@ mod tests {
             )
         );
         cx.simulate_prompt_answer("OK");
-        cx.update(|cx| set_state(State::UpToDate, cx));
+        cx.update(|cx| set_state(State::UpToDate(SystemTime::now()), cx));
         assert!(!cx.has_pending_prompt());
     }
 
@@ -1623,10 +1855,13 @@ mod tests {
     #[gpui_kit::test]
     async fn a_failed_check_from_the_menu_says_so(cx: &mut TestAppContext) {
         let (_directory, window, _mail, _received) = open_settings(cx).await;
-        ask_and_end(cx, window, State::Failed);
+        ask_and_end(cx, window, State::failed(None, &Error::ReleaseNotFound));
         assert_eq!(
-            cx.pending_prompt().map(|(message, _)| message).as_deref(),
-            Some("Couldn't check for updates")
+            cx.pending_prompt(),
+            Some((
+                "Couldn't check for updates".to_owned(),
+                "GitHub gave no usable answer. Check your internet connection.".to_owned()
+            ))
         );
     }
 
@@ -1676,7 +1911,7 @@ mod tests {
         let next = received.try_recv().unwrap();
         let mail = mail.downgrade();
         let runs = cx.update(|cx| wanted(next, &mail, cx));
-        cx.update(|cx| set_state(State::UpToDate, cx));
+        cx.update(|cx| set_state(State::UpToDate(SystemTime::now()), cx));
         let told = cx.has_pending_prompt();
         let runs_unasked = cx.update(|cx| wanted(next, &mail, cx));
         assert_eq!(

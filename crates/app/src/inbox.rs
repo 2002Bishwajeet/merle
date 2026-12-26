@@ -38,7 +38,7 @@ use gpui_kit::{
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
     ListSizingBehavior, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
-    canvas, div, list, point, prelude::FluentBuilder as _, svg, uniform_list,
+    canvas, div, list, point, prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Departure, FormerCategory, Order, Store, StoredMessage, ThreadRow};
@@ -51,7 +51,7 @@ use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
     Avatar, Count, EmptyState, FetchBar, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
-    status_toast, toast_text, undo_toast, with_offer,
+    mark, status_toast, toast_text, undo_toast, with_offer, wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
@@ -657,7 +657,7 @@ impl Inbox {
             && !self
                 .settings
                 .as_ref()
-                .is_some_and(|settings| settings.read(cx).checking())
+                .is_some_and(|settings| settings.read(cx).checking(cx))
     }
 
     pub fn settings(&self) -> Option<&Entity<SettingsScreen>> {
@@ -5052,29 +5052,10 @@ impl Inbox {
         let typing = self.search.focus_handle(cx).is_focused(window);
         let over_list = theme::message_list_width(self.list_width(cx)).to_pixels(window.rem_size())
             - theme::list_gutter() * 2.;
-        let mark = div()
+        let mark = mark(theme::top_bar_mark_size(), theme.radius, cx)
             .id("mark")
-            .test_support()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .size(theme::top_bar_mark_size())
-            .rounded(theme.radius)
-            .bg(theme.primary)
-            .child(
-                svg()
-                    .path(crate::assets::MARK_WAVE_PATH)
-                    .size(theme::top_bar_mark_size())
-                    .text_color(theme.primary_foreground),
-            );
-        let height = theme::top_bar_wordmark_height();
-        let wordmark = svg()
-            .path(crate::assets::WORDMARK_PATH)
-            .flex_shrink_0()
-            .h(height)
-            .w(height * theme::wordmark_aspect())
-            .text_color(theme.foreground);
+            .test_support();
+        let wordmark = wordmark(theme::top_bar_wordmark_height(), cx);
         let search = div()
             .id("search")
             .test_support()
