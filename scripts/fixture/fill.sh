@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Appends generated messages to bob's Inbox: fill.sh <count>. Every third is HTML and all are unread. seed.sh removes
-# them again. They go in one MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server refuses
-# thousands of separate APPENDs a minute.
+# them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server refuses
+# thousands of APPENDs a minute, and one of over 50 MB.
 source "$(dirname "$0")/lib.sh"
 
+# messages <first> <last> <count>: the command that appends those of the <count> messages.
 messages() {
-  awk -v count="$1" -v now="$(date +%s)" -v domain="$DOMAIN" -v stories="${FILL_STORIES:-40}" '
+  awk -v first_message="$1" -v last_message="$2" -v count="$3" -v now="$(date +%s)" -v domain="$DOMAIN" -v stories="${FILL_STORIES:-40}" '
     BEGIN {
       split("Ada Grace Alan Katherine Margaret Dennis Barbara Ken Frances Donald Radia Edsger", first, " ")
       people = split("Lovelace Hopper Turing Johnson Hamilton Ritchie Liskov Thompson Allen Knuth Perlman", last, " ")
       words = split("the plan for a train to Bergen on Tuesday was moved because our slides need one more review " \
         "before the invoice goes out and nobody has booked rooms or answered the question about lunch yet", word, " ")
       printf "b APPEND INBOX"
-      for (n = 1; n <= count; n++) {
+      for (n = first_message; n <= last_message; n++) {
         name = first[n % 12 + 1] " " last[n % people + 1]
         body = ""
         parts = n % 3 ? 2 + n % 4 : 1 + n * 13 % stories
@@ -50,7 +51,9 @@ answered() {
 }
 printf 'a LOGIN bob@%s bob-fixture-pw\r\n' "$DOMAIN" >&"$to"
 answered a
-LC_ALL=C messages "$1" >&"$to"
-answered b
+for ((at = 1; at <= $1; at += 250)); do
+  LC_ALL=C messages "$at" $((at + 249 < $1 ? at + 249 : $1)) "$1" >&"$to"
+  answered b
+done
 kill "$server_PID"
 echo "fixture: appended $1 messages to bob@$DOMAIN"
