@@ -11,3 +11,4 @@ ts	phase	decision	why	evidence	result
 2026-12-26T12:29:46+05:30	fix	Tab and Shift+Tab leave the key field	The text area took Tab as an indent, so the import form could not be finished by keyboard	5dc39b5a	clippy app exit 0; app tests are left to CI
 2026-12-26T13:22:15+05:30	fix	Expired and revoked keys say when an S/MIME certificate covers the mail	Compose falls back to S/MIME, so "goes out unsigned" was false	944dc57d	clippy app exit 0; app tests are left to CI
 2026-12-26T13:43:04+05:30	fix	A certificate that only signs is said to sign only, and its row offers a key	compose cannot encrypt from such an address, so "signed and encrypted" was false	a18d46dc	clippy app exit 0; app tests are left to CI
+2026-12-26T14:13:16+05:30	fix	The S/MIME block of verify.sh names the renamed test	a18d46dc renamed the test, so the block ran no tests; the new test covers more	crates/app/src/settings.rs:1801	all 11 names in the contract match one test each; CI runs them

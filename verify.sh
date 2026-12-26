@@ -33,7 +33,7 @@ lib settings::tests::the_card_gives_the_date_of_the_backup_and_claims_no_more
 lib settings::tests::the_fingerprint_is_read_in_groups_can_be_selected_and_fits_at_the_largest_text
 
 # "An account with an S/MIME certificate and no OpenPGP key says so and isn't told it can't encrypt (test)."
-lib settings::tests::an_account_with_a_certificate_and_no_key_says_so
+lib settings::tests::an_account_with_certificates_and_no_key_says_what_they_do
 
 # "Every state in light, dark and dusk at both sizes, screenshots opened."
 # CI's ui job plays the flow; the PR body says the screenshots were opened.
