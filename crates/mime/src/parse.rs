@@ -665,18 +665,13 @@ mod tests {
     }
 
     #[test]
-    fn html_only_message_has_no_text_body() {
-        let msg = parse(&crlf(&["Content-Type: text/html", "", "<b>x</b>"]));
-        assert_eq!(msg.text, None);
-    }
-
-    #[test]
-    fn plain_text_falls_back_to_converted_html() {
+    fn an_html_only_message_has_no_text_body_and_its_plain_text_is_converted() {
         let msg = parse(&crlf(&[
             "Content-Type: text/html",
             "",
             "<p>Hello <b>there</b></p>",
         ]));
+        assert_eq!(msg.text, None);
         assert_eq!(msg.plain_text().trim(), "Hello there");
     }
 
@@ -726,8 +721,8 @@ mod tests {
     }
 
     #[test]
-    fn attachments_report_name_type_size_and_content_id() {
-        let msg = parse(&crlf(&[
+    fn attachments_report_name_type_size_content_id_and_where_they_sit() {
+        let raw = crlf(&[
             "Content-Type: multipart/mixed; boundary=b",
             "",
             "--b",
@@ -742,7 +737,8 @@ mod tests {
             "",
             "AAECAwQF",
             "--b--",
-        ]));
+        ]);
+        let msg = parse(&raw);
         let expected = vec![Attachment {
             name: Some("dot.png".into()),
             content_type: "image/png".into(),
@@ -755,21 +751,6 @@ mod tests {
             body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(msg.attachments, expected);
-    }
-
-    #[test]
-    fn an_attachment_names_where_its_encoded_content_sits() {
-        let raw = crlf(&[
-            "Content-Type: multipart/mixed; boundary=b",
-            "",
-            "--b",
-            "Content-Type: image/png",
-            "Content-Transfer-Encoding: base64",
-            "",
-            "AAECAwQF",
-            "--b--",
-        ]);
-        let msg = parse(&raw);
         let body = msg.attachments[0].body.clone();
         assert_eq!(raw[body].trim_ascii(), b"AAECAwQF");
     }
@@ -840,7 +821,24 @@ mod tests {
     }
 
     #[test]
-    fn part_content_decodes_the_part_at_a_path() {
+    fn a_single_part_image_message_is_an_attachment_with_its_body() {
+        let raw = crlf(&[
+            "Content-Type: image/png; name=dot.png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+        ]);
+        let attachments = parse(&raw).attachments;
+        assert_eq!(
+            (attachments.len(), attachments[0].name.as_deref()),
+            (1, Some("dot.png"))
+        );
+        assert_eq!(attachments[0].part, [1]);
+        assert_eq!(part_content(&raw, &[1]), Some(vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn part_contents_are_decoded_and_handed_over_in_the_order_asked() {
         let raw = crlf(&[
             "Content-Type: multipart/mixed; boundary=b",
             "",
@@ -856,35 +854,7 @@ mod tests {
             "--b--",
         ]);
         assert_eq!(part_content(&raw, &[2]), Some(vec![0, 1, 2, 3, 4, 5]));
-    }
-
-    #[test]
-    fn part_content_of_a_single_part_message_is_its_body() {
-        let raw = crlf(&[
-            "Content-Type: image/png; name=dot.png",
-            "Content-Transfer-Encoding: base64",
-            "",
-            "AAECAwQF",
-        ]);
-        assert_eq!(part_content(&raw, &[1]), Some(vec![0, 1, 2, 3, 4, 5]));
-    }
-
-    #[test]
-    fn part_contents_are_handed_over_in_the_order_asked() {
-        let raw = crlf(&[
-            "Content-Type: multipart/mixed; boundary=b",
-            "",
-            "--b",
-            "Content-Type: text/plain",
-            "",
-            "see attached",
-            "--b",
-            "Content-Type: application/octet-stream",
-            "Content-Transfer-Encoding: base64",
-            "",
-            "AAECAwQF",
-            "--b--",
-        ]);
+        assert_eq!(part_content(&raw, &[3]), None);
         let mut contents = Vec::new();
         with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
             contents.push(part.map(Cow::into_owned));
@@ -893,19 +863,6 @@ mod tests {
             contents,
             [Some(vec![0, 1, 2, 3, 4, 5]), None, Some(b"see attached".to_vec())]
         );
-    }
-
-    #[test]
-    fn part_content_of_a_missing_part_is_none() {
-        let raw = crlf(&[
-            "Content-Type: multipart/mixed; boundary=b",
-            "",
-            "--b",
-            "",
-            "x",
-            "--b--",
-        ]);
-        assert_eq!(part_content(&raw, &[3]), None);
     }
 
     #[test]
@@ -970,24 +927,6 @@ mod tests {
     }
 
     #[test]
-    fn single_part_image_message_is_an_attachment() {
-        let msg = parse(&crlf(&[
-            "Content-Type: image/png; name=dot.png",
-            "Content-Transfer-Encoding: base64",
-            "",
-            "AAECAwQF",
-        ]));
-        assert_eq!(
-            (
-                msg.attachments.len(),
-                msg.attachments[0].name.as_deref(),
-                &msg.attachments[0].part[..]
-            ),
-            (1, Some("dot.png"), &[1][..])
-        );
-    }
-
-    #[test]
     fn multipart_without_boundary_keeps_its_body_as_text() {
         let msg = parse(&crlf(&[
             "Content-Type: multipart/mixed",
@@ -1047,18 +986,8 @@ mod tests {
     ];
 
     #[test]
-    fn pgp_mime_signed_nested_in_mixed_is_not_the_message_s_protection() {
-        let raw = in_mixed(PGP_SIGNED);
-        let msg = parse(&raw);
-        assert_eq!(
-            (msg.pgp, msg.protected_part, pgp_payload(&raw)),
-            (None, Some(ProtectedPart::Signed), None)
-        );
-    }
-
-    #[test]
-    fn pgp_mime_encrypted_nested_in_mixed_is_not_the_message_s_protection() {
-        let raw = in_mixed(&[
+    fn a_protected_part_nested_in_mixed_is_not_the_message_s_protection() {
+        const PGP_ENCRYPTED: &[&str] = &[
             "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b",
             "",
             "--b",
@@ -1070,17 +999,8 @@ mod tests {
             "",
             "-----BEGIN PGP MESSAGE-----",
             "--b--",
-        ]);
-        let msg = parse(&raw);
-        assert_eq!(
-            (msg.pgp, msg.protected_part, pgp_payload(&raw)),
-            (None, Some(ProtectedPart::Encrypted), None)
-        );
-    }
-
-    #[test]
-    fn smime_signed_nested_in_mixed_is_not_the_message_s_protection() {
-        let raw = in_mixed(&[
+        ];
+        const SMIME_SIGNED: &[&str] = &[
             "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b",
             "",
             "--b",
@@ -1093,11 +1013,24 @@ mod tests {
             "",
             "AQID",
             "--b--",
-        ]);
-        assert_eq!(
-            (parse(&raw).protected_part, smime_payload(&raw)),
-            (Some(ProtectedPart::Signed), None)
-        );
+        ];
+        const SMIME_ENCRYPTED: &[&str] = &[
+            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+        ];
+        for (part, kind) in [
+            (PGP_SIGNED, ProtectedPart::Signed),
+            (PGP_ENCRYPTED, ProtectedPart::Encrypted),
+            (SMIME_SIGNED, ProtectedPart::Signed),
+            (SMIME_ENCRYPTED, ProtectedPart::Encrypted),
+        ] {
+            let raw = in_mixed(part);
+            let msg = parse(&raw);
+            assert_eq!((msg.pgp, msg.protected_part), (None, Some(kind)), "{part:?}");
+            assert_eq!((pgp_payload(&raw), smime_payload(&raw)), (None, None), "{part:?}");
+        }
     }
 
     #[test]
@@ -1186,20 +1119,6 @@ mod tests {
     }
 
     #[test]
-    fn smime_enveloped_data_nested_in_mixed_is_an_encrypted_part() {
-        let raw = in_mixed(&[
-            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m",
-            "Content-Transfer-Encoding: base64",
-            "",
-            "AQID",
-        ]);
-        assert_eq!(
-            (parse(&raw).protected_part, smime_payload(&raw)),
-            (Some(ProtectedPart::Encrypted), None)
-        );
-    }
-
-    #[test]
     fn a_protected_root_has_no_protected_part_inside() {
         let msg = parse(&crlf(PGP_SIGNED));
         assert_eq!((msg.pgp, msg.protected_part), (Some(Pgp::MimeSigned), None));
@@ -1214,10 +1133,6 @@ mod tests {
             "hi",
         ]));
         assert!(msg.protected_headers);
-    }
-
-    #[test]
-    fn plain_headers_are_not_protected_headers() {
         assert!(!parse(&crlf(&["Subject: Plans", "", "hi"])).protected_headers);
     }
 
@@ -1243,11 +1158,6 @@ mod tests {
                 signature: b"SIG".to_vec()
             })
         );
-    }
-
-    #[test]
-    fn plain_message_has_no_pgp_payload() {
-        assert_eq!(pgp_payload(&crlf(&["Subject: hi", "", "hello"])), None);
     }
 
     #[test]
@@ -1306,22 +1216,9 @@ mod tests {
     }
 
     #[test]
-    fn pgp_signed_has_no_smime_payload() {
-        let payload = smime_payload(&crlf(&[
-            "Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=b",
-            "",
-            "--b",
-            "Content-Type: text/plain",
-            "",
-            "hi",
-            "--b--",
-        ]));
-        assert_eq!(payload, None);
-    }
-
-    #[test]
-    fn smime_signed_is_not_pgp() {
-        let msg = parse(&crlf(&[
+    fn pgp_and_smime_signatures_are_not_taken_for_each_other() {
+        assert_eq!(smime_payload(&crlf(PGP_SIGNED)), None);
+        let smime = crlf(&[
             "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b",
             "",
             "--b",
@@ -1329,8 +1226,8 @@ mod tests {
             "",
             "hi",
             "--b--",
-        ]));
-        assert_eq!(msg.pgp, None);
+        ]);
+        assert_eq!((parse(&smime).pgp, pgp_payload(&smime)), (None, None));
     }
 
     #[test]
