@@ -18,7 +18,7 @@ messages() {
         parts = n % 3 ? 2 + n % 4 : 1 + n * 13 % stories
         for (part = 0; part < parts; part++) {
           text = ""
-          for (w = 0; w < 80; w++) text = text word[(n * (part + 3) + w * 7) % words + 1] (w % 12 == 11 ? "\r\n" : " ")
+          for (w = 0; w < 80; w++) text = text word[(n * (part + 3) + w * 11) % words + 1] (w % 12 == 11 ? "\r\n" : " ")
           body = body (n % 3 ? text "\r\n\r\n" : \
             "<table width=\"600\" style=\"background:#fafafa\"><tr><td style=\"padding:12px;font-family:Arial\">\r\n" \
             "<a href=\"https://example.org/story/" n "-" part "\" style=\"color:#1a5fb4\">Story " part "</a>\r\n<p>" \
