@@ -6,3 +6,4 @@ ALTER TABLE agent_sends ADD COLUMN source TEXT;
 ALTER TABLE agent_sends ADD COLUMN digest BLOB;
 ALTER TABLE agent_sends ADD COLUMN expires_at INTEGER;
 CREATE INDEX agent_sends_by_draft ON agent_sends (draft);
+CREATE INDEX agent_sends_by_grant ON agent_sends (grant_id);
