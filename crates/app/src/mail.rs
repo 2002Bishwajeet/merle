@@ -4327,7 +4327,7 @@ pub(crate) mod tests {
         .map(|error| explain(&error, &account));
         let over_imap = Account {
             protocol: Protocol::Imap,
-            ..account.clone()
+            ..account
         };
         let imap_refusal = explain(&Error::Auth("NO [AUTHENTICATIONFAILED]".into()), &over_imap);
         let unexpected = explain(&Error::Store("odd".into()), &over_imap).to_string();
