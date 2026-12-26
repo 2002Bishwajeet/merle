@@ -1,6 +1,8 @@
 //! The authorization server of the endpoint for agents elsewhere (ADR-0009; docs/SECURITY-SERVER.md, AUTH-3 to
 //! AUTH-13): the owner signs in with a passkey, sees who asks for what, and the agent gets tokens for that.
 
+mod approval;
+
 use std::fmt::Display;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,10 +21,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
+use approval::Approvals;
+
 use super::client::{Asked, Client, Form, NotAsked, NotKnown, label};
 use super::documents::Documents;
 use super::limits::{Once, Requests};
-use super::passkey::{Ceremony, Party, Shown};
+use super::passkey::{self, Ceremony, Party, Shown};
 use super::{Answer, PATH, count_failure, failed, only, says, too_many};
 use crate::scope;
 use crate::shared::Shared;
@@ -95,6 +99,7 @@ pub(super) struct Authorization {
     challenges: Mutex<Once<()>>,
     /// The requests whose consent page is open.
     consents: Mutex<Once<Asked>>,
+    approvals: Approvals,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,6 +126,7 @@ impl Authorization {
             requests: Mutex::default(),
             challenges: Mutex::new(Once::new(CHALLENGE_LASTS)),
             consents: Mutex::new(Once::new(CONSENT_LASTS)),
+            approvals: Approvals::new(),
         }
     }
 
@@ -133,7 +139,8 @@ impl Authorization {
     pub(super) fn remembers(&self) -> bool {
         !(lock(&self.requests).is_empty()
             && lock(&self.challenges).is_empty()
-            && lock(&self.consents).is_empty())
+            && lock(&self.consents).is_empty()
+            && self.approvals.is_empty())
     }
 
     pub(super) fn forget_old(&self) {
@@ -141,6 +148,7 @@ impl Authorization {
         lock(&self.requests).forget_old(now);
         lock(&self.challenges).forget_old(now);
         lock(&self.consents).forget_old(now);
+        self.approvals.forget_old(now);
     }
 
     /// Answers a request for anything but MCP. What had no valid credential, and is refused, comes back as an error.
@@ -155,7 +163,10 @@ impl Authorization {
         let answer = answer.map_err(|refused| self.count(refused, source));
         let own_page = |mut answer: Answer| {
             let headers = answer.headers_mut();
-            headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(PAGE_POLICY));
+            // What shows mail has a policy of its own.
+            headers
+                .entry(CONTENT_SECURITY_POLICY)
+                .or_insert(HeaderValue::from_static(PAGE_POLICY));
             headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
             answer
         };
@@ -178,7 +189,10 @@ impl Authorization {
             | SERVER_METADATA => Method::GET,
             "/authorize/sign-in" | "/authorize/decide" | "/passkey/start" | "/passkey/finish" | "/token"
             | "/revoke" => Method::POST,
-            _ => return Ok(says(StatusCode::NOT_FOUND, "There is nothing here.")),
+            _ => match approval::method(path) {
+                Some(method) => method,
+                None => return Ok(says(StatusCode::NOT_FOUND, "There is nothing here.")),
+            },
         };
         if parts.method != allowed {
             let mut answer = says(StatusCode::METHOD_NOT_ALLOWED, "This takes another method.");
@@ -188,9 +202,13 @@ impl Authorization {
                 .extend(allowed.ok().map(|allowed| (ALLOW, allowed)));
             return Ok(answer);
         }
+        let query = parts.uri.query().unwrap_or_default();
         if allowed == Method::GET {
             return match path {
-                "/authorize" => self.authorize(parts.uri.query().unwrap_or_default(), source),
+                "/authorize" => self.authorize(query, source),
+                approval::PAGE => self.approval_page(source),
+                "/approve.js" => Ok(sent("text/javascript", include_str!("pages/approve.js"))),
+                approval::MAIL | approval::FILE => self.show_part(path, query, &parts.headers, admit),
                 "/passkey" => Ok(sent(HTML, PASSKEY)),
                 "/page.css" => Ok(sent("text/css", include_str!("pages/page.css"))),
                 "/page.js" => Ok(sent("text/javascript", include_str!("pages/page.js"))),
@@ -210,7 +228,8 @@ impl Authorization {
             "/passkey/start" => self.start_passkey(&body, source),
             "/passkey/finish" => self.add_passkey(&body, source),
             "/token" => self.token(&body, source),
-            _ => self.give_back(&body, source),
+            "/revoke" => self.give_back(&body, source),
+            _ => self.approvals(path, &parts.headers, &body, source, admit),
         }
     }
 
@@ -304,12 +323,12 @@ impl Authorization {
         let Some(answer) = self.party.read(shown, Ceremony::SignIn) else {
             return Ok(None);
         };
-        if lock(&self.challenges)
-            .take(&answer.challenge, Instant::now())
-            .is_none()
-        {
-            return Ok(None);
-        }
+        let challenge = lock(&self.challenges).take(&answer.challenge, Instant::now());
+        challenge.map_or(Ok(None), |()| self.passkey_of(&answer))
+    }
+
+    /// The owner's passkey that gave `answer`, whose challenge was checked.
+    fn passkey_of(&self, answer: &passkey::Answer) -> mail_store::Result<Option<u64>> {
         let mut store = self.store.lock();
         let passkey = store.passkey(&answer.id)?;
         let Some(passkey) = passkey.filter(|passkey| answer.is_signed_by(&passkey.public_key)) else {
@@ -559,7 +578,7 @@ impl Authorization {
     }
 
     fn log(&self, action: &str, grant: Option<u64>, outcome: &str, source: &str) {
-        let logged = self.store.lock().log_client_action(&ClientAction {
+        self.log_action(&ClientAction {
             at: SystemTime::now(),
             action: action.to_owned(),
             account: None,
@@ -569,8 +588,11 @@ impl Authorization {
             source: source.to_owned(),
             count: 1,
         });
-        if let Err(error) = logged {
-            log::error!("{action} is not in the client log: {error}");
+    }
+
+    fn log_action(&self, action: &ClientAction) {
+        if let Err(error) = self.store.lock().log_client_action(action) {
+            log::error!("{} is not in the client log: {error}", action.action);
         }
     }
 }

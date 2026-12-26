@@ -1,5 +1,7 @@
 //! The endpoint for agents elsewhere, against docs/SECURITY-SERVER.md: how one gets a grant, and what it opens.
 
+#[path = "remote/approval.rs"]
+mod approval;
 mod common;
 
 use std::collections::HashMap;
@@ -176,7 +178,7 @@ async fn site_without_passkey() -> Site {
         host: HOST.into(),
         gateway: Ipv4Addr::LOCALHOST,
     };
-    let server = MailServer::new(store, Fake(FakeServer::new("ada", "secret")));
+    let server = MailServer::new(store, Fake(FakeServer::new("ada", "secret"))).approving_at(&public);
     let endpoint = HttpEndpoint::public_on_a_free_port(server, token_key(), &public, read);
     let endpoint = endpoint.await.unwrap();
     let address = endpoint.address().unwrap();
@@ -406,7 +408,7 @@ impl Site {
 
     /// Where the owner's browser goes when they allow `scopes` on `accounts`.
     async fn allow(&mut self, label: &str, scopes: &[&str], accounts: &[u64]) -> String {
-        let consent = self.sign_in(&asks(&[])).await.json();
+        let consent = self.sign_in(&asks(&[("scope", "read draft send")])).await.json();
         let allowed = json!({
             "ticket": consent["ticket"], "allow": true, "label": label, "scopes": scopes, "accounts": accounts,
         });
@@ -865,15 +867,15 @@ async fn the_consent_names_the_client_where_its_codes_go_the_scopes_and_the_acco
 }
 
 #[tokio::test]
-async fn a_grant_has_read_and_draft_at_most() {
+async fn a_grant_has_only_scopes_that_were_asked_for_and_allowed() {
     let mut site = site().await;
     let consent = site
-        .sign_in(&asks(&[("scope", "read send move undo_action")]))
+        .sign_in(&asks(&[("scope", "read move undo_action")]))
         .await
         .json();
     assert_eq!(consent["scopes"], json!(["read"]));
     let page = site.send(&get(&format!("/authorize?{}", asks(&[])))).await.body;
-    assert_eq!(page.matches("name=\"scope\"").count(), 2);
+    assert_eq!(page.matches("name=\"scope\"").count(), 3);
 
     for (scopes, accounts) in [
         (json!(["read", "send"]), json!([1])),

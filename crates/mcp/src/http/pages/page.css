@@ -21,7 +21,8 @@ main {
   width: 100%; max-width: 480px; padding: 28px;
   background: var(--sheet); border: 1px solid var(--line); border-radius: 16px;
 }
-section, form { display: grid; gap: 20px; }
+main.wide { max-width: 720px; }
+section, form { display: grid; gap: 20px; min-width: 0; }
 .words { display: grid; gap: 8px; }
 h1 { font-size: 22px; line-height: 28px; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
 h1:focus { outline: none; }
@@ -46,6 +47,23 @@ fieldset .choice:last-child { border-bottom: 0; margin-bottom: -10px; }
 .problem { color: var(--error); font-weight: 500; }
 .problem:not(:empty) { margin-top: 20px; }
 .done { color: var(--ok); }
+h2, summary, dt { font-size: 14px; font-weight: 500; }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; }
+dt { grid-column: 1; color: var(--mute); }
+dd { grid-column: 2; margin: 0; overflow-wrap: anywhere; }
+iframe {
+  width: 100%; height: min(60dvh, 560px); background: #ffffff; color-scheme: light;
+  border: 1px solid var(--line); border-radius: 12px;
+}
+summary { min-height: 32px; line-height: 32px; cursor: pointer; }
+pre {
+  max-height: 60dvh; overflow: auto; padding: 14px 16px; background: var(--field); border-radius: 12px;
+  font: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+ul { padding: 0; list-style: none; }
+li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 8px 0; overflow-wrap: anywhere; }
+li span { color: var(--mute); font-variant-numeric: tabular-nums; }
+a { color: var(--cta); }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; }
 button {
   flex: 1 1 160px; min-height: 40px; padding: 9px 16px; font: inherit; font-weight: 500; cursor: pointer;

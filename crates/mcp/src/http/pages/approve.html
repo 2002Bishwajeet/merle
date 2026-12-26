@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Approve an email · Merle</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/page.css">
+<script type="module" src="/approve.js"></script>
+</head>
+<body>
+<div class="brand"><img src="/icon.svg" alt="">Merle</div>
+<main data-challenge="{challenge}" data-party="{party}">
+  <section id="sign-in">
+    <div class="words">
+      <h1 tabindex="-1">Emails your agents want to send</h1>
+      <p>Sign in to read them. Nothing is sent until you approve it.</p>
+    </div>
+    <div class="actions"><button class="cta" id="use-passkey">Sign in with a passkey</button></div>
+  </section>
+  <section id="mail" hidden>
+    <div class="words">
+      <h1 id="subject" tabindex="-1" dir="auto"></h1>
+      <p><b id="agent" dir="auto"></b> asks to send this from <b id="account" dir="auto"></b>.</p>
+    </div>
+    <p class="note" id="changed" hidden>This is not what the agent asked to send any more, so you can only reject it.</p>
+    <dl id="facts"></dl>
+    <iframe id="as-sent" title="The email as it goes out" sandbox hidden></iframe>
+    <p id="remote" hidden></p>
+    <details id="as-text">
+      <summary>Plain text</summary>
+      <pre id="text" dir="auto"></pre>
+    </details>
+    <div id="with-files" hidden>
+      <h2>Attachments</h2>
+      <ul id="files"></ul>
+    </div>
+    <div class="actions">
+      <button class="cta" id="approve">Approve and send</button>
+      <button id="reject">Reject</button>
+    </div>
+    <p id="origin"></p>
+  </section>
+  <section id="done" hidden>
+    <div class="words">
+      <h1 tabindex="-1" id="outcome"></h1>
+      <p id="left"></p>
+    </div>
+    <div class="actions">
+      <button class="cta" id="next">Read the next one</button>
+      <button id="sign-out">Sign out</button>
+    </div>
+  </section>
+  <p class="problem" id="problem" role="alert"></p>
+</main>
+</body>
+</html>
