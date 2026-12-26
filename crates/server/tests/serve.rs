@@ -185,6 +185,7 @@ fn calls_and_actions_of_over_a_year_ago_leave_the_logs() {
     let call = AgentCall {
         at,
         client: None,
+        grant: None,
         tool: "search".into(),
         arguments: "{}".into(),
         outcome: "ok".into(),
@@ -199,8 +200,10 @@ fn calls_and_actions_of_over_a_year_ago_leave_the_logs() {
         action: "agents.on".into(),
         account: None,
         mailbox: None,
+        grant: None,
         outcome: "ok".into(),
         source: "cli".into(),
+        count: 1,
     };
     let mut store = home.store();
     store.log_agent_call(&call).unwrap();

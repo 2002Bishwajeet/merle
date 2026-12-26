@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AGENTS_OFF, MailServer, Places, Reply, Touched, client, date, places, pretty, store_failed, stored,
+    AGENTS_OFF, MailServer, Places, Reply, Touched, agent, date, places, pretty, store_failed, stored,
     touched, visible,
 };
 
@@ -374,7 +374,7 @@ impl<C: Connect> MailServer<C> {
             })
             .collect();
         let logged = AgentChange {
-            client: client(),
+            agent: agent(),
             tool: tool.key().to_owned(),
             actions,
             before: Value::Array(before).to_string(),
@@ -399,8 +399,8 @@ impl<C: Connect> MailServer<C> {
     fn undo_change(&self, change: u64) -> Reply {
         let mut store = self.store();
         let agents = self.change_access(&store)?;
-        let client = client();
-        let logged = store.agent_change(change, &client).map_err(store_failed)?;
+        let agent = agent();
+        let logged = store.agent_change(change, &agent).map_err(store_failed)?;
         if let Some(logged) = logged.filter(|logged| logged.undone_at.is_none())
             && !still_allowed(&agents, &places(&store).map_err(store_failed)?, &logged)
         {
@@ -414,7 +414,7 @@ impl<C: Connect> MailServer<C> {
             ));
         }
         let undone = store
-            .undo_agent_change(change, &client, SystemTime::now())
+            .undo_agent_change(change, &agent, SystemTime::now())
             .map_err(store_failed)?;
         match undone {
             Undone::Undone => Ok(pretty(&json!({ "undone": true, "change": change }))),

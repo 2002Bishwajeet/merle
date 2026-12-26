@@ -2,7 +2,7 @@
 
 /// Logs to stderr, by default from `info` up. A panic is logged by its place only, as its message could
 /// show mail, and then ends the process for the service manager to start again: a worker that is gone would
-/// leave its account unsynced.
+/// leave its account unsynced. A panic while a request of an agent is answered ends that request alone.
 pub(crate) fn start() {
     mail_service::diagnostics::log_to_stderr();
     std::panic::set_hook(Box::new(|panic| {
@@ -10,7 +10,9 @@ pub(crate) fn start() {
             Some(place) => log::error!("crashed at {place}"),
             None => log::error!("crashed"),
         }
-        std::process::abort();
+        if !crate::mcp::answers_agents() {
+            std::process::abort();
+        }
     }));
 }
 

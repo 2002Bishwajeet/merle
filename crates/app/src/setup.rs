@@ -26,7 +26,7 @@ use gpui_kit::{
 use crate::components::{
     BrowserSignIn, muted_line, provider_button, small_button, step_button, step_heading,
 };
-use crate::mail::{AccountError, AccountField, Mail, NewAccount};
+use crate::mail::{AccountError, AccountField, Mail, NewAccount, login_hint};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const IMAPS_PORT: &str = "993";
@@ -853,9 +853,7 @@ impl AccountSetup {
         self.out_of_reach = None;
         self.signing_in = account.oauth.filter(|_| !smtp_anyway);
         let signing_in = self.signing_in.map(|provider| {
-            let login = Some(&account.username)
-                .filter(|username| username.contains('@'))
-                .unwrap_or(&account.email);
+            let login = login_hint(&account.username, &account.email);
             self.mail.read(cx).sign_in_with_browser(provider, login, cx)
         });
         self.checking = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1353,9 +1351,7 @@ impl AccountSetup {
                                 .rounded(theme.radius_full()),
                         )
                         .child(muted_line(
-                            format!(
-                                "Merle asks only for mail access. You can revoke it in your {name} account."
-                            ),
+                            format!("{} You can revoke it in your {name} account.", asks_for(provider)),
                             cx,
                         )),
                 )
@@ -1410,6 +1406,16 @@ impl Render for AccountSetup {
             (false, Some(SetupStage::SignIn)) => self.sign_in_step(window, cx),
             (false, _) => self.address_step(cx),
         }
+    }
+}
+
+/// What the provider's page asks the user to allow.
+fn asks_for(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => {
+            "Merle asks for your mail, which it needs, and for your name and photo, which you can leave out."
+        }
+        Provider::Microsoft => "Merle asks for access to mail only.",
     }
 }
 

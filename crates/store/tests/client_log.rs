@@ -12,8 +12,10 @@ fn action(name: &str, days_ago: u64) -> ClientAction {
         action: name.into(),
         account: Some(AccountId(1)),
         mailbox: None,
+        grant: None,
         outcome: "ok".into(),
         source: "cli".into(),
+        count: 1,
     }
 }
 

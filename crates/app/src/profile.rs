@@ -14,6 +14,7 @@ use mail_store::{Backend, DATABASE, Key, OpenedProfile, open_profile, profile_di
 use rustls::ClientConfig;
 
 use crate::autoconfig::Offline;
+use crate::google::Google;
 use crate::gravatar::Gravatar;
 
 pub use mail_store::{HOME_VARIABLE, Passwords};
@@ -33,6 +34,8 @@ pub struct Profile {
     pub keys: Arc<dyn KeyClient + Send + Sync>,
     /// Where the user's own photo is looked up when they ask.
     pub(crate) gravatar: Gravatar,
+    /// Where the photo and the name of an account signed in with Google come from.
+    pub(crate) google: Google,
 }
 
 impl Profile {
@@ -52,6 +55,7 @@ impl Profile {
             autoconfig: Arc::new(HttpNet::new()),
             keys: Arc::new(HttpsKeys::default()),
             gravatar: Gravatar::default(),
+            google: Google::default(),
         })
     }
 
@@ -71,6 +75,7 @@ impl Profile {
             autoconfig: Arc::new(Offline),
             keys: Arc::new(Offline),
             gravatar: Gravatar::offline(),
+            google: Google::offline(),
         }
     }
 }

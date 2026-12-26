@@ -38,6 +38,7 @@ const QUIET_HOURS: &str = "quiet_hours";
 const QUIET_FROM: &str = "quiet_from";
 const QUIET_TO: &str = "quiet_to";
 const QUIET_WEEKENDS: &str = "quiet_weekends";
+const LOAD_PICTURES: &str = "load_pictures";
 const SENDER_PHOTOS: &str = "sender_photos";
 const COMPANY_LOGOS: &str = "company_logos";
 pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
@@ -131,10 +132,15 @@ impl Store {
             executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
-        let mut accounts =
-            conn.prepare("SELECT account_id, access, decrypt FROM agent_accounts ORDER BY account_id")?;
-        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
-            let (account, access, decrypt): (AccountId, String, bool) = row?;
+        let mut accounts = conn
+            .prepare("SELECT account_id, access, decrypt, agreed FROM agent_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| {
+            Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+        })? {
+            let (account, access, decrypt, agreed): (AccountId, String, bool, bool) = row?;
+            if agreed {
+                agents.agreed_accounts.push(account);
+            }
             let access = AgentAccess::from_key(&access).unwrap_or_default();
             if access > AgentAccess::Nothing {
                 agents.accounts.push(AccountAccess { account, access });
@@ -233,6 +239,7 @@ impl Store {
             quiet_from: minutes(QUIET_FROM, defaults.quiet_from),
             quiet_to: minutes(QUIET_TO, defaults.quiet_to),
             quiet_weekends: flag(QUIET_WEEKENDS, defaults.quiet_weekends),
+            load_pictures: flag(LOAD_PICTURES, defaults.load_pictures),
             sender_photos: value(SENDER_PHOTOS)
                 .and_then(SenderPhotos::from_key)
                 .unwrap_or(defaults.sender_photos),
@@ -308,6 +315,7 @@ impl Store {
             (QUIET_FROM, quiet_from.as_str()),
             (QUIET_TO, quiet_to.as_str()),
             (QUIET_WEEKENDS, flag(settings.quiet_weekends)),
+            (LOAD_PICTURES, flag(settings.load_pictures)),
             (SENDER_PHOTOS, settings.sender_photos.key()),
             (COMPANY_LOGOS, flag(settings.company_logos)),
             (AGENTS, flag(agents.enabled)),
@@ -348,15 +356,17 @@ impl Store {
         tx.execute("DELETE FROM agent_accounts", [])?;
         let mut accounts: Vec<_> = agents.accounts.iter().map(|given| given.account).collect();
         accounts.extend(&agents.decrypt_accounts);
+        accounts.extend(&agents.agreed_accounts);
         accounts.sort();
         accounts.dedup();
         for account in accounts {
             tx.execute(
-                "INSERT INTO agent_accounts (account_id, access, decrypt) VALUES (?1, ?2, ?3)",
+                "INSERT INTO agent_accounts (account_id, access, decrypt, agreed) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     account.0,
                     agents.access(account).key(),
-                    agents.decrypt_accounts.contains(&account)
+                    agents.decrypt_accounts.contains(&account),
+                    agents.agreed_accounts.contains(&account)
                 ],
             )?;
         }

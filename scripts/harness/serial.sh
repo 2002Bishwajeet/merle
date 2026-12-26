@@ -22,8 +22,8 @@ if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -n "$top" ] && [ "$top" != "$main" ]; the
       mkdir -p "${own%/*}"
       [ -d "$shared" ] && cp -a --reflink=auto "$shared" "$own.tmp" 2>/dev/null && mv "$own.tmp" "$own"
       rm -rf "$own.tmp"; mkdir -p "$own"
-      # The copied workspace-crate artifacts must look older than this checkout's sources.
-      find "$top/crates" -type f -exec touch {} +
+      # The copied artifacts of path crates must look older than this checkout's sources.
+      find "$top/crates" "$top/third_party" -type f -exec touch {} +
     }
     # Copy between builds, under the same lock, so no half-written artifact is copied.
     if [ -x "$heavy" ]; then "$heavy" bash -c "$(declare -f seed); own='$own' shared='$shared' top='$top' seed"

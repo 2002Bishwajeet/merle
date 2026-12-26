@@ -625,6 +625,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_inbox_area_asks_for_pictures_or_always_loads_them(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        let choices = ["pictures-ask", "pictures-always"];
+        let chosen = |cx: &mut TestAppContext| {
+            choices.map(|id| opened.find(id, cx).expect("the choice shows").checked() == Some(true))
+        };
+        let said = choices.map(|id| opened.find(id, cx).unwrap().label().map(str::to_owned));
+        let before = (chosen(cx), opened.stored(cx).load_pictures);
+        opened.click("pictures-always", cx);
+        let after = (chosen(cx), opened.stored(cx).load_pictures);
+        assert_eq!(
+            said.each_ref().map(Option::as_deref),
+            [
+                Some(
+                    "Ask for each message. Senders can't see that you opened their mail. This is how Merle comes."
+                ),
+                Some("Always load. Senders can see when you open their mail, and your IP address."),
+            ]
+        );
+        assert_eq!((before, after), (([true, false], false), ([false, true], true)));
+    }
+
+    #[gpui_kit::test]
     async fn the_inbox_area_renames_categories_and_turns_them_off(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::Inbox, cx);
@@ -705,7 +729,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn each_account_has_one_control_with_the_four_agent_levels(cx: &mut TestAppContext) {
+    async fn each_account_has_one_level_control_that_asks_before_opening_it(cx: &mut TestAppContext) {
         let mut accounts = Vec::new();
         let opened = open_settings(cx, |store| {
             accounts.push(crate::demo::seed(store, 0).unwrap());
@@ -757,12 +781,15 @@ mod tests {
             })
             .collect();
         opened.click(&format!("{}-send", controls[1]), cx);
+        let asked = opened.find("agents-ask-what", cx).is_some();
+        opened.click("ok", cx);
         let stored = opened.stored(cx).agents;
         assert_eq!(
             (
                 before,
                 level_controls,
                 offered,
+                asked,
                 accounts
                     .iter()
                     .map(|&account| stored.access(account))
@@ -775,6 +802,7 @@ mod tests {
                     .to_vec(),
                 2,
                 vec![true; 4],
+                true,
                 vec![AgentAccess::Draft, AgentAccess::Send],
                 true
             )

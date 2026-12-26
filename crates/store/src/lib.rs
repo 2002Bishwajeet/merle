@@ -5,9 +5,11 @@ mod agent_changes;
 mod agent_log;
 mod categories;
 mod client_log;
+mod config;
 mod contacts;
 mod drafts;
 mod files;
+mod grants;
 mod junk;
 mod key;
 mod listing;
@@ -34,7 +36,8 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_changes::{
-    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, LoggedChange, Undone,
+    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, GRANTS_COUNT_AS,
+    LoggedChange, Undone,
 };
 pub use agent_log::{
     AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend,
@@ -42,8 +45,10 @@ pub use agent_log::{
 };
 pub use categories::FormerCategory;
 pub use client_log::ClientAction;
+pub use config::ServerConfig;
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
+pub use grants::{Agent, AgentGrant, AuthRefused, GrantName, TokenKey};
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, WithPasswords, account_credential, create_private, export_root_key,
@@ -59,10 +64,10 @@ pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use passphrase::{AskPassphrase, Passphrase, RootKeyExport};
 pub use places::AttachmentPlace;
-pub use sealed::SEAL_COMMAND;
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
+pub use sealed::{SEAL_COMMAND, to_journal};
 pub use search::{Found, Order};
 pub use settings::{KeptKey, KeyBackup};
 pub use writer::{Holder, SyncLock};
@@ -188,6 +193,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0047_sealed_private_keys.sql"),
     include_str!("../migrations/0048_key_dates.sql"),
     include_str!("../migrations/0049_agent_access.sql"),
+    include_str!("../migrations/0050_agent_grants.sql"),
+    include_str!("../migrations/0051_google_photo.sql"),
+    include_str!("../migrations/0052_agent_agreement.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -727,6 +735,38 @@ mod tests {
             )?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_update_counts_the_accounts_agents_see_as_agreed_to() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = old_profile(&path, migrations_before("agreed INTEGER"));
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username)
+                 VALUES (1, 'h', 993, 'implicit', 'a'), (2, 'h', 993, 'implicit', 'b'),
+                     (3, 'h', 993, 'implicit', 'c');
+             INSERT INTO agent_accounts (account_id, access, decrypt)
+                 VALUES (1, 'read', 0), (2, 'nothing', 1), (3, 'send', 0);
+             INSERT INTO settings (name, value) VALUES ('agents_enabled', '1');",
+        )
+        .unwrap();
+        drop(conn);
+        let agents = Store::open(&path, &test_key())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .agents;
+        let seen: Vec<_> = (1..=3)
+            .map(|id| agents.sees_account(engine::AccountId(id)))
+            .collect();
+        assert_eq!(
+            (agents.agreed_accounts, seen),
+            (
+                vec![engine::AccountId(1), engine::AccountId(3)],
+                vec![true, false, true]
+            )
+        );
     }
 
     #[test]
