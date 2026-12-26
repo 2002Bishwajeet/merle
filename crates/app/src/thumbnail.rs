@@ -196,7 +196,8 @@ mod tests {
 
     use super::*;
 
-    const MIB: u64 = 1 << 20;
+    #[cfg(target_os = "linux")]
+    const MIB: usize = 1 << 20;
 
     fn png_of(image: &RgbImage) -> Vec<u8> {
         let mut png = Vec::new();
@@ -339,12 +340,13 @@ mod tests {
         println!("thumbnail-side {side} growth {growth}");
     }
 
-    /// The side of `image`'s thumbnail and the peak memory decoding it added, decoded in a
-    /// process of its own: in this one, the memory that made the image could be reused unseen.
+    /// The side of `image`'s thumbnail and the peak memory decoding it from a file in `format`
+    /// added, decoded in a process of its own: in this one, the memory that made the image could
+    /// be reused unseen.
     #[cfg(target_os = "linux")]
-    fn decoded_apart(image: &[u8]) -> (u64, u32, u64) {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut file, image).unwrap();
+    fn decoded_apart(image: &RgbImage, format: ImageFormat) -> (u32, u64) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        image.save_with_format(file.path(), format).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "thumbnail::tests::decode_and_report_growth"])
             .args(["--nocapture", "--test-threads=1"])
@@ -357,26 +359,17 @@ mod tests {
             .find_map(|line| Some(line.split_once("thumbnail-side ")?.1))
             .unwrap_or_else(|| panic!("no report in {stdout}"));
         let (side, growth) = report.split_once(" growth ").unwrap();
-        (image.len() as u64, side.parse().unwrap(), growth.parse().unwrap())
+        (side.parse().unwrap(), growth.parse().unwrap())
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_20_mb_png_adds_less_than_10_mb() {
-        let (size, side, growth) = decoded_apart(&png_of(&noise(2600, 2600)));
-        assert!(
-            size > 19 * MIB && side == 160 && growth < 10 * MIB,
-            "{size} {side} {growth}"
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_20_mb_jpeg_adds_less_than_10_mb() {
-        let (size, side, growth) = decoded_apart(&jpeg_of(&noise(2600, 2600)));
-        assert!(
-            size > 19 * MIB && side == 160 && growth < 10 * MIB,
-            "{size} {side} {growth}"
-        );
+    fn a_large_photo_is_never_decoded_whole() {
+        let photo = noise(2000, 2000);
+        assert!(photo.len() > 11 * MIB);
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            let (side, growth) = decoded_apart(&photo, format);
+            assert!(side == 160 && growth < 10 << 20, "{format:?} {side} {growth}");
+        }
     }
 }

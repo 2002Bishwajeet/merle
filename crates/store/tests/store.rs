@@ -7,7 +7,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use common::{account, address, mailbox, message, open, search, summary};
 use engine::{
-    AccountId, Address, Flags, Identity, MessageId, ModSeq, Provider, SyncState, ThreadId, Uid, UidValidity,
+    AccountId, Address, Flags, Identity, MessageId, ModSeq, Provider, SmtpServer, SyncState, TlsMode, Uid,
+    UidValidity,
 };
 use mail_store::{Error, Key, KeySource, Store};
 use tempfile::TempDir;
@@ -55,36 +56,20 @@ fn saving_an_account_again_drops_removed_identities() {
 fn saving_an_account_again_replaces_it() {
     let mut fixture = open();
     let mut changed = account(1);
+    changed.name = Some("Work".into());
     changed.host = "imap.example.com".into();
-    fixture.store.save_account(&changed).unwrap();
-    assert_eq!(fixture.store.accounts().unwrap(), [changed]);
-}
-
-#[test]
-fn an_account_keeps_the_name_it_was_given() {
-    let mut fixture = open();
-    let mut named = account(1);
-    named.name = Some("Work".into());
-    fixture.store.save_account(&named).unwrap();
-    let reopened = Store::open(&fixture.path, &common::key()).unwrap();
-    assert_eq!(reopened.accounts().unwrap(), [named]);
-}
-
-#[test]
-fn the_store_keeps_how_an_account_signs_in() {
-    let mut fixture = open();
-    let mut oauth = account(1);
-    oauth.oauth = Some(Provider::Microsoft);
-    fixture.store.save_account(&oauth).unwrap();
-    let reopened = Store::open(&fixture.path, &common::key())
-        .unwrap()
-        .accounts()
-        .unwrap();
-    fixture.store.save_account(&account(1)).unwrap();
-    assert_eq!(
-        (reopened, fixture.store.accounts().unwrap()),
-        (vec![oauth], vec![account(1)])
-    );
+    changed.smtp = SmtpServer {
+        host: "outgoing.example.net".into(),
+        port: 587,
+        tls: TlsMode::StartTls,
+        username: "a@example.com".into(),
+    };
+    changed.oauth = Some(Provider::Microsoft);
+    for saved in [changed, account(1)] {
+        fixture.store.save_account(&saved).unwrap();
+        let reopened = Store::open(&fixture.path, &common::key()).unwrap();
+        assert_eq!(reopened.accounts().unwrap(), [saved]);
+    }
 }
 
 #[test]
@@ -99,25 +84,12 @@ fn mailbox_keeps_its_sync_state() {
     });
     let id = fixture.store.save_mailbox(AccountId(1), &sent).unwrap();
     let mailboxes = fixture.store.mailboxes(AccountId(1)).unwrap();
-    assert_eq!(mailboxes, [(fixture.inbox, mailbox("INBOX")), (id, sent)]);
-}
+    assert_eq!(mailboxes, [(fixture.inbox, mailbox("INBOX")), (id, sent.clone())]);
 
-#[test]
-fn saving_a_mailbox_again_updates_it_in_place() {
-    let mut fixture = open();
-    let mut inbox = mailbox("INBOX");
-    inbox.sync = Some(SyncState {
-        uid_validity: UidValidity::new(1).unwrap(),
-        uid_next: Uid::new(2).unwrap(),
-        message_count: 1,
-        highest_modseq: None,
-    });
-    let id = fixture.store.save_mailbox(AccountId(1), &inbox).unwrap();
-    assert_eq!(
-        fixture.store.mailboxes(AccountId(1)).unwrap(),
-        [(fixture.inbox, inbox)]
-    );
-    assert_eq!(id, fixture.inbox);
+    let inbox = fixture.store.save_mailbox(AccountId(1), &inbox_at(1)).unwrap();
+    assert_eq!(inbox, fixture.inbox, "saved again");
+    let mailboxes = fixture.store.mailboxes(AccountId(1)).unwrap();
+    assert_eq!(mailboxes, [(inbox, inbox_at(1)), (id, sent)]);
 }
 
 fn inbox_at(validity: u32) -> engine::Mailbox {
@@ -129,28 +101,6 @@ fn inbox_at(validity: u32) -> engine::Mailbox {
         highest_modseq: None,
     });
     inbox
-}
-
-#[test]
-fn new_uid_validity_drops_the_old_copies() {
-    let mut fixture = open();
-    fixture.store.save_mailbox(AccountId(1), &inbox_at(1)).unwrap();
-    fixture
-        .store
-        .add_messages(fixture.inbox, &[message(5, "Old")])
-        .unwrap();
-    fixture.store.save_mailbox(AccountId(1), &inbox_at(2)).unwrap();
-    let mut replacement = message(5, "New");
-    replacement.envelope.message_id = Some("new@example.com".into());
-    let new = fixture
-        .store
-        .add_messages(fixture.inbox, &[replacement.clone()])
-        .unwrap()[0];
-    assert!(search(&fixture.store, "old", 10).is_empty());
-    assert_eq!(
-        summary(&fixture.store.message(new).unwrap().unwrap()),
-        replacement
-    );
 }
 
 #[test]
@@ -169,8 +119,15 @@ fn listing_a_mailbox_between_selects_keeps_its_uid_validity() {
     fixture.store.save_mailbox(AccountId(1), &inbox_at(2)).unwrap();
     let mut replacement = message(5, "New");
     replacement.envelope.message_id = Some("new@example.com".into());
-    fixture.store.add_messages(fixture.inbox, &[replacement]).unwrap();
+    let new = fixture
+        .store
+        .add_messages(fixture.inbox, std::slice::from_ref(&replacement))
+        .unwrap()[0];
     assert!(search(&fixture.store, "old", 10).is_empty());
+    assert_eq!(
+        summary(&fixture.store.message(new).unwrap().unwrap()),
+        replacement
+    );
 }
 
 #[test]
@@ -312,32 +269,6 @@ fn nothing_readable_reaches_the_disk() {
         })
         .collect();
     assert!(leaks.is_empty(), "{leaks:?} of {files:?}");
-}
-
-#[test]
-fn data_survives_reopening() {
-    let mut fixture = open();
-    let id = fixture
-        .store
-        .add_messages(fixture.inbox, &[message(1, "Kept")])
-        .unwrap()[0];
-    let common::Fixture { dir, path, store, .. } = fixture;
-    drop(store);
-    let reopened = Store::open(&path, &common::key()).unwrap();
-    let subject = reopened.message(id).unwrap().unwrap().envelope.subject;
-    assert_eq!(subject.as_deref(), Some("Kept"));
-    drop(dir);
-}
-
-#[test]
-fn new_message_starts_its_own_thread() {
-    let mut fixture = open();
-    let id = fixture
-        .store
-        .add_messages(fixture.inbox, &[message(1, "Hi")])
-        .unwrap()[0];
-    let thread = fixture.store.message(id).unwrap().unwrap().thread;
-    assert_eq!(thread, ThreadId(id.0));
 }
 
 #[test]

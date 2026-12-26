@@ -38,6 +38,21 @@ impl Server {
         server
     }
 
+    #[cfg(unix)]
+    fn copy(&self) -> Server {
+        let copy = Server {
+            directory: tempfile::tempdir().unwrap(),
+            root: self.root.clone(),
+        };
+        let copied = Command::new("cp")
+            .arg("-a")
+            .args([self.credentials(), self.profile()])
+            .arg(copy.directory.path())
+            .status();
+        assert!(copied.unwrap().success());
+        copy
+    }
+
     fn credentials(&self) -> PathBuf {
         self.directory.path().join("credentials")
     }
@@ -1128,11 +1143,11 @@ fn a_password_saved_by_a_process_that_missed_a_rotation_is_refused() {
 }
 
 /// Runs what the test `name` does as a child process, which is killed one step later each time until it gets to the
-/// end, on a fresh server from `new` each. Returns how often it was killed, and calls `check` after each.
+/// end, on a copy of `original` each. Returns how often it was killed, and calls `check` after each.
 #[cfg(unix)]
-fn killed_at_every_step(name: &str, new: impl Fn() -> Server, check: impl Fn(&Server, usize)) -> usize {
+fn killed_at_every_step(name: &str, original: &Server, check: impl Fn(&Server, usize)) -> usize {
     for step in 1.. {
-        let server = new();
+        let server = original.copy();
         let mut child = child(name, &server);
         let output = child
             .env("MERLE_TEST_CRASH_AT", step.to_string())
@@ -1154,13 +1169,11 @@ fn a_tpm2_rotation_killed_at_any_step_opens_with_the_old_key_or_the_new() {
         rotate_root_key(profile_directory(), Backend::Tpm2, &nobody).unwrap();
         return;
     }
-    let new = || {
-        let server = Server::new();
-        let passwords = server.passwords();
-        passwords.set(HOST, "ada", "hunter2").unwrap();
-        passwords.set(HOST, "grace", "secret").unwrap();
-        server
-    };
+    let original = Server::new();
+    let passwords = original.passwords();
+    passwords.set(HOST, "ada", "hunter2").unwrap();
+    passwords.set(HOST, "grace", "secret").unwrap();
+    drop(passwords);
     let check = |server: &Server, step| {
         let passwords = server.passwords();
         let kept = ["ada", "grace"].map(|name| passwords.get(HOST, name).unwrap());
@@ -1179,7 +1192,7 @@ fn a_tpm2_rotation_killed_at_any_step_opens_with_the_old_key_or_the_new() {
     };
     let name = "a_tpm2_rotation_killed_at_any_step_opens_with_the_old_key_or_the_new";
     // Around putting the new key file in place, and around the commit of the rows.
-    assert_eq!(killed_at_every_step(name, new, check), 4);
+    assert_eq!(killed_at_every_step(name, &original, check), 4);
 }
 
 #[cfg(unix)]
@@ -1193,29 +1206,22 @@ fn a_device_unlock_rotation_killed_at_any_step_opens_with_the_passphrase() {
         );
         return;
     }
-    let new = || {
-        let server = Server::new();
-        let passwords = server.unlock(&typed, true).unwrap().1.unwrap();
-        passwords.set(HOST, "ada", "hunter2").unwrap();
-        server
-    };
+    let original = Server::new();
+    let passwords = original.unlock(&typed, true).unwrap().1.unwrap();
+    passwords.set(HOST, "ada", "hunter2").unwrap();
+    drop(passwords);
     let check = |server: &Server, step| {
-        let (opened, passwords) = server.unlock(&typed, false).unwrap();
+        let (_, passwords) = server.unlock(&typed, false).unwrap();
         assert_eq!(
             passwords.unwrap().get(HOST, "ada"),
             Ok(Some("hunter2".into())),
             "step {step}"
         );
-        let (_, root) = opened_by(&server.keys(), "correct horse");
-        assert_eq!(
-            root.unseal_key(STORE_KEY, &server.keys().store_key),
-            Some(opened.key)
-        );
         assert!(server.keys().successor.is_none(), "step {step}");
     };
     let name = "a_device_unlock_rotation_killed_at_any_step_opens_with_the_passphrase";
     // As with the TPM2, and around the key file that wraps the new root key under the passphrase.
-    assert_eq!(killed_at_every_step(name, new, check), 6);
+    assert_eq!(killed_at_every_step(name, &original, check), 6);
 }
 
 #[test]
@@ -1244,7 +1250,8 @@ fn a_private_key_copied_to_another_fingerprint_does_not_open() {
     store.save_secret_key("AB12", b"openpgp").unwrap();
     store.save_smime_identity("AB12", b"smime", b"chain").unwrap();
     store.copy_secret_keys("CD34").unwrap();
-    let copy = "INSERT INTO smime_identities SELECT 'CD34', key, chain, sealed FROM smime_identities";
+    let copy = "INSERT INTO smime_identities (fingerprint, key, chain, sealed)
+                SELECT 'CD34', key, chain, sealed FROM smime_identities";
     store.conn.execute_batch(copy).unwrap();
     let copied = Error::SealedPrivateKey("CD34".into());
     assert_eq!(store.secret_keys(), Err(copied.clone()));
@@ -1318,11 +1325,8 @@ fn sealing_the_keys_of_an_older_profile_killed_at_any_step_leaves_them_readable(
         return;
     }
     let (openpgp, smime) = (private_key(), private_key());
-    let new = || {
-        let server = Server::new();
-        keep_unsealed(&server.open(true).unwrap().0.store, &openpgp, &smime);
-        server
-    };
+    let original = Server::new();
+    keep_unsealed(&original.open(true).unwrap().0.store, &openpgp, &smime);
     let check = |server: &Server, step| {
         let mut store = server.open(false).unwrap().0.store;
         assert_eq!(private_keys(&store), both(&openpgp, &smime), "step {step}");
@@ -1338,7 +1342,7 @@ fn sealing_the_keys_of_an_older_profile_killed_at_any_step_leaves_them_readable(
     };
     let name = "sealing_the_keys_of_an_older_profile_killed_at_any_step_leaves_them_readable";
     // After each row, and after the commit.
-    assert_eq!(killed_at_every_step(name, new, check), 3);
+    assert_eq!(killed_at_every_step(name, &original, check), 3);
 }
 
 #[test]

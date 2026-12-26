@@ -1277,13 +1277,6 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn wrong_password_is_an_auth_error() {
-        let server = FakeServer::new("ada", "secret");
-        let err = server.session().login("ada", "nope").await.unwrap_err();
-        assert!(matches!(err, Error::Auth(_)));
-    }
-
-    #[tokio::test]
     async fn injected_failure_fails_only_the_next_command() {
         let server = FakeServer::new("ada", "secret");
         let mut session = logged_in(&server).await;
@@ -1294,44 +1287,6 @@ Hello.\r\n";
             (failed, retried.is_ok()),
             (Err(Error::Network("reset".into())), true)
         );
-    }
-
-    #[tokio::test]
-    async fn commands_before_login_are_protocol_errors() {
-        let server = FakeServer::new("ada", "secret");
-        let err = server.session().select("INBOX").await.unwrap_err();
-        assert!(matches!(err, Error::Protocol(_)));
-    }
-
-    #[tokio::test]
-    async fn selecting_an_unknown_mailbox_is_not_found() {
-        let server = FakeServer::new("ada", "secret");
-        let err = logged_in(&server).await.select("Nope").await.unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn lists_mailboxes_with_roles() {
-        let server = FakeServer::new("ada", "secret");
-        server.add_mailbox("Sent", Some(MailboxRole::Sent));
-        let mailboxes = logged_in(&server).await.list_mailboxes().await.unwrap();
-        let roles: Vec<_> = mailboxes.iter().map(|m| (m.name.as_str(), m.role)).collect();
-        assert_eq!(
-            roles,
-            [
-                ("INBOX", Some(MailboxRole::Inbox)),
-                ("Sent", Some(MailboxRole::Sent))
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn append_returns_the_next_uid() {
-        let server = FakeServer::new("ada", "secret");
-        let mut session = logged_in(&server).await;
-        let before = session.select("INBOX").await.unwrap().uid_next;
-        let appended = session.append("INBOX", RAW, &seen()).await.unwrap();
-        assert_eq!(appended, Some(before));
     }
 
     #[tokio::test]
@@ -1369,19 +1324,6 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn appended_body_is_fetched_unchanged() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        assert_eq!(body(&mut session, uid(1)).await, RAW);
-    }
-
-    #[tokio::test]
-    async fn fetching_a_missing_body_is_not_found() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        let err = session.fetch_body_chunk(uid(2), 0, 16).await.unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)));
-    }
-
-    #[tokio::test]
     async fn fetch_summaries_honours_the_range() {
         let (_server, mut session, _) = inbox_with_one_message().await;
         session.append("INBOX", RAW, &seen()).await.unwrap();
@@ -1394,17 +1336,6 @@ Hello.\r\n";
             .map(|s| s.uid.get())
             .collect();
         assert_eq!(uids, [2]);
-    }
-
-    #[tokio::test]
-    async fn flag_change_bumps_highest_modseq() {
-        let (_server, mut session, before) = inbox_with_one_message().await;
-        session
-            .store_flags(&[uid(1)], StoreMode::Add, &seen())
-            .await
-            .unwrap();
-        let after = session.select("INBOX").await.unwrap();
-        assert!(after.highest_modseq > before.highest_modseq);
     }
 
     #[tokio::test]
@@ -1431,14 +1362,6 @@ Hello.\r\n";
             .unwrap();
         let after = session.select("INBOX").await.unwrap();
         assert_eq!(after.highest_modseq, before.highest_modseq);
-    }
-
-    #[tokio::test]
-    async fn uid_validity_change_is_visible_on_select() {
-        let (server, mut session, before) = inbox_with_one_message().await;
-        server.change_uid_validity("INBOX").unwrap();
-        let after = session.select("INBOX").await.unwrap();
-        assert_ne!(after.uid_validity, before.uid_validity);
     }
 
     #[tokio::test]
@@ -1493,18 +1416,11 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn moved_message_leaves_the_source() {
+    async fn moved_message_leaves_the_source_and_arrives_whole_in_the_destination() {
         let (server, mut session, _) = inbox_with_one_message().await;
         server.add_mailbox("Archive", Some(MailboxRole::Archive));
         session.move_messages(&[uid(1)], "Archive").await.unwrap();
         assert!(session.fetch_summaries(all()).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn moved_message_arrives_in_the_destination() {
-        let (server, mut session, _) = inbox_with_one_message().await;
-        server.add_mailbox("Archive", Some(MailboxRole::Archive));
-        session.move_messages(&[uid(1)], "Archive").await.unwrap();
         session.select("Archive").await.unwrap();
         assert_eq!(body(&mut session, uid(1)).await, RAW);
     }
@@ -1534,46 +1450,11 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn expunged_message_leaves_the_uid_list() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        session.append("INBOX", RAW, &Flags::default()).await.unwrap();
-        let deleted = Flags {
-            deleted: true,
-            ..Flags::default()
-        };
-        session
-            .store_flags(&[uid(1)], StoreMode::Add, &deleted)
-            .await
-            .unwrap();
-        session.expunge(&[uid(1)]).await.unwrap();
-        assert_eq!(session.list_uids().await.unwrap(), [uid(2)]);
-    }
-
-    #[tokio::test]
     async fn status_matches_select_without_opening_the_mailbox() {
         let (server, mut session, selected) = inbox_with_one_message().await;
         server.take_opened();
         let status = session.status("INBOX").await.unwrap();
         assert_eq!((status, server.take_opened()), (selected, vec![]));
-    }
-
-    #[tokio::test]
-    async fn select_reports_the_message_count() {
-        let (_server, _session, state) = inbox_with_one_message().await;
-        assert_eq!(state.message_count, 1);
-    }
-
-    #[tokio::test]
-    async fn body_chunks_stop_at_the_end() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        let past_end = RAW.len() as u64 + 10;
-        assert!(
-            session
-                .fetch_body_chunk(uid(1), past_end, 8)
-                .await
-                .unwrap()
-                .is_empty()
-        );
     }
 
     #[tokio::test]

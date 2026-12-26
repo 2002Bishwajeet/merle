@@ -465,7 +465,7 @@ fn dock_badge(unread: Option<usize>) -> Option<String> {
 }
 
 /// The log's line when macOS allows Merle no `notifications` or no `number` on its icon.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn refusal(notifications: bool, number: bool) -> Option<&'static str> {
     match (notifications, number) {
         (true, true) => None,
@@ -962,22 +962,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_message_shows_its_sender_name_and_subject(cx: &mut gpui_kit::TestAppContext) {
-        let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
-        let notice = cx.update(|cx| notice(alert, cx));
-        assert_eq!((&*notice.title, &*notice.body), ("Grace Hopper", "Lunch?"));
-    }
-
-    #[gpui_kit::test]
-    fn a_sender_without_a_name_shows_the_address(cx: &mut gpui_kit::TestAppContext) {
-        let alert = message(Some(grace(None)), Some("Lunch?"), false);
-        assert_eq!(cx.update(|cx| notice(alert, cx).title), "grace@example.org");
-    }
-
-    #[gpui_kit::test]
-    fn an_encrypted_message_says_so_instead_of_a_subject(cx: &mut gpui_kit::TestAppContext) {
-        let alert = message(Some(grace(None)), None, true);
-        assert_eq!(cx.update(|cx| notice(alert, cx).body), "Encrypted message");
+    fn a_message_shows_its_sender_and_only_what_the_settings_and_its_encryption_allow(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let named = || Some(grace(Some("Grace Hopper")));
+        let sender_only = Alert {
+            shows: NotifyShows::SenderOnly,
+            ..message(named(), None, true)
+        };
+        let shown = [
+            message(named(), Some("Lunch?"), false),
+            message(Some(grace(None)), None, true),
+            sender_only,
+        ]
+        .map(|alert| {
+            let notice = cx.update(|cx| notice(alert, cx));
+            (notice.title, notice.body)
+        });
+        let expected = [
+            ("Grace Hopper", "Lunch?"),
+            ("grace@example.org", "Encrypted message"),
+            ("Grace Hopper", ""),
+        ];
+        assert_eq!(
+            shown,
+            expected.map(|(title, body)| (title.to_owned(), body.to_owned()))
+        );
     }
 
     #[test]
@@ -985,21 +995,6 @@ mod tests {
         assert_eq!(
             [None, Some(0), Some(1), Some(1200)].map(dock_badge),
             [None, None, Some("1".into()), Some("1200".into())]
-        );
-    }
-
-    #[test]
-    fn a_refusal_is_one_line_in_the_log() {
-        let lines = [(true, true), (true, false), (false, true), (false, false)]
-            .map(|(notifications, number)| refusal(notifications, number));
-        assert_eq!(
-            lines,
-            [
-                None,
-                Some("macOS doesn't let Merle show a number on its icon"),
-                Some("macOS doesn't let Merle show notifications"),
-                Some("macOS doesn't let Merle show notifications or a number on its icon"),
-            ]
         );
     }
 
@@ -1068,22 +1063,14 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_window_quits_after_a_restart_once_keep_running_is_off() {
-        let (_, keep_running) = load(&state(&Notifier::default(), false));
-        assert!(!keep_running);
-    }
-
-    #[test]
-    fn keep_running_is_on_by_default_and_survives_a_restart() {
-        assert!(load("").1);
-        assert!(load(&state(&Notifier::default(), true)).1);
-    }
-
-    #[test]
-    fn the_keep_running_setting_leaves_the_queue_readable() {
+    fn keep_running_is_on_until_turned_off_and_survives_a_restart_with_the_queue() {
+        assert!(load("").1, "on by default");
         let mut notifier = Notifier::default();
         notifier.set_quiet(true, &Settings::default());
-        assert!(load(&state(&notifier, false)).0.quiet());
+        for keep_running in [true, false] {
+            let (queue, kept) = load(&state(&notifier, keep_running));
+            assert_eq!((queue.quiet(), kept), (true, keep_running));
+        }
     }
 
     #[test]
@@ -1253,11 +1240,19 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_counts_one_or_several_messages() {
-        let work = ["Work".to_owned()];
+    fn a_summary_counts_its_messages_and_accounts() {
+        let accounts = ["Work", "Home"].map(str::to_owned);
         assert_eq!(
-            [1, 5].map(|count| summary_title(count, &work)),
-            ["1 new message in Work", "5 new messages in Work"]
+            [
+                summary_title(1, &accounts[..1]),
+                summary_title(5, &accounts[..1]),
+                summary_title(3, &accounts),
+            ],
+            [
+                "1 new message in Work",
+                "5 new messages in Work",
+                "3 new messages in 2 accounts"
+            ]
         );
     }
 
@@ -1400,16 +1395,6 @@ mod tests {
             told(cx),
             [("New mail in demo2@example.org".to_owned(), String::new())]
         );
-    }
-
-    #[gpui_kit::test]
-    fn sender_only_tells_the_system_no_subject(cx: &mut gpui_kit::TestAppContext) {
-        let alert = Alert {
-            shows: NotifyShows::SenderOnly,
-            ..message(Some(grace(Some("Grace Hopper"))), None, true)
-        };
-        let notice = cx.update(|cx| notice(alert, cx));
-        assert_eq!((&*notice.title, &*notice.body), ("Grace Hopper", ""));
     }
 
     /// Keeps a demo account that notifies only from Primary, and answers with its Inbox.
@@ -1601,12 +1586,6 @@ mod tests {
             notices,
             expected.map(|(title, body)| (title.to_owned(), body.to_owned()))
         );
-    }
-
-    #[test]
-    fn a_summary_of_several_accounts_says_how_many() {
-        let accounts = ["Work", "Home"].map(str::to_owned);
-        assert_eq!(summary_title(3, &accounts), "3 new messages in 2 accounts");
     }
 
     #[gpui_kit::test]

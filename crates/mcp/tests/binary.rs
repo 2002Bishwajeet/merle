@@ -97,11 +97,12 @@ async fn works_on_a_store_the_app_is_syncing() {
     let marked = call_tool(data_home.path(), "mark_read", serde_json::json!({"ids": [1]})).await;
     let switched = merle_mcp(data_home.path(), &["tools", "on", "1", "trash"]).await;
     let agents = store.settings().unwrap().agents;
+    let why = String::from_utf8_lossy(&switched.stderr);
     assert_eq!(
         (
             text.contains(SECRET),
             store.agent_changes(1).unwrap().len(),
-            switched.status.success(),
+            switched.status.success() || !why.contains("takes no arguments"),
             agents.allows_tool(AccountId(1), AgentTool::Trash)
         ),
         (true, 1, false, false),
@@ -223,13 +224,6 @@ async fn call_tool(data_home: &Path, tool: &'static str, arguments: serde_json::
 }
 
 #[tokio::test]
-async fn decrypts_messages_of_accounts_in_the_decryption_setting() {
-    let data_home = TempDir::new().unwrap();
-    store_with_encrypted_message(data_home.path(), true);
-    assert!(read_encrypted_message(data_home.path()).await.contains(SECRET));
-}
-
-#[tokio::test]
 async fn shows_a_placeholder_when_the_decryption_setting_is_unset() {
     let data_home = TempDir::new().unwrap();
     store_with_encrypted_message(data_home.path(), false);
@@ -245,28 +239,6 @@ async fn merle_mcp(data_home: &Path, args: &[&str]) -> std::process::Output {
         .output()
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn the_binary_agents_run_switches_no_tool() {
-    let data_home = TempDir::new().unwrap();
-    store_with_encrypted_message(data_home.path(), false);
-    let output = merle_mcp(data_home.path(), &["tools", "on", "1", "mark_read"]).await;
-    let agents = Store::open(&data_home.path().join("mail.db"), &TestKey.key().unwrap())
-        .unwrap()
-        .settings()
-        .unwrap()
-        .agents;
-    let why = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        (
-            output.status.success(),
-            why.contains("takes no arguments"),
-            agents.tools
-        ),
-        (false, true, Vec::new()),
-        "{why}"
-    );
 }
 
 #[tokio::test]

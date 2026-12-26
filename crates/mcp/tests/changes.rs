@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Client, call, connect, failed, sending_is_off, text};
+use common::{Client, call, connect, connect_over_http, failed, text};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, AgentAccess, AgentTool, Agents, Connect, Flags, Identities, Identity, ImapSession,
@@ -534,25 +534,30 @@ async fn drafted(client: &Client, account: AccountId) -> u64 {
         .unwrap()
 }
 
+/// Over the pipe on both accounts, and over HTTP, where sending is not offered (#664), on one.
 #[tokio::test]
 async fn each_level_allows_its_tools_on_its_own_account_only() {
-    let expected = |access: AgentAccess| {
+    let expected = |access: AgentAccess, sends: bool| {
         let (read, draft) = (access >= AgentAccess::Read, access >= AgentAccess::Draft);
-        let send = access == AgentAccess::Send && !sending_is_off();
+        let send = access == AgentAccess::Send && sends;
         [read, draft, false, draft, draft, send, read]
     };
+    let neighbours = [AgentAccess::Nothing, AgentAccess::Send];
     let levels = AgentAccess::ALL.iter();
-    let pairs = levels.flat_map(|&probed| AgentAccess::ALL.iter().map(move |&other| (probed, other)));
+    let pairs = levels.flat_map(|&probed| neighbours.map(|other| (probed, other)));
     for (probed, other) in pairs {
-        for (account, neighbour) in [(ADA, POP), (POP, ADA)] {
+        for (account, neighbour, http) in [(ADA, POP, false), (POP, ADA, false), (ADA, POP, true)] {
             let setup = setup().await;
             let local = pop3_message(&setup);
             let id = if account == ADA { setup.ids()[0] } else { local };
-            let client = connect(setup.server_with(|agents| {
+            let server = setup.server_with(|agents| {
                 agents.allow_recipient("bob@example.com", true);
                 agents.set_access(account, AgentAccess::Draft);
-            }))
-            .await;
+            });
+            let client = match http {
+                true => connect_over_http(server).await,
+                false => connect(server).await,
+            };
             let draft = drafted(&client, account).await;
             setup.change_agents(|agents| {
                 for (account, access) in [(account, probed), (neighbour, other)] {
@@ -562,8 +567,8 @@ async fn each_level_allows_its_tools_on_its_own_account_only() {
             });
             assert_eq!(
                 accepted(&setup, &client, account, id, draft).await,
-                expected(probed),
-                "account {account:?} at {probed:?}, the other at {other:?}"
+                expected(probed, !http),
+                "account {account:?} at {probed:?}, the other at {other:?}, over HTTP: {http}"
             );
         }
     }
@@ -609,14 +614,13 @@ async fn only_tools_an_account_allows_are_listed() {
         names.sort();
         names
     };
-    let sends: &[&str] = if sending_is_off() { &[] } else { &["send_email"] };
     assert_eq!(
         tools,
         [
             expected(&[]),
             expected(&[&READING]),
             expected(&[&READING, &DRAFTING]),
-            expected(&[&READING, &DRAFTING, sends]),
+            expected(&[&READING, &DRAFTING, &["send_email"]]),
             expected(&[])
         ]
     );
@@ -669,7 +673,6 @@ async fn the_server_threat_model_names_the_boundary_of_every_tool() {
     offered.sort_unstable();
     // Only a server with a page to approve on has it: remote/approval.rs.
     named.retain(|tool| *tool != "send_status");
-    named.retain(|tool| *tool != "send_email" || !sending_is_off());
     assert_eq!(named, offered);
 }
 

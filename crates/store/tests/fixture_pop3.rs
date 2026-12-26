@@ -5,19 +5,16 @@
 mod common;
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use common::{account, key};
 use engine::{
-    Account, AccountId, Flags, ImapSession, MailboxRole, Pacing, Pop3Session, Protocol, Result, SyncEvent,
-    TlsMode, poll_pop3, watch_pop3,
+    Account, AccountId, Flags, ImapSession, MailboxRole, Pop3Session, Protocol, Result, SyncEvent, TlsMode,
+    poll_pop3,
 };
 use fixture::ALICE;
 use mail_pop3::Session;
 use mail_store::Store;
 use tempfile::TempDir;
-use tokio::sync::Notify;
-use tokio::sync::mpsc::unbounded_channel;
 
 const ACCOUNT: AccountId = AccountId(1);
 
@@ -44,7 +41,7 @@ fn pop3_account() -> Account {
 
 fn open() -> (TempDir, Store) {
     let dir = TempDir::new().unwrap();
-    let mut store = Store::open(&dir.path().join("mail.db"), &key()).unwrap();
+    let mut store = Store::open_new(&dir.path().join("mail.db"), &key()).unwrap();
     store.save_account(&pop3_account()).unwrap();
     (dir, store)
 }
@@ -91,100 +88,33 @@ async fn deliver(n: usize) {
 }
 
 #[tokio::test]
-async fn a_poll_downloads_the_whole_inbox_and_leaves_it_on_the_server() {
+async fn polls_download_each_message_once_and_leave_those_younger_than_the_rule_on_the_server() {
     if !fresh_fixture() {
         return;
     }
     let (_dir, mut store) = open();
+    let seeded = fixture::seeded("INBOX");
     poll(&mut store, None).await.unwrap();
     assert_eq!(
         (inbox_message_ids(&store).len(), on_server().await),
-        (fixture::seeded("INBOX"), fixture::seeded("INBOX"))
+        (seeded, seeded)
     );
-}
-
-#[tokio::test]
-async fn a_second_poll_downloads_nothing_twice() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
-    poll(&mut store, None).await.unwrap();
-    poll(&mut store, None).await.unwrap();
-    assert_eq!(inbox_message_ids(&store).len(), fixture::seeded("INBOX"));
-}
-
-#[tokio::test]
-async fn a_later_poll_downloads_only_the_new_mail() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
-    poll(&mut store, None).await.unwrap();
     deliver(1).await;
     let mut events = Vec::new();
-    poll_pop3(&mut login().await.unwrap(), &mut store, ACCOUNT, None, |e| {
+    poll_pop3(&mut login().await.unwrap(), &mut store, ACCOUNT, Some(7), |e| {
         events.push(e);
     })
     .await
     .unwrap();
-    let newest = inbox_message_ids(&store).pop();
-    assert_eq!(
-        (events.len(), newest.as_deref()),
-        (1, Some("new-1@rust-mail.test"))
-    );
-}
-
-#[tokio::test]
-async fn zero_days_deletes_from_the_server_once_stored() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
-    poll(&mut store, Some(0)).await.unwrap();
-    assert_eq!(
-        (inbox_message_ids(&store).len(), on_server().await),
-        (fixture::seeded("INBOX"), 0)
-    );
-}
-
-#[tokio::test]
-async fn mail_younger_than_the_rule_stays_on_the_server() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
+    let ids = inbox_message_ids(&store);
+    assert_eq!((events.len(), ids.len()), (1, seeded + 1));
+    assert_eq!(ids.last().map(String::as_str), Some("new-1@rust-mail.test"));
     poll(&mut store, Some(7)).await.unwrap();
-    poll(&mut store, Some(7)).await.unwrap();
-    assert_eq!(on_server().await, fixture::seeded("INBOX"));
+    assert_eq!(on_server().await, seeded + 1);
 }
 
 #[tokio::test]
-async fn a_local_delete_never_reaches_the_server_and_is_not_downloaded_again() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
-    poll(&mut store, None).await.unwrap();
-    let mailboxes = store.mailboxes(ACCOUNT).unwrap();
-    let (inbox_id, mailbox) = mailboxes.into_iter().find(|(_, m)| m.name == "INBOX").unwrap();
-    let delete = engine::Action::Delete {
-        messages: engine::Messages {
-            mailbox: "INBOX".into(),
-            uid_validity: mailbox.sync.unwrap().uid_validity,
-            uids: store.uids(inbox_id).unwrap(),
-        },
-    };
-    store.queue(ACCOUNT, &delete).unwrap();
-    poll(&mut store, None).await.unwrap();
-    assert_eq!(
-        (inbox_message_ids(&store).len(), on_server().await),
-        (0, fixture::seeded("INBOX"))
-    );
-}
-
-#[tokio::test]
-async fn local_archive_trash_and_flags_never_reach_the_server_or_download_again() {
+async fn local_archive_trash_delete_and_flags_never_reach_the_server_or_download_again() {
     if !fresh_fixture() {
         return;
     }
@@ -212,8 +142,11 @@ async fn local_archive_trash_and_flags_never_reach_the_server_or_download_again(
             to: "Archive".into(),
         },
         engine::Action::Move {
-            messages: messages(&uids[1..]),
+            messages: messages(&uids[1..uids.len() - 1]),
             to: "Trash".into(),
+        },
+        engine::Action::Delete {
+            messages: messages(&uids[uids.len() - 1..]),
         },
     ];
     for action in &actions {
@@ -231,7 +164,7 @@ async fn local_archive_trash_and_flags_never_reach_the_server_or_download_again(
     let seeded = fixture::seeded("INBOX");
     assert_eq!(
         (local, store.next_action(ACCOUNT).unwrap(), on_server().await),
-        (vec![0, 1, seeded - 1], None, seeded)
+        (vec![0, 1, seeded - 2], None, seeded)
     );
 }
 
@@ -275,46 +208,4 @@ async fn a_connection_lost_mid_download_resumes_without_duplicates_or_loss() {
             0
         )
     );
-}
-
-#[tokio::test]
-async fn the_watcher_downloads_new_mail_when_woken() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
-    let (sender, mut events) = unbounded_channel();
-    let wake = Notify::new();
-    let mut pacing = Pacing::default();
-    let watcher = watch_pop3(
-        login,
-        tokio::time::sleep,
-        || wake.notified(),
-        &mut pacing,
-        &mut store,
-        ACCOUNT,
-        None,
-        move |event| drop(sender.send(event)),
-    );
-    let test = async {
-        let mut watching = 0;
-        while let Some(event) = events.recv().await {
-            match event {
-                SyncEvent::Watching if watching == 0 => {
-                    watching += 1;
-                    deliver(1).await;
-                    wake.notify_one();
-                }
-                SyncEvent::Progress { done, total, .. } if watching == 1 => return (done, total),
-                _ => {}
-            }
-        }
-        panic!("the watcher stopped");
-    };
-    tokio::select! {
-        stopped = watcher => panic!("the watcher stopped: {stopped:?}"),
-        found = tokio::time::timeout(Duration::from_secs(30), test) => {
-            assert_eq!(found.expect("no new mail within 30 s"), (1, 1));
-        }
-    }
 }

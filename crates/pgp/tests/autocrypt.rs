@@ -23,83 +23,52 @@ fn with_header(value: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_key_kept_as_bytes_reads_back() {
-    let (_, key, _) = ann();
-    assert_eq!(PublicKey::from_bytes(&key.to_bytes().unwrap()).unwrap(), key);
-}
-
-#[test]
-fn an_autocrypt_header_offers_the_key_for_its_address() {
-    let (address, key, _) = ann();
-    let raw = with_header(&autocrypt_header(&address.email, &key).unwrap());
-    assert_eq!(autocrypt_key(&raw, "Ann@Example.org"), Some(key));
-}
-
-#[test]
-fn an_autocrypt_header_is_folded_into_short_lines() {
+fn an_autocrypt_header_offers_the_key_for_its_address_in_short_lines() {
     let (address, key, _) = ann();
     let header = autocrypt_header(&address.email, &key).unwrap();
     assert!(header.lines().all(|line| line.len() <= 78), "{header}");
+    for value in [
+        header.clone(),
+        format!("_note=hi; prefer-encrypt=mutual; {header}"),
+    ] {
+        let offered = autocrypt_key(&with_header(&value), "Ann@Example.org");
+        assert_eq!(offered.as_ref(), Some(&key), "{value}");
+    }
 }
 
 #[test]
-fn an_autocrypt_header_for_another_address_is_ignored() {
-    let (address, key, _) = ann();
-    let raw = with_header(&autocrypt_header(&address.email, &key).unwrap());
-    assert_eq!(autocrypt_key(&raw, "mallory@example.org"), None);
-}
-
-#[test]
-fn an_autocrypt_header_with_an_unknown_critical_attribute_is_ignored() {
-    let (address, key, _) = ann();
-    let header = autocrypt_header(&address.email, &key).unwrap();
-    let raw = with_header(&format!("future=1; {header}"));
-    assert_eq!(autocrypt_key(&raw, &address.email), None);
-}
-
-#[test]
-fn an_autocrypt_header_keeps_its_key_beside_non_critical_attributes() {
+fn an_autocrypt_header_that_breaks_the_rules_offers_nothing() {
     let (address, key, _) = ann();
     let header = autocrypt_header(&address.email, &key).unwrap();
-    let raw = with_header(&format!("_note=hi; prefer-encrypt=mutual; {header}"));
-    assert_eq!(autocrypt_key(&raw, &address.email), Some(key));
+    for (what, raw, sender) in [
+        ("for another address", with_header(&header), "mallory@example.org"),
+        (
+            "an unknown critical attribute",
+            with_header(&format!("future=1; {header}")),
+            "ann@example.org",
+        ),
+        (
+            "two headers",
+            with_header(&format!("{header}\r\nAutocrypt: {header}")),
+            "ann@example.org",
+        ),
+        (
+            "broken key data",
+            with_header("addr=ann@example.org; keydata=bm90IGEga2V5"),
+            "ann@example.org",
+        ),
+    ] {
+        assert_eq!(autocrypt_key(&raw, sender), None, "{what}");
+    }
 }
 
 #[test]
-fn two_autocrypt_headers_for_the_sender_offer_nothing() {
-    let (address, key, _) = ann();
-    let header = autocrypt_header(&address.email, &key).unwrap();
-    let raw =
-        format!("From: ann@example.org\r\nAutocrypt: {header}\r\nAutocrypt: {header}\r\n\r\nHello.\r\n");
-    assert_eq!(autocrypt_key(raw.as_bytes(), &address.email), None);
-}
-
-#[test]
-fn an_autocrypt_header_with_broken_key_data_is_ignored() {
-    let raw = with_header("addr=ann@example.org; keydata=bm90IGEga2V5");
-    assert_eq!(autocrypt_key(&raw, "ann@example.org"), None);
-}
-
-#[test]
-fn a_message_without_an_autocrypt_header_offers_nothing() {
-    let raw = b"From: ann@example.org\r\n\r\nHello.\r\n";
-    assert_eq!(autocrypt_key(raw, "ann@example.org"), None);
-}
-
-#[test]
-fn an_exported_secret_key_imports_again_with_its_passphrase() {
-    let (address, key, store) = ann();
-    let armored = export_secret_key(&key.fingerprint(), "correct horse", &store).unwrap();
-    let mut other = MemoryStore::default();
-    let imported = import_secret_key(&armored, "correct horse", &mut other).unwrap();
-    assert_eq!((imported, address.email.as_str()), (key, "ann@example.org"));
-}
-
-#[test]
-fn an_exported_secret_key_needs_its_passphrase() {
+fn an_exported_secret_key_imports_again_only_with_its_passphrase() {
     let (_, key, store) = ann();
     let armored = export_secret_key(&key.fingerprint(), "correct horse", &store).unwrap();
-    assert!(import_secret_key(&armored, "", &mut MemoryStore::default()).is_err());
+    let import = |passphrase| import_secret_key(&armored, passphrase, &mut MemoryStore::default());
+    assert_eq!(import("correct horse").unwrap(), key);
+    assert!(import("").is_err());
 }
 
 #[test]

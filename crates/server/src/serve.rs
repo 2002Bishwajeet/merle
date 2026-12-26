@@ -140,6 +140,19 @@ pub(crate) fn trusted() -> (Arc<ClientConfig>, SmtpLogin) {
     }
 }
 
+/// `usual`.
+#[cfg(not(feature = "testing"))]
+fn usual_or(_variable: &str, usual: Duration) -> Duration {
+    usual
+}
+
+/// `usual`, or the milliseconds that `variable` of the environment is set to.
+#[cfg(feature = "testing")]
+fn usual_or(variable: &str, usual: Duration) -> Duration {
+    let set = std::env::var(variable).ok().and_then(|set| set.parse().ok());
+    set.map_or(usual, Duration::from_millis)
+}
+
 struct Server<'a> {
     runtime: &'a Runtime,
     store: Store,
@@ -340,7 +353,7 @@ impl Server<'_> {
     async fn run(mut self, mut reports: UnboundedReceiver<Report>, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         let (mut look_at, mut clean_up_at) = (Instant::now(), Instant::now());
-        let mut look_for_accounts = interval(LOOK_FOR_ACCOUNTS);
+        let mut look_for_accounts = interval(usual_or("MERLE_TEST_LOOK", LOOK_FOR_ACCOUNTS));
         loop {
             tokio::select! {
                 () = &mut stop => break,
@@ -379,7 +392,8 @@ impl Server<'_> {
             .values_mut()
             .filter_map(|syncing| syncing.worker.take())
             .collect();
-        wait_for_rounds(workers.iter().filter_map(Worker::send_round).collect(), FINISH).await;
+        let finish = usual_or("MERLE_TEST_FINISH", FINISH);
+        wait_for_rounds(workers.iter().filter_map(Worker::send_round).collect(), finish).await;
         let stopping = async {
             for worker in workers {
                 worker.stop().await;

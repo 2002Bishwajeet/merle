@@ -162,58 +162,29 @@ mod tests {
     }
 
     #[test]
-    fn today_shows_the_time() {
-        assert_eq!(short(minutes_ago(37), now(), &TimeZone::UTC), "17:23");
-    }
-
-    #[test]
-    fn earlier_this_year_shows_month_and_day() {
-        assert_eq!(short(minutes_ago(2 * 24 * 60), now(), &TimeZone::UTC), "Dec 8");
-    }
-
-    #[test]
-    fn earlier_years_show_the_year() {
-        assert_eq!(
-            short(minutes_ago(400 * 24 * 60), now(), &TimeZone::UTC),
-            "Nov 5, 2025"
-        );
-    }
-
-    #[test]
-    fn today_is_the_local_day() {
+    fn a_short_date_is_the_time_of_the_local_today_and_has_the_year_of_earlier_ones() {
         let tokyo = TimeZone::fixed(Offset::constant(9));
-        assert_eq!(short(minutes_ago(10 * 60), now(), &tokyo), "Dec 10");
-    }
-
-    fn hours_on(hours: u64) -> SystemTime {
-        now() + Duration::from_secs(hours * 60 * 60)
-    }
-
-    #[test]
-    fn a_time_later_today_says_today() {
-        assert_eq!(when(hours_on(3), now(), &TimeZone::UTC), "Today, 21:00");
-    }
-
-    #[test]
-    fn a_time_tomorrow_says_tomorrow() {
-        assert_eq!(when(hours_on(14), now(), &TimeZone::UTC), "Tomorrow, 08:00");
+        for (minutes, zone, expected) in [
+            (37, &TimeZone::UTC, "17:23"),
+            (10 * 60, &tokyo, "Dec 10"),
+            (2 * 24 * 60, &TimeZone::UTC, "Dec 8"),
+            (400 * 24 * 60, &TimeZone::UTC, "Nov 5, 2025"),
+        ] {
+            assert_eq!(short(minutes_ago(minutes), now(), zone), expected);
+        }
     }
 
     #[test]
-    fn a_time_within_the_week_names_the_day() {
-        assert_eq!(when(hours_on(4 * 24), now(), &TimeZone::UTC), "Mon, 18:00");
-    }
-
-    #[test]
-    fn a_time_further_on_has_the_date() {
-        assert_eq!(when(hours_on(10 * 24), now(), &TimeZone::UTC), "Dec 20, 18:00");
-    }
-
-    #[test]
-    fn a_time_next_year_has_the_year() {
-        assert_eq!(
-            when(hours_on(30 * 24), now(), &TimeZone::UTC),
-            "Jan 9, 2027, 18:00"
-        );
+    fn a_time_to_come_names_the_day_within_a_week_and_the_date_after_it() {
+        for (hours, expected) in [
+            (3, "Today, 21:00"),
+            (14, "Tomorrow, 08:00"),
+            (4 * 24, "Mon, 18:00"),
+            (10 * 24, "Dec 20, 18:00"),
+            (30 * 24, "Jan 9, 2027, 18:00"),
+        ] {
+            let time = now() + Duration::from_secs(hours * 60 * 60);
+            assert_eq!(when(time, now(), &TimeZone::UTC), expected);
+        }
     }
 }

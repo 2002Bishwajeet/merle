@@ -1110,7 +1110,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn store(dir: &TempDir) -> Store {
-        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .save_account(&Account {
                 id: AccountId(1),
@@ -1179,19 +1179,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_saved_draft_reads_back_whole() {
+    fn a_draft_reads_back_whole_until_it_is_replaced_or_removed() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let saved = draft(4, Some((MessageId(9), Answer::ReplyAll)));
         store.put_draft(&saved).unwrap();
         assert_eq!(store.draft(4).unwrap(), Some(saved));
-    }
-
-    #[test]
-    fn saving_again_replaces_the_draft() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        store.put_draft(&draft(4, None)).unwrap();
         let edited = LocalDraft {
             text: "Edited".into(),
             attachments: Vec::new(),
@@ -1200,6 +1193,12 @@ pub(crate) mod tests {
         };
         store.put_draft(&edited).unwrap();
         assert_eq!(store.draft(4).unwrap(), Some(edited));
+        store.remove_draft(4).unwrap();
+        let images: u32 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM draft_images", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((store.draft(4).unwrap(), images), (None, 0));
     }
 
     #[test]
@@ -1263,19 +1262,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_removed_draft_is_gone() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        store.put_draft(&draft(1, None)).unwrap();
-        store.remove_draft(1).unwrap();
-        let images: u32 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM draft_images", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!((store.draft(1).unwrap(), images), (None, 0));
-    }
-
-    #[test]
     fn draft_ids_handed_out_later_are_above_every_kept_draft() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
@@ -1296,22 +1282,6 @@ pub(crate) mod tests {
     }
 
     const HOLD: Duration = Duration::from_secs(10);
-
-    #[test]
-    fn a_draft_unsent_in_its_hold_is_back_among_the_drafts_being_written() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        handed_over(&mut store, 1, Some(HOLD));
-        let unsent = store.unsend(1).unwrap();
-        assert_eq!(
-            (
-                unsent,
-                store.draft_for(AccountId(1), None).unwrap().map(|draft| draft.id),
-                store.drafts_to_send(AccountId(1)).unwrap()
-            ),
-            (true, Some(1), vec![])
-        );
-    }
 
     #[test]
     fn a_held_draft_is_not_due_until_its_hold_ends() {
@@ -1353,10 +1323,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn quitting_ends_every_hold() {
+    fn quitting_ends_every_hold_and_leaves_scheduled_drafts_to_their_time() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
+        let now = SystemTime::now();
         handed_over(&mut store, 1, Some(HOLD));
+        scheduled(&mut store, 2, now + DAY);
         let ended = store.send_held_now().unwrap();
         let due = ids(store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap());
         assert_eq!((ended, due), (1, vec![1]));
@@ -1391,20 +1363,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_scheduled_draft_is_due_at_its_time_and_not_before() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        scheduled(&mut store, 1, noon() + DAY);
-        assert_eq!(
-            (
-                ids(store.take_drafts_due(AccountId(1), noon()).unwrap()),
-                ids(store.take_drafts_due(AccountId(1), noon() + DAY).unwrap()),
-            ),
-            (vec![], vec![1])
-        );
-    }
-
-    #[test]
     fn a_scheduled_draft_survives_a_restart_and_goes_once_overdue() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
@@ -1412,18 +1370,9 @@ pub(crate) mod tests {
         drop(store);
         let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let next = store.next_send_at(AccountId(1)).unwrap();
+        let early = ids(store.take_drafts_due(AccountId(1), noon()).unwrap());
         let due = ids(store.take_drafts_due(AccountId(1), noon() + DAY * 2).unwrap());
-        assert_eq!((next, due), (Some(noon() + DAY), vec![1]));
-    }
-
-    #[test]
-    fn quitting_leaves_scheduled_drafts_to_their_time() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        scheduled(&mut store, 1, noon() + DAY);
-        let ended = store.send_held_now().unwrap();
-        let due = ids(store.take_drafts_due(AccountId(1), noon()).unwrap());
-        assert_eq!((ended, due), (0, vec![]));
+        assert_eq!((next, early, due), (Some(noon() + DAY), vec![], vec![1]));
     }
 
     fn departures(store: &Store) -> Vec<(u64, Departure)> {
@@ -1492,19 +1441,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_scheduled_draft_is_back_among_the_drafts_and_no_longer_listed() {
+    fn a_draft_unsent_in_its_hold_or_before_its_time_is_back_among_the_drafts_being_written() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
+        let unsend = |store: &mut Store| {
+            assert!(store.unsend(1).unwrap());
+            let writing = store.draft_for(AccountId(1), None).unwrap();
+            assert_eq!(writing.map(|draft| draft.id), Some(1));
+            assert_eq!(store.drafts_to_send(AccountId(1)).unwrap(), []);
+            assert_eq!(store.scheduled_drafts().unwrap(), []);
+        };
+        handed_over(&mut store, 1, Some(HOLD));
+        unsend(&mut store);
         scheduled(&mut store, 1, noon() + DAY);
-        let unsent = store.unsend(1).unwrap();
-        assert_eq!(
-            (
-                unsent,
-                store.draft_for(AccountId(1), None).unwrap().map(|draft| draft.id),
-                store.scheduled_drafts().unwrap().len()
-            ),
-            (true, Some(1), 0)
-        );
+        unsend(&mut store);
     }
 
     #[test]
@@ -1517,25 +1467,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn undo_send_waits_10_seconds_until_set_otherwise() {
+    fn undo_send_waits_10_seconds_until_set_to_5_to_30() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
-        let default = store.undo_send_seconds().unwrap();
-        store.set_undo_send_seconds(15).unwrap();
-        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 15));
-    }
-
-    #[test]
-    fn undo_send_outside_5_to_30_is_read_as_the_nearest_valid_value() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        let read = |store: &mut Store, seconds| {
-            store.set_undo_send_seconds(seconds).unwrap();
-            store.undo_send_seconds().unwrap()
-        };
-        assert_eq!(
-            [0, 4, 5, 30, 31, 600].map(|seconds| read(&mut store, seconds)),
-            [5, 5, 5, 30, 30, 30]
-        );
+        assert_eq!(store.undo_send_seconds().unwrap(), 10);
+        for (set, read) in [(15, 15), (0, 5), (4, 5), (5, 5), (30, 30), (31, 30), (600, 30)] {
+            store.set_undo_send_seconds(set).unwrap();
+            assert_eq!(store.undo_send_seconds().unwrap(), read, "{set}");
+        }
     }
 }

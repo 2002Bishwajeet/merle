@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn perf_a_20_mb_stored_jpeg_in_a_25_mb_message_previews_within_10_mb() {
-        let mut jpeg = noise_jpeg(1600);
+        let mut jpeg = noise_jpeg(900);
         jpeg.resize(20 << 20, 0);
         let raw = photo_message(&jpeg);
         drop(jpeg);
@@ -527,10 +527,7 @@ mod tests {
 
     #[test]
     fn perf_a_20_mb_inline_jpeg_is_held_without_a_second_copy() {
-        let mut jpeg = noise_jpeg(1600);
-        jpeg.resize(20 << 20, 0);
-        let encoded = String::from_utf8(base64_of(&jpeg)).unwrap();
-        drop(jpeg);
+        let encoded = String::from_utf8(base64_of(&vec![0xff; 20 << 20])).unwrap();
         let raw = format!(
             "Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
              --r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:p\">\r\n\

@@ -13,26 +13,6 @@ use super::common::{MemoryStore, address};
 /// (`photo-128.jpg` likewise at 128 px).
 pub const JPEG_96: &[u8] = include_bytes!("../fixtures/photo-96.jpg");
 
-/// `jpeg` grown to `len` bytes with comment segments, so it is still the same picture.
-pub fn padded(jpeg: &[u8], len: usize) -> Vec<u8> {
-    let (start, rest) = jpeg.split_at(2);
-    let mut out = start.to_vec();
-    let mut missing = len - jpeg.len();
-    while missing > 0 {
-        // A segment is its marker, its length and up to 65533 bytes of comment.
-        let mut segment = missing.min(65_537);
-        if (1..4).contains(&(missing - segment)) {
-            segment -= 4;
-        }
-        out.extend([0xff, 0xfe]);
-        out.extend(u16::try_from(segment - 2).unwrap().to_be_bytes());
-        out.resize(out.len() + segment - 4, b' ');
-        missing -= segment;
-    }
-    out.extend(rest);
-    out
-}
-
 /// A key as Merle generates it for Carol, with its secret half.
 pub fn merle_key() -> (MemoryStore, SignedSecretKey) {
     let mut store = MemoryStore::default();

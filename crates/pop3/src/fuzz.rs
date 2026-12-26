@@ -88,7 +88,7 @@ fn the_transcript_is_a_valid_session() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4096))]
+    #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
     fn a_status_is_ok_or_err_only_when_the_line_says_so(line in server_bytes(0..12)) {

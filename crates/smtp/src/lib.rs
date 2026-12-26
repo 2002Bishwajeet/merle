@@ -920,12 +920,8 @@ mod tests {
     }
 
     #[test]
-    fn gmail_saves_sent_mail_itself() {
+    fn only_gmail_saves_sent_mail_itself() {
         assert!(server_saves_sent("SMTP.gmail.com."));
-    }
-
-    #[test]
-    fn other_servers_need_a_sent_copy() {
         assert!(!server_saves_sent("mail.example.org"));
     }
 }

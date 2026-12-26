@@ -222,7 +222,7 @@ fn sigint_stops_a_server_whose_mail_server_never_answers() {
     account.port = silent.local_addr().unwrap().port();
     home.save(&account, "secret");
     home.send(7, &account, "Hello");
-    let running = home.start();
+    let running = Running::new(home.command().env("MERLE_TEST_FINISH", "500"));
     running.wait_for_log("runs, accounts: 1");
     silent.accept().unwrap();
     running.stop("INT").cleanly();
@@ -239,14 +239,22 @@ fn the_server_listens_on_no_port() {
         _ => &["sudo", "-n", "--preserve-env", "unshare", "-n"],
     };
     let script = r#"
-        "$@" & server=$!
-        sleep 3
+        "$@" 2> log & server=$!
+        for _ in $(seq 300); do
+            grep -q "runs, accounts" log && break
+            sleep 0.1
+        done
+        sleep 0.5
         cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6
         kill -s TERM $server
-        wait $server"#;
+        wait $server
+        ended=$?
+        cat log >&2
+        exit $ended"#;
     let server = home.command();
     let mut command = Command::new(own_network[0]);
     command.args(&own_network[1..]).args(["sh", "-c", script, "sh"]);
+    command.current_dir(home.directory());
     command.arg(server.get_program()).args(server.get_args());
     for (name, value) in server.get_envs() {
         if let Some(value) = value {

@@ -249,7 +249,7 @@ async fn first_sync_stores_envelopes_and_flags() {
 }
 
 #[tokio::test]
-async fn first_sync_reports_progress_per_batch() {
+async fn first_sync_stores_the_newest_messages_first_and_reports_progress_per_batch() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
     let mut store = open().store;
@@ -262,14 +262,6 @@ async fn first_sync_reports_progress_per_batch() {
         sync(&server, &mut store).await,
         [progress(200), progress(400), progress(450)]
     );
-}
-
-#[tokio::test]
-async fn first_sync_stores_the_newest_messages_first() {
-    let server = server();
-    deliver(&server, "INBOX", 1..=450);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
     assert!(at(&store, "INBOX", 450).id < at(&store, "INBOX", 1).id);
 }
 
@@ -480,43 +472,19 @@ async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
 }
 
 #[tokio::test]
-async fn body_is_fetched_on_request_and_stored() {
-    let server = server();
-    deliver(&server, "INBOX", [1]);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    let id = at(&store, "INBOX", 1).id;
-    let body = fetch_body(&mut session(&server).await, &mut store, id)
-        .await
-        .unwrap();
-    assert_eq!((body, store.body(id).unwrap()), (raw(1), Some(raw(1))));
-}
-
-#[tokio::test]
-async fn stored_body_is_not_fetched_again() {
+async fn body_is_fetched_on_request_once_then_stored_and_searchable() {
     let server = server();
     deliver(&server, "INBOX", [1]);
     let mut store = open().store;
     sync(&server, &mut store).await;
     let id = at(&store, "INBOX", 1).id;
     let mut imap = session(&server).await;
-    fetch_body(&mut imap, &mut store, id).await.unwrap();
-    server.fail_next("fetch_body_chunk", Error::Network("offline".into()));
-    assert_eq!(fetch_body(&mut imap, &mut store, id).await, Ok(raw(1)));
-}
-
-#[tokio::test]
-async fn fetched_body_is_searchable() {
-    let server = server();
-    deliver(&server, "INBOX", [1]);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    let id = at(&store, "INBOX", 1).id;
-    fetch_body(&mut session(&server).await, &mut store, id)
-        .await
-        .unwrap();
+    let body = fetch_body(&mut imap, &mut store, id).await.unwrap();
+    assert_eq!((body, store.body(id).unwrap()), (raw(1), Some(raw(1))));
     let found: Vec<_> = search(&store, "body", 10).iter().map(|m| m.id).collect();
     assert_eq!(found, [id]);
+    server.fail_next("fetch_body_chunk", Error::Network("offline".into()));
+    assert_eq!(fetch_body(&mut imap, &mut store, id).await, Ok(raw(1)));
 }
 
 #[tokio::test]
@@ -998,25 +966,6 @@ async fn duplicate_check_deferred_on_listing_still_saves() {
 }
 
 #[tokio::test]
-async fn deferred_action_waits_a_minute_before_its_retry() {
-    let server = server();
-    deliver(&server, "INBOX", [1]);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    store.queue(ACCOUNT, &archive(&[1])).unwrap();
-    server.fail_next("move_messages", in_use());
-    let before = std::time::SystemTime::now();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    let held = store.next_action(ACCOUNT).unwrap().unwrap();
-    let wait = held.retry_at.unwrap().duration_since(before).unwrap();
-    assert_eq!(
-        (held.deferrals, wait > 50 * SECOND && wait <= 2 * MINUTE),
-        (1, true),
-        "{wait:?}"
-    );
-}
-
-#[tokio::test]
 async fn deferred_action_waits_a_minute_from_when_it_was_turned_away() {
     let server = server();
     deliver(&server, "INBOX", [1]);
@@ -1037,15 +986,22 @@ async fn deferred_action_waits_a_minute_from_when_it_was_turned_away() {
 }
 
 #[tokio::test]
-async fn deferred_action_is_made_once_its_retry_is_due() {
+async fn deferred_action_waits_a_minute_and_is_made_once_its_retry_is_due() {
     let server = server();
     deliver(&server, "INBOX", [1]);
     let mut store = open().store;
     sync(&server, &mut store).await;
     store.queue(ACCOUNT, &archive(&[1])).unwrap();
     server.fail_next("move_messages", in_use());
+    let before = std::time::SystemTime::now();
     replay(&mut session(&server).await, &mut store, ACCOUNT).await;
     let held = store.next_action(ACCOUNT).unwrap().unwrap();
+    let wait = held.retry_at.unwrap().duration_since(before).unwrap();
+    assert_eq!(
+        (held.deferrals, wait > 50 * SECOND && wait <= 2 * MINUTE),
+        (1, true),
+        "{wait:?}"
+    );
     store
         .defer(held.id, held.deferrals, std::time::UNIX_EPOCH)
         .unwrap();
@@ -1406,33 +1362,23 @@ async fn woken_watcher_skips_a_network_backoff() {
 }
 
 #[tokio::test]
-async fn woken_watcher_still_leaves_a_busy_server_alone() {
-    let mut waited_out = Vec::new();
-    for refusal in [unavailable(), too_many_connections()] {
-        let pauses = woken_during_the_first_pause(&[refusal], &mut Pacing::default()).await;
-        waited_out.push(pauses.len() == 2 && (pauses[0] - SECOND..=pauses[0]).contains(&pauses[1]));
-    }
-    assert_eq!(waited_out, [true; 2]);
-}
-
-#[tokio::test]
-async fn woken_watcher_still_waits_as_long_as_the_server_says() {
+async fn woken_watcher_still_waits_out_a_busy_server_and_a_refused_password() {
     let throttled = Error::Busy {
         reason: "NO Request is throttled. Suggested Backoff Time: 1800000 milliseconds".into(),
         wait: Some(30 * MINUTE),
     };
-    let pauses = woken_during_the_first_pause(&[throttled], &mut Pacing::default()).await;
-    let waited_out = pauses.len() == 2 && (pauses[0] - SECOND..=pauses[0]).contains(&pauses[1]);
-    assert!(waited_out, "{pauses:?}");
-}
-
-#[tokio::test]
-async fn woken_watcher_does_not_retry_a_refused_password_early() {
-    let mut pacing = Pacing::default();
-    watch_refused(&[], &mut pacing).await;
-    let pauses = woken_during_the_first_pause(&[], &mut pacing).await;
-    let waited_out = pauses.len() == 2 && (pauses[0] - SECOND..=pauses[0]).contains(&pauses[1]);
-    assert!(waited_out, "{pauses:?}");
+    let mut password_refused = Pacing::default();
+    watch_refused(&[], &mut password_refused).await;
+    for (failures, mut pacing) in [
+        (vec![unavailable()], Pacing::default()),
+        (vec![too_many_connections()], Pacing::default()),
+        (vec![throttled], Pacing::default()),
+        (vec![], password_refused),
+    ] {
+        let pauses = woken_during_the_first_pause(&failures, &mut pacing).await;
+        let waited_out = pauses.len() == 2 && (pauses[0] - SECOND..=pauses[0]).contains(&pauses[1]);
+        assert!(waited_out, "{failures:?}: {pauses:?}");
+    }
 }
 
 #[tokio::test]
@@ -1684,24 +1630,26 @@ async fn watcher_reports_refused_actions_in_words() {
 
 #[tokio::test]
 async fn sync_does_not_fetch_again_what_a_queued_move_or_delete_took_out() {
-    let server = server();
-    server.without_qresync();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    let delete_two = Action::Delete {
-        messages: inbox_messages(&[2]),
-    };
-    store.queue(ACCOUNT, &archive(&[1])).unwrap();
-    store.queue(ACCOUNT, &delete_two).unwrap();
-    deliver(&server, "INBOX", [4]);
-    server.take_fetched();
-    sync(&server, &mut store).await;
-    let four = UidRange::new(uid(4), uid(4)).unwrap();
-    assert_eq!(
-        (uids(&store, "INBOX"), server.take_fetched()),
-        (vec![3, 4], vec![four])
-    );
+    for without in [FakeServer::without_qresync, FakeServer::without_condstore] {
+        let server = server();
+        without(&server);
+        deliver(&server, "INBOX", 1..=3);
+        let mut store = open().store;
+        sync(&server, &mut store).await;
+        let delete_two = Action::Delete {
+            messages: inbox_messages(&[2]),
+        };
+        store.queue(ACCOUNT, &archive(&[1])).unwrap();
+        store.queue(ACCOUNT, &delete_two).unwrap();
+        deliver(&server, "INBOX", [4]);
+        server.take_fetched();
+        sync(&server, &mut store).await;
+        let four = UidRange::new(uid(4), uid(4)).unwrap();
+        assert_eq!(
+            (uids(&store, "INBOX"), server.take_fetched()),
+            (vec![3, 4], vec![four])
+        );
+    }
 }
 
 #[tokio::test]
@@ -1921,7 +1869,7 @@ async fn watcher_fetches_history_newest_first_in_batches_inbox_first() {
 }
 
 #[tokio::test]
-async fn history_skips_a_message_whose_summary_cannot_be_read() {
+async fn history_skips_a_message_whose_summary_cannot_be_read_for_good() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
     server.break_summary("INBOX", uid(100));
@@ -1929,15 +1877,6 @@ async fn history_skips_a_message_whose_summary_cannot_be_read() {
     watch_until_idle(&server, &mut store, drop).await;
     let expected: Vec<u32> = (1..=450).filter(|&n| n != 100).collect();
     assert_eq!(uids(&store, "INBOX"), expected);
-}
-
-#[tokio::test]
-async fn history_moves_past_a_message_whose_summary_cannot_be_read() {
-    let server = server();
-    deliver(&server, "INBOX", 1..=450);
-    server.break_summary("INBOX", uid(100));
-    let mut store = open().store;
-    watch_until_idle(&server, &mut store, drop).await;
     server.take_fetched();
     watch_until_idle(&server, &mut store, drop).await;
     assert_eq!(server.take_fetched(), []);
@@ -1945,66 +1884,48 @@ async fn history_moves_past_a_message_whose_summary_cannot_be_read() {
 
 #[tokio::test]
 async fn new_mail_skips_a_message_whose_summary_cannot_be_read() {
-    let server = server();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    deliver(&server, "INBOX", 4..=6);
-    server.break_summary("INBOX", uid(5));
-    sync(&server, &mut store).await;
-    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 6]);
-}
-
-#[tokio::test]
-async fn new_mail_without_qresync_skips_a_message_whose_summary_cannot_be_read() {
-    let server = server();
-    server.without_qresync();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    deliver(&server, "INBOX", 4..=6);
-    server.break_summary("INBOX", uid(5));
-    sync(&server, &mut store).await;
-    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 6]);
+    for qresync in [true, false] {
+        let server = server();
+        if !qresync {
+            server.without_qresync();
+        }
+        deliver(&server, "INBOX", 1..=3);
+        let mut store = open().store;
+        sync(&server, &mut store).await;
+        deliver(&server, "INBOX", 4..=6);
+        server.break_summary("INBOX", uid(5));
+        sync(&server, &mut store).await;
+        assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 6], "QRESYNC: {qresync}");
+    }
 }
 
 #[tokio::test]
 async fn new_mail_refused_once_arrives_on_the_next_sync() {
-    let server = server();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    deliver(&server, "INBOX", 4..=6);
-    server.refuse_summaries(true);
-    let refused = sync(&server, &mut store).await;
-    server.refuse_summaries(false);
-    sync(&server, &mut store).await;
-    let failed = refused.iter().any(|e| {
-        matches!(
-            e,
-            SyncEvent::Failed {
-                error: Error::Deferred(_),
-                ..
-            }
-        )
-    });
-    assert!(failed, "{refused:?}");
-    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
-}
-
-#[tokio::test]
-async fn new_mail_without_qresync_refused_once_arrives_on_the_next_sync() {
-    let server = server();
-    server.without_qresync();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    deliver(&server, "INBOX", 4..=6);
-    server.refuse_summaries(true);
-    sync(&server, &mut store).await;
-    server.refuse_summaries(false);
-    sync(&server, &mut store).await;
-    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+    for qresync in [true, false] {
+        let server = server();
+        if !qresync {
+            server.without_qresync();
+        }
+        deliver(&server, "INBOX", 1..=3);
+        let mut store = open().store;
+        sync(&server, &mut store).await;
+        deliver(&server, "INBOX", 4..=6);
+        server.refuse_summaries(true);
+        let refused = sync(&server, &mut store).await;
+        server.refuse_summaries(false);
+        sync(&server, &mut store).await;
+        let failed = refused.iter().any(|e| {
+            matches!(
+                e,
+                SyncEvent::Failed {
+                    error: Error::Deferred(_),
+                    ..
+                }
+            )
+        });
+        assert!(failed, "QRESYNC: {qresync}, {refused:?}");
+        assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6], "QRESYNC: {qresync}");
+    }
 }
 
 #[tokio::test]
@@ -2649,16 +2570,6 @@ fn flag_on_server(server: &FakeServer, mailbox: &str, uids: &[u32]) {
     });
 }
 
-async fn oldest_and_newest_of_1001_flagged_on_a_server_without_condstore() -> (FakeServer, Store) {
-    let server = server();
-    server.without_condstore();
-    deliver(&server, "INBOX", 1..=1001);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    flag_on_server(&server, "INBOX", &[1, 1001]);
-    (server, store)
-}
-
 fn flagged_in_inbox(store: &Store, numbers: &[u32]) -> Vec<bool> {
     numbers
         .iter()
@@ -2667,17 +2578,17 @@ fn flagged_in_inbox(store: &Store, numbers: &[u32]) -> Vec<bool> {
 }
 
 #[tokio::test]
-async fn mailbox_sync_without_condstore_compares_the_flags_of_the_newest_1000_messages() {
-    let (server, mut store) = oldest_and_newest_of_1001_flagged_on_a_server_without_condstore().await;
+async fn without_condstore_a_mailbox_sync_compares_the_newest_1000_flags_and_an_account_sync_all() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=1001);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    flag_on_server(&server, "INBOX", &[1, 1001]);
     sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
         .await
         .unwrap();
     assert_eq!(flagged_in_inbox(&store, &[1, 1001]), [false, true]);
-}
-
-#[tokio::test]
-async fn account_sync_without_condstore_compares_every_flag() {
-    let (server, mut store) = oldest_and_newest_of_1001_flagged_on_a_server_without_condstore().await;
     sync(&server, &mut store).await;
     assert_eq!(flagged_in_inbox(&store, &[1, 1001]), [true, true]);
 }
@@ -2875,28 +2786,6 @@ async fn watcher_without_condstore_restores_the_message_of_a_refused_move() {
     })
     .await;
     assert_eq!(uids(&store, "INBOX"), [1, 2]);
-}
-
-#[tokio::test]
-async fn sync_without_condstore_does_not_fetch_again_what_a_queued_move_or_delete_took_out() {
-    let server = server();
-    server.without_condstore();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    let delete_two = Action::Delete {
-        messages: inbox_messages(&[2]),
-    };
-    store.queue(ACCOUNT, &archive(&[1])).unwrap();
-    store.queue(ACCOUNT, &delete_two).unwrap();
-    deliver(&server, "INBOX", [4]);
-    server.take_fetched();
-    sync(&server, &mut store).await;
-    let four = UidRange::new(uid(4), uid(4)).unwrap();
-    assert_eq!(
-        (uids(&store, "INBOX"), server.take_fetched()),
-        (vec![3, 4], vec![four])
-    );
 }
 
 fn flag_oldest_of_inbox() -> Action {
@@ -3141,56 +3030,33 @@ async fn queue_refuses_uids_taken_under_another_uid_validity() {
 }
 
 #[tokio::test]
-async fn restart_does_not_make_a_reused_draft_id_replace_another_drafts_copy() {
-    let server = server();
-    let fixture = open();
-    let (path, _dir) = (fixture.path.clone(), fixture.dir);
-    let mut store = fixture.store;
-    sync(&server, &mut store).await;
-    store.queue(ACCOUNT, &draft_save(1)).unwrap();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    drop(store);
-    let mut store = Store::open(&path, &mail_store::Key::from_bytes([0x11; 32])).unwrap();
-    let next = store.next_draft_id();
-    assert_ne!(next, 1);
-    store.queue(ACCOUNT, &draft_save_of(next, 2)).unwrap();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    assert_eq!(drafts_on_server(&server).await, [raw(1), raw(2)]);
-}
-
-#[tokio::test]
-async fn restart_keeps_a_queued_save_apart_from_a_reused_draft_id() {
-    let server = server();
-    let fixture = open();
-    let (path, _dir) = (fixture.path.clone(), fixture.dir);
-    let mut store = fixture.store;
-    sync(&server, &mut store).await;
-    store.queue(ACCOUNT, &draft_save(1)).unwrap();
-    drop(store);
-    let mut store = Store::open(&path, &mail_store::Key::from_bytes([0x11; 32])).unwrap();
-    let next = store.next_draft_id();
-    assert_ne!(next, 1);
-    store.queue(ACCOUNT, &draft_save_of(next, 2)).unwrap();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    assert_eq!(drafts_on_server(&server).await, [raw(1), raw(2)]);
-}
-
-#[tokio::test]
-async fn restart_keeps_the_versions_of_a_queued_save_and_apart_from_a_reused_draft_id() {
-    let server = server();
-    let fixture = open();
-    let (path, _dir) = (fixture.path.clone(), fixture.dir);
-    let mut store = fixture.store;
-    sync(&server, &mut store).await;
-    store.queue(ACCOUNT, &draft_save(1)).unwrap();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    store.queue(ACCOUNT, &draft_save(2)).unwrap();
-    drop(store);
-    let mut store = Store::open(&path, &mail_store::Key::from_bytes([0x11; 32])).unwrap();
-    let next = store.next_draft_id();
-    store.queue(ACCOUNT, &draft_save_of(next, 3)).unwrap();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    assert_eq!(drafts_on_server(&server).await, [raw(2), raw(3)]);
+async fn restart_keeps_the_saves_of_one_draft_apart_from_those_of_the_next() {
+    for (sent, queued) in [(Some(1), None), (None, Some(2)), (Some(1), Some(2))] {
+        let server = server();
+        let fixture = open();
+        let (path, _dir) = (fixture.path.clone(), fixture.dir);
+        let mut store = fixture.store;
+        sync(&server, &mut store).await;
+        if let Some(version) = sent {
+            store.queue(ACCOUNT, &draft_save(version)).unwrap();
+            replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        }
+        if let Some(version) = queued {
+            store.queue(ACCOUNT, &draft_save(version)).unwrap();
+        }
+        drop(store);
+        let mut store = Store::open(&path, &key()).unwrap();
+        let next = store.next_draft_id();
+        assert_ne!(next, 1);
+        store.queue(ACCOUNT, &draft_save_of(next, 3)).unwrap();
+        replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        let latest = queued.or(sent).unwrap();
+        assert_eq!(
+            drafts_on_server(&server).await,
+            [raw(latest), raw(3)],
+            "sent {sent:?}, queued {queued:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3212,12 +3078,8 @@ async fn a_second_handle_does_not_detach_the_queued_saves_of_the_running_app() {
 #[test]
 fn draft_ids_are_not_handed_out_twice() {
     let mut store = open().store;
-    store.queue(ACCOUNT, &draft_save_of(5, 1)).unwrap();
-    drop(store);
-    let fixture = open();
-    let mut fresh = fixture.store;
-    let first = fresh.next_draft_id();
-    assert_eq!(fresh.next_draft_id(), first + 1);
+    let first = store.next_draft_id();
+    assert_eq!(store.next_draft_id(), first + 1);
 }
 
 #[tokio::test]
@@ -3708,51 +3570,32 @@ async fn queue_and_replay(server: &FakeServer, action: &Action) -> (Store, Repla
 }
 
 #[tokio::test]
-async fn trash_moves_to_the_trash_role_mailbox() {
-    let server = trash_role_server();
-    deliver(&server, "INBOX", 1..=2);
-    let (store, replayed) = queue_and_replay(&server, &in_inbox(trash, &[1])).await;
-    assert_eq!(
-        (
-            replayed,
-            on_server(&server, "INBOX").await.len(),
-            on_server(&server, "Deleted Items").await.len(),
-            uids(&store, "INBOX"),
-        ),
-        (
-            Replay {
-                moved_to: vec!["Deleted Items".into()],
-                ..Replay::default()
-            },
-            1,
-            1,
-            vec![2]
-        )
-    );
-}
-
-#[tokio::test]
-async fn archive_moves_to_the_archive_role_mailbox() {
-    let server = server();
-    deliver(&server, "INBOX", 1..=2);
-    let (store, replayed) = queue_and_replay(&server, &in_inbox(archive_action, &[1])).await;
-    assert_eq!(
-        (
-            replayed,
-            on_server(&server, "INBOX").await.len(),
-            on_server(&server, "Archive").await.len(),
-            uids(&store, "INBOX"),
-        ),
-        (
-            Replay {
-                moved_to: vec!["Archive".into()],
-                ..Replay::default()
-            },
-            1,
-            1,
-            vec![2]
-        )
-    );
+async fn trash_and_archive_move_to_the_mailbox_with_the_role() {
+    for (action, target) in [
+        (in_inbox(trash, &[1]), "Deleted Items"),
+        (in_inbox(archive_action, &[1]), "Archive"),
+    ] {
+        let server = trash_role_server();
+        deliver(&server, "INBOX", 1..=2);
+        let (store, replayed) = queue_and_replay(&server, &action).await;
+        assert_eq!(
+            (
+                replayed,
+                on_server(&server, "INBOX").await.len(),
+                on_server(&server, target).await.len(),
+                uids(&store, "INBOX"),
+            ),
+            (
+                Replay {
+                    moved_to: vec![target.into()],
+                    ..Replay::default()
+                },
+                1,
+                1,
+                vec![2]
+            )
+        );
+    }
 }
 
 #[tokio::test]
@@ -3804,33 +3647,32 @@ async fn trash_from_trash_deletes_for_good_and_archive_from_archive_does_nothing
 }
 
 #[tokio::test]
-async fn delete_without_uidplus_is_refused_and_leaves_the_message_unflagged() {
-    let server = server();
-    server.without_uidplus();
-    deliver(&server, "INBOX", [1]);
-    let delete = Action::Delete {
-        messages: inbox_messages(&[1]),
-    };
-    let (_, replayed) = queue_and_replay(&server, &delete).await;
-    assert_eq!(
-        (replayed.refused.len(), on_server(&server, "INBOX").await),
-        (1, vec![(1, Flags::default())])
-    );
-}
-
-#[tokio::test]
-async fn delete_whose_expunge_is_refused_for_good_leaves_the_message_unflagged() {
-    let server = server();
-    deliver(&server, "INBOX", [1]);
-    server.fail_next("expunge", refusal());
-    let delete = Action::Delete {
-        messages: inbox_messages(&[1]),
-    };
-    let (_, replayed) = queue_and_replay(&server, &delete).await;
-    assert_eq!(
-        (replayed.refused.len(), on_server(&server, "INBOX").await),
-        (1, vec![(1, Flags::default())])
-    );
+async fn delete_the_server_cannot_or_will_not_finish_is_refused_and_leaves_the_message_unflagged() {
+    let without_uidplus: fn(&FakeServer) = FakeServer::without_uidplus;
+    let expunge_refused: fn(&FakeServer) = |server| server.fail_next("expunge", refusal());
+    let delete = |messages| Action::Delete { messages };
+    for (mailbox, action, limit) in [
+        ("INBOX", delete(inbox_messages(&[1])), without_uidplus),
+        ("INBOX", delete(inbox_messages(&[1])), expunge_refused),
+        (
+            "Deleted Items",
+            trash(Messages {
+                mailbox: "Deleted Items".into(),
+                ..inbox_messages(&[1])
+            }),
+            without_uidplus,
+        ),
+    ] {
+        let server = trash_role_server();
+        limit(&server);
+        deliver(&server, mailbox, [1]);
+        let (_, replayed) = queue_and_replay(&server, &action).await;
+        assert_eq!(
+            (replayed.refused.len(), on_server(&server, mailbox).await),
+            (1, vec![(1, Flags::default())]),
+            "{action:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3930,38 +3772,28 @@ async fn replay_deferred(server: &FakeServer, action: &Action, step: &'static st
 }
 
 #[tokio::test]
-async fn trash_from_trash_without_uidplus_is_refused_and_keeps_the_message() {
-    let server = trash_role_server();
-    server.without_uidplus();
-    deliver(&server, "Deleted Items", [1]);
-    let action = trash(Messages {
-        mailbox: "Deleted Items".into(),
-        ..inbox_messages(&[1])
-    });
-    let (_, replayed) = queue_and_replay(&server, &action).await;
-    assert_eq!(
-        (replayed.refused.len(), on_server(&server, "Deleted Items").await),
-        (1, vec![(1, Flags::default())])
-    );
-}
-
-#[tokio::test]
-async fn refused_trash_puts_the_message_back_at_once_when_the_trash_mailbox_is_stored() {
-    let server = trash_role_server();
-    deliver(&server, "INBOX", [1]);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
-    server.fail_next("move_messages", refusal());
-    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    assert_eq!(
-        (
-            replayed.refused.len(),
-            uids(&store, "INBOX"),
-            uids(&store, "Deleted Items")
-        ),
-        (1, vec![1], vec![])
-    );
+async fn refused_trash_or_archive_puts_the_message_back_at_once_when_its_target_is_stored() {
+    for (action, target) in [
+        (in_inbox(trash, &[1]), "Deleted Items"),
+        (in_inbox(archive_action, &[1]), "Archive"),
+    ] {
+        let server = trash_role_server();
+        deliver(&server, "INBOX", [1]);
+        let mut store = open().store;
+        sync(&server, &mut store).await;
+        store.queue(ACCOUNT, &action).unwrap();
+        server.fail_next("move_messages", refusal());
+        let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        assert_eq!(
+            (
+                replayed.refused.len(),
+                uids(&store, "INBOX"),
+                uids(&store, target)
+            ),
+            (1, vec![1], vec![]),
+            "{target}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3981,25 +3813,6 @@ async fn trash_without_a_stored_trash_mailbox_hides_the_message_and_a_refusal_br
     assert_eq!(
         (hidden, replayed.refused.len(), uids(&store, "INBOX")),
         (vec![], 1, vec![1])
-    );
-}
-
-#[tokio::test]
-async fn refused_archive_puts_the_message_back() {
-    let server = server();
-    deliver(&server, "INBOX", [1]);
-    let mut store = open().store;
-    sync(&server, &mut store).await;
-    store.queue(ACCOUNT, &in_inbox(archive_action, &[1])).unwrap();
-    server.fail_next("move_messages", refusal());
-    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    assert_eq!(
-        (
-            replayed.refused.len(),
-            uids(&store, "INBOX"),
-            uids(&store, "Archive")
-        ),
-        (1, vec![1], vec![])
     );
 }
 

@@ -254,36 +254,28 @@ async fn adding_asks_for_the_address_then_the_password_and_ends_in_the_new_inbox
 }
 
 #[gpui_kit::test]
-async fn a_refused_password_keeps_what_was_typed_and_takes_another(cx: &mut TestAppContext) {
+async fn a_refused_password_or_server_can_be_changed_and_tried_again(cx: &mut TestAppContext) {
     let opened = open(cx, BEA, None).await;
     opened.add_account(cx);
     opened.answer(cx, BEA);
     opened.answer(cx, "wrong");
-    let refusal = opened.refusal(cx);
-    let (kept, servers) = (opened.accounts(cx), opened.shows(cx, "setup-host"));
-    opened.answer(cx, "secret");
+    let refused = "127.0.0.1 refused this password. Make a new app password and enter it here.";
     assert_eq!(
-        (refusal, kept, servers, opened.title(cx)),
         (
-            (
-                Some(
-                    "127.0.0.1 refused this password. Make a new app password and enter it here.".to_owned()
-                ),
-                "wrong".to_owned()
-            ),
+            opened.refusal(cx),
+            opened.accounts(cx),
+            opened.shows(cx, "setup-host")
+        ),
+        (
+            (Some(refused.to_owned()), "wrong".to_owned()),
             vec![DEMO.to_owned()],
-            false,
-            Some(format!("{BEA} is in Merle"))
+            false
         )
     );
-}
-
-#[gpui_kit::test]
-async fn a_server_that_cant_be_used_offers_to_try_again_and_to_change_it(cx: &mut TestAppContext) {
-    let opened = open(cx, BEA, None).await;
-    opened.add_account(cx);
-    opened.answer(cx, BEA);
-    opened.with_window(cx, |window, cx| window.input("secret", cx));
+    opened.with_window(cx, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("secret", cx);
+    });
     let mut seen = Vec::new();
     for (error, card) in [
         (
@@ -609,7 +601,7 @@ async fn a_refused_certificate_keeps_its_own_words_while_it_is_tried_again(cx: &
 }
 
 #[gpui_kit::test]
-async fn an_added_account_can_make_its_encryption_key(cx: &mut TestAppContext) {
+async fn an_added_account_can_make_its_key_and_says_how_its_first_sync_goes(cx: &mut TestAppContext) {
     let opened = open(cx, BEA, None).await;
     opened.add_account(cx);
     opened.answer(cx, BEA);
@@ -620,20 +612,15 @@ async fn an_added_account_can_make_its_encryption_key(cx: &mut TestAppContext) {
     let fingerprint = made.first().map(|key| key.fingerprint().0);
     assert!(!before && fingerprint.is_some());
     assert_eq!(opened.label(cx, "added-key"), fingerprint);
-}
 
-#[gpui_kit::test]
-async fn an_added_account_looks_for_its_folders_until_the_first_count(cx: &mut TestAppContext) {
-    let opened = open(cx, BEA, None).await;
-    opened.add_account(cx);
-    opened.answer(cx, BEA);
-    opened.answer(cx, "secret");
     let account = cx.update(|cx| opened.mail.read(cx).accounts().last().unwrap().account.id);
-    let line = |cx: &mut TestAppContext| opened.label(cx, "added-line");
+    let shown =
+        |cx: &mut TestAppContext| (opened.label(cx, "added-line"), opened.shows(cx, "added-progress"));
+    let said = |line: &str, progress| (Some(line.to_owned()), progress);
     opened
         .mail
         .update(cx, |mail, _| mail.set_status(account, Status::Syncing));
-    let looking = (line(cx), opened.shows(cx, "added-progress"));
+    assert_eq!(shown(cx), said("Signed in. Looking for your folders…", true));
     opened.mail.update(cx, |mail, cx| {
         let first = SyncEvent::Progress {
             mailbox: "INBOX".into(),
@@ -642,42 +629,28 @@ async fn an_added_account_looks_for_its_folders_until_the_first_count(cx: &mut T
         };
         mail.report_sync(account, first, cx);
     });
-    let counted = (line(cx), opened.shows(cx, "added-progress"));
+    assert_eq!(
+        shown(cx),
+        said(
+            "2,000 of 5,040 messages in Inbox are here. You can start reading.",
+            true
+        )
+    );
     opened
         .mail
         .update(cx, |mail, _| mail.set_status(account, Status::Offline));
-    let offline = (line(cx), opened.shows(cx, "added-progress"));
-    let said = |line: &str| Some(line.to_owned());
     assert_eq!(
-        [looking, counted, offline],
-        [
-            (said("Signed in. Looking for your folders…"), true),
-            (
-                said("2,000 of 5,040 messages in Inbox are here. You can start reading."),
-                true
-            ),
-            (
-                said("Can't reach 127.0.0.1. Working offline; changes will sync when it's back."),
-                false
-            ),
-        ]
+        shown(cx),
+        said(
+            "Can't reach 127.0.0.1. Working offline; changes will sync when it's back.",
+            false
+        )
     );
-}
-
-#[gpui_kit::test]
-async fn a_check_for_mail_says_so_on_the_page_of_an_added_account(cx: &mut TestAppContext) {
-    let opened = open(cx, BEA, None).await;
-    opened.add_account(cx);
-    opened.answer(cx, BEA);
-    opened.answer(cx, "secret");
-    let account = cx.update(|cx| opened.mail.read(cx).accounts().last().unwrap().account.id);
-    let lines = [Status::UpToDate, Status::Offline].map(|status| {
+    for status in [Status::UpToDate, Status::Offline] {
         opened.mail.update(cx, |mail, cx| {
             mail.set_status(account, status);
             mail.check_mail(cx);
         });
-        (opened.label(cx, "added-line"), opened.shows(cx, "added-progress"))
-    });
-    let checking = (Some("Checking for new mail…".to_owned()), true);
-    assert_eq!(lines, [checking.clone(), checking]);
+        assert_eq!(shown(cx), said("Checking for new mail…", true));
+    }
 }

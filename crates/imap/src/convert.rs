@@ -563,33 +563,20 @@ mod tests {
     }
 
     #[test]
-    fn inbox_has_the_inbox_role() {
-        assert_eq!(
-            listed("* LIST () \"/\" \"INBOX\"\r\n").role,
-            Some(MailboxRole::Inbox)
-        );
-    }
-
-    #[test]
-    fn special_use_attribute_sets_the_role() {
+    fn special_use_attributes_and_the_inbox_give_roles() {
         let sent = listed("* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent Items\"\r\n");
         assert_eq!(
             (sent.name.as_str(), sent.delimiter, sent.role),
             ("Sent Items", Some('/'), Some(MailboxRole::Sent))
         );
-    }
-
-    #[test]
-    fn special_use_matches_case_insensitively() {
         assert_eq!(
-            listed("* LIST (\\JUNK) \"/\" \"Junk Mail\"\r\n").role,
-            Some(MailboxRole::Junk)
+            roles(&[
+                r#"() "/" "INBOX""#,
+                r#"(\JUNK) "/" "Junk Mail""#,
+                r#"(\HasChildren) "." "Projects""#,
+            ]),
+            [Some(MailboxRole::Inbox), Some(MailboxRole::Junk), None]
         );
-    }
-
-    #[test]
-    fn mailbox_without_special_use_has_no_role() {
-        assert_eq!(listed("* LIST (\\HasChildren) \".\" \"Projects\"\r\n").role, None);
     }
 
     #[test]
@@ -724,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_reads_uid_flags_and_modseq() {
+    fn fetch_reads_uid_flags_modseq_and_the_decoded_envelope() {
         let summary = summary_with_references();
         let expected = Flags {
             seen: true,
@@ -735,70 +722,45 @@ mod tests {
             (summary.uid, summary.flags, summary.modseq),
             (uid(29), expected, ModSeq::new(40))
         );
-    }
-
-    #[test]
-    fn subject_encoded_words_are_decoded() {
+        let envelope = summary.envelope;
+        assert_eq!(envelope.subject.as_deref(), Some("Grüße aus München"));
         assert_eq!(
-            summary_with_references().envelope.subject.as_deref(),
-            Some("Grüße aus München")
-        );
-    }
-
-    #[test]
-    fn address_names_are_decoded() {
-        assert_eq!(
-            summary_with_references().envelope.from,
+            envelope.from,
             [Address {
                 name: Some("Dave Müller".into()),
                 email: "dave@example.net".into()
             }]
         );
-    }
-
-    #[test]
-    fn group_markers_are_skipped() {
-        let to: Vec<String> = summary_with_references()
-            .envelope
-            .to
-            .into_iter()
-            .map(|a| a.email)
-            .collect();
-        assert_eq!(to, ["alice@rust-mail.test", "carol@example.org"]);
-    }
-
-    #[test]
-    fn envelope_date_is_parsed() {
-        let date = summary_with_references().envelope.date.unwrap();
-        assert_eq!(date.duration_since(UNIX_EPOCH).unwrap().as_secs(), 1_794_416_400);
-    }
-
-    #[test]
-    fn wrong_weekday_still_parses() {
+        let to: Vec<&str> = envelope.to.iter().map(|a| a.email.as_str()).collect();
         assert_eq!(
-            date(b"Mon, 11 Nov 2026 17:00:00 +0000"),
-            date(b"Wed, 11 Nov 2026 17:00:00 +0000")
+            to,
+            ["alice@rust-mail.test", "carol@example.org"],
+            "without the group's markers"
         );
-    }
-
-    #[test]
-    fn message_ids_keep_their_angle_brackets() {
-        let envelope = summary_with_references().envelope;
+        let date = envelope.date.unwrap().duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(date.as_secs(), 1_794_416_400);
         assert_eq!(
-            (envelope.message_id, envelope.in_reply_to),
+            (envelope.message_id.as_deref(), envelope.in_reply_to.as_deref()),
             (
-                Some("<32@corpus.rust-mail.test>".into()),
-                Some("<31@corpus.rust-mail.test>".into())
+                Some("<32@corpus.rust-mail.test>"),
+                Some("<31@corpus.rust-mail.test>")
             )
         );
+        assert_eq!(
+            envelope.references,
+            ["<30@corpus.rust-mail.test>", "<31@corpus.rust-mail.test>"]
+        );
     }
 
     #[test]
-    fn folded_references_header_lists_every_id() {
-        assert_eq!(
-            summary_with_references().envelope.references,
-            ["<30@corpus.rust-mail.test>", "<31@corpus.rust-mail.test>"]
-        );
+    fn a_date_parses_with_a_wrong_weekday_or_an_obsolete_zone() {
+        for written in [
+            &b"Mon, 11 Nov 2026 17:00:00 +0000"[..],
+            b"Wed, 11 Nov 2026 12:00:00 EST (Eastern)",
+        ] {
+            assert_eq!(date(written), date(b"Wed, 11 Nov 2026 17:00:00 +0000"));
+        }
+        assert_eq!(date(b"yesterday"), None);
     }
 
     #[test]
@@ -878,19 +840,6 @@ mod tests {
             ..Flags::default()
         };
         assert!(matches!(imap_flags(&flags), Err(Error::Protocol(_))));
-    }
-
-    #[test]
-    fn date_with_comments_and_obsolete_zone_parses() {
-        assert_eq!(
-            date(b"Wed, 11 Nov 2026 12:00:00 EST (Eastern)"),
-            date(b"Wed, 11 Nov 2026 17:00:00 +0000")
-        );
-    }
-
-    #[test]
-    fn unparseable_date_is_none() {
-        assert_eq!(date(b"yesterday"), None);
     }
 
     #[test]

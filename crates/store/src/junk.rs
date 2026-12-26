@@ -482,7 +482,7 @@ mod tests {
     /// it. While that one holds the write lock, a write by the first fails at once.
     fn with_one_marked(dir: &TempDir) -> (Store, Store) {
         let path = dir.path().join("mail.db");
-        let mut store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&path, &TestKey.key().unwrap()).unwrap();
         store
             .conn
             .execute_batch(
@@ -502,29 +502,21 @@ mod tests {
     }
 
     #[test]
-    fn judging_reads_the_body_before_it_takes_the_write_lock() {
+    fn judging_and_learning_read_the_body_before_they_take_the_write_lock() {
         let dir = TempDir::new().unwrap();
         let (mut store, mut other) = with_one_marked(&dir);
         let _writing = other.write().unwrap();
         let before = crate::bodies_loaded();
-        let judged = judge(&mut store, MessageId(1));
-        assert_eq!((judged.is_err(), crate::bodies_loaded() - before), (true, 1));
-    }
-
-    #[test]
-    fn learning_reads_the_body_before_it_takes_the_write_lock() {
-        let dir = TempDir::new().unwrap();
-        let (mut store, mut other) = with_one_marked(&dir);
-        let _writing = other.write().unwrap();
-        let before = crate::bodies_loaded();
-        let learned = store.learn_junk_marks(AccountId(1));
-        assert_eq!((learned.is_err(), crate::bodies_loaded() - before), (true, 1));
+        assert!(judge(&mut store, MessageId(1)).is_err());
+        assert_eq!(crate::bodies_loaded() - before, 1, "judging");
+        assert!(store.learn_junk_marks(AccountId(1)).is_err());
+        assert_eq!(crate::bodies_loaded() - before, 2, "learning");
     }
 
     #[test]
     fn past_the_limit_the_words_seen_least_are_forgotten_and_the_message_count_kept() {
         let dir = TempDir::new().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let account = AccountId(1);
         store
             .conn

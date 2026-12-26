@@ -234,21 +234,16 @@ mod tests {
     }
 
     #[test]
-    fn a_forgotten_kept_file_is_gone() {
+    fn a_kept_file_goes_once_its_draft_drops_it_or_is_removed() {
         let (_dir, mut store) = store();
-        let id = store.keep_file("text/plain", &b"hi"[..]).unwrap();
-        store.forget_kept_file(id).unwrap();
-        assert_eq!(store.kept_file(id).unwrap(), None);
-    }
-
-    #[test]
-    fn a_drafts_kept_files_go_with_it() {
-        let (_dir, mut store) = store();
-        let id = store.keep_file("text/plain", &b"hi"[..]).unwrap();
-        store.put_draft(&draft_carrying(7, &[id])).unwrap();
-        let carried = store.kept_file(id).unwrap().is_some();
+        let [old, new] = [b"old", b"new"].map(|data| store.keep_file("text/plain", &data[..]).unwrap());
+        let held = |store: &Store| [old, new].map(|id| store.kept_file(id).unwrap().is_some());
+        store.put_draft(&draft_carrying(7, &[old])).unwrap();
+        assert_eq!(held(&store), [true, true], "carried or not yet");
+        store.put_draft(&draft_carrying(7, &[new])).unwrap();
+        assert_eq!(held(&store), [false, true], "no longer carried");
         store.remove_draft(7).unwrap();
-        assert_eq!((carried, store.kept_file(id).unwrap()), (true, None));
+        assert_eq!(held(&store), [false, false], "removed with the draft");
     }
 
     /// Writes "head", then each of `files` as the store keeps it, as a draft's message.
@@ -311,22 +306,6 @@ mod tests {
         assert_eq!(
             (error.is_err(), store.next_action(AccountId(1)).unwrap()),
             (true, None)
-        );
-    }
-
-    #[test]
-    fn a_kept_file_the_draft_no_longer_carries_is_forgotten() {
-        let (_dir, mut store) = store();
-        let old = store.keep_file("text/plain", &b"old"[..]).unwrap();
-        let new = store.keep_file("text/plain", &b"new"[..]).unwrap();
-        store.put_draft(&draft_carrying(7, &[old])).unwrap();
-        store.put_draft(&draft_carrying(7, &[new])).unwrap();
-        assert_eq!(
-            (
-                store.kept_file(old).unwrap().is_none(),
-                store.kept_file(new).unwrap().is_some()
-            ),
-            (true, true)
         );
     }
 }
