@@ -125,6 +125,15 @@ impl Store {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The sends that were approved and didn't leave yet, each with its account.
+    pub fn approved_sends(&self) -> Result<Vec<(u64, AccountId)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, account_id FROM agent_sends WHERE state = 'approved' AND digest IS NOT NULL",
+        )?;
+        let sends = stmt.query_map([], |row| Ok((row.get(0)?, AccountId(row.get(1)?))))?;
+        Ok(sends.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Hands the send `id` over to be sent, as the owner approved what has `digest`. Whether it still waited and
     /// is what they approved.
     pub fn approve_send(&mut self, id: u64, digest: &SendDigest, now: SystemTime) -> Result<bool> {

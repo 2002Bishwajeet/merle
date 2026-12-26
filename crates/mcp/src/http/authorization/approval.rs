@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
+use engine::{Address, LocalDraft};
 use hyper::header::{
     CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
 };
@@ -21,7 +22,7 @@ use serde_json::Value;
 
 use super::super::limits::Once;
 use super::super::passkey::{Ceremony, Shown};
-use super::super::{Answer, failed, only, says};
+use super::super::{Answer, only, says};
 use super::{
     Authorization, CHALLENGE_LASTS, HTML, NOT_SIGNED_IN, Outcome, Refused, from_page, json, lock, problem,
     sent,
@@ -43,6 +44,10 @@ const APPROVE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 const MAIL_POLICY: &str = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; \
      form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 const FILE_POLICY: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
+
+/// Before the HTML of a mail, which has no styles of its own for text it says nothing of.
+const MAIL_START: &str =
+    "<!doctype html><style>body { margin: 16px; font: 14px/1.5 system-ui, sans-serif }</style>";
 
 const SESSION_ENDED: &str = "You signed in too long ago. Load the page again.";
 const NOT_APPROVED: &str = "The passkey didn't approve this email, so it still waits. Try again.";
@@ -109,12 +114,13 @@ impl Authorization {
         };
         let nothing = || says(StatusCode::NOT_FOUND, "There is nothing here.");
         let store = self.store.lock();
-        let Some((_, built, _)) = number("send").and_then(|id| waiting(&store, id)) else {
+        let send = number("send").map(|id| waiting(&store, id));
+        let Some(Waiting { built, .. }) = send.transpose()?.flatten() else {
             return Ok(nothing());
         };
         if path == MAIL {
-            let (html, _) = html_of(built);
-            return Ok(under(MAIL_POLICY, sent(HTML, html.unwrap_or_default())));
+            let html = said(built).html.unwrap_or_default();
+            return Ok(under(MAIL_POLICY, sent(HTML, html)));
         }
         let mut files = built.attachments.into_iter();
         let index = number("file").and_then(|index| usize::try_from(index).ok());
@@ -218,8 +224,8 @@ impl Authorization {
             Some(send) if id.is_none() => store.queued_send(send, now)?,
             _ => None,
         };
-        let shown = shown.and_then(|id| waiting(&store, id));
-        let shown = shown.map(|(send, built, digest)| described(&store, &send, built, &digest));
+        let shown = shown.map(|id| waiting(&store, id)).transpose()?.flatten();
+        let shown = shown.map(|waiting| described(&store, waiting));
         Ok(json(
             StatusCode::OK,
             &json!({
@@ -238,7 +244,7 @@ impl Authorization {
             digest: &'a str,
         }
         let wanted: Wanted = from_page(body)?;
-        let Some((send, _, digest)) = waiting(&self.store.lock(), wanted.send) else {
+        let Some(Waiting { send, digest, .. }) = waiting(&self.store.lock(), wanted.send)? else {
             return Ok(problem(StatusCode::CONFLICT, DECIDED));
         };
         if digest != send.digest || wanted.digest != BASE64_URL_SAFE_NO_PAD.encode(digest) {
@@ -288,9 +294,9 @@ impl Authorization {
         };
         let approved = {
             let mut store = self.store.lock();
-            match waiting(&store, id) {
+            match waiting(&store, id)? {
                 None => Err(DECIDED),
-                Some((_, _, still)) if still != digest => Err(CHANGED),
+                Some(still) if still.digest != digest => Err(CHANGED),
                 Some(_) if store.approve_send(id, &digest, now)? => Ok(()),
                 Some(_) => Err(DECIDED),
             }
@@ -364,93 +370,113 @@ fn with_session(session: &str, lasts: Duration, mut answer: Answer) -> Answer {
     answer
 }
 
-/// The send `id` while it waits for the owner, its message as it would go out now, and the digest of that.
-fn waiting(store: &Store, id: u64) -> Option<(QueuedSend, Draft, SendDigest)> {
-    let send = store.queued_send(id, SystemTime::now()).map_err(failed).ok()??;
-    if send.state != AgentSendState::Pending {
-        return None;
-    }
-    let draft = store.draft(send.draft).map_err(failed).ok()??;
-    let built = approval::built(store, &draft)
-        .inspect_err(|_| log::error!("the message of send {id} can't be read"))
-        .ok()?;
-    let digest = approval::digest(&built, &draft);
-    Some((send, built, digest))
+/// A send that waits for the owner, and its message as it would go out now.
+struct Waiting {
+    send: QueuedSend,
+    draft: LocalDraft,
+    built: Draft,
+    digest: SendDigest,
 }
 
-/// The mail's HTML with its own images in it, if it has HTML, and how many of the web's are left out.
-fn html_of(built: Draft) -> (Option<String>, usize) {
+fn waiting(store: &Store, id: u64) -> mail_store::Result<Option<Waiting>> {
+    let send = store.queued_send(id, SystemTime::now())?;
+    let Some(send) = send.filter(|send| send.state == AgentSendState::Pending) else {
+        return Ok(None);
+    };
+    let Some(draft) = store.draft(send.draft)? else {
+        return Ok(None);
+    };
+    let Ok(built) = approval::built(store, &draft) else {
+        log::error!("the message of send {id} can't be read");
+        return Ok(None);
+    };
+    let digest = approval::digest(&built, &draft);
+    Ok(Some(Waiting {
+        send,
+        draft,
+        built,
+        digest,
+    }))
+}
+
+/// What a message says.
+struct Said {
+    text: String,
+    /// With its own images in it.
+    html: Option<String>,
+    /// How much of the web's its HTML would load, which is left out.
+    remote: usize,
+}
+
+fn said(built: Draft) -> Said {
     let raw = build_message(&Draft {
         attachments: Vec::new(),
         ..built
     });
     let message = parse(&raw);
+    let text = message.plain_text();
     let Some(html) = &message.html else {
-        return (None, 0);
+        return Said {
+            text,
+            html: None,
+            remote: 0,
+        };
     };
     let clean = sanitize_html(html, &message.attachments);
-    let mut html = clean.html;
+    let mut html = format!("{MAIL_START}{}", clean.html);
     for index in clean.inline {
         let image = &message.attachments[index];
         if let Some(data) = part_content(&raw, &image.part) {
-            let own = format!(
-                "src=\"data:{};base64,{}\"",
-                image.content_type,
-                BASE64_STANDARD.encode(data)
-            );
+            let data = BASE64_STANDARD.encode(data);
+            let own = format!("src=\"data:{};base64,{data}\"", image.content_type);
             html = html.replace(&format!("src=\"attachment:{index}\""), &own);
         }
     }
-    (Some(html), clean.remote_resources.len())
+    Said {
+        text,
+        html: Some(html),
+        remote: clean.remote_resources.len(),
+    }
 }
 
-/// Everything of `send` that the owner decides on (AGENT-5).
-fn described(
-    store: &Store,
-    send: &QueuedSend,
-    built: Draft,
-    digest: &SendDigest,
-) -> mail_store::Result<Value> {
-    let draft = store.draft(send.draft)?;
-    let draft = draft.as_ref();
-    let people = |people: &[engine::Address]| people.iter().map(display_address).collect::<Vec<_>>();
-    let accounts = store.accounts()?;
-    let account = accounts.iter().find(|account| account.id == send.account);
+/// Everything of a send that the owner decides on (AGENT-5).
+fn described(store: &Store, waiting: Waiting) -> mail_store::Result<Value> {
+    let Waiting {
+        send,
+        draft,
+        built,
+        digest,
+    } = waiting;
+    let people = |people: &[Address]| people.iter().map(display_address).collect::<Vec<_>>();
     let seconds = |time: SystemTime| time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let mut said = json!({
+    let files = built.attachments.iter();
+    let files =
+        files.map(|file| json!({ "name": file.name, "type": file.content_type, "size": file.data.len() }));
+    let mut described = json!({
         "id": send.id,
         "digest": BASE64_URL_SAFE_NO_PAD.encode(digest),
-        "changed": *digest != send.digest,
+        "changed": digest != send.digest,
         "agent": send.grant.label,
         "client": send.client,
         "source": send.source,
         "asked_at": seconds(send.asked_at),
         "expires_at": seconds(send.expires_at),
-        "account": account.map(|account| account.identities.default_identity().email),
+        "account": store.identities(send.account)?.default_identity().email,
         "from": display_address(&built.from),
         "reply_to": built.reply_to.as_ref().map(display_address),
         "to": people(&built.to),
         "cc": people(&built.cc),
-        "bcc": draft.map(|draft| people(&draft.bcc)),
+        "bcc": people(&draft.bcc),
         "subject": built.subject,
-        "sign": draft.is_some_and(|draft| draft.sign),
-        "encrypt": draft.is_some_and(|draft| draft.encrypt),
-        "files": built
-            .attachments
-            .iter()
-            .map(|file| json!({ "name": file.name, "type": file.content_type, "size": file.data.len() }))
-            .collect::<Vec<_>>(),
+        "sign": draft.sign,
+        "encrypt": draft.encrypt,
+        "files": files.collect::<Vec<_>>(),
     });
-    let text = parse(&build_message(&Draft {
-        attachments: Vec::new(),
-        ..built.clone()
-    }))
-    .plain_text();
-    let (html, remote) = html_of(built);
-    said["text"] = text.into();
-    said["has_html"] = html.is_some().into();
-    said["remote"] = remote.into();
-    Ok(said)
+    let Said { text, html, remote } = said(built);
+    described["text"] = text.into();
+    described["has_html"] = html.is_some().into();
+    described["remote"] = remote.into();
+    Ok(described)
 }
 
 /// A send that waits no more, in a word for the page.

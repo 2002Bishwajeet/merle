@@ -52,7 +52,7 @@ dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 
 dt { grid-column: 1; color: var(--mute); }
 dd { grid-column: 2; margin: 0; overflow-wrap: anywhere; }
 iframe {
-  width: 100%; height: min(60dvh, 560px); background: #ffffff; color-scheme: light;
+  width: 100%; height: min(50dvh, 360px); resize: vertical; background: #ffffff; color-scheme: light;
   border: 1px solid var(--line); border-radius: 12px;
 }
 summary { min-height: 32px; line-height: 32px; cursor: pointer; }

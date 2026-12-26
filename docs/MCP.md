@@ -51,7 +51,7 @@ nothing and opens nothing. `merle-server agents show`, below, does not ask.
 | Nothing | Nothing | Nothing. No answer, count or error names the account. |
 | Read | Read only | List, search and read its mail, in the mailboxes shown to them. |
 | Draft | Read and draft | Also create, revise and discard drafts, to addresses on the allowlist. |
-| Send | Ask before sending | Also ask to send, which you approve in the app each time. |
+| Send | Ask before sending | Also ask to send, which you approve each time: in the app, or on a server on Merle's own page. |
 
 A call that needs a higher level than the account has is refused. Reading encrypted mail, the
 mailboxes shown and the change tools are set apart. They are off (Junk and Trash hidden) at every
@@ -62,8 +62,8 @@ back. A mailbox you hid stays hidden at every level. An email that waits for you
 you lower the level still waits, and you can still send or reject it.
 
 `merle-server agents show` prints the level of each account. `agents show <id>` takes an account from
-Nothing to Read and leaves a higher level alone, and `agents hide <id>` takes it to Nothing. Draft and
-Send are given only in the app.
+Nothing to Read and leaves a higher level alone, `agents allow <id> <read|draft|send>` sets the level, and
+`agents hide <id>` takes it to Nothing.
 
 An upgrade from a version without levels gives each account the narrower of what both allow:
 
@@ -120,11 +120,12 @@ app shows the whole message in an approval card; the call waits for the user. Ap
 through the outbox with the usual undo window; Reject answers the agent that it was rejected.
 One send waits at a time, and agents may ask for 10 an hour and 50 a day (a rejected one, or an
 approved one that is undone or not sent, is given back). Agents may make 60 calls a minute, 10 of
-them drafts or sends; calls still running count too.
+them drafts or sends; calls still running count too. On a server `send_email` doesn't wait
+([Sending from a server](#sending-from-a-server)).
 
 Drafts and sends go only to addresses on the recipient allowlist (ADR-0008) in Settings,
 Agents. It starts empty, so agents can write to no one until you add an address there. Only
-you edit it, in the app: no tool reads or changes it, and a contact or known sender is never
+you edit it, in the app or with `merle-ctl agents recipient add <address>` on a server: no tool reads or changes it, and a contact or known sender is never
 added for you. `create_draft`, `revise_draft` and `send_email` refuse a To, Cc or Bcc address
 that is not on it (case is ignored) before anything is saved or queued for the server, and
 the error names the address.
@@ -289,7 +290,9 @@ but not every gateway marks them. A gateway gets a port of its own, with a sign-
    mcp-port = 8025
    ```
 
-2. Turn agent access on, open each account that agents may read, and make a token for each agent. As root:
+2. Turn agent access on, open each account that agents may read, and make a token for each agent. For drafts, use
+   `agents allow <id> draft` in place of `agents show <id>`, and let agents write to somebody with
+   `agents recipient add <address>`. As root:
 
    ```sh
    merle-ctl agents on
@@ -333,16 +336,16 @@ but not every gateway marks them. A gateway gets a port of its own, with a sign-
 |---|---|
 | `read` (the default) | `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment` |
 | `draft` | `create_draft`, `revise_draft`, `discard_draft` |
+| `send` | `send_email`, `send_status`. Only with a page to approve on ([below](#sending-from-a-server)) |
 | `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword`, `move`, `trash`, `undo_action` | The tool of that name |
 
 An agent neither sees nor can call a tool outside its token's scopes. A scope adds to the agent settings and
-never replaces them: a tool that changes mail also has to be switched on for the account. No token can send mail.
-`send_email` is not offered on a server until it has an approval page of its own
-([#664](https://github.com/2002Bishwajeet/merle/issues/664)).
+never replaces them: for drafts the account also has to be at Draft, for sends at Send, and a tool that changes
+mail has to be switched on for it. No token sends mail by itself: `send` lets an agent ask, and you approve each
+one.
 
-**For now only `read` is of use on a server.** `merle-ctl` opens an account to Read and no further, and
-has no command yet to switch on a tool that changes mail. Until it has, a token's agent is offered neither the
-draft tools nor the tools that change mail, whatever its scopes.
+**The tools that change mail are of no use on a server yet.** `merle-ctl` has no command to switch one on. Until it
+has, no agent is offered them, whatever its scopes.
 
 **Which agent is which.** Over HTTP the token says who an agent is, not the name the agent gives. Its drafts,
 the changes it can undo and the limits above go by the token, and the log names both. A new token
@@ -428,9 +431,10 @@ The agent has to speak OAuth 2.1 with PKCE and describe itself with a client ID 
 revision of 28 July 2026 asks. Merle registers no clients, so an agent that can only register itself can't connect.
 
 **What a grant opens.** Each time you allow an agent it gets a grant of its own, with the name you gave it, for
-the accounts you ticked and no others. It has `read` or `draft`, or both, as in the table above. It never opens the tools that
-change mail, whatever the settings say, and no agent can send. A call that needs a scope the grant hasn't got is refused
-with 403, so the agent can ask you again.
+the accounts you ticked and no others. It has what you ticked of `read`, `draft` and `send`, as in the table above.
+`send` is never ticked for you, and only lets the agent ask. A grant never opens the tools that change mail,
+whatever the settings say. A call that needs a scope the grant hasn't got is refused with 403, so the agent can ask
+you again.
 
 **See and end grants.**
 
@@ -450,3 +454,40 @@ is closed within a second or two. Removing a passkey ends no grant. Replacing th
 names. The sign-in and token pages take 10 requests a minute from one address. An access token lasts an hour, and the
 agent renews it by itself. If a refresh token or a code is used a second time, Merle takes it for stolen and ends the
 grant: connect the agent again.
+
+## Sending from a server
+
+An agent on a server can ask to send an email. It goes out only after you read it on Merle's own page and approve
+it there with your passkey. A yes in the agent's chat, a form in its app, its token and a link in a mail approve
+nothing.
+
+1. Set up [the gateway and your passkey](#from-elsewhere-through-a-gateway), also when your agents run on the server
+   itself. The page is at `https://<public-host>/approve`, and without `public-host` no agent is offered `send_email`.
+
+2. Let agents ask to send from an account, and to whom. As root:
+
+   ```sh
+   merle-ctl agents allow <id> send
+   merle-ctl agents recipient add grace@example.com
+   ```
+
+3. Give the agent the scope `send`: tick "Ask to send email" on the page where you connect it, or name it for a token
+   with `merle-ctl token create notes --scopes read,draft,send`.
+
+**What the agent gets.** `send_email` queues the email and returns its `send` id at once. `send_status` takes that id
+and says what became of it: `waiting`, `approved`, `sent`, `rejected`, `expired`, `not_sent` (you approved it, but it
+could not be sent and is in your drafts) or `maybe_sent` (the mail server didn't confirm it). An agent sees only its
+own sends. If its app can open links for you (MCP's URL elicitation), it is offered the page's address, which comes
+from `merle.conf` and never from a request.
+
+**What you see.** Open the page and sign in with your passkey. It shows one email at a time, the oldest first: the
+account it leaves from, every recipient with Bcc, the subject, the email as it goes out and its plain text, the
+attachments, which agent asked, from which address, and when. Pictures from the web are left out. Reject it, or approve
+it with your passkey once more. That signature is for this one email as you read it: if anything in it changes, it
+isn't sent. Signing in lasts 10 minutes. An approved email leaves within 10 seconds or so, and has no undo.
+
+**An email you don't answer within 24 hours counts as rejected**, and the agent is told so. Ten emails of one agent can
+wait at a time. It may ask for 10 an hour and 50 a day. All agents together may do twice that.
+
+The log of agents' calls has each email that was asked for. Approvals, rejections, expiries and sends are in the log of
+your own actions and in the journal, with ids only.

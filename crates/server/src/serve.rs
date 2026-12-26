@@ -81,11 +81,10 @@ pub(crate) fn serve(directory: Option<PathBuf>) -> Result<(), Failed> {
         doors: doors.collect(),
         mail_server: None,
         agent_log_end: 0,
-        client_log_end: 0,
+        approved: Vec::new(),
     };
     server.store.forget_trashed_drafts()?;
     server.agent_log_end = server.store.agent_log_end()?;
-    server.client_log_end = server.store.client_log_end()?;
     runtime.block_on(async {
         server.look_for_accounts().await?;
         server.save_owed_drafts();
@@ -155,8 +154,8 @@ struct Server<'a> {
     mail_server: Option<MailServer<KeyringConnect>>,
     /// The newest agent's call whose changes the accounts were woken for.
     agent_log_end: u64,
-    /// The newest action of the owner whose sends the accounts were woken for.
-    client_log_end: u64,
+    /// The approved sends of agents that their accounts were told of and that didn't leave yet.
+    approved: Vec<(u64, AccountId)>,
 }
 
 /// An endpoint for agents that the configuration names, open while somebody can use it.
@@ -334,14 +333,15 @@ impl Server<'_> {
                 }
             }
         }
-        let end = self.store.client_log_end()?;
-        if std::mem::replace(&mut self.client_log_end, end) != end {
-            for syncing in self.accounts.values() {
-                if let Some(worker) = &syncing.worker {
-                    worker.send_due();
-                }
+        // Each once: a send that waits for its mail server is tried again only so often.
+        let approved = self.store.approved_sends()?;
+        for (_, account) in approved.iter().filter(|send| !self.approved.contains(send)) {
+            let syncing = self.accounts.get(account);
+            if let Some(worker) = syncing.and_then(|syncing| syncing.worker.as_ref()) {
+                worker.send_due();
             }
         }
+        self.approved = approved;
         Ok(())
     }
 

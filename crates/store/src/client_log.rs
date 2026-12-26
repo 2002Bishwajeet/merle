@@ -43,12 +43,6 @@ impl Store {
         Ok(())
     }
 
-    /// The id of the newest logged action, to tell whether anything was done since.
-    pub fn client_log_end(&self) -> Result<u64> {
-        let newest = "SELECT COALESCE(MAX(id), 0) FROM client_log";
-        Ok(self.conn.query_row(newest, [], |row| row.get(0))?)
-    }
-
     /// The newest `limit` logged actions, newest first.
     pub fn client_log(&self, limit: usize) -> Result<Vec<ClientAction>> {
         let mut stmt = self.conn.prepare(

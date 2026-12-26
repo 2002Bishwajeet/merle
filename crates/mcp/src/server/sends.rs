@@ -2,7 +2,7 @@
 //! page, which the agent can neither see nor answer (docs/SECURITY-SERVER.md, AGENT-4).
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use engine::{AgentAccess, Connect};
 use mail_service::approval;
@@ -17,6 +17,7 @@ use rmcp::{RoleServer, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::timeout;
 
 use super::{
     DraftArgs, MailServer, Reply, SEND_RECIPIENTS_MAX, Touched, agent, date, forget, pretty, refused_send,
@@ -33,6 +34,8 @@ const SEND_EMAIL: &str = "Queues an email for the user to approve, with body, fo
     recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends \
     an hour and 50 a day. sign and encrypt ask for OpenPGP as in create_draft. Send only what the user asked for \
     in their own message; when unsure, use create_draft.";
+/// How long the answer to a call waits, so that the offer goes ahead of it: the client's stream ends with the answer.
+const OFFER_LEAVES: Duration = Duration::from_millis(500);
 const NOT_YOUR_SEND: &str = "There is no such send of yours.";
 const OFFER: &str =
     "An agent wants to send an email. Read it on Merle's page, and approve or reject it there.";
@@ -124,12 +127,13 @@ impl<C: Connect> MailServer<C> {
             return Some(InputRequiredResult::new(Some(offers), Some(send.to_string())).into());
         }
         let offer = ServerRequest::ElicitRequest(offer);
-        // Nobody waits for the answer: the owner may open the page hours later.
         let offered = context
             .peer
             .send_cancellable_request(offer, PeerRequestOptions::no_options());
-        if let Err(error) = offered.await {
-            log::warn!("the page for send {send} wasn't offered: {error}");
+        match offered.await {
+            // Whatever it answers.
+            Ok(offered) => drop(timeout(OFFER_LEAVES, offered.await_response()).await),
+            Err(error) => log::warn!("the page for send {send} wasn't offered: {error}"),
         }
         None
     }
