@@ -2,6 +2,7 @@ mod client;
 mod clipboard;
 mod display;
 mod event;
+mod frame_demand; // Modified by Merle: the pace of the refresh loop (#814).
 mod window;
 mod xim_handler;
 

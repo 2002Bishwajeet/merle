@@ -31,6 +31,7 @@ Published crates we build from a changed copy. `third_party/README.md` lists the
 | Our copy | Source | Licence |
 |---|---|---|
 | `third_party/gpui-pre-apple` | [gpui-pre-apple](https://crates.io/crates/gpui-pre-apple) 0.3.16, a snapshot of [Zed](https://github.com/zed-industries/zed)'s `gpui_apple`, Copyright 2022 - 2025 Zed Industries, Inc. | Apache-2.0, `third_party/gpui-pre-apple/LICENSE-APACHE` |
+| `third_party/gpui-pre-linux` | [gpui-pre-linux](https://crates.io/crates/gpui-pre-linux) 0.3.16, a snapshot of [Zed](https://github.com/zed-industries/zed)'s `gpui_linux`, Copyright 2022 - 2025 Zed Industries, Inc. | Apache-2.0, `third_party/gpui-pre-linux/LICENSE-APACHE` |
 | `third_party/gpui-pre-wgpu` | [gpui-pre-wgpu](https://crates.io/crates/gpui-pre-wgpu) 0.3.16, a snapshot of [Zed](https://github.com/zed-industries/zed)'s `gpui_wgpu`, Copyright 2022 - 2025 Zed Industries, Inc. | Apache-2.0, `third_party/gpui-pre-wgpu/LICENSE-APACHE` |
 
 ## Bundled assets

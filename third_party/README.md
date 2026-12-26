@@ -32,6 +32,20 @@ Why: the buffers that carry a frame's data to the GPU, 2 MB or more each, are in
 - `build.rs`, `vendor/gpui/src/platform.rs` and `window.rs`: `// guard:` comments only, as above.
 - `Cargo.toml`: a test target for `buffer_pool.rs`. The rest of the crate is empty on Linux, where our tests run; the macOS job builds it.
 
+## gpui-pre-linux 0.3.16
+
+**Let a resting window's refresh loop rest, under X11** (#814).
+
+Why: the published crate runs a timer at the display's refresh rate for as long as a window shows, so a Merle with nothing to draw woke 62 times a second. The loop now keeps that rate only for 1.1 seconds after something asks for a frame: GPUI, through the `frame_waker` it already uses on macOS and the web, or input. Then it looks 4 times a second, which also bounds the delay of anything that asks without saying so. Wayland draws on demand as published.
+
+- `src/linux/x11/frame_demand.rs` (new): when the next tick is due, and the tests.
+- `src/linux/x11/client.rs`: the timer asks for the next tick, and a ping restarts a resting loop.
+- `src/linux/x11/window.rs`: `frame_waker`, and input counts as demand.
+- `src/linux/x11.rs`: the new module. `// guard:` comments mark published lint exceptions for our gate.
+- `Cargo.toml`: a test target for `frame_demand.rs`. The crate's own unit tests are off.
+
+`scripts/ui/memory.sh` checks the wake-ups at rest.
+
 ## Moving to a new engine version
 
 A GPUI Kit upgrade that needs another version leaves a patch unused, and the gate fails (`scripts/harness/patches.sh`). Then, for each copy (`gpui-pre-wgpu` here):

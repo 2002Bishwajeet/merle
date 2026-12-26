@@ -1,3 +1,5 @@
+// Modified by Merle: a window tells its refresh loop when it wants frames (third_party/README.md, #814).
+
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
@@ -30,9 +32,12 @@ use x11rb::{
 
 use std::{
     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+    time::Instant,
 };
 
-use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
+use super::{
+    X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES, frame_demand::FrameDemand,
+};
 
 x11rb::atom_manager! {
     pub XcbAtoms: AtomsCookie {
@@ -317,6 +322,7 @@ pub(crate) struct X11WindowStatePtr {
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
+    pub(crate) frame_demand: Rc<FrameDemand>,
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -922,7 +928,8 @@ enum WmHintPropertyState {
 }
 
 impl X11Window {
-    pub fn new(
+    pub(crate) fn new(
+        frame_demand: Rc<FrameDemand>,
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
@@ -962,6 +969,7 @@ impl X11Window {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
             x_window,
+            frame_demand,
         };
 
         let state = ptr.state.borrow_mut();
@@ -1218,6 +1226,8 @@ impl X11WindowStatePtr {
         if self.is_blocked() {
             return;
         }
+        // Input that changes nothing is still presented, and fast input keeps the display's rate for a while.
+        self.frame_demand.demand(Instant::now());
         let callback = self.callbacks.borrow_mut().input.take();
         if let Some(mut fun) = callback {
             let result = fun(input.clone());
@@ -1725,6 +1735,16 @@ impl PlatformWindow for X11Window {
 
     fn is_fullscreen(&self) -> bool {
         self.0.state.borrow().fullscreen
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        // Weak: GPUI keeps the waker in state that the request-frame callback of this window holds.
+        let demand = Rc::downgrade(&self.0.frame_demand);
+        Some(Rc::new(move || {
+            if let Some(demand) = demand.upgrade() {
+                demand.demand(Instant::now());
+            }
+        }))
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
