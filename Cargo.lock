@@ -6450,6 +6450,7 @@ dependencies = [
  "base64 0.22.1",
  "engine",
  "fixture",
+ "imap",
  "lettre",
  "mail-mime",
  "mail-smtp",
