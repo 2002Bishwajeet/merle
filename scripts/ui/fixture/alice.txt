@@ -4,7 +4,6 @@
 # palette, open a thread, archive it, mark the next one unread (the fixture seeds alice's mail
 # read), flag it, delete it, search for a subject, then filter the palette (#13). Light and dark at
 # each step.
-# ui-check.sh then measures idle RSS with this profile, the 10,000-message Inbox open.
 seed 10000
 wait-idle
 key ctrl-k
