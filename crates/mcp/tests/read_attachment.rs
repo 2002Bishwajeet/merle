@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use common::{call, connect, failed, text, unfenced};
+use common::{call, connect, connect_both_ways, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, Mailbox,
@@ -427,8 +427,16 @@ async fn text_over_200000_characters_in_a_call_is_refused() {
         file("b.txt", "text/plain", "b".repeat(150_000)),
         file("c.txt", "text/plain", "c".repeat(50_000)),
     ]));
-    let result = read(setup.server(), id, &[0, 1, 2]).await;
-    assert_eq!(refusals(&result), [None, Some("text_limit".to_owned()), None]);
+    for (way, client) in connect_both_ways(setup.server()).await {
+        let args = json!({"id": id.0, "attachments": [0, 1, 2]});
+        let result = call(&client, "read_attachment", args).await;
+        let given: usize = text(&result).matches("aaaaaaaaaa").count();
+        assert_eq!(
+            (refusals(&result), given),
+            (vec![None, Some("text_limit".to_owned()), None], 15_000),
+            "{way}"
+        );
+    }
 }
 
 #[tokio::test]

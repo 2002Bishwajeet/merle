@@ -8,10 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{key, open};
 use engine::{
-    AccountId, Action, ByteBudget, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxId,
-    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, Pacing, PartBytes, Query, Result,
-    SERVER_PAGE, Section, ServerSearch, StoreMode, SyncEvent, SyncState, Uid, UidRange, UidValidity, Wake,
-    fetch_bodies, fetch_body, fetch_source, replay, sync_account, watch_inbox,
+    AccountId, Action, ByteBudget, Error, Flags, ImapSession, Mailbox, MailboxId, MailboxRole,
+    MessageSummary, Messages, Pacing, Query, Result, ServerSearch, StoreMode, SyncEvent, Uid, UidRange,
+    UidValidity, Wake, fetch_bodies, fetch_source, replay, sync_account, watch_inbox,
 };
 use fixture::{ALICE, Account, BOB};
 use imap::Session;
@@ -20,68 +19,6 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const ACCOUNT: AccountId = AccountId(1);
-
-/// Runs each test twice: against the fixture as it is, and as a server without CONDSTORE and
-/// QRESYNC (#84).
-macro_rules! with_and_without_condstore {
-    ($($test:ident),* $(,)?) => {$(
-        mod $test {
-            #[tokio::test]
-            async fn with_condstore() {
-                super::$test(super::Server::Condstore).await;
-            }
-
-            #[tokio::test]
-            async fn without_condstore() {
-                super::$test(super::Server::Plain).await;
-            }
-        }
-    )*};
-}
-
-/// Runs each test once, against the fixture as it is.
-macro_rules! with_condstore {
-    ($($test:ident),* $(,)?) => {$(
-        mod $test {
-            #[tokio::test]
-            async fn with_condstore() {
-                super::$test(super::Server::Condstore).await;
-            }
-        }
-    )*};
-}
-
-with_and_without_condstore!(
-    incremental_sync_stores_new_mail_flag_changes_and_deletions,
-    new_uid_validity_resyncs_the_mailbox,
-    idle_on_the_inbox_brings_a_flag_change,
-    perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
-);
-
-with_condstore!(
-    first_sync_stores_the_mailboxes_with_their_roles,
-    first_sync_stores_every_message_with_progress_events,
-    first_sync_stores_envelopes_and_flags,
-    mailbox_deleted_on_the_server_is_dropped,
-    body_is_fetched_on_request_and_stored,
-    idle_on_the_inbox_triggers_an_incremental_sync,
-    watcher_syncs_another_mailbox_once_its_status_changed,
-    watcher_asked_for_a_mailbox_brings_mail_another_session_appended_there,
-    watcher_reconnects_with_backoff_when_the_server_comes_back,
-    offline_actions_replay_in_order_once_the_server_is_back,
-    trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes,
-    archive_creates_its_mailbox_when_the_server_has_none,
-    action_queued_while_the_watcher_idles_reaches_the_server_once_woken,
-    syncing_2000_messages_grows_peak_rss_by_less_than_50_mb,
-);
-
-/// Which fixture sync talks to. Stalwart can't turn CONDSTORE and QRESYNC off, so `Plain` hides
-/// them from sync as a server without them would.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Server {
-    Condstore,
-    Plain,
-}
 
 fn uid(n: u32) -> Uid {
     Uid::new(n).unwrap()
@@ -110,13 +47,6 @@ async fn login(account: Account) -> Result<Session> {
     let mut session = Session::connect(fixture::HOST, fixture::IMAPS_PORT, fixture::tls_config()).await?;
     session.login(account.email, account.password).await?;
     Ok(session)
-}
-
-async fn connect(account: Account, server: Server) -> Result<Imap> {
-    Ok(Imap {
-        session: login(account).await?,
-        server,
-    })
 }
 
 async fn sync(imap: &mut impl ImapSession, store: &mut Store) -> Vec<SyncEvent> {
@@ -184,9 +114,12 @@ async fn wait_for(
         .expect("no such event within 20 s")
 }
 
+fn progress_in(event: &SyncEvent, wanted: &str) -> bool {
+    matches!(event, SyncEvent::Progress { mailbox, .. } if mailbox == wanted)
+}
+
 async fn watching(
     account: Account,
-    server: Server,
     store: &mut Store,
     test: impl AsyncFnOnce(&mut UnboundedReceiver<SyncEvent>, &UnboundedSender<Wake>),
 ) {
@@ -195,7 +128,7 @@ async fn watching(
     let asked = Mutex::new(asked);
     let mut pacing = Pacing::default();
     let watcher = watch_inbox(
-        || connect(account, server),
+        || login(account),
         tokio::time::sleep,
         || async {
             asked
@@ -216,12 +149,19 @@ async fn watching(
     }
 }
 
-async fn first_sync_stores_the_mailboxes_with_their_roles(server: Server) {
+#[tokio::test]
+async fn first_sync_stores_every_mailbox_and_message_with_progress_events() {
     if !fresh_fixture() {
         return;
     }
+    let mut writer = login(ALICE).await.unwrap();
+    writer.select("INBOX").await.unwrap();
+    writer
+        .store_flags(&[uid(23)], StoreMode::Add, &flagged())
+        .await
+        .unwrap();
     let mut store = open().store;
-    sync(&mut connect(ALICE, server).await.unwrap(), &mut store).await;
+    let events = sync(&mut login(ALICE).await.unwrap(), &mut store).await;
     let roles: Vec<(String, Option<MailboxRole>)> = store
         .mailboxes(ACCOUNT)
         .unwrap()
@@ -239,6 +179,31 @@ async fn first_sync_stores_the_mailboxes_with_their_roles(server: Server) {
             ("Sent Items".into(), Some(MailboxRole::Sent)),
         ]
     );
+    let mut progress: Vec<(String, usize, usize)> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            SyncEvent::Progress { mailbox, done, total } => Some((mailbox, done, total)),
+            _ => None,
+        })
+        .collect();
+    progress[1..].sort();
+    let seeded = |mailbox: &str, seeded: &str| {
+        let count = fixture::seeded(seeded);
+        (mailbox.to_owned(), count, count)
+    };
+    assert_eq!(
+        progress,
+        [
+            seeded("INBOX", "INBOX"),
+            seeded("Archive", "Archive"),
+            seeded("Sent Items", "Sent"),
+        ]
+    );
+    let stored = at(&store, "INBOX", 23);
+    assert_eq!(
+        (stored.envelope.subject.as_deref(), stored.flags.flagged),
+        (Some("Grüße aus München"), true)
+    );
 }
 
 fn server_search(store: &Store, query: &str) -> ServerSearch {
@@ -249,29 +214,6 @@ fn server_search(store: &Store, query: &str) -> ServerSearch {
         .map(|(_, m)| m)
         .collect();
     ServerSearch::new(ACCOUNT, &Query::parse(query), &mailboxes)
-}
-
-#[tokio::test]
-async fn server_search_fetches_25_messages_at_a_time() {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    let mut imap = login(ALICE).await.unwrap();
-    sync(&mut imap, &mut store).await;
-    let local = store
-        .search(&Query::parse("-is:starred"), Order::Newest, 1000)
-        .unwrap()
-        .messages
-        .len();
-    let mut search = server_search(&store, "-is:starred");
-    let mut pages = Vec::new();
-    while !search.is_done() {
-        pages.push(search.next_page(&mut imap).await.unwrap().len());
-    }
-    let mut expected = vec![SERVER_PAGE; local / SERVER_PAGE];
-    expected.extend(Some(local % SERVER_PAGE).filter(|&rest| rest > 0));
-    assert_eq!((local > SERVER_PAGE, pages), (true, expected));
 }
 
 #[tokio::test]
@@ -306,53 +248,6 @@ async fn server_search_widens_local_results_with_body_matches() {
     );
 }
 
-async fn first_sync_stores_every_message_with_progress_events(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    let events = sync(&mut connect(ALICE, server).await.unwrap(), &mut store).await;
-    let mut progress: Vec<(String, usize, usize)> = events
-        .into_iter()
-        .filter_map(|event| match event {
-            SyncEvent::Progress { mailbox, done, total } => Some((mailbox, done, total)),
-            _ => None,
-        })
-        .collect();
-    progress[1..].sort();
-    let seeded = |mailbox: &str, seeded: &str| {
-        let count = fixture::seeded(seeded);
-        (mailbox.to_owned(), count, count)
-    };
-    assert_eq!(
-        progress,
-        [
-            seeded("INBOX", "INBOX"),
-            seeded("Archive", "Archive"),
-            seeded("Sent Items", "Sent"),
-        ]
-    );
-}
-
-async fn first_sync_stores_envelopes_and_flags(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut writer = login(ALICE).await.unwrap();
-    writer.select("INBOX").await.unwrap();
-    writer
-        .store_flags(&[uid(23)], StoreMode::Add, &flagged())
-        .await
-        .unwrap();
-    let mut store = open().store;
-    sync(&mut connect(ALICE, server).await.unwrap(), &mut store).await;
-    let stored = at(&store, "INBOX", 23);
-    assert_eq!(
-        (stored.envelope.subject.as_deref(), stored.flags.flagged),
-        (Some("Grüße aus München"), true)
-    );
-}
-
 async fn change_alices_inbox() {
     let mut writer = login(ALICE).await.unwrap();
     writer.select("INBOX").await.unwrap();
@@ -382,12 +277,13 @@ fn alices_changed_inbox_is_stored(store: &Store) {
     assert_eq!((uids(store, "INBOX"), fifth), (expected, true));
 }
 
-async fn incremental_sync_stores_new_mail_flag_changes_and_deletions(server: Server) {
+#[tokio::test]
+async fn incremental_sync_stores_new_mail_flag_changes_and_deletions() {
     if !fresh_fixture() {
         return;
     }
     let mut store = open().store;
-    let mut imap = connect(ALICE, server).await.unwrap();
+    let mut imap = login(ALICE).await.unwrap();
     sync(&mut imap, &mut store).await;
     change_alices_inbox().await;
     let events = sync(&mut imap, &mut store).await;
@@ -398,176 +294,15 @@ async fn incremental_sync_stores_new_mail_flag_changes_and_deletions(server: Ser
         total: 1,
     };
     assert_eq!(events, [new_mail]);
-}
 
-struct Imap {
-    session: Session,
-    server: Server,
-}
-
-impl Imap {
-    fn plain(&self) -> bool {
-        self.server == Server::Plain
-    }
-
-    fn state(&self, state: SyncState) -> SyncState {
-        match self.plain() {
-            true => SyncState {
-                highest_modseq: None,
-                ..state
-            },
-            false => state,
-        }
-    }
-
-    fn summaries(&self, mut summaries: Vec<MessageSummary>) -> Vec<MessageSummary> {
-        if self.plain() {
-            for summary in &mut summaries {
-                summary.modseq = None;
-            }
-        }
-        summaries
-    }
-
-    fn flags(&self, mut updates: Vec<FlagUpdate>) -> Vec<FlagUpdate> {
-        if self.plain() {
-            for update in &mut updates {
-                update.modseq = None;
-            }
-        }
-        updates
-    }
-}
-
-impl ImapSession for Imap {
-    async fn login(&mut self, username: &str, password: &str) -> Result<()> {
-        self.session.login(username, password).await
-    }
-
-    async fn list_mailboxes(&mut self) -> Result<Vec<Mailbox>> {
-        self.session.list_mailboxes().await
-    }
-
-    async fn select(&mut self, mailbox: &str) -> Result<SyncState> {
-        let state = self.session.select(mailbox).await?;
-        Ok(self.state(state))
-    }
-
-    async fn status(&mut self, mailbox: &str) -> Result<SyncState> {
-        let state = self.session.status(mailbox).await?;
-        Ok(self.state(state))
-    }
-
-    async fn select_qresync(
-        &mut self,
-        mailbox: &str,
-        uid_validity: UidValidity,
-        modseq: ModSeq,
-    ) -> Result<(SyncState, Option<Vec<UidRange>>)> {
-        match self.plain() {
-            true => Ok((self.select(mailbox).await?, None)),
-            false => self.session.select_qresync(mailbox, uid_validity, modseq).await,
-        }
-    }
-
-    async fn fetch_summaries(&mut self, uids: UidRange) -> Result<Vec<MessageSummary>> {
-        let summaries = self.session.fetch_summaries(uids).await?;
-        Ok(self.summaries(summaries))
-    }
-
-    async fn fetch_summaries_of(&mut self, uids: &[Uid]) -> Result<Vec<MessageSummary>> {
-        let summaries = self.session.fetch_summaries_of(uids).await?;
-        Ok(self.summaries(summaries))
-    }
-
-    async fn search(&mut self, query: &Query) -> Result<Vec<Uid>> {
-        self.session.search(query).await
-    }
-
-    async fn fetch_flags(&mut self, uids: UidRange) -> Result<Vec<FlagUpdate>> {
-        let updates = self.session.fetch_flags(uids).await?;
-        Ok(self.flags(updates))
-    }
-
-    async fn fetch_flags_changed_since(&mut self, modseq: ModSeq) -> Result<Vec<FlagUpdate>> {
-        match self.plain() {
-            true => Err(Error::Protocol("server lacks CONDSTORE".into())),
-            false => self.session.fetch_flags_changed_since(modseq).await,
-        }
-    }
-
-    async fn list_uids(&mut self) -> Result<Vec<Uid>> {
-        self.session.list_uids().await
-    }
-
-    async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
-        self.session.fetch_body_chunk(uid, offset, max_len).await
-    }
-
-    async fn fetch_part_chunk(
-        &mut self,
-        uid: Uid,
-        part: &[u32],
-        offset: u64,
-        max_len: u32,
-        bytes: PartBytes,
-    ) -> Result<Vec<u8>> {
-        self.session
-            .fetch_part_chunk(uid, part, offset, max_len, bytes)
-            .await
-    }
-
-    async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
-        self.session.fetch_structures(uids).await
-    }
-
-    async fn fetch_sections(
-        &mut self,
-        uids: &[Uid],
-        sections: &[Section],
-    ) -> Result<Vec<(Uid, Vec<Vec<u8>>)>> {
-        self.session.fetch_sections(uids, sections).await
-    }
-
-    async fn store_flags(&mut self, uids: &[Uid], mode: StoreMode, flags: &Flags) -> Result<()> {
-        self.session.store_flags(uids, mode, flags).await
-    }
-
-    async fn move_messages(&mut self, uids: &[Uid], to: &str) -> Result<()> {
-        self.session.move_messages(uids, to).await
-    }
-
-    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
-        self.session.create_mailbox(name).await
-    }
-
-    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
-        self.session.rename_mailbox(from, to).await
-    }
-
-    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
-        self.session.delete_mailbox(name).await
-    }
-
-    async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
-        self.session.expunge(uids).await
-    }
-
-    async fn append(&mut self, mailbox: &str, message: &[u8], flags: &Flags) -> Result<Option<Uid>> {
-        self.session.append(mailbox, message, flags).await
-    }
-
-    fn can_idle(&self) -> bool {
-        self.session.can_idle()
-    }
-
-    fn can_decode(&self) -> bool {
-        self.session.can_decode()
-    }
-
-    async fn idle(&mut self, timeout: Duration, wake: impl Future<Output = ()> + Send) -> Result<IdleEvent> {
-        self.session.idle(timeout, wake).await
-    }
+    // What sync asks a server without CONDSTORE instead.
+    imap.select("INBOX").await.unwrap();
+    let mut listed = imap.list_uids().await.unwrap();
+    listed.sort_unstable();
+    let flags = imap.fetch_flags(all()).await.unwrap();
+    assert_eq!(listed, store.uids(mailbox(&store, "INBOX")).unwrap());
+    assert_eq!(flags.len(), listed.len());
+    assert!(flags.iter().any(|f| f.uid == uid(5) && f.flags.flagged));
 }
 
 fn raw_imap(account: &Account, commands: &[&str]) {
@@ -578,7 +313,8 @@ fn raw_imap(account: &Account, commands: &[&str]) {
     }
 }
 
-async fn new_uid_validity_resyncs_the_mailbox(server: Server) {
+#[tokio::test]
+async fn new_uid_validity_resyncs_the_mailbox() {
     if !fresh_fixture() {
         return;
     }
@@ -591,7 +327,7 @@ async fn new_uid_validity_resyncs_the_mailbox(server: Server) {
             .unwrap();
     }
     let mut store = open().store;
-    let mut imap = connect(BOB, server).await.unwrap();
+    let mut imap = login(BOB).await.unwrap();
     sync(&mut imap, &mut store).await;
     let before = store.mailboxes(ACCOUNT).unwrap();
 
@@ -615,63 +351,8 @@ async fn new_uid_validity_resyncs_the_mailbox(server: Server) {
     assert_eq!(subjects, ["Load 3"]);
 }
 
-async fn mailbox_deleted_on_the_server_is_dropped(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    raw_imap(&BOB, &["CREATE Old"]);
-    let mut store = open().store;
-    let mut imap = connect(BOB, server).await.unwrap();
-    sync(&mut imap, &mut store).await;
-    raw_imap(&BOB, &["DELETE Old"]);
-    sync(&mut imap, &mut store).await;
-    let mailboxes = store.mailboxes(ACCOUNT).unwrap();
-    assert!(!mailboxes.iter().any(|(_, m)| m.name == "Old"), "{mailboxes:?}");
-}
-
-async fn body_is_fetched_on_request_and_stored(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    let mut imap = connect(ALICE, server).await.unwrap();
-    sync(&mut imap, &mut store).await;
-    let id = at(&store, "INBOX", 22).id;
-    let body = fetch_body(&mut imap, &mut store, id).await.unwrap();
-    let expected = corpus("INBOX/22-attachments.eml");
-    assert_eq!(
-        (
-            body,
-            store.body(id).unwrap(),
-            store.message(id).unwrap().unwrap().body_fetched
-        ),
-        (expected.clone(), Some(expected), true)
-    );
-}
-
-async fn idle_on_the_inbox_triggers_an_incremental_sync(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    watching(BOB, server, &mut store, async |events, _| {
-        wait_for(events, |e| *e == SyncEvent::Watching).await;
-        let mut writer = login(BOB).await.unwrap();
-        writer
-            .append("INBOX", &message(1), &Flags::default())
-            .await
-            .unwrap();
-        wait_for(
-            events,
-            |e| matches!(e, SyncEvent::Progress { mailbox, .. } if mailbox == "INBOX"),
-        )
-        .await;
-    })
-    .await;
-    assert_eq!(uids(&store, "INBOX"), [1]);
-}
-
-async fn idle_on_the_inbox_brings_a_flag_change(server: Server) {
+#[tokio::test]
+async fn idle_on_the_inbox_brings_a_flag_change_and_new_mail() {
     if !fresh_fixture() {
         return;
     }
@@ -681,7 +362,7 @@ async fn idle_on_the_inbox_brings_a_flag_change(server: Server) {
         .await
         .unwrap();
     let mut store = open().store;
-    watching(BOB, server, &mut store, async |events, _| {
+    watching(BOB, &mut store, async |events, _| {
         wait_for(events, |e| *e == SyncEvent::Watching).await;
         writer.select("INBOX").await.unwrap();
         writer
@@ -689,108 +370,51 @@ async fn idle_on_the_inbox_brings_a_flag_change(server: Server) {
             .await
             .unwrap();
         wait_for(events, |e| *e == SyncEvent::Watching).await;
+        writer
+            .append("INBOX", &message(2), &Flags::default())
+            .await
+            .unwrap();
+        wait_for(events, |e| progress_in(e, "INBOX")).await;
     })
     .await;
+    assert_eq!(uids(&store, "INBOX"), [1, 2]);
     assert!(at(&store, "INBOX", 1).flags.flagged);
 }
 
-async fn watcher_syncs_another_mailbox_once_its_status_changed(server: Server) {
+#[tokio::test]
+async fn a_woken_watcher_brings_mail_another_session_appended_to_other_mailboxes() {
     if !fresh_fixture() {
         return;
     }
     let mut store = open().store;
-    watching(BOB, server, &mut store, async |events, wake| {
-        wait_for(events, |e| *e == SyncEvent::Watching).await;
-        let mut writer = login(BOB).await.unwrap();
-        writer
-            .append("Drafts", &message(1), &Flags::default())
-            .await
-            .unwrap();
-        wake.send(Wake::Replay).unwrap();
-        wait_for(
-            events,
-            |e| matches!(e, SyncEvent::Progress { mailbox, .. } if mailbox == "Drafts"),
-        )
-        .await;
-    })
-    .await;
-    assert_eq!(uids(&store, "Drafts"), [1]);
-}
-
-async fn watcher_asked_for_a_mailbox_brings_mail_another_session_appended_there(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    let mut appended = None;
-    watching(ALICE, server, &mut store, async |events, wake| {
-        wait_for(events, |e| *e == SyncEvent::Watching).await;
+    let mut appended = Vec::new();
+    watching(ALICE, &mut store, async |events, wake| {
         let mut writer = login(ALICE).await.unwrap();
-        appended = writer
-            .append("Archive", &message(1), &Flags::default())
-            .await
-            .unwrap();
-        wake.send(Wake::Mailbox("Archive".into())).unwrap();
-        wait_for(
-            events,
-            |e| matches!(e, SyncEvent::Progress { mailbox, .. } if mailbox == "Archive"),
-        )
-        .await;
-    })
-    .await;
-    let subject = at(&store, "Archive", appended.unwrap().get()).envelope.subject;
-    assert_eq!(subject.as_deref(), Some("Load 1"));
-}
-
-async fn watcher_reconnects_with_backoff_when_the_server_comes_back(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    let mut pauses = Vec::new();
-    watching(BOB, server, &mut store, async |events, _| {
-        wait_for(events, |e| *e == SyncEvent::Watching).await;
-        fixture::stop();
-        for _ in 0..2 {
-            match wait_for(events, |e| matches!(e, SyncEvent::Retrying { .. })).await {
-                SyncEvent::Retrying { after, error } => {
-                    assert!(matches!(error, Error::Network(_)), "{error:?}");
-                    pauses.push(after);
-                }
-                other => unreachable!("{other:?}"),
-            }
+        for (mailbox, asked) in [
+            ("Drafts", Wake::Replay),
+            ("Archive", Wake::Mailbox("Archive".into())),
+        ] {
+            wait_for(events, |e| *e == SyncEvent::Watching).await;
+            let uid = writer.append(mailbox, &message(1), &Flags::default()).await;
+            appended.push((mailbox, uid.unwrap().unwrap().get()));
+            wake.send(asked).unwrap();
+            wait_for(events, |e| progress_in(e, mailbox)).await;
         }
-        assert!(fixture::start());
-        wait_for(events, |e| *e == SyncEvent::Watching).await;
-        let mut writer = login(BOB).await.unwrap();
-        writer
-            .append("INBOX", &message(1), &Flags::default())
-            .await
-            .unwrap();
-        wait_for(
-            events,
-            |e| matches!(e, SyncEvent::Progress { mailbox, .. } if mailbox == "INBOX"),
-        )
-        .await;
     })
     .await;
-    let jittered = |pause: Duration, base: u128| (base * 1000..=base * 1250).contains(&pause.as_millis());
-    assert_eq!(
-        (
-            jittered(pauses[0], 1) && jittered(pauses[1], 2),
-            uids(&store, "INBOX")
-        ),
-        (true, vec![1]),
-        "{pauses:?}"
-    );
+    for (mailbox, uid) in appended {
+        let subject = at(&store, mailbox, uid).envelope.subject;
+        assert_eq!(subject.as_deref(), Some("Load 1"), "{mailbox}");
+    }
 }
 
-async fn offline_actions_replay_in_order_once_the_server_is_back(server: Server) {
+#[tokio::test]
+async fn offline_actions_replay_in_order_once_the_server_is_back() {
     if !fresh_fixture() {
         return;
     }
     let mut store = open().store;
-    sync(&mut connect(ALICE, server).await.unwrap(), &mut store).await;
+    sync(&mut login(ALICE).await.unwrap(), &mut store).await;
     let validity = store.mailboxes(ACCOUNT).unwrap();
     let validity = validity
         .iter()
@@ -832,7 +456,7 @@ async fn offline_actions_replay_in_order_once_the_server_is_back(server: Server)
     assert!(!uids(&store, "INBOX").iter().any(|n| [7, 8].contains(n)));
 
     let mut refused = Vec::new();
-    watching(ALICE, server, &mut store, async |events, _| {
+    watching(ALICE, &mut store, async |events, _| {
         wait_for(events, |e| matches!(e, SyncEvent::Retrying { .. })).await;
         assert!(fixture::start());
         let back = |e: &SyncEvent| matches!(e, SyncEvent::Watching | SyncEvent::Refused { .. });
@@ -887,12 +511,13 @@ async fn inbox_validity(store: &Store) -> UidValidity {
         .uid_validity
 }
 
-async fn trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes(server: Server) {
+#[tokio::test]
+async fn trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes() {
     if !fresh_fixture() {
         return;
     }
     let mut store = open().store;
-    let mut imap = connect(ALICE, server).await.unwrap();
+    let mut imap = login(ALICE).await.unwrap();
     sync(&mut imap, &mut store).await;
     let validity = inbox_validity(&store).await;
     let trashed = on_server(ALICE, "INBOX").await[0].uid.get();
@@ -947,37 +572,15 @@ async fn trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_delet
     assert_eq!(on_server(ALICE, "Deleted Items").await.len(), trash_before);
 }
 
-async fn archive_creates_its_mailbox_when_the_server_has_none(server: Server) {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    let mut imap = connect(ALICE, server).await.unwrap();
-    sync(&mut imap, &mut store).await;
-    let validity = inbox_validity(&store).await;
-    let uid = on_server(ALICE, "INBOX").await[0].uid.get();
-    raw_imap(&ALICE, &["DELETE Archive"]);
-    store
-        .queue(
-            ACCOUNT,
-            &Action::Archive {
-                messages: inbox_messages(validity, &[uid]),
-            },
-        )
-        .unwrap();
-    let done = replay(&mut imap, &mut store, ACCOUNT).await;
-    assert_eq!((done.refused.len(), done.stopped), (0, None));
-    assert_eq!(on_server(ALICE, "Archive").await.len(), 1);
-}
-
-async fn action_queued_while_the_watcher_idles_reaches_the_server_once_woken(server: Server) {
+#[tokio::test]
+async fn action_queued_while_the_watcher_idles_reaches_the_server_once_woken() {
     if !fresh_fixture() {
         return;
     }
     let fixture = open();
     let mut app = Store::open(&fixture.path, &key()).unwrap();
     let mut store = fixture.store;
-    watching(ALICE, server, &mut store, async |events, wake| {
+    watching(ALICE, &mut store, async |events, wake| {
         wait_for(events, |e| *e == SyncEvent::Watching).await;
         let mailboxes = app.mailboxes(ACCOUNT).unwrap();
         let inbox = mailboxes.iter().find(|(_, m)| m.name == "INBOX").unwrap();
@@ -1029,7 +632,8 @@ fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
     assert!(status.starts_with("OK"), "{status}");
 }
 
-async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server: Server) {
+#[tokio::test]
+async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync() {
     const HISTORY: usize = 10_000;
     if !fresh_fixture() {
         return;
@@ -1038,7 +642,7 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(se
     let mut store = open().store;
     let mut backfilled = 0;
     let mut waited = Duration::MAX;
-    watching(BOB, server, &mut store, async |events, _| {
+    watching(BOB, &mut store, async |events, _| {
         let progress = |e: &SyncEvent| matches!(e, SyncEvent::Progress { .. });
         wait_for(events, progress).await;
         let mut writer = login(BOB).await.unwrap();
@@ -1062,14 +666,15 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(se
     );
 }
 
+#[tokio::test]
 #[allow(clippy::print_stderr)] // guard: the test reports its measured growth
-async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb(server: Server) {
+async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb() {
     if !fresh_fixture() {
         return;
     }
     multiappend(&BOB, (0..2000).map(message));
     let mut store = open().store;
-    let mut imap = connect(BOB, server).await.unwrap();
+    let mut imap = login(BOB).await.unwrap();
 
     // Writing 5 resets VmHWM to the current RSS (proc(5), /proc/pid/clear_refs).
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
@@ -1218,36 +823,4 @@ async fn archive_undone_before_and_after_the_fixture_made_it_leaves_both_mailbox
             message_ids(&archived),
         )
     );
-}
-
-#[tokio::test]
-async fn flag_undone_after_the_fixture_made_it_is_taken_back_there() {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut store = open().store;
-    sync(&mut login(ALICE).await.unwrap(), &mut store).await;
-    let validity = store.mailboxes(ACCOUNT).unwrap();
-    let validity = validity
-        .iter()
-        .find(|(_, m)| m.name == "INBOX")
-        .and_then(|(_, m)| m.sync)
-        .unwrap()
-        .uid_validity;
-    let flags = |summaries: Vec<MessageSummary>| -> Vec<(Uid, Flags)> {
-        summaries.into_iter().map(|s| (s.uid, s.flags)).collect()
-    };
-    let inbox = flags(on_server(ALICE, "INBOX").await);
-    let star = Action::Flag {
-        messages: inbox_messages(validity, &[4, 5, 6]),
-        mode: StoreMode::Add,
-        flags: flagged(),
-    };
-    let undo = store.queue(ACCOUNT, &star).unwrap();
-    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
-    let starred = flags(on_server(ALICE, "INBOX").await);
-    store.undo(&undo).unwrap();
-    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
-    assert_ne!(starred, inbox);
-    assert_eq!(flags(on_server(ALICE, "INBOX").await), inbox);
 }

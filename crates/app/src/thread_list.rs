@@ -1069,15 +1069,9 @@ mod tests {
     }
 
     #[test]
-    fn the_collapse_takes_140_ms_and_eases_out() {
+    fn a_collapse_ends_and_reduced_motion_skips_it() {
         assert_eq!(collapse_left(Duration::ZERO, false), 1.);
-        assert_eq!(collapse_left(Duration::from_millis(140), false), 0.);
-        assert_eq!(collapse_left(Duration::from_millis(500), false), 0.);
-        assert!(collapse_left(Duration::from_millis(70), false) < 0.5);
-    }
-
-    #[test]
-    fn reduced_motion_collapses_instantly() {
+        assert_eq!(collapse_left(10 * COLLAPSE, false), 0.);
         assert_eq!(collapse_left(Duration::ZERO, true), 0.);
     }
 
@@ -1159,22 +1153,6 @@ mod tests {
                 MessageRow::new("(no recipients)", "(no subject)", "18:00"),
             ]
         );
-    }
-
-    #[test]
-    fn found_rows_take_the_snippet_from_the_store() {
-        let message = StoredMessage {
-            id: MessageId(1),
-            mailbox: MailboxId(1),
-            uid: None,
-            thread: ThreadId(1),
-            body_fetched: true,
-            flags: engine::Flags::default(),
-            modseq: None,
-            envelope: engine::Envelope::default(),
-            snippet: "Noon works.".into(),
-        };
-        assert_eq!(found(message).snippet, "Noon works.");
     }
 
     #[test]

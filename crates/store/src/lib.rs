@@ -268,6 +268,32 @@ impl Store {
         Ok(store)
     }
 
+    /// [`Store::open`] of a new file, for tests. It is a copy of an empty store kept beside the test
+    /// program: running every migration again would be most of what a test's store costs.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn open_new(path: &Path, key: &Key) -> Result<Store> {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+        let failed = |error: std::io::Error| Error::Database(format!("cannot copy an empty store: {error}"));
+        let mut hasher = DefaultHasher::new();
+        (MIGRATIONS, key.pragma().as_str()).hash(&mut hasher);
+        let program = std::env::current_exe().map_err(failed)?;
+        let empty = program.with_file_name(format!("empty-store-{:016x}.db", hasher.finish()));
+        if !empty.exists() {
+            let made = tempfile::NamedTempFile::new_in(empty.parent().unwrap_or(Path::new(".")))
+                .map_err(failed)?
+                .into_temp_path();
+            drop(Store::open(&made, key)?);
+            if let Err(error) = made.persist(&empty)
+                && !empty.exists()
+            {
+                return Err(failed(error.error));
+            }
+        }
+        std::fs::copy(&empty, path).map_err(failed)?;
+        Store::open(path, key)
+    }
+
     /// [`Store::open`] with a page cache large enough to suggest contacts at every keystroke, for the
     /// one connection of a process that does.
     pub fn open_with_large_cache(path: &Path, key: &Key) -> Result<Store> {
@@ -467,14 +493,14 @@ mod tests {
 
     fn create(dir: &TempDir) -> std::path::PathBuf {
         let path = dir.path().join("mail.db");
-        Store::open(&path, &test_key()).unwrap();
+        Store::open_new(&path, &test_key()).unwrap();
         path
     }
 
     #[test]
     fn only_a_connection_that_asks_has_the_large_page_cache() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("mail.db");
+        let path = create(&dir);
         let cache_size = |store: Store| -> i64 {
             store
                 .conn
@@ -497,7 +523,7 @@ mod tests {
     #[test]
     fn releasing_the_page_cache_lets_go_of_the_pages_read() {
         let dir = TempDir::new().unwrap();
-        let store = Store::open_with_large_cache(&dir.path().join("mail.db"), &test_key()).unwrap();
+        let store = Store::open_with_large_cache(&create(&dir), &test_key()).unwrap();
         store
             .conn
             .execute_batch(
@@ -566,19 +592,12 @@ mod tests {
     }
 
     #[test]
-    fn wrong_key_fails_cleanly() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let other = Key::from_bytes([7; 32]);
-        assert_eq!(Store::open(&path, &other).err(), Some(Error::WrongKey));
-    }
-
-    #[test]
-    fn wrong_key_error_does_not_contain_either_key() {
+    fn a_wrong_key_is_refused_without_naming_either_key() {
         let dir = TempDir::new().unwrap();
         let path = create(&dir);
         let other = Key::from_bytes([7; 32]);
         let error = Store::open(&path, &other).err().unwrap();
+        assert_eq!(error, Error::WrongKey);
         let shown = format!("{error} {error:?}");
         assert!(!shown.contains(&other.hex()) && !shown.contains(&test_key().hex()));
     }
@@ -635,44 +654,20 @@ mod tests {
     }
 
     #[test]
-    fn a_body_stored_before_snippets_gets_one_after_open_not_during_it() {
-        let dir = TempDir::new().unwrap();
-        let path = store_from_before_snippets(&dir, &["Your invoice is ready."]);
-        let mut store = Store::open(&path, &test_key()).unwrap();
-        let at_open = (snippets(&store), store.owes_snippets().unwrap());
-        let filled = store.fill_owed_snippets(10).unwrap();
-        assert_eq!(
-            (at_open, filled, snippets(&store), store.owes_snippets().unwrap()),
-            (
-                (vec![String::new()], true),
-                1,
-                vec!["Your invoice is ready.".to_owned()],
-                false
-            )
-        );
-    }
-
-    #[test]
-    fn owed_snippets_fill_a_batch_at_a_time_and_resume_after_a_restart() {
+    fn owed_snippets_are_filled_after_open_a_batch_at_a_time_and_resume_after_a_restart() {
         let dir = TempDir::new().unwrap();
         let path = store_from_before_snippets(&dir, &["One.", "Two.", "Three."]);
         let mut store = Store::open(&path, &test_key()).unwrap();
-        let first = store.fill_owed_snippets(2).unwrap();
+        let at_open = (snippets(&store), store.owes_snippets().unwrap());
+        assert_eq!(at_open, (vec![String::new(); 3], true));
+        assert_eq!(store.fill_owed_snippets(2).unwrap(), 2);
         drop(store);
         let mut store = Store::open(&path, &test_key()).unwrap();
-        let after_restart = snippets(&store);
-        let second = store.fill_owed_snippets(2).unwrap();
-        let third = store.fill_owed_snippets(2).unwrap();
-        assert_eq!(
-            (first, after_restart, second, third, snippets(&store)),
-            (
-                2,
-                vec!["One.".to_owned(), "Two.".to_owned(), String::new()],
-                1,
-                0,
-                vec!["One.".to_owned(), "Two.".to_owned(), "Three.".to_owned()]
-            )
-        );
+        assert_eq!(snippets(&store), ["One.", "Two.", ""]);
+        assert_eq!(store.fill_owed_snippets(2).unwrap(), 1);
+        assert_eq!(store.fill_owed_snippets(2).unwrap(), 0);
+        assert_eq!(snippets(&store), ["One.", "Two.", "Three."]);
+        assert!(!store.owes_snippets().unwrap());
     }
 
     #[test]
@@ -702,16 +697,9 @@ mod tests {
 
     #[test]
     fn an_attachment_read_as_text_by_its_name_gets_its_charset_on_upgrade() {
-        let before = MIGRATIONS.iter().position(|sql| sql.contains("'%.csv'")).unwrap();
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, migrations_before("'%.csv'"));
         let raw = b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
             --b\r\nContent-Type: text/plain\r\n\r\nOne file.\r\n\
             --b\r\nContent-Type: application/csv; charset=windows-1252; name=\"a.csv\"\r\n\
@@ -1010,7 +998,7 @@ mod tests {
     #[test]
     fn every_foreign_key_is_indexed() {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &test_key()).unwrap();
+        let store = Store::open(&create(&dir), &test_key()).unwrap();
         let mut stmt = store
             .conn
             .prepare(

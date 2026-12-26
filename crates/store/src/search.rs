@@ -278,11 +278,15 @@ mod tests {
     use crate::key::{KeySource, TestKey};
     use crate::query_plan;
 
-    fn plan(query: &str, order: Order) -> Vec<String> {
+    fn store() -> (TempDir, Store) {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        (dir, store)
+    }
+
+    fn plan(store: &Store, query: &str, order: Order) -> Vec<String> {
         let (sql, params) = select_sql(&Query::parse(query), order, 50, None, &[]);
-        query_plan(&store, &sql, params)
+        query_plan(store, &sql, params)
     }
 
     /// What follows the driving table: each hit's message and its first copy, by key.
@@ -295,6 +299,7 @@ mod tests {
 
     #[test]
     fn searching_reads_the_search_index_without_scanning_messages() {
+        let (_dir, store) = store();
         for query in [
             "w1ord",
             "sender42",
@@ -311,13 +316,14 @@ mod tests {
                     "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)".to_owned(),
                 ];
                 expected.extend(EACH_HIT.into_iter().chain(sort).map(str::to_owned));
-                assert_eq!(plan(query, order), expected, "{query} {order:?}");
+                assert_eq!(plan(&store, query, order), expected, "{query} {order:?}");
             }
         }
     }
 
     #[test]
     fn a_search_of_filters_alone_walks_messages_once() {
+        let (_dir, store) = store();
         for (query, negated) in [
             ("is:unread", &[][..]),
             (
@@ -332,7 +338,7 @@ mod tests {
             let mut expected = vec!["SCAN m USING INDEX messages_by_thread"];
             expected.extend(negated.iter().chain(&EACH_HIT));
             expected.push(SORT);
-            assert_eq!(plan(query, Order::Relevance), expected, "{query}");
+            assert_eq!(plan(&store, query, Order::Relevance), expected, "{query}");
         }
     }
 }

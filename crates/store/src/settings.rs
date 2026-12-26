@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn a_stored_violet_accent_loads_as_the_default() {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .conn
             .execute(

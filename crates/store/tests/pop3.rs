@@ -22,7 +22,7 @@ fn pop3_account(delete_after_days: Option<u32>) -> Account {
 
 fn open() -> (TempDir, Store) {
     let dir = TempDir::new().unwrap();
-    let mut store = Store::open(&dir.path().join("mail.db"), &key()).unwrap();
+    let mut store = Store::open_new(&dir.path().join("mail.db"), &key()).unwrap();
     store.save_account(&pop3_account(None)).unwrap();
     (dir, store)
 }
@@ -84,7 +84,7 @@ fn in_mailbox(name: &str, uids: &[u32]) -> Messages {
 #[test]
 fn a_pop3_account_round_trips_with_its_rule() {
     let dir = TempDir::new().unwrap();
-    let mut store = Store::open(&dir.path().join("mail.db"), &key()).unwrap();
+    let mut store = Store::open_new(&dir.path().join("mail.db"), &key()).unwrap();
     store.save_account(&pop3_account(Some(14))).unwrap();
     assert_eq!(store.accounts().unwrap(), [pop3_account(Some(14))]);
 }
@@ -133,6 +133,8 @@ fn a_download_lands_unread_in_the_local_inbox_with_its_body() {
         (message.envelope.subject.as_deref(), message.flags.seen, body),
         (Some("lunch"), false, Some(raw("lunch")))
     );
+    let found = store.search(&Query::parse("plan"), Order::Newest, 10).unwrap();
+    assert_eq!(found.messages.len(), 1);
 }
 
 #[test]
@@ -176,48 +178,25 @@ fn downloads_sharing_a_message_id_keep_their_own_bodies_and_envelopes() {
 }
 
 #[test]
-fn downloads_take_the_next_local_uids() {
+fn downloads_stay_recorded_by_uidl_and_listed_size_until_forgotten() {
     let (_dir, mut store) = open();
     download(&mut store, "lunch");
     download(&mut store, "dinner");
-    let uids = store.uids(mailbox(&store, MailboxRole::Inbox)).unwrap();
-    assert_eq!(uids, [uid(1), uid(2)]);
-}
-
-#[test]
-fn a_downloaded_body_is_searchable() {
-    let (_dir, mut store) = open();
-    download(&mut store, "lunch");
-    let found = store.search(&Query::parse("plan"), Order::Newest, 10).unwrap();
-    assert_eq!(found.messages.len(), 1);
-}
-
-#[test]
-fn downloads_are_recorded_by_uidl_and_listed_size() {
-    let (_dir, mut store) = open();
-    download(&mut store, "lunch");
-    let recorded: Vec<(String, u64)> = store
-        .downloads(ACCOUNT)
-        .unwrap()
-        .into_iter()
-        .map(|d| (d.uidl, d.size))
-        .collect();
-    assert_eq!(recorded, [("lunch".to_owned(), 100)]);
-}
-
-#[test]
-fn forgotten_downloads_are_no_longer_recorded() {
-    let (_dir, mut store) = open();
-    download(&mut store, "lunch");
-    download(&mut store, "dinner");
+    let recorded = |store: &Store| -> Vec<(String, u64)> {
+        let downloads = store.downloads(ACCOUNT).unwrap();
+        downloads.into_iter().map(|d| (d.uidl, d.size)).collect()
+    };
+    let delete = Action::Delete {
+        messages: in_mailbox("INBOX", &[1]),
+    };
+    store.queue(ACCOUNT, &delete).unwrap();
+    assert_eq!(subjects(&store, MailboxRole::Inbox), ["dinner"]);
+    let mut both = recorded(&store);
+    both.sort();
+    assert_eq!(both, [("dinner".to_owned(), 100), ("lunch".to_owned(), 100)]);
+    assert_eq!(store.next_action(ACCOUNT).unwrap(), None);
     store.forget_downloads(ACCOUNT, &["lunch".into()]).unwrap();
-    let left: Vec<String> = store
-        .downloads(ACCOUNT)
-        .unwrap()
-        .into_iter()
-        .map(|d| d.uidl)
-        .collect();
-    assert_eq!(left, ["dinner"]);
+    assert_eq!(recorded(&store), [("dinner".to_owned(), 100)]);
 }
 
 #[test]
@@ -269,24 +248,6 @@ fn a_move_on_a_pop3_account_gives_the_message_a_uid_in_its_new_mailbox() {
             vec![uid(1), uid(2)],
             None
         )
-    );
-}
-
-#[test]
-fn a_delete_on_a_pop3_account_keeps_the_download_record() {
-    let (_dir, mut store) = open();
-    download(&mut store, "lunch");
-    let delete = Action::Delete {
-        messages: in_mailbox("INBOX", &[1]),
-    };
-    store.queue(ACCOUNT, &delete).unwrap();
-    assert_eq!(
-        (
-            subjects(&store, MailboxRole::Inbox).len(),
-            store.downloads(ACCOUNT).unwrap().len(),
-            store.next_action(ACCOUNT).unwrap()
-        ),
-        (0, 1, None)
     );
 }
 

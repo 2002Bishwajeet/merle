@@ -175,74 +175,61 @@ mod tests {
     }
 
     #[test]
-    fn one_click_wins_when_the_sender_offers_it() {
-        let offer = offered(
-            "<mailto:leave@lists.example>, <https://lists.example/u/123>",
-            Some("List-Unsubscribe=One-Click"),
-        );
-        assert_eq!(
-            offer,
-            Some(Unsubscribe::OneClick("https://lists.example/u/123".into()))
-        );
-    }
-
-    #[test]
-    fn without_the_post_header_mail_beats_a_web_page() {
-        let offer = offered(
-            "<https://lists.example/u/123>, <mailto:leave@lists.example>",
-            None,
-        );
-        assert!(matches!(offer, Some(Unsubscribe::Mail { .. })));
-    }
-
-    #[test]
-    fn a_link_alone_is_opened_in_the_browser() {
-        let offer = offered("<https://lists.example/u/123>", None);
-        assert_eq!(
-            offer,
-            Some(Unsubscribe::Browser("https://lists.example/u/123".into()))
-        );
-    }
-
-    #[test]
-    fn one_click_is_never_sent_over_plain_http() {
-        let offer = offered("<http://lists.example/u/1>", Some("List-Unsubscribe=One-Click"));
-        assert_eq!(
-            offer,
-            Some(Unsubscribe::Browser("http://lists.example/u/1".into()))
-        );
-    }
-
-    #[test]
-    fn the_post_header_is_read_loosely() {
-        let offer = offered("<https://a.example/u>", Some(" list-unsubscribe = one-click "));
-        assert!(matches!(offer, Some(Unsubscribe::OneClick(_))));
-    }
-
-    #[test]
-    fn a_mailto_carries_its_subject_and_body() {
-        let offer = offered("<mailto:leave@lists.example?subject=Remove%20me&body=bye>", None);
-        assert_eq!(
-            offer,
-            Some(Unsubscribe::Mail {
-                to: "leave@lists.example".into(),
-                subject: "Remove me".into(),
-                body: "bye".into(),
-            })
-        );
-    }
-
-    #[test]
-    fn a_bare_mailto_gets_a_subject_anyway() {
-        let offer = offered("<mailto:leave+abc@lists.example>", None);
-        assert_eq!(
-            offer,
-            Some(Unsubscribe::Mail {
-                to: "leave+abc@lists.example".into(),
-                subject: "unsubscribe".into(),
-                body: "unsubscribe".into(),
-            })
-        );
+    fn one_click_needs_the_post_header_and_https_and_mail_beats_a_web_page() {
+        let link = || "https://lists.example/u/123".to_owned();
+        let mail = |subject: &str, body: &str| Unsubscribe::Mail {
+            to: "leave@lists.example".into(),
+            subject: subject.into(),
+            body: body.into(),
+        };
+        for (header, post, offer) in [
+            (
+                "<mailto:leave@lists.example>, <https://lists.example/u/123>",
+                Some("List-Unsubscribe=One-Click"),
+                Some(Unsubscribe::OneClick(link())),
+            ),
+            (
+                "<https://lists.example/u/123>",
+                Some(" list-unsubscribe = one-click "),
+                Some(Unsubscribe::OneClick(link())),
+            ),
+            (
+                "<https://lists.example/u/123>, <mailto:leave@lists.example>",
+                None,
+                Some(mail("unsubscribe", "unsubscribe")),
+            ),
+            (
+                "<mailto:leave+abc@lists.example>",
+                None,
+                Some(Unsubscribe::Mail {
+                    to: "leave+abc@lists.example".into(),
+                    subject: "unsubscribe".into(),
+                    body: "unsubscribe".into(),
+                }),
+            ),
+            (
+                "<mailto:leave@lists.example?subject=Remove%20me&body=bye>",
+                None,
+                Some(mail("Remove me", "bye")),
+            ),
+            (
+                "<https://lists.example/u/123>",
+                None,
+                Some(Unsubscribe::Browser(link())),
+            ),
+            (
+                "<http://lists.example/u/1>",
+                Some("List-Unsubscribe=One-Click"),
+                Some(Unsubscribe::Browser("http://lists.example/u/1".into())),
+            ),
+            (
+                "<javascript:alert(1)>, <ftp://x.example/>",
+                Some("List-Unsubscribe=One-Click"),
+                None,
+            ),
+        ] {
+            assert_eq!(offered(header, post), offer, "{header} {post:?}");
+        }
     }
 
     #[test]
@@ -281,21 +268,6 @@ mod tests {
                 "https://lists.example/unsubscribe?token=abc".into()
             ))
         );
-    }
-
-    #[test]
-    fn schemes_other_than_mail_and_web_are_ignored() {
-        let offer = offered(
-            "<javascript:alert(1)>, <ftp://x.example/>",
-            Some("List-Unsubscribe=One-Click"),
-        );
-        assert_eq!(offer, None);
-    }
-
-    #[test]
-    fn a_message_without_the_header_offers_nothing() {
-        let fields = engine::header_fields(b"Subject: Hi\r\n\r\nBody\r\n");
-        assert_eq!(Unsubscribe::from_fields(&fields), None);
     }
 
     #[test]

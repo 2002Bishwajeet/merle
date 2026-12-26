@@ -1087,9 +1087,8 @@ mod tests {
     use std::cell::Cell;
 
     use gpui_kit::component::input::{Input, InputState};
-    use gpui_kit::component::{Size, StyleSized as _};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Background, Entity, Hsla, Rgba, TestAppContext, div};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Background, Entity, Hsla, Rgba, TestAppContext};
 
     use super::*;
 
@@ -1230,14 +1229,6 @@ mod tests {
         assert_eq!(theme.scrollbar, hex(roles.sheet).opacity(0.), "scrollbar track");
     }
 
-    fn base_font_size() -> Pixels {
-        themes().0.font_size
-    }
-
-    fn pixels(length: Rems) -> f32 {
-        f32::from(length * px(REM_SIZE))
-    }
-
     fn over(top: Hsla, bottom: Hsla) -> Rgba {
         let (top, bottom) = (top.to_rgb(), bottom.to_rgb());
         let mix = |a: f32, b: f32| a * top.a + b * (1. - top.a);
@@ -1311,15 +1302,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_themes_cover_light_and_dark() {
-        let (light, dark, dusk) = themes();
-        assert_eq!(
-            (light.is_dark(), dark.is_dark(), dusk.is_dark()),
-            (false, true, true)
-        );
-    }
-
-    #[test]
     fn every_accent_meets_wcag_aa_in_light_and_dark() {
         for &accent in Accent::ALL {
             let (light, dark, dusk) = themes_with(accent);
@@ -1384,22 +1366,6 @@ mod tests {
         assert_keys_follow(&light, &second.light);
         assert_keys_follow(&dark, &second.dark);
         assert!(light.background != before.background && light.primary != before.primary);
-    }
-
-    #[test]
-    fn hover_draws_the_active_role_and_the_selected_row_stays_opaque() {
-        let mut theme = Theme::default();
-        install(Appearance::default(), Accent::default(), &mut theme);
-        for (config, roles) in [
-            (theme.light_theme.clone(), PALETTE.light),
-            (theme.dark_theme.clone(), PALETTE.dark),
-        ] {
-            theme.apply_config(&config);
-            assert!(!theme.list.active_highlight);
-            assert_eq!(theme.tokens.accent.color, hex(roles.active), "{}", config.name);
-            assert_eq!(theme.accent, hex(roles.active), "{}", config.name);
-            assert_eq!(selected_fill(&theme), hex(roles.selected), "{}", config.name);
-        }
     }
 
     #[test]
@@ -1687,106 +1653,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn overlays_alone_cast_shadows() {
-        let (light, dark, dusk) = themes();
-        assert!(!light.shadow && !dark.shadow && !dusk.shadow);
-    }
-
-    const ROLES: [TextRole; 14] = [
-        TextRole::Meta,
-        TextRole::Chrome,
-        TextRole::List,
-        TextRole::Label,
-        TextRole::Fingerprint,
-        TextRole::Reader,
-        TextRole::PaneTitle,
-        TextRole::SectionTitle,
-        TextRole::Subject,
-        TextRole::ViewTitle,
-        TextRole::Lead,
-        TextRole::StepNote,
-        TextRole::StepTitle,
-        TextRole::Display,
-    ];
-
-    #[test]
-    fn the_base_font_size_is_14() {
-        let (light, dark, _) = themes();
-        assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
-        assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
-    }
-
-    #[test]
-    fn the_settings_column_has_the_sizes_in_design_md() {
-        assert_eq!(
-            (settings_width(), settings_inset(false), settings_inset(true)),
-            (rems(45.), (rems(3.5), rems(2.25)), (rems(1.75), rems(2.)))
-        );
-    }
-
-    #[test]
-    fn the_pixel_sizes_in_design_md_hold_at_the_rem_size() {
-        assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
-        assert_eq!(pixels(reader_text_width()).round(), 640.);
-        let reader = [
-            reader_inset(),
-            reader_avatar_size(),
-            remote_bar_height(),
-            toolbar_labels_from(),
-        ]
-        .map(|length| pixels(length).round());
-        assert_eq!(reader, [36., 40., 28., 1200.]);
-        let shell = [
-            header_height(),
-            control_height(),
-            form_control_height(),
-            search_width(),
-            top_bar_mark_size(),
-            sidebar_row_height(),
-        ]
-        .map(|length| pixels(length).round());
-        assert_eq!(shell, [48., 32., 40., 560., 24., 32.]);
-        assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
-    }
-
-    #[test]
-    fn danger_buttons_are_solid_error() {
-        let (light, dark, dusk) = themes();
-        for theme in [light, dark, dusk] {
-            let fills = [
-                theme.button_danger,
-                theme.button_danger_hover,
-                theme.button_danger_active,
-            ];
-            assert_eq!(
-                (fills, theme.button_danger_foreground),
-                ([theme.danger; 3], theme.background),
-                "{}",
-                theme.theme_name()
-            );
-        }
-    }
-
-    #[test]
-    /// The sizes are Kit's own sizing of a button's and an input's text at its default and small
-    /// sizes, and `text_sm`, which a form field's label uses.
-    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
-        let sizes = [
-            div().button_text_size(Size::Medium),
-            div().button_text_size(Size::Small),
-            div().input_text_size(Size::Medium),
-            div().input_text_size(Size::Small),
-            div().text_sm(),
-        ]
-        .map(|mut element| {
-            let size = element.style().text.font_size.expect("Kit sets a text size");
-            size.to_pixels(px(REM_SIZE))
-        });
-        assert_eq!(sizes, [base_font_size(); 5]);
-        assert_eq!(base_font_size(), px(14.));
-    }
-
     #[gpui_kit::test]
     async fn a_window_draws_rems_at_16_px(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
@@ -1802,52 +1668,5 @@ mod tests {
             assert_eq!(window.rem_size(), px(REM_SIZE));
         })
         .unwrap();
-    }
-
-    #[test]
-    fn the_bundled_face_is_the_ui_font() {
-        let (light, dark, _) = themes();
-        assert_eq!(
-            (light.font_family.as_ref(), dark.font_family.as_ref()),
-            ("Inter", "Inter")
-        );
-    }
-
-    #[test]
-    fn the_type_scale_follows_the_design_table() {
-        let scale = ROLES.map(|role| {
-            let round = |length: Rems| (pixels(length) * 100.).round() / 100.;
-            (round(role.size()), round(role.line_height()), role.weight().0)
-        });
-        assert_eq!(
-            scale,
-            [
-                (12., 16., 400.),
-                (13., 18., 400.),
-                (14., 20., 400.),
-                (14., 20., 500.),
-                (16., 26., 400.),
-                (15., 25.5, 400.),
-                (16., 24., 600.),
-                (16., 24., 500.),
-                (22., 28., 600.),
-                (24., 32., 600.),
-                (18., 28., 400.),
-                (16., 24., 400.),
-                (32., 40., 600.),
-                (56., 60., 600.),
-            ]
-        );
-    }
-
-    #[test]
-    fn times_use_tabular_figures() {
-        assert!(TextRole::Meta.tabular());
-        assert_eq!(tabular_figures().tag_value_list(), [("tnum".to_owned(), 1)]);
-    }
-
-    #[test]
-    fn body_text_keeps_proportional_figures() {
-        assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
     }
 }

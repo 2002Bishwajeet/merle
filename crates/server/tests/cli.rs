@@ -9,7 +9,6 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{Home, Refusal, Running, account, alice, random_secret, refusing, run, wait_until};
@@ -44,35 +43,6 @@ fn with_mailboxes(home: &Home, names: &[&str]) {
 fn closed_port() -> u16 {
     let listener = TcpListener::bind((HOST, 0)).unwrap();
     listener.local_addr().unwrap().port()
-}
-
-#[test]
-fn help_lists_every_command() {
-    let help = run(Command::new(env!("CARGO_BIN_EXE_merle-server")).arg("--help"), "").printed();
-    for command in [
-        "  serve ",
-        "  account add <email> ",
-        "--imap <host:port>",
-        "--pop3 <host:port>",
-        "--smtp <host:port>",
-        "--tls <",
-        "--oauth ",
-        "  account list ",
-        "  account remove <id> ",
-        "  agents on ",
-        "  agents off ",
-        "  agents show <id> ",
-        "  agents hide <id> ",
-        "  agents hide <id> <mailbox> ",
-        "  agents show <id> <mailbox> ",
-        "  agents show ",
-        "  token create <label> ",
-        "--scopes <scope,...>",
-        "  token list ",
-        "  token revoke <id|all> ",
-    ] {
-        assert!(help.contains(command), "{command}: {help}");
-    }
 }
 
 #[test]

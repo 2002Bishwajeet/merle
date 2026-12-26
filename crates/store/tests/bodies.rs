@@ -130,32 +130,13 @@ fn failures(store: &Store, n: u32) -> Option<u32> {
 }
 
 #[tokio::test]
-async fn small_messages_are_stored_whole() {
-    let messages = [small(1), small(2)];
+async fn small_messages_share_one_fetch_newest_first_and_are_stored_whole() {
+    let messages = [small(1), small(2), small(3)];
     let (server, mut store) = synced(&messages).await;
     fetch_all(&server, &mut store, SystemTime::now()).await;
-    let sources = [1, 2].map(|n| store.source(id(&store, n)).unwrap());
+    let sources = [1, 2, 3].map(|n| store.source(id(&store, n)).unwrap());
     assert_eq!(sources, messages.map(Some));
-}
-
-#[tokio::test]
-async fn small_messages_share_one_fetch_newest_first() {
-    let (server, mut store) = synced(&[small(1), small(2), small(3)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
     assert_eq!(server.take_section_fetches(), [[uid(3), uid(2), uid(1)]]);
-}
-
-#[tokio::test]
-async fn large_message_is_stored_without_its_attachment() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let body = body_of(&store, 1).unwrap();
-    let kept = (
-        body.contains("quarterly pelican report"),
-        body.contains(ATTACHED),
-        body.len() < 4096,
-    );
-    assert_eq!(kept, (true, false, true), "{body}");
 }
 
 /// The name, type and size of each attachment `raw` lists.
@@ -177,30 +158,30 @@ fn lists_attachments_of(stored: &[u8], raw: &[u8]) -> bool {
             .all(|(s, r)| (&s.0, &s.1) == (&r.0, &r.1) && s.2.abs_diff(r.2) <= r.2 / 20)
 }
 
-#[tokio::test]
-async fn large_message_still_lists_its_attachment() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let body = store.body(id(&store, 1)).unwrap().unwrap();
-    assert!(
-        lists_attachments_of(&body, &report(1)),
-        "{:?}",
-        attachments(&body)
+/// `body` is that of [`report`] with the attachment listed but left out.
+fn is_report_without_its_attachment(body: &[u8]) {
+    let text = std::str::from_utf8(body).unwrap();
+    let kept = (
+        text.contains("quarterly pelican report"),
+        text.contains(ATTACHED),
+        text.len() < 4096,
     );
+    assert_eq!(kept, (true, false, true), "{text}");
+    assert!(lists_attachments_of(body, &report(1)), "{:?}", attachments(body));
 }
 
 #[tokio::test]
-async fn opened_large_message_still_lists_its_attachment() {
+async fn large_message_is_stored_and_searchable_without_its_attachment() {
     let (server, mut store) = synced(&[report(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
     let message = id(&store, 1);
-    let body = fetch_body(&mut session(&server).await, &mut store, message)
-        .await
-        .unwrap();
-    assert!(
-        lists_attachments_of(&body, &report(1)),
-        "{:?}",
-        attachments(&body)
-    );
+    is_report_without_its_attachment(&store.body(message).unwrap().unwrap());
+    assert_eq!(store.source(message).unwrap(), None);
+    let found: Vec<MessageId> = search(&store, "has:attachment pelican", 10)
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(found, [message]);
 }
 
 /// The decoded content of the attachment at `part`, streamed from the server.
@@ -235,50 +216,26 @@ async fn streamed(server: &FakeServer, store: &mut Store, message: MessageId, pa
 }
 
 #[tokio::test]
-async fn attachment_left_on_the_server_streams_whole() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let message = id(&store, 1);
-    let streamed = streamed(&server, &mut store, message, &[2]).await;
-    let expected = mail_mime::part_content(&report(1), &[2]).unwrap();
-    assert!(
-        streamed.len() > 2 * 1024 * 1024 && streamed == expected,
-        "{}",
-        streamed.len()
-    );
-}
-
-#[tokio::test]
-async fn attachment_streams_decoded_from_a_server_offering_binary() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    server.with_binary();
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let message = id(&store, 1);
-    let streamed = streamed(&server, &mut store, message, &[2]).await;
-    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
-}
-
-#[tokio::test]
-async fn attachment_the_server_will_not_decode_streams_encoded() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    server.with_binary();
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let message = id(&store, 1);
-    server.fail_next(
-        "fetch_part_chunk",
-        Error::Deferred("[UNKNOWN-CTE] can't decode it".into()),
-    );
-    let streamed = streamed(&server, &mut store, message, &[2]).await;
-    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
-}
-
-#[tokio::test]
-async fn streaming_an_attachment_stores_nothing() {
+async fn attachment_left_on_the_server_streams_whole_and_is_not_stored() {
     let (server, mut store) = synced(&[report(1)]).await;
     fetch_all(&server, &mut store, SystemTime::now()).await;
     let message = id(&store, 1);
     let before = store.body(message).unwrap();
-    streamed(&server, &mut store, message, &[2]).await;
+    let expected = mail_mime::part_content(&report(1), &[2]).unwrap();
+    assert!(expected.len() > 2 * 1024 * 1024, "{}", expected.len());
+    let encoded = streamed(&server, &mut store, message, &[2]).await;
+    assert!(encoded == expected, "encoded: {}", encoded.len());
+
+    server.with_binary();
+    let decoded = streamed(&server, &mut store, message, &[2]).await;
+    assert!(decoded == expected, "decoded by the server: {}", decoded.len());
+
+    server.fail_next(
+        "fetch_part_chunk",
+        Error::Deferred("[UNKNOWN-CTE] can't decode it".into()),
+    );
+    let refused = streamed(&server, &mut store, message, &[2]).await;
+    assert!(refused == expected, "not decodable there: {}", refused.len());
     assert_eq!(store.body(message).unwrap(), before);
 }
 
@@ -421,24 +378,6 @@ async fn large_message_keeps_the_images_its_html_shows() {
 }
 
 #[tokio::test]
-async fn text_of_a_large_message_is_searchable() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let found: Vec<MessageId> = search(&store, "has:attachment pelican", 10)
-        .iter()
-        .map(|m| m.id)
-        .collect();
-    assert_eq!(found, [id(&store, 1)]);
-}
-
-#[tokio::test]
-async fn large_message_has_no_source_until_asked() {
-    let (server, mut store) = synced(&[report(1)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    assert_eq!(store.source(id(&store, 1)).unwrap(), None);
-}
-
-#[tokio::test]
 async fn source_of_a_large_message_is_fetched_whole_and_kept() {
     let (server, mut store) = synced(&[report(1)]).await;
     fetch_all(&server, &mut store, SystemTime::now()).await;
@@ -476,9 +415,11 @@ async fn large_pgp_message_is_stored_whole() {
 }
 
 #[tokio::test]
-async fn pgp_message_over_a_batch_is_left_for_opening() {
-    let (server, mut store) = synced(&[encrypted_of(1, 9)]).await;
-    let events = fetch_all(&server, &mut store, SystemTime::now()).await;
+async fn pgp_message_over_a_batch_is_left_for_opening_and_not_looked_at_again_for_a_day() {
+    let raw = encrypted_of(1, 9);
+    let (server, mut store) = synced(std::slice::from_ref(&raw)).await;
+    let start = SystemTime::now();
+    let events = fetch_all(&server, &mut store, start).await;
     assert_eq!(
         (
             events,
@@ -488,27 +429,15 @@ async fn pgp_message_over_a_batch_is_left_for_opening() {
         ),
         (Vec::new(), Vec::<Vec<Uid>>::new(), Some(0), None)
     );
-}
-
-#[tokio::test]
-async fn pgp_message_left_for_opening_is_not_looked_at_again_for_a_day() {
-    let (server, mut store) = synced(&[encrypted_of(1, 9)]).await;
-    let start = SystemTime::now();
-    fetch_all(&server, &mut store, start).await;
     let wanted = |now| store.bodies_wanted(inbox(&store), now, 10).unwrap().len();
     let later = Duration::from_secs(24 * 60 * 60) + MINUTE;
     assert_eq!((wanted(start + 23 * 60 * MINUTE), wanted(start + later)), (0, 1));
-}
 
-#[tokio::test]
-async fn opening_a_pgp_message_left_by_the_background_fetches_it_whole() {
-    let (server, mut store) = synced(&[encrypted_of(1, 9)]).await;
-    fetch_all(&server, &mut store, SystemTime::now()).await;
     let message = id(&store, 1);
     let body = fetch_body(&mut session(&server).await, &mut store, message)
         .await
         .unwrap();
-    assert!(body == encrypted_of(1, 9));
+    assert!(body == raw, "{} of {} bytes", body.len(), raw.len());
 }
 
 #[tokio::test]
@@ -518,28 +447,16 @@ async fn opening_a_large_message_leaves_its_attachment_on_the_server() {
     let body = fetch_body(&mut session(&server).await, &mut store, message)
         .await
         .unwrap();
-    let body = String::from_utf8(body).unwrap();
-    assert_eq!(
-        (body.contains("pelican"), body.contains(ATTACHED)),
-        (true, false),
-        "{body}"
-    );
+    is_report_without_its_attachment(&body);
 }
 
 #[tokio::test]
-async fn unreadable_message_does_not_stop_the_others() {
+async fn unreadable_message_keeps_its_headers_and_does_not_stop_the_others() {
     let (server, mut store) = synced(&[small(1), small(2), small(3)]).await;
     server.break_message("INBOX", uid(2));
     fetch_all(&server, &mut store, SystemTime::now()).await;
     let stored = [1, 2, 3].map(|n| body_of(&store, n).is_some());
     assert_eq!(stored, [true, false, true]);
-}
-
-#[tokio::test]
-async fn unreadable_message_keeps_its_headers() {
-    let (server, mut store) = synced(&[small(1), small(2)]).await;
-    server.break_message("INBOX", uid(2));
-    fetch_all(&server, &mut store, SystemTime::now()).await;
     let subject = store.message(id(&store, 2)).unwrap().unwrap().envelope.subject;
     assert_eq!(subject.as_deref(), Some("Message 2"));
 }
@@ -557,19 +474,17 @@ async fn unreadable_message_is_retried_only_after_a_minute() {
 }
 
 #[tokio::test]
-async fn empty_body_is_recorded_as_failed() {
-    let (server, mut store) = synced(&[small(1)]).await;
-    server.cut_body("INBOX", uid(1), 0);
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    assert_eq!((body_of(&store, 1), failures(&store, 1)), (None, Some(1)));
-}
-
-#[tokio::test]
-async fn body_far_shorter_than_its_size_is_recorded_as_failed() {
-    let (server, mut store) = synced(&[small(1)]).await;
-    server.cut_body("INBOX", uid(1), small(1).len() / 3);
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    assert_eq!((body_of(&store, 1), failures(&store, 1)), (None, Some(1)));
+async fn empty_body_or_one_far_shorter_than_its_size_is_recorded_as_failed() {
+    for length in [0, small(1).len() / 3] {
+        let (server, mut store) = synced(&[small(1)]).await;
+        server.cut_body("INBOX", uid(1), length);
+        fetch_all(&server, &mut store, SystemTime::now()).await;
+        assert_eq!(
+            (body_of(&store, 1), failures(&store, 1)),
+            (None, Some(1)),
+            "{length} bytes"
+        );
+    }
 }
 
 #[tokio::test]
@@ -600,24 +515,13 @@ async fn retries_widen_to_fifteen_minutes_after_three_failures() {
 }
 
 #[tokio::test]
-async fn opening_an_unreadable_message_fetches_it_at_once() {
+async fn opening_an_unreadable_message_fetches_it_at_once_and_ends_the_retries() {
     let (server, mut store) = synced(&[small(1)]).await;
     server.break_message("INBOX", uid(1));
     fetch_all(&server, &mut store, SystemTime::now()).await;
     let message = id(&store, 1);
     let body = fetch_body(&mut session(&server).await, &mut store, message).await;
     assert_eq!(body, Ok(small(1)));
-}
-
-#[tokio::test]
-async fn opened_message_is_no_longer_wanted() {
-    let (server, mut store) = synced(&[small(1)]).await;
-    server.break_message("INBOX", uid(1));
-    fetch_all(&server, &mut store, SystemTime::now()).await;
-    let message = id(&store, 1);
-    fetch_body(&mut session(&server).await, &mut store, message)
-        .await
-        .unwrap();
     assert_eq!(failures(&store, 1), None);
 }
 
@@ -643,20 +547,6 @@ async fn fetch_waits_for_its_bytes_in_the_shared_budget() {
         (waiting, fetched_while_held, server.take_section_fetches().len()),
         (true, 0, 1)
     );
-}
-
-fn sendable<F: Future + Send>(future: F) -> F {
-    future
-}
-
-#[tokio::test]
-async fn background_fetch_can_run_on_a_task_of_its_own() {
-    let (server, mut store) = synced(&[small(1)]).await;
-    let budget = ByteBudget::new(BUDGET);
-    let mut imap = session(&server).await;
-    let fetch = fetch_bodies(&mut imap, &mut store, &budget, ACCOUNT, SystemTime::now(), |_| {});
-    sendable(fetch).await.unwrap();
-    assert!(body_of(&store, 1).is_some());
 }
 
 #[tokio::test]

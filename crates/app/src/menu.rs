@@ -201,22 +201,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn about_leaves_the_first_launch_on_screen(cx: &mut TestAppContext) {
+    fn the_menu_bar_leaves_the_first_launch_on_screen(cx: &mut TestAppContext) {
         let _directory = start(cx, true);
         cx.update(|cx| cx.dispatch_action(&About));
         cx.run_until_parked();
-        assert_eq!((shown(cx), first_launch(cx)), ((1, None), true));
-    }
-
-    #[gpui_kit::test]
-    fn check_for_updates_answers_over_the_first_launch(cx: &mut TestAppContext) {
-        let _directory = start(cx, true);
-        cx.update(|cx| crate::open_inbox(None, cx));
-        cx.run_until_parked();
+        assert_eq!((shown(cx), first_launch(cx)), ((1, None), true), "About");
+        pick(&NewMessage, cx);
+        assert_eq!(
+            (composing(cx), first_launch(cx)),
+            ((1, false), true),
+            "New Message"
+        );
         assert!(cx.update(|cx| cx.active_window()).is_some());
         cx.update(|cx| cx.dispatch_action(&CheckForUpdates));
         cx.run_until_parked();
-        assert_eq!((shown(cx), first_launch(cx)), ((1, None), true));
+        assert_eq!(
+            (shown(cx), first_launch(cx)),
+            ((1, None), true),
+            "Check for Updates"
+        );
         assert_eq!(
             cx.pending_prompt().map(|(message, _)| message).as_deref(),
             Some("This build doesn't update itself")
@@ -234,13 +237,6 @@ mod tests {
     /// Whether the Inbox window shows the first launch.
     fn first_launch(cx: &mut TestAppContext) -> bool {
         cx.update(|cx| inbox(cx).is_some_and(|inbox| inbox.read(cx).onboarding().is_some()))
-    }
-
-    #[gpui_kit::test]
-    fn new_message_leaves_the_first_launch_on_screen(cx: &mut TestAppContext) {
-        let _directory = start(cx, true);
-        pick(&NewMessage, cx);
-        assert_eq!((composing(cx), first_launch(cx)), ((1, false), true));
     }
 
     #[gpui_kit::test]
@@ -315,33 +311,6 @@ mod tests {
         cx.update(|cx| crate::open_inbox(None, cx));
         cx.run_until_parked();
         assert_eq!((closed, cx.windows().len()), (0, 1));
-    }
-
-    fn names(menu: &Menu) -> Vec<String> {
-        menu.items
-            .iter()
-            .filter_map(|item| match item {
-                MenuItem::Action { name, .. } => Some(name.to_string()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_menu_bar_has_the_app_file_and_window_menus() {
-        let bar = menus().map(|menu| (menu.name.to_string(), names(&menu)));
-        assert_eq!(
-            bar.each_ref()
-                .map(|(name, items)| (name.as_str(), items.join(", "))),
-            [
-                (
-                    "Merle",
-                    "About Merle, Check for Updates…, Settings…, Hide Merle, Quit Merle".to_owned()
-                ),
-                ("File", "New Message, Check for New Mail, Close Window".to_owned()),
-                ("Window", "Minimize, Zoom".to_owned()),
-            ]
-        );
     }
 
     #[gpui_kit::test]

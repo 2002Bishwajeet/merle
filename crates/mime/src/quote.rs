@@ -237,132 +237,125 @@ mod tests {
     }
 
     #[test]
-    fn a_trailing_quote_is_folded_with_its_attribution() {
-        let text = "Sounds good.\n\nOn Mon, 2 Nov 2026, Bob wrote:\n> Shall we ship?\n>\n> Bob\n";
-        assert_eq!(folded_text(text), Some("Sounds good.\n\n"));
+    fn the_quote_a_text_reply_ends_with_is_folded_and_nothing_else() {
+        for (what, text, shown) in [
+            (
+                "trailing quote",
+                "Sounds good.\n\nOn Mon, 2 Nov 2026, Bob wrote:\n> Shall we ship?\n>\n> Bob\n",
+                Some("Sounds good.\n\n"),
+            ),
+            (
+                "quote without an attribution",
+                "Yes.\n\n> Shall we ship?\n",
+                Some("Yes.\n\n"),
+            ),
+            (
+                "reply written below the quote",
+                "> Shall we ship?\n\nYes, Friday.\n",
+                None,
+            ),
+            (
+                "message that is all quote",
+                "Bob wrote:\n> Shall we ship?\n",
+                None,
+            ),
+            ("message without a quote", "Hi Alice,\n\nSee you at noon.\n", None),
+            (
+                "outlook original message separator",
+                "Done.\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nShall we ship?\r\n",
+                Some("Done.\r\n\r\n"),
+            ),
+            (
+                "outlook plain text forward",
+                "FYI\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nSent: Monday\r\n\
+                    Subject: FW: Launch plan\r\n\r\nThe plan.\r\n",
+                None,
+            ),
+            (
+                "apple mail plain text forward",
+                "FYI\n\nBegin forwarded message:\n\n> From: Bob\n> Subject: Plan\n>\n> The plan.\n",
+                None,
+            ),
+            (
+                "reply quoting a forward",
+                "Thanks.\n\nOn Mon, Bob wrote:\n> FYI\n>\n> ---------- Forwarded message ---------\n> Plan\n",
+                Some("Thanks.\n\n"),
+            ),
+        ] {
+            assert_eq!(folded_text(text), shown, "{what}");
+        }
     }
 
     #[test]
-    fn a_quote_without_an_attribution_is_folded_from_its_first_line() {
-        let text = "Yes.\n\n> Shall we ship?\n";
-        assert_eq!(folded_text(text), Some("Yes.\n\n"));
-    }
-
-    #[test]
-    fn a_reply_written_below_the_quote_is_not_folded() {
-        assert_eq!(folded_text("> Shall we ship?\n\nYes, Friday.\n"), None);
-    }
-
-    #[test]
-    fn a_message_that_is_all_quote_is_not_folded() {
-        assert_eq!(folded_text("Bob wrote:\n> Shall we ship?\n"), None);
-    }
-
-    #[test]
-    fn a_message_without_a_quote_is_not_folded() {
-        assert_eq!(folded_text("Hi Alice,\n\nSee you at noon.\n"), None);
-    }
-
-    #[test]
-    fn an_outlook_original_message_separator_is_folded() {
-        let text = "Done.\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nShall we ship?\r\n";
-        assert_eq!(folded_text(text), Some("Done.\r\n\r\n"));
-    }
-
-    #[test]
-    fn an_outlook_plain_text_forward_is_not_folded() {
-        let text = "FYI\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nSent: Monday\r\n\
-                    Subject: FW: Launch plan\r\n\r\nThe plan.\r\n";
-        assert_eq!(folded_text(text), None);
-    }
-
-    #[test]
-    fn an_apple_mail_plain_text_forward_is_not_folded() {
-        let text = "FYI\n\nBegin forwarded message:\n\n> From: Bob\n> Subject: Plan\n>\n> The plan.\n";
-        assert_eq!(folded_text(text), None);
-    }
-
-    #[test]
-    fn a_gmail_forward_is_not_folded() {
-        let html = "<div dir=ltr>FYI<br><div class=gmail_quote><div class=gmail_attr>\
+    fn the_quote_an_html_reply_ends_with_is_folded_and_nothing_else() {
+        for (what, html, shown) in [
+            (
+                "gmail forward",
+                "<div dir=ltr>FYI<br><div class=gmail_quote><div class=gmail_attr>\
                     ---------- Forwarded message ---------<br>From: Bob<br>Subject: Plan</div>\
-                    <br><div>The plan.</div></div></div>";
-        assert_eq!(folded_html(html), None);
-    }
-
-    #[test]
-    fn an_outlook_forward_is_not_folded() {
-        let html = "<p>FYI</p><hr><div id=divRplyFwdMsg><b>From:</b> Bob<br><b>Sent:</b> Monday<br>\
-                    <b>Subject:</b> FW: Launch plan</div><p>The plan.</p>";
-        assert_eq!(folded_html(html), None);
-    }
-
-    #[test]
-    fn a_reply_quoting_a_forward_is_folded() {
-        let text =
-            "Thanks.\n\nOn Mon, Bob wrote:\n> FYI\n>\n> ---------- Forwarded message ---------\n> Plan\n";
-        assert_eq!(folded_text(text), Some("Thanks.\n\n"));
-    }
-
-    #[test]
-    fn a_gmail_quote_is_folded() {
-        let html = "<div dir=\"ltr\">Sounds good.</div><br><div class=\"gmail_quote gmail_quote_container\">\
-                    <div class=\"gmail_attr\">On Mon, Bob wrote:</div><blockquote>Ship?</blockquote></div>";
-        assert_eq!(folded_html(html), Some("<div dir=\"ltr\">Sounds good.</div><br>"));
-    }
-
-    #[test]
-    fn an_apple_mail_cite_is_folded() {
-        let html = "<p>Yes.</p><blockquote type=cite><p>Ship?</p></blockquote>";
-        assert_eq!(folded_html(html), Some("<p>Yes.</p>"));
-    }
-
-    #[test]
-    fn an_outlook_reply_header_is_folded() {
-        let html = "<p>Done.</p><hr><div id='divRplyFwdMsg'><b>From:</b> Bob</div><p>Ship?</p>";
-        assert_eq!(folded_html(html), Some("<p>Done.</p><hr>"));
-    }
-
-    #[test]
-    fn a_marker_inside_an_attribute_value_or_a_comment_is_not_a_quote() {
-        let html = "<p title='<div class=gmail_quote>'>Hi</p><!-- <blockquote type=cite> --><p>Bye</p>";
-        assert_eq!(folded_html(html), None);
-    }
-
-    #[test]
-    fn an_html_body_that_is_all_quote_is_not_folded() {
-        assert_eq!(folded_html("<div class=\"gmail_quote\">Ship?</div>"), None);
-    }
-
-    #[test]
-    fn an_html_reply_written_between_and_below_quotes_is_not_folded() {
-        let html = "<p>Hi,</p><div class=moz-cite-prefix>Bob wrote:</div>\
+                    <br><div>The plan.</div></div></div>",
+                None,
+            ),
+            (
+                "outlook forward",
+                "<p>FYI</p><hr><div id=divRplyFwdMsg><b>From:</b> Bob<br><b>Sent:</b> Monday<br>\
+                    <b>Subject:</b> FW: Launch plan</div><p>The plan.</p>",
+                None,
+            ),
+            (
+                "gmail quote",
+                "<div dir=\"ltr\">Sounds good.</div><br><div class=\"gmail_quote gmail_quote_container\">\
+                    <div class=\"gmail_attr\">On Mon, Bob wrote:</div><blockquote>Ship?</blockquote></div>",
+                Some("<div dir=\"ltr\">Sounds good.</div><br>"),
+            ),
+            (
+                "apple mail cite",
+                "<p>Yes.</p><blockquote type=cite><p>Ship?</p></blockquote>",
+                Some("<p>Yes.</p>"),
+            ),
+            (
+                "outlook reply header",
+                "<p>Done.</p><hr><div id='divRplyFwdMsg'><b>From:</b> Bob</div><p>Ship?</p>",
+                Some("<p>Done.</p><hr>"),
+            ),
+            (
+                "marker inside an attribute value or a comment",
+                "<p title='<div class=gmail_quote>'>Hi</p><!-- <blockquote type=cite> --><p>Bye</p>",
+                None,
+            ),
+            (
+                "html body that is all quote",
+                "<div class=\"gmail_quote\">Ship?</div>",
+                None,
+            ),
+            (
+                "html reply written between and below quotes",
+                "<p>Hi,</p><div class=moz-cite-prefix>Bob wrote:</div>\
                     <blockquote type=cite>Q1</blockquote><p>Answer 1</p>\
-                    <blockquote type=cite>Q2</blockquote><p>Answer 2</p>";
-        assert_eq!(folded_html(html), None);
-    }
-
-    #[test]
-    fn a_gmail_reply_written_inside_the_quote_is_not_folded() {
-        let html = "<div>Hi,</div><div class=gmail_quote><div class=gmail_attr>Bob wrote:</div>\
+                    <blockquote type=cite>Q2</blockquote><p>Answer 2</p>",
+                None,
+            ),
+            (
+                "gmail reply written inside the quote",
+                "<div>Hi,</div><div class=gmail_quote><div class=gmail_attr>Bob wrote:</div>\
                     <blockquote class=gmail_quote>Q1</blockquote><div>Answer 1</div>\
-                    <blockquote class=gmail_quote>Q2</blockquote></div>";
-        assert_eq!(folded_html(html), None);
-    }
-
-    #[test]
-    fn a_nested_quote_with_only_blank_lines_below_is_folded() {
-        let html = "<p>Yes.</p><div class=\"moz-cite-prefix\">On Mon, Bob wrote:<br></div>\
+                    <blockquote class=gmail_quote>Q2</blockquote></div>",
+                None,
+            ),
+            (
+                "nested quote with only blank lines below",
+                "<p>Yes.</p><div class=\"moz-cite-prefix\">On Mon, Bob wrote:<br></div>\
                     <blockquote type=\"cite\"><div class=moz-cite-prefix>Ann wrote:</div>\
-                    <blockquote type=cite>Lunch?</blockquote>Ship?</blockquote>\n<br>&nbsp;\n</body>";
-        assert_eq!(folded_html(html), Some("<p>Yes.</p>"));
-    }
-
-    #[test]
-    fn a_plain_blockquote_is_not_a_reply_quote() {
-        assert_eq!(
-            folded_html("<p>As they say:</p><blockquote>Ship it.</blockquote>"),
-            None
-        );
+                    <blockquote type=cite>Lunch?</blockquote>Ship?</blockquote>\n<br>&nbsp;\n</body>",
+                Some("<p>Yes.</p>"),
+            ),
+            (
+                "plain blockquote",
+                "<p>As they say:</p><blockquote>Ship it.</blockquote>",
+                None,
+            ),
+        ] {
+            assert_eq!(folded_html(html), shown, "{what}");
+        }
     }
 }

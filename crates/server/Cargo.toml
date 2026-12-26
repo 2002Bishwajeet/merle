@@ -10,6 +10,8 @@ publish.workspace = true
 # `MERLE_TEST_CRASH` panics while the server holds a password or token (docs/SECURITY-SERVER.md), and
 # `MERLE_TEST_CRASH_CALL` while an agent's call signs in to its mail server.
 # `MERLE_TEST_OAUTH` signs in with a provider at a token endpoint the test runs.
+# `MERLE_TEST_LOOK` and `MERLE_TEST_FINISH` are the milliseconds between two looks for changed accounts, and
+# those that mail on its way has when the server stops.
 testing = ["dep:fixture", "mail-mcp/testing", "mail-smtp/testing"]
 
 [[bin]]

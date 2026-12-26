@@ -57,36 +57,15 @@ fn signed_by(person: &Person) -> SignatureCheck {
 }
 
 #[test]
-fn generated_key_is_saved_only_to_the_store() {
-    let ann = person("Ann");
-    assert_eq!(
-        (ann.store.0.len(), &ann.store.0[0].0),
-        (1, &ann.key.fingerprint())
-    );
-}
-
-#[test]
-fn generated_key_carries_the_owner_address() {
-    assert_eq!(person("Ann").key.emails(), vec!["ann@example.org".to_owned()]);
-}
-
-#[test]
-fn exported_public_key_imports_again() {
-    let key = person("Ann").key;
-    let again = PublicKey::from_armored(&key.to_armored().unwrap()).unwrap();
-    assert_eq!(again, key);
-}
-
-#[test]
-fn the_public_key_of_a_stored_secret_key_is_the_one_generated() {
-    let ann = person("Ann");
-    assert_eq!(public_keys(&ann.store).unwrap(), vec![ann.key]);
-}
-
-#[test]
-fn exported_public_key_has_no_secret() {
-    let armored = person("Ann").key.to_armored().unwrap();
+fn a_generated_key_is_its_owners_and_reads_back_from_the_store_and_from_text() {
+    let Person { key, store, .. } = person("Ann");
+    let armored = key.to_armored().unwrap();
     assert!(armored.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+    assert_eq!(key.emails(), ["ann@example.org"]);
+    assert_eq!((store.0.len(), &store.0[0].0), (1, &key.fingerprint()));
+    assert_eq!(public_keys(&store).unwrap(), slice::from_ref(&key));
+    assert_eq!(PublicKey::from_armored(&armored).unwrap(), key);
+    assert_eq!(PublicKey::from_bytes(&key.to_bytes().unwrap()).unwrap(), key);
 }
 
 #[test]
@@ -97,28 +76,25 @@ fn signed_message_verifies() {
         (opened.encrypted, opened.signature, opened.message.text.as_deref()),
         (false, Some(signed_by(&ann)), Some("Meet at noon.\r\n"))
     );
+    assert!(!opened.subject_signed, "no protected headers name the subject");
 }
 
 #[test]
-fn encrypted_message_opens_for_recipient() {
+fn encrypted_message_opens_for_recipient_and_sender_and_hides_the_text() {
     let (ann, bob, raw) = ann_to_bob(Protection::Encrypt);
-    let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
-    assert_eq!(
-        (opened.encrypted, opened.signature, opened.message.text.as_deref()),
-        (true, None, Some("Meet at noon.\r\n"))
-    );
-}
-
-#[test]
-fn encrypted_message_hides_the_text() {
-    let (_, _, raw) = ann_to_bob(Protection::Encrypt);
     assert!(!String::from_utf8_lossy(&raw).contains("Meet at noon"));
-}
-
-#[test]
-fn encrypted_message_opens_for_sender() {
-    let (ann, _, raw) = ann_to_bob(Protection::Encrypt);
-    assert!(open(&raw, &[], &ann.store).is_ok());
+    for reader in [&bob, &ann] {
+        let opened = open(&raw, slice::from_ref(&ann.key), &reader.store).unwrap();
+        let envelope = opened.message.envelope;
+        assert_eq!(
+            (opened.encrypted, opened.signature, opened.message.text.as_deref()),
+            (true, None, Some("Meet at noon.\r\n"))
+        );
+        assert_eq!(
+            (envelope.subject.as_deref(), envelope.from),
+            (Some("Plans"), vec![ann.address.clone()])
+        );
+    }
 }
 
 #[test]
@@ -141,26 +117,16 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
 }
 
 #[test]
-fn signed_and_encrypted_message_verifies_after_decryption() {
+fn signed_and_encrypted_message_verifies_after_decryption_with_a_known_key() {
     let (ann, bob, raw) = ann_to_bob(Protection::SignAndEncrypt);
-    let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
-    assert_eq!(
-        (opened.encrypted, opened.signature),
-        (true, Some(signed_by(&ann)))
-    );
-}
-
-#[test]
-fn signature_by_a_key_not_in_the_keyring_is_unknown() {
-    let (ann, bob, raw) = ann_to_bob(Protection::SignAndEncrypt);
-    let opened = open(&raw, &[], &bob.store).unwrap();
-    assert_eq!(
-        opened.signature,
-        Some(SignatureCheck {
-            status: SignatureStatus::UnknownKey,
-            signer: Some(ann.key.fingerprint()),
-        })
-    );
+    let unknown = SignatureCheck {
+        status: SignatureStatus::UnknownKey,
+        signer: Some(ann.key.fingerprint()),
+    };
+    for (known, signature) in [(slice::from_ref(&ann.key), signed_by(&ann)), (&[], unknown)] {
+        let opened = open(&raw, known, &bob.store).unwrap();
+        assert_eq!((opened.encrypted, opened.signature), (true, Some(signature)));
+    }
 }
 
 #[test]
@@ -177,16 +143,6 @@ fn attachments_survive_encryption() {
     assert_eq!(
         opened.message.attachments.first().and_then(|a| a.name.as_deref()),
         Some("plan.txt")
-    );
-}
-
-#[test]
-fn protected_message_keeps_its_headers() {
-    let (ann, bob, raw) = ann_to_bob(Protection::Encrypt);
-    let envelope = open(&raw, &[], &bob.store).unwrap().message.envelope;
-    assert_eq!(
-        (envelope.subject.as_deref(), envelope.from),
-        (Some("Plans"), vec![ann.address])
     );
 }
 
@@ -231,16 +187,6 @@ fn a_ciphertext_wrapped_in_a_message_from_another_sender_is_not_opened() {
     );
 }
 
-#[test]
-fn a_signature_without_protected_headers_leaves_the_subject_unsigned() {
-    let (ann, bob, raw) = ann_to_bob(Protection::Sign);
-    let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
-    assert_eq!(
-        (opened.signature, opened.subject_signed),
-        (Some(signed_by(&ann)), false)
-    );
-}
-
 /// Ann's `multipart/signed` message under `subject`, signing protected headers (RFC 9788) that
 /// name `signed_subject`.
 fn signed_with_protected_headers(ann: &Person, subject: &str, signed_subject: &str) -> Vec<u8> {
@@ -264,25 +210,17 @@ fn signed_with_protected_headers(ann: &Person, subject: &str, signed_subject: &s
 }
 
 #[test]
-fn a_signature_over_protected_headers_naming_the_subject_signs_the_subject() {
+fn a_signature_signs_the_subject_only_when_its_protected_headers_name_that_one() {
     let ann = person("Ann");
-    let raw = signed_with_protected_headers(&ann, "Plans", "Plans");
-    let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
-    assert_eq!(
-        (opened.signature, opened.subject_signed),
-        (Some(signed_by(&ann)), true)
-    );
-}
-
-#[test]
-fn protected_headers_naming_another_subject_leave_the_subject_unsigned() {
-    let ann = person("Ann");
-    let raw = signed_with_protected_headers(&ann, "Wire the money", "Plans");
-    let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
-    assert_eq!(
-        (opened.signature, opened.subject_signed),
-        (Some(signed_by(&ann)), false)
-    );
+    for (subject, signed) in [("Plans", true), ("Wire the money", false)] {
+        let raw = signed_with_protected_headers(&ann, subject, "Plans");
+        let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
+        assert_eq!(
+            (opened.signature, opened.subject_signed),
+            (Some(signed_by(&ann)), signed),
+            "{subject}"
+        );
+    }
 }
 
 #[test]
@@ -348,17 +286,16 @@ fn compression_bomb() -> String {
 }
 
 #[test]
-fn inline_message_expanding_past_the_limit_is_refused() {
-    let mut message = ann_to_bob_draft();
-    message.text = compression_bomb();
-    let raw = build_message(&message);
-    assert_eq!(open(&raw, &[], &MemoryStore::default()), Err(Error::TooLarge));
-}
-
-#[test]
-fn mime_encrypted_expanding_past_the_limit_is_refused() {
-    let raw = build_encrypted(&ann_to_bob_draft(), &compression_bomb());
-    assert_eq!(open(&raw, &[], &MemoryStore::default()), Err(Error::TooLarge));
+fn a_message_expanding_past_the_limit_is_refused() {
+    let bomb = compression_bomb();
+    let mut inline = ann_to_bob_draft();
+    inline.text.clone_from(&bomb);
+    for raw in [
+        build_message(&inline),
+        build_encrypted(&ann_to_bob_draft(), &bomb),
+    ] {
+        assert_eq!(open(&raw, &[], &MemoryStore::default()), Err(Error::TooLarge));
+    }
 }
 
 #[test]

@@ -135,18 +135,6 @@ mod pgp {
     }
 
     #[test]
-    fn mail_signed_with_a_key_found_online_says_it_is_not_accepted() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, &ann_key, Acceptance::Undecided);
-        let read = openpgp::read(without_autocrypt(&raw), Some(&ann()), None, &mut bob_store);
-        assert_names_the_address(&read.trust.summary(), ANN);
-        assert_eq!(
-            read.trust.signature,
-            Signature::Undecided(ANN.into(), "Web Key Directory")
-        );
-    }
-
-    #[test]
     fn the_senders_autocrypt_header_takes_over_an_undecided_key_found_online() {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
         found(&mut bob_store, &ann_key, Acceptance::Undecided);
@@ -159,35 +147,25 @@ mod pgp {
     }
 
     #[test]
-    fn mail_signed_with_an_accepted_key_says_so() {
+    fn mail_signed_with_a_key_found_online_says_what_the_user_decided_and_names_the_address() {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, &ann_key, Acceptance::Accepted);
-        let read = openpgp::read(raw, Some(&ann()), None, &mut bob_store);
-        assert_names_the_address(&read.trust.summary(), ANN);
-        assert_eq!(read.trust.signature, Signature::Accepted(ANN.into()));
-    }
-
-    #[test]
-    fn mail_signed_with_a_rejected_key_says_so() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, &ann_key, Acceptance::Rejected);
-        let read = openpgp::read(raw, Some(&ann()), None, &mut bob_store);
-        assert_names_the_address(&read.trust.summary(), ANN);
-        assert_eq!(read.trust.signature, Signature::Rejected(ANN.into()));
-    }
-
-    #[test]
-    fn signer_named_by_address_in_every_state() {
-        for acceptance in [
-            Acceptance::Verified,
-            Acceptance::Accepted,
-            Acceptance::Undecided,
-            Acceptance::Rejected,
+        for (acceptance, expected) in [
+            (
+                Acceptance::Undecided,
+                Signature::Undecided(ANN.into(), "Web Key Directory"),
+            ),
+            (Acceptance::Accepted, Signature::Accepted(ANN.into())),
+            (Acceptance::Rejected, Signature::Rejected(ANN.into())),
+            (Acceptance::Verified, Signature::Verified(ANN.into())),
         ] {
-            let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
             found(&mut bob_store, &ann_key, acceptance);
             let read = openpgp::read(without_autocrypt(&raw), Some(&ann()), None, &mut bob_store);
             assert_names_the_address(&read.trust.summary(), ANN);
+            assert_eq!(read.trust.signature, expected);
+            if acceptance != Acceptance::Undecided {
+                let read = openpgp::read(raw.clone(), Some(&ann()), None, &mut bob_store);
+                assert_eq!(read.trust.signature, expected, "with its Autocrypt header");
+            }
         }
     }
 }

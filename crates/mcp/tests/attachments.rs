@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{call, connect, failed, sending_is_off, text, unfenced};
+use common::{call, connect, connect_both_ways, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
@@ -534,9 +534,6 @@ async fn a_stored_attachment_is_read_and_forwarded_as_the_same_bytes() {
 
 #[tokio::test]
 async fn a_refused_send_forgets_the_files_it_kept() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let mut waiting = LocalDraft::new(0, AccountId(1), address("ada@example.com"));
     waiting.to = vec![address("bob@example.com")];
@@ -626,9 +623,6 @@ async fn revise_draft_replaces_the_attachments() {
 
 #[tokio::test]
 async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
-    if sending_is_off() {
-        return;
-    }
     let setup = setup();
     let client = connect(setup.server()).await;
     let photo: Vec<u8> = b"\x89PNG\r\n\x1a\n"
@@ -720,15 +714,17 @@ async fn attachments_over_twenty_mb_are_refused() {
         given("a.pdf", "application/pdf", &half),
         given("b.pdf", "application/pdf", &half)
     ]);
-    let (refused, why, drafts) = refused(&setup, files).await;
+    for (way, client) in connect_both_ways(setup.server()).await {
+        let refused = call(&client, "create_draft", lunch(&files)).await;
+        assert!(
+            failed(&refused) && text(&refused).contains("20 MB"),
+            "{way}: {}",
+            text(&refused)
+        );
+    }
     assert_eq!(
-        (
-            refused,
-            why.contains("20 MB"),
-            drafts,
-            setup.store().kept_file(1).unwrap()
-        ),
-        (true, true, 0, None)
+        (setup.drafts().await.len(), setup.store().kept_file(1).unwrap()),
+        (0, None)
     );
 }
 

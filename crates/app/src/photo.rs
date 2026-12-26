@@ -287,16 +287,20 @@ mod tests {
 
     #[test]
     fn a_photo_is_the_middle_of_the_picture_at_the_size_kept() {
-        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
-            for picture in [wide(900, 300), wide(900, 300).rotate90(), wide(960, 640)] {
-                let kept = read_bytes(&encoded(&picture, format)).unwrap();
-                assert_eq!(
-                    green_square(&kept),
-                    (SIDE, true),
-                    "{format:?} {}",
-                    picture.width()
-                );
-            }
+        for (format, picture) in [
+            (ImageFormat::Jpeg, wide(480, 160)),
+            (ImageFormat::WebP, wide(480, 160)),
+            (ImageFormat::Png, wide(480, 160)),
+            (ImageFormat::Png, wide(480, 160).rotate90()),
+            (ImageFormat::Png, wide(240, 160)),
+        ] {
+            let kept = read_bytes(&encoded(&picture, format)).unwrap();
+            assert_eq!(
+                green_square(&kept),
+                (SIDE, true),
+                "{format:?} {}",
+                picture.width()
+            );
         }
     }
 

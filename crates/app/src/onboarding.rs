@@ -1502,7 +1502,14 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let opened = open(cx, None).await;
-        opened.enter_address(cx, "ada@example.org");
+        opened.enter_address(cx, "ada");
+        assert_eq!(
+            (opened.step(cx), opened.shows(cx, "setup-error-email")),
+            (Step::Address, true),
+            "an address without an at sign"
+        );
+        opened.type_in(cx, "setup-email", "ada@example.org");
+        opened.press(cx, "enter");
         let sign_in = (
             opened.step(cx),
             opened.label(cx, "add-account"),
@@ -1520,16 +1527,6 @@ mod tests {
                 Step::Address,
                 Step::Welcome
             )
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn an_address_needs_an_at_sign_before_it_is_looked_up(cx: &mut TestAppContext) {
-        let opened = open(cx, None).await;
-        opened.enter_address(cx, "ada");
-        assert_eq!(
-            (opened.step(cx), opened.shows(cx, "setup-error-email")),
-            (Step::Address, true)
         );
     }
 
@@ -1577,8 +1574,8 @@ mod tests {
         let opened = open(cx, None).await;
         opened.sign_in(cx);
         let seal = (opened.step(cx), opened.label(cx, "seal-go"));
-        let labels = [(); 3].map(|()| {
-            opened.press(cx, "down");
+        let labels = ["up", "down", "down", "down"].map(|key| {
+            opened.press(cx, key);
             opened.label(cx, "seal-go")
         });
         opened.press(cx, "enter");
@@ -1593,12 +1590,14 @@ mod tests {
             })
             .detach();
         });
+        let kept = given_back();
         opened.press(cx, "enter");
         assert_eq!(
             (seal, labels, sync, back, opened.step(cx), events.try_recv()),
             (
                 (Step::Seal, Some("Create my key".to_owned())),
                 [
+                    Some("Create my key".to_owned()),
                     Some("Choose key file…".to_owned()),
                     Some("Skip for now".to_owned()),
                     Some("Skip for now".to_owned())
@@ -1609,20 +1608,9 @@ mod tests {
                 Ok(OnboardingEvent::Done)
             )
         );
-    }
-
-    #[gpui_kit::test]
-    async fn the_end_of_onboarding_gives_memory_back(cx: &mut TestAppContext) {
-        let opened = open(cx, None).await;
-        opened.sign_in(cx);
-        for key in ["down", "down", "enter"] {
-            opened.press(cx, key);
-        }
-        let before = (opened.step(cx), given_back());
-        opened.press(cx, "enter");
         cx.executor().advance_clock(QUIET);
         cx.run_until_parked();
-        assert_eq!((before, given_back()), ((Step::Sync, 0), 1));
+        assert_eq!((kept, given_back()), (0, 1), "memory given back at the end");
     }
 
     #[gpui_kit::test]
@@ -1719,17 +1707,6 @@ mod tests {
                     "Mail you send now carries your public key, so replies can come back sealed.".to_owned()
                 )
             )
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn a_public_key_file_is_refused_as_holding_no_secret_key(cx: &mut TestAppContext) {
-        let opened = open(cx, None).await;
-        opened.sign_in(cx);
-        choose_key_file(&opened, cx, key_fixture("alice.pub.asc"));
-        assert_eq!(
-            ["seal-error", "seal-passphrase", "seal-ready"].map(|id| opened.shows(cx, id)),
-            [true, false, false]
         );
     }
 
@@ -1841,68 +1818,6 @@ mod tests {
                 )
             )
         );
-        assert_eq!(
-            [Step::Welcome, Step::Address, Step::SignIn, Step::Seal, Step::Sync].map(Step::print),
-            [
-                Print::PontAuChange,
-                Print::PetitPont,
-                Print::Galerie,
-                Print::Stryge,
-                Print::SaintEtienne
-            ]
-        );
-    }
-
-    #[test]
-    fn a_print_covers_its_container_cropped_around_the_anchor() {
-        let container = theme::window_size();
-        let wide = cover(
-            container,
-            Size {
-                width: 2400.,
-                height: 1003.,
-            },
-            (0.6, 1.),
-        );
-        let tall = cover(
-            container,
-            Size {
-                width: 1100.,
-                height: 1415.,
-            },
-            (0.5, 0.5),
-        );
-        let round = |bounds: Bounds<Pixels>| {
-            [
-                bounds.origin.x,
-                bounds.origin.y,
-                bounds.size.width,
-                bounds.size.height,
-            ]
-            .map(|length| f32::from(length).round())
-        };
-        assert_eq!(round(wide), [-381., 0., 1914., 800.]);
-        assert_eq!(round(tall), [0., -423., 1280., 1647.]);
-    }
-
-    #[test]
-    fn arrow_keys_move_the_seal_choice_and_stop_at_the_ends() {
-        assert_eq!(
-            [
-                SealChoice::Create.moved(-1),
-                SealChoice::Create.moved(1),
-                SealChoice::Import.moved(1),
-                SealChoice::Skip.moved(1),
-                SealChoice::Skip.moved(-1),
-            ],
-            [
-                SealChoice::Create,
-                SealChoice::Import,
-                SealChoice::Skip,
-                SealChoice::Skip,
-                SealChoice::Import
-            ]
-        );
     }
 
     struct Syncing {
@@ -1984,28 +1899,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn first_sync_shows_the_true_ratio_and_updates_as_batches_land(cx: &mut TestAppContext) {
-        let opened = open_first_sync(cx).await;
-        let first = opened.report(cx, progress(3120, 5040));
-        let next = opened.report(cx, progress(4000, 5040));
-        let done = opened.report(cx, SyncEvent::Watching);
-        assert_eq!(
-            [first, next, done],
-            [
-                (
-                    61.9,
-                    Some("Inbox · 3,120 of 5,040 · you can start reading now".to_owned())
-                ),
-                (
-                    79.3,
-                    Some("Inbox · 4,000 of 5,040 · you can start reading now".to_owned())
-                ),
-                (100., Some("Up to date".to_owned())),
-            ]
-        );
-    }
-
-    #[gpui_kit::test]
     async fn first_sync_keeps_its_count_while_it_waits_with_history_left(cx: &mut TestAppContext) {
         let opened = open_first_sync(cx).await;
         let set_left = |cx: &mut TestAppContext, names: &[&str]| {
@@ -2062,29 +1955,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn first_sync_looks_for_the_folders_until_the_first_count(cx: &mut TestAppContext) {
-        let opened = open_first_sync(cx).await;
-        opened
-            .mail
-            .update(cx, |mail, _| mail.set_status(opened.account, Status::Syncing));
-        let looking = Some("Signed in. Looking for your folders…".to_owned());
-        assert_eq!(opened.shown(cx), (Some(FetchBar::Waiting), looking));
-    }
-
-    #[gpui_kit::test]
-    async fn first_sync_says_what_stopped_it_without_a_bar(cx: &mut TestAppContext) {
-        let opened = open_first_sync(cx).await;
-        opened.report(cx, progress(3120, 5040));
-        let lost = SyncEvent::Retrying {
-            after: Duration::from_secs(60),
-            error: engine::Error::Network("down".into()),
-        };
-        let offline = "Can't reach imap.example.org. Working offline; changes will sync when it's back.";
-        opened.report(cx, lost);
-        assert_eq!(opened.shown(cx), (None, Some(offline.to_owned())));
-    }
-
-    #[gpui_kit::test]
     async fn first_sync_appearance_and_density_apply_live_and_are_saved(cx: &mut TestAppContext) {
         let opened = open_first_sync(cx).await;
         opened.click(cx, "first-sync-appearance-dark");
@@ -2118,8 +1988,14 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn first_sync_open_inbox_is_enabled_at_once_and_focused(cx: &mut TestAppContext) {
+    async fn first_sync_follows_the_count_and_opens_the_inbox_at_any_time(cx: &mut TestAppContext) {
         let opened = open_first_sync(cx).await;
+        opened
+            .mail
+            .update(cx, |mail, _| mail.set_status(opened.account, Status::Syncing));
+        let looking = Some("Signed in. Looking for your folders…".to_owned());
+        assert_eq!(opened.shown(cx), (Some(FetchBar::Waiting), looking));
+
         opened.report(cx, progress(0, 5040));
         let (continued, events) = async_channel::unbounded();
         cx.update(|cx| {
@@ -2128,22 +2004,37 @@ mod tests {
             })
             .detach();
         });
-        let (focused, label) = cx
+        let focused = cx
             .update_window(opened.window, |_, window, cx| {
                 window.render_frame(cx);
-                let button = window.find("first-sync-continue");
-                (button.focused(), button.label().map(str::to_owned))
+                window.find("first-sync-continue").focused()
             })
             .unwrap();
         opened.click(cx, "first-sync-continue");
         assert_eq!(
-            (focused, label, events.try_recv()),
-            (
-                Some(true),
-                Some("Open inbox".to_owned()),
-                Ok(FirstSyncEvent::Continue)
-            )
+            (focused, events.try_recv()),
+            (Some(true), Ok(FirstSyncEvent::Continue))
         );
+
+        let counted = [progress(3120, 5040), progress(4000, 5040), SyncEvent::Watching]
+            .map(|event| opened.report(cx, event));
+        let reading = |counts: &str| Some(format!("Inbox · {counts} of 5,040 · you can start reading now"));
+        assert_eq!(
+            counted,
+            [
+                (61.9, reading("3,120")),
+                (79.3, reading("4,000")),
+                (100., Some("Up to date".to_owned())),
+            ]
+        );
+
+        let lost = SyncEvent::Retrying {
+            after: Duration::from_secs(60),
+            error: engine::Error::Network("down".into()),
+        };
+        opened.report(cx, lost);
+        let offline = "Can't reach imap.example.org. Working offline; changes will sync when it's back.";
+        assert_eq!(opened.shown(cx), (None, Some(offline.to_owned())));
     }
 
     #[gpui_kit::test]
@@ -2167,38 +2058,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_imported_key_that_expired_or_was_revoked_is_kept_and_said_to_be_unusable(
-        cx: &mut TestAppContext,
-    ) {
+    async fn a_key_file_that_cant_open_new_mail_says_why(cx: &mut TestAppContext) {
         let opened = open(cx, None).await;
         opened.sign_in(cx);
-        for (index, key) in unusable_keys().into_iter().enumerate() {
-            let path = opened._directory.path().join("ada.asc");
-            std::fs::write(&path, key.to_armored()).unwrap();
-            choose_key_file(&opened, cx, path);
-            opened.click(cx, "seal-go");
-            let said = ["seal-error", "seal-ready", "seal-passphrase"].map(|id| opened.shows(cx, id));
-            let kept = opened.mail.update(cx, |mail, _| mail.public_keys()).unwrap();
-            assert_eq!(
-                (said, opened.label(cx, "seal-go"), kept.len()),
-                ([true, false, false], Some("Create my key".to_owned()), index + 1)
-            );
-        }
-    }
-
-    #[gpui_kit::test]
-    async fn an_imported_key_that_only_signs_is_not_said_to_be_for_old_mail_alone(cx: &mut TestAppContext) {
-        let opened = open(cx, None).await;
-        opened.sign_in(cx);
+        let shown = |cx: &mut TestAppContext| {
+            ["seal-error", "seal-passphrase", "seal-ready"].map(|id| opened.shows(cx, id))
+        };
+        choose_key_file(&opened, cx, key_fixture("alice.pub.asc"));
+        assert_eq!(shown(cx), [true, false, false], "a public key");
+        let [expired, revoked] = unusable_keys();
         let signs = mail_pgp::testing::TestKey::new(&["ada@example.org"]).bind(
             mail_pgp::testing::Subkey::Encryption,
             1,
             Some(10),
         );
-        let path = opened._directory.path().join("ada.asc");
-        std::fs::write(&path, signs.to_armored()).unwrap();
-        choose_key_file(&opened, cx, path);
-        opened.click(cx, "seal-go");
+        for (kept, (name, key)) in [("expired", expired), ("revoked", revoked), ("only signs", signs)]
+            .into_iter()
+            .enumerate()
+        {
+            let path = opened._directory.path().join("ada.asc");
+            std::fs::write(&path, key.to_armored()).unwrap();
+            choose_key_file(&opened, cx, path);
+            opened.click(cx, "seal-go");
+            let keys = opened.mail.update(cx, |mail, _| mail.public_keys()).unwrap();
+            assert_eq!(
+                (shown(cx), opened.label(cx, "seal-go"), keys.len()),
+                ([true, false, false], Some("Create my key".to_owned()), kept + 1),
+                "{name}"
+            );
+        }
         let said = cx.update(|cx| opened.view.read(cx).seal.error.clone());
         assert!(
             said.as_deref()

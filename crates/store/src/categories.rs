@@ -608,7 +608,7 @@ mod tests {
     /// A store as an upgrade leaves it: two messages of a list, with nothing kept of their headers.
     async fn upgraded() -> (TempDir, Store, FakeServer) {
         let dir = TempDir::new().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let mut store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .save_account(&Account {
                 id: ACCOUNT,

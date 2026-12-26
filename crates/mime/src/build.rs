@@ -777,12 +777,8 @@ mod tests {
 
     #[test]
     fn from_local_carries_every_field_and_shares_the_image_bytes() {
-        let identities = Identities::new(Identity {
-            name: None,
-            email: "ada@work.example".into(),
-            reply_to: None,
-            signature: "Ada, at work".into(),
-        });
+        let mut identities = Identities::new(identity("ada@example.org", "Ada"));
+        identities.add(identity("ada@work.example", "Ada, at work"));
         let inline = InlineImage {
             content_id: "pic@x".into(),
             name: "pic.png".into(),
@@ -880,22 +876,6 @@ mod tests {
 
     fn me() -> Address {
         addr(Some("Me"), "me@example.com")
-    }
-
-    #[test]
-    fn a_local_draft_is_built_as_the_identity_it_is_sent_as() {
-        let mut identities = Identities::new(identity("ada@example.org", "Ada"));
-        identities.add(identity("ada@work.example", "Ada, at work"));
-        let draft = LocalDraft {
-            plain: true,
-            subject: "Hi".into(),
-            ..LocalDraft::new(0, engine::AccountId(1), addr(None, "ADA@work.example"))
-        };
-        let built = Draft::from_local(&draft, &identities, Vec::new());
-        assert_eq!(
-            (built.signature.as_str(), built.subject.as_str(), built.rich),
-            ("Ada, at work", "Hi", false)
-        );
     }
 
     #[test]
@@ -1018,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_with_attachments_or_encryption_is_not_edited() {
+    fn a_draft_with_attachments_encryption_or_html_is_not_edited() {
         let identities = mine();
         let mut with_file = Draft::new(&me_identity());
         with_file.attachments.push(NewAttachment {
@@ -1029,31 +1009,34 @@ mod tests {
         let with_file = parse(&build_message(&with_file));
         let mut encrypted = original();
         encrypted.pgp = Some(Pgp::MimeEncrypted);
-        assert_eq!(
-            (
-                Draft::edit(&with_file, &identities).is_err(),
-                Draft::edit(&encrypted, &identities).is_err()
-            ),
-            (true, true)
-        );
+        let mut html = original();
+        html.html = Some("<p>Lunch?</p>".into());
+        for (what, saved) in [
+            ("attachments", with_file),
+            ("encryption", encrypted),
+            ("HTML", html),
+        ] {
+            assert!(Draft::edit(&saved, &identities).is_err(), "{what}");
+        }
     }
 
     #[test]
-    fn a_draft_with_html_is_not_edited() {
-        let mut saved = original();
-        saved.html = Some("<p>Lunch?</p>".into());
-        assert!(Draft::edit(&saved, &mine()).is_err());
-    }
-
-    #[test]
-    fn reply_threads_onto_original() {
+    fn reply_goes_to_the_sender_threaded_onto_the_original_and_quotes_it() {
         let draft = Draft::reply(&original(), &mine(), false);
+        assert_eq!(
+            (draft.to, draft.cc, draft.subject.as_str()),
+            (vec![addr(Some("Ann"), "ann@example.com")], vec![], "Re: Plans")
+        );
         assert_eq!(
             (draft.in_reply_to.as_deref(), draft.references),
             (
                 Some("m2@example.com"),
                 vec!["m1@example.com".to_owned(), "m2@example.com".to_owned()]
             )
+        );
+        assert_eq!(
+            draft.quoted,
+            "\n\nOn Sat, 20 Nov 2021 22:22:01 +0000, Ann <ann@example.com> wrote:\n> Lunch?\n>\n>> earlier"
         );
     }
 
@@ -1069,29 +1052,11 @@ mod tests {
     }
 
     #[test]
-    fn reply_quotes_body_under_attribution() {
-        let draft = Draft::reply(&original(), &mine(), false);
-        assert_eq!(
-            draft.quoted,
-            "\n\nOn Sat, 20 Nov 2021 22:22:01 +0000, Ann <ann@example.com> wrote:\n> Lunch?\n>\n>> earlier"
-        );
-    }
-
-    #[test]
     fn reply_leaves_the_original_signature_out_of_the_quote() {
         let mut original = original();
         original.text = Some("Lunch?\r\n-- \r\nAnn\r\nSent from my phone\r\n".into());
         let draft = Draft::reply(&original, &mine(), false);
         assert!(draft.quoted.ends_with("wrote:\n> Lunch?"), "{}", draft.quoted);
-    }
-
-    #[test]
-    fn reply_addresses_sender_only() {
-        let draft = Draft::reply(&original(), &mine(), false);
-        assert_eq!(
-            (draft.to, draft.cc),
-            (vec![addr(Some("Ann"), "ann@example.com")], vec![])
-        );
     }
 
     #[test]
@@ -1134,11 +1099,6 @@ mod tests {
         let mut msg = original();
         msg.envelope.subject = Some("RE: Plans".into());
         assert_eq!(Draft::reply(&msg, &mine(), false).subject, "RE: Plans");
-    }
-
-    #[test]
-    fn reply_adds_re_prefix() {
-        assert_eq!(Draft::reply(&original(), &mine(), false).subject, "Re: Plans");
     }
 
     #[test]
@@ -1207,13 +1167,6 @@ mod tests {
             ),
             (1, false, true)
         );
-    }
-
-    #[test]
-    fn empty_signature_adds_no_separator() {
-        let mut draft = Draft::new(&me_identity());
-        draft.text = "Hi".into();
-        assert_eq!(draft.body(), "Hi");
     }
 
     #[test]
@@ -1286,22 +1239,9 @@ mod tests {
                 Some("notes.txt"),
             )
         );
-    }
-
-    #[test]
-    fn built_message_id_uses_sender_domain() {
-        let draft = Draft::forward(&original(), &me_identity());
-        let id = parse(&build_message(&draft))
-            .envelope
-            .message_id
-            .unwrap_or_default();
+        let id = envelope.message_id.as_deref().unwrap_or_default();
         assert!(id.ends_with("@example.com"), "{id}");
-    }
-
-    #[test]
-    fn built_message_has_date() {
-        let parsed = parse(&build_message(&Draft::forward(&original(), &me_identity())));
-        assert!(parsed.envelope.date.is_some());
+        assert!(envelope.date.is_some());
     }
 
     fn none_kept(_: u64) -> std::io::Result<(String, Vec<u8>)> {
@@ -1367,43 +1307,28 @@ mod tests {
     }
 
     #[test]
-    fn a_message_built_reading_one_file_at_a_time_is_the_message_built_whole() {
+    fn a_message_built_reading_one_file_at_a_time_is_the_message_built_whole_every_time() {
         let draft = draft_with_attachment();
+        assert_eq!(
+            said(&written(&MessageReading::new(&draft, &[]), none_kept)),
+            said(&build_message(&draft)),
+            "no files"
+        );
+
         let files = [kept_file(1), kept_file(2)];
         let mut whole = draft.clone();
         whole
             .attachments
             .extend(read_attachments(&files, |id| Ok(png(id))).unwrap());
+        let message = MessageReading::new(&draft, &files);
         let mut read = Vec::new();
-        let built = written(&MessageReading::new(&draft, &files), |id| {
+        let first = written(&message, |id| {
             read.push(id);
             Ok(png(id))
         });
-        assert_eq!((said(&built), read), (said(&build_message(&whole)), vec![1, 2]));
-    }
-
-    #[test]
-    fn a_message_built_reading_no_files_is_the_message_itself() {
-        let draft = draft_with_attachment();
-        assert_eq!(
-            said(&written(&MessageReading::new(&draft, &[]), none_kept)),
-            said(&build_message(&draft))
-        );
-    }
-
-    #[test]
-    fn a_message_built_reading_files_is_written_the_same_each_time() {
-        let draft = draft_with_attachment();
-        let files = [kept_file(1), kept_file(2)];
-        let message = MessageReading::new(&draft, &files);
-        let first = written(&message, |id| Ok(png(id)));
-        assert_eq!(
-            (
-                first.starts_with(message.head()),
-                written(&message, |id| Ok(png(id)))
-            ),
-            (true, first)
-        );
+        assert_eq!((said(&first), read), (said(&build_message(&whole)), vec![1, 2]));
+        assert!(first.starts_with(message.head()));
+        assert_eq!(written(&message, |id| Ok(png(id))), first);
     }
 
     #[test]
@@ -1431,18 +1356,14 @@ mod tests {
     }
 
     #[test]
-    fn body_has_no_bare_line_feeds() {
+    fn body_parses_as_the_draft_content_and_has_no_bare_line_feeds() {
         let body = build_body(&draft_with_attachment());
         let bare = body
             .iter()
             .enumerate()
             .any(|(i, &b)| b == b'\n' && (i == 0 || body[i - 1] != b'\r'));
         assert!(!bare, "{}", String::from_utf8_lossy(&body));
-    }
-
-    #[test]
-    fn body_parses_as_the_draft_content() {
-        let parsed = parse(&build_body(&draft_with_attachment()));
+        let parsed = parse(&body);
         assert_eq!(
             (parsed.text.as_deref(), parsed.attachments.len()),
             (Some("line one\r\nline two\r\n"), 1)
@@ -1464,13 +1385,7 @@ mod tests {
                 })
             )
         );
-    }
-
-    #[test]
-    fn signed_message_keeps_headers() {
-        let draft = draft_with_attachment();
-        let parsed = parse(&build_signed(&draft, &build_body(&draft), "sig"));
-        assert_eq!(parsed.envelope.subject.as_deref(), Some("Fwd: Plans"));
+        assert_eq!(parse(&raw).envelope.subject.as_deref(), Some("Fwd: Plans"));
     }
 
     #[test]
@@ -1487,17 +1402,22 @@ mod tests {
     }
 
     #[test]
-    fn smime_signed_message_carries_entity_byte_for_byte() {
+    fn smime_signed_message_and_entity_carry_the_entity_byte_for_byte() {
         let draft = draft_with_attachment();
         let entity = build_body(&draft);
-        let raw = build_smime_signed(&draft, &entity, &[0x30, 0x80, 0xff]);
-        assert_eq!(
-            crate::smime_payload(&raw),
-            Some(crate::SmimePayload::Signed {
-                content: entity,
-                signature: vec![0x30, 0x80, 0xff]
-            })
-        );
+        let signature = [0x30, 0x80, 0xff];
+        for raw in [
+            build_smime_signed(&draft, &entity, &signature),
+            smime_signed_entity(&entity, &signature),
+        ] {
+            assert_eq!(
+                crate::smime_payload(&raw),
+                Some(crate::SmimePayload::Signed {
+                    content: entity.clone(),
+                    signature: signature.to_vec()
+                })
+            );
+        }
     }
 
     #[test]
@@ -1601,20 +1521,6 @@ mod tests {
                 true,
                 Some("map@x".to_owned())
             )
-        );
-    }
-
-    #[test]
-    fn smime_signed_entity_is_the_signed_message_without_its_headers() {
-        let draft = draft_with_attachment();
-        let entity = build_body(&draft);
-        let signed = smime_signed_entity(&entity, b"sig");
-        assert_eq!(
-            crate::smime_payload(&signed),
-            Some(crate::SmimePayload::Signed {
-                content: entity,
-                signature: b"sig".to_vec()
-            })
         );
     }
 

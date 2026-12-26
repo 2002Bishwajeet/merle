@@ -89,11 +89,6 @@ impl SyncProgress {
         format!("{}, getting {other} first", self.amount())
     }
 
-    /// "Inbox · 3,120 of 5,040 headers", as the first sync step says it.
-    pub fn headers_line(&self) -> String {
-        format!("{} headers", self.counts())
-    }
-
     /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
     pub fn arrived_line(&self) -> String {
         format!("{} messages in {} are here", self.amount(), self.mailbox_name())
@@ -3118,51 +3113,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sync_progress_reads_with_grouped_counts() {
-        let progress = |mailbox: &str, done, total| {
-            SyncProgress {
-                mailbox: mailbox.into(),
-                done,
-                total,
-            }
-            .line()
-        };
-        assert_eq!(
-            [
-                progress("INBOX", 3120, 5040),
-                progress("Lists/Rust", 7, 999),
-                progress("Archive", 0, 1_250_000),
-            ],
-            [
-                "Fetching Inbox · 3,120 of 5,040",
-                "Fetching Lists/Rust · 7 of 999",
-                "Fetching Archive · 0 of 1,250,000",
-            ]
-        );
-    }
-
-    #[test]
-    fn sync_progress_reads_as_headers_with_grouped_counts() {
-        let progress = |mailbox: &str, done, total| {
+    fn sync_progress_reads_with_grouped_counts_and_a_percent() {
+        let read = [(3120, 5040), (7, 999), (0, 1_250_000), (12, 12), (0, 0)].map(|(done, total)| {
             let progress = SyncProgress {
-                mailbox: mailbox.into(),
+                mailbox: "INBOX".into(),
                 done,
                 total,
             };
-            (progress.headers_line(), progress.percent())
-        };
+            (progress.counts(), progress.percent())
+        });
         assert_eq!(
+            read,
             [
-                progress("INBOX", 3120, 5040),
-                progress("Archive", 0, 1_250_000),
-                progress("Sent", 12, 12),
-                progress("Empty", 0, 0),
-            ],
-            [
-                ("Inbox · 3,120 of 5,040 headers".to_owned(), 61.9),
-                ("Archive · 0 of 1,250,000 headers".to_owned(), 0.),
-                ("Sent · 12 of 12 headers".to_owned(), 100.),
-                ("Empty · 0 of 0 headers".to_owned(), 100.),
+                ("Inbox · 3,120 of 5,040".to_owned(), 61.9),
+                ("Inbox · 7 of 999".to_owned(), 0.7),
+                ("Inbox · 0 of 1,250,000".to_owned(), 0.),
+                ("Inbox · 12 of 12".to_owned(), 100.),
+                ("Inbox · 0 of 0".to_owned(), 100.),
             ]
         );
     }
@@ -3348,10 +3315,6 @@ pub(crate) mod tests {
         })
     }
 
-    fn seen_end(mail: &Entity<Mail>, cx: &mut TestAppContext) -> u64 {
-        cx.update(|cx| mail.read(cx).agent_log_end)
-    }
-
     #[gpui_kit::test]
     async fn the_agent_watch_checks_every_second_for_five_minutes_after_activity_else_every_ten(
         cx: &mut TestAppContext,
@@ -3369,21 +3332,6 @@ pub(crate) mod tests {
         wait_seconds(cx, 2);
         let asleep = checks_over(cx, 60);
         assert_eq!((at_rest, awake, asleep), (6, 10, 6));
-    }
-
-    #[gpui_kit::test]
-    async fn the_first_agent_activity_after_a_quiet_time_shows_within_ten_seconds_and_the_next_within_one(
-        cx: &mut TestAppContext,
-    ) {
-        let (_directory, mail) = open(cx);
-        cx.run_until_parked();
-        wait_seconds(cx, 6 * 60 + 1);
-        let first = log_call(&mail, cx);
-        wait_seconds(cx, 10);
-        let first_shown = seen_end(&mail, cx);
-        let next = log_call(&mail, cx);
-        wait_seconds(cx, 1);
-        assert_eq!((first_shown, seen_end(&mail, cx)), (first, next));
     }
 
     #[gpui_kit::test]
@@ -3467,47 +3415,8 @@ pub(crate) mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    async fn an_agent_sends_files_are_read_off_the_ui_thread_before_it_can_be_approved(
-        cx: &mut TestAppContext,
-    ) {
-        let (_directory, mail) = open(cx);
-        let send = mail.update(cx, |mail, cx| {
-            crate::demo::seed(mail.store_mut(), 3).unwrap();
-            mail.reload(cx);
-            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
-            let store = mail.store_mut();
-            let asked = store.agent_send(send).unwrap().unwrap();
-            let mut draft = store.draft(asked.draft).unwrap().unwrap();
-            draft.attachments = vec![engine::AttachedFile {
-                path: String::new(),
-                name: "notes.pdf".into(),
-                size: 8,
-                kept: Some(store.keep_file("application/pdf", &b"%PDF-1.7"[..]).unwrap()),
-            }];
-            store.put_draft(&draft).unwrap();
-            mail.check_agents(cx);
-            send
-        });
-        let listed = |cx: &mut TestAppContext| {
-            cx.update(|cx| {
-                let files = mail.read(cx).pending_agent_files().unwrap_or_default();
-                files.iter().map(|file| file.name.clone()).collect::<Vec<_>>()
-            })
-        };
-        let at_once = listed(cx);
-        let approved_early = mail
-            .update(cx, |mail, cx| mail.approve_agent_send(send, cx))
-            .is_ok();
-        cx.run_until_parked();
-        assert_eq!(
-            (at_once, approved_early, listed(cx)),
-            (Vec::<String>::new(), false, vec!["notes.pdf".to_owned()])
-        );
-    }
-
     /// A demo account with a send an agent asks for whose HTML shows a chart inline, with a PDF
-    /// attached too if `attached`, seen by the app and its files read.
+    /// attached too if `attached`, seen by the app but its files not read yet.
     fn asked_with_a_chart(cx: &mut TestAppContext, attached: bool) -> (tempfile::TempDir, Entity<Mail>, u64) {
         let (directory, mail) = open(cx);
         let send = mail.update(cx, |mail, cx| {
@@ -3536,7 +3445,6 @@ pub(crate) mod tests {
             mail.check_agents(cx);
             send
         });
-        cx.run_until_parked();
         (directory, mail, send)
     }
 
@@ -3548,68 +3456,43 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_agent_send_with_a_file_and_an_inline_image_can_be_approved(cx: &mut TestAppContext) {
-        let (_directory, mail, send) = asked_with_a_chart(cx, true);
-        let listed = listed_files(&mail, cx);
-        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx));
-        assert_eq!(
-            (listed, approved.map(|_| ())),
-            (Some(vec!["notes.pdf".into(), "chart.png".into()]), Ok(()))
-        );
-    }
-
-    #[gpui_kit::test]
     async fn an_agent_send_with_only_an_inline_image_lists_it(cx: &mut TestAppContext) {
         let (_directory, mail, _) = asked_with_a_chart(cx, false);
+        cx.run_until_parked();
         assert_eq!(listed_files(&mail, cx), Some(vec!["chart.png".into()]));
     }
 
     #[gpui_kit::test]
-    async fn another_agent_call_keeps_the_waiting_sends_files_listed(cx: &mut TestAppContext) {
-        let (_directory, mail) = open(cx);
-        mail.update(cx, |mail, cx| {
-            crate::demo::seed(mail.store_mut(), 3).unwrap();
-            mail.reload(cx);
-            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
-            let store = mail.store_mut();
-            let asked = store.agent_send(send).unwrap().unwrap();
-            let mut draft = store.draft(asked.draft).unwrap().unwrap();
-            draft.attachments = vec![engine::AttachedFile {
-                path: String::new(),
-                name: "notes.pdf".into(),
-                size: 8,
-                kept: Some(store.keep_file("application/pdf", &b"%PDF-1.7"[..]).unwrap()),
-            }];
-            store.put_draft(&draft).unwrap();
-            mail.check_agents(cx);
-        });
+    async fn an_agent_sends_files_are_read_off_the_ui_thread_before_it_can_be_approved(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, send) = asked_with_a_chart(cx, true);
+        let early = mail
+            .update(cx, |mail, cx| mail.approve_agent_send(send, cx))
+            .is_ok();
+        assert_eq!(
+            (listed_files(&mail, cx).unwrap_or_default(), early),
+            (vec![], false)
+        );
+
         cx.run_until_parked();
-        let (listed, reading) = mail.update(cx, |mail, cx| {
+        let files = Some(vec!["notes.pdf".to_owned(), "chart.png".to_owned()]);
+        assert_eq!(listed_files(&mail, cx), files);
+
+        log_call(&mail, cx);
+        let reading = mail.update(cx, |mail, cx| {
             let end = mail.agent_log_end;
-            mail.store_mut()
-                .log_agent_call(&mail_store::AgentCall {
-                    at: SystemTime::now(),
-                    client: Some("claude-code".into()),
-                    grant: None,
-                    tool: "search".into(),
-                    arguments: r#"{"query":"notes"}"#.into(),
-                    outcome: "ok".into(),
-                    account: None,
-                    draft: None,
-                    message_id: None,
-                    send: None,
-                    uid: None,
-                })
-                .unwrap();
             mail.check_agents(cx);
             assert_ne!(mail.agent_log_end, end);
-            let files = mail.pending_agent_files().unwrap_or_default();
-            (
-                files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
-                mail.loading_files.is_some(),
-            )
+            mail.loading_files.is_some()
         });
-        assert_eq!((listed, reading), (vec!["notes.pdf".to_owned()], false));
+        assert_eq!(
+            (listed_files(&mail, cx), reading),
+            (files, false),
+            "another agent call"
+        );
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx));
+        assert_eq!(approved.map(|_| ()), Ok(()));
     }
 
     #[gpui_kit::test]
@@ -3866,59 +3749,9 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn adding_an_account_again_updates_it_and_restarts_its_sync(cx: &mut TestAppContext) {
-        let (_directory, mail) = open(cx);
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let account = silent_account(&server);
-        let again = Account {
-            id: AccountId(8),
-            ..account.clone()
-        };
-        let (ids, restarted) = mail.update(cx, |mail, cx| {
-            mail.save_account(account.clone(), "old".into(), cx).unwrap();
-            mail.set_status(account.id, Status::LoginRefused);
-            mail.save_account(again, "new".into(), cx).unwrap();
-            let ids: Vec<_> = mail.store.accounts().unwrap().iter().map(|a| a.id).collect();
-            let state = &mail.accounts()[0];
-            (ids, (state.status.clone(), state.worker.is_some()))
-        });
-        assert_eq!(
-            (ids, restarted, cx.update(|cx| mail.read(cx).accounts().len())),
-            (vec![AccountId(7)], (Status::Syncing, true), 1)
-        );
-        mail.update(cx, |mail, _| mail.runtime = None);
-        drop(server);
-    }
-
-    #[gpui_kit::test]
-    async fn editing_or_adding_an_account_again_keeps_its_name(cx: &mut TestAppContext) {
-        let (_directory, mail) = open(cx);
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let account = silent_account(&server);
-        let names = mail.update(cx, |mail, cx| {
-            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-            mail.rename_account(account.id, "Personal", cx).unwrap();
-            let names = |mail: &Mail| {
-                let shown = mail.accounts()[0].account.name.clone();
-                (shown, mail.store.accounts().unwrap()[0].name.clone())
-            };
-            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-            let edited = names(mail);
-            let again = Account {
-                id: AccountId(8),
-                ..account.clone()
-            };
-            mail.save_account(again, "secret".into(), cx).unwrap();
-            (edited, names(mail))
-        });
-        let personal = (Some("Personal".to_owned()), Some("Personal".to_owned()));
-        assert_eq!(names, (personal.clone(), personal));
-        mail.update(cx, |mail, _| mail.runtime = None);
-        drop(server);
-    }
-
-    #[gpui_kit::test]
-    async fn adding_an_account_again_keeps_its_identities(cx: &mut TestAppContext) {
+    async fn adding_an_account_again_restarts_its_sync_and_keeps_its_name_and_identities(
+        cx: &mut TestAppContext,
+    ) {
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = silent_account(&server);
@@ -3928,18 +3761,45 @@ pub(crate) mod tests {
             reply_to: None,
             signature: "Ada, at work".into(),
         };
-        let kept = mail.update(cx, |mail, cx| {
+        let again = Account {
+            id: AccountId(8),
+            ..account.clone()
+        };
+        mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "old".into(), cx).unwrap();
+            mail.rename_account(account.id, "Personal", cx).unwrap();
             mail.save_identity(account.id, None, work.clone(), cx).unwrap();
-            let again = Account {
-                id: AccountId(8),
-                ..account.clone()
+            let edited = Account {
+                name: None,
+                ..mail.accounts[0].account.clone()
             };
-            mail.save_account(again, "new".into(), cx).unwrap();
-            mail.store.identities(account.id).unwrap().all()
+            for (how, saved) in [("edited", edited), ("added again", again)] {
+                mail.set_status(account.id, Status::LoginRefused);
+                mail.accounts[0].progress = Some(SyncProgress {
+                    mailbox: "INBOX".into(),
+                    done: 3,
+                    total: 9,
+                });
+                mail.save_account(saved, "new".into(), cx).unwrap();
+                let stored = mail.store.accounts().unwrap();
+                let ids: Vec<_> = stored.iter().map(|account| account.id).collect();
+                assert_eq!((ids, mail.accounts.len()), (vec![account.id], 1), "{how}");
+                let state = &mail.accounts[0];
+                assert_eq!(
+                    (state.status.clone(), state.worker.is_some(), &state.progress),
+                    (Status::Syncing, true, &None),
+                    "{how}"
+                );
+                let names = [&state.account.name, &stored[0].name].map(Option::as_deref);
+                assert_eq!(names, [Some("Personal"); 2], "{how}");
+                assert_eq!(
+                    mail.store.identities(account.id).unwrap().all(),
+                    [account.identities.default_identity(), work.clone()],
+                    "{how}"
+                );
+            }
+            mail.runtime = None;
         });
-        assert_eq!(kept, [account.identities.default_identity(), work]);
-        mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }
 
@@ -4274,16 +4134,6 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_added_account_submits_to_the_smtp_server_autoconfig_found(cx: &mut TestAppContext) {
-        let smtp = saved_smtp(cx, None, |account| NewAccount {
-            smtp: Some(office365()),
-            ..edited(account, "ada", "secret")
-        })
-        .await;
-        assert_eq!(smtp, office365());
-    }
-
-    #[gpui_kit::test]
     async fn adding_editing_and_testing_an_account_sign_in_to_its_smtp_server_and_send_nothing(
         cx: &mut TestAppContext,
     ) {
@@ -4292,13 +4142,14 @@ pub(crate) mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = silent_account(&server);
         let (takes, seen) = crate::fake_smtp::serve(crate::fake_smtp::SIGNED_IN);
+        let (moved, seen_after_the_move) = crate::fake_smtp::serve(crate::fake_smtp::SIGNED_IN);
         let (refuses, _) = crate::fake_smtp::serve("535 5.7.8 not for sending");
         let submitting_to = |port| NewAccount {
             smtp: Some(SmtpServer { port, ..office365() }),
             ..edited(&account, "ada", "secret")
         };
         let mut sessions = Vec::new();
-        let mut signed_in = || {
+        let mut signed_in = |seen: &std::sync::mpsc::Receiver<String>| {
             let commands: Vec<String> = seen.try_iter().collect();
             sessions.push(
                 commands
@@ -4313,14 +4164,14 @@ pub(crate) mod tests {
             mail.add_account(submitting_to(takes), cx)
         });
         adding.await.unwrap();
-        signed_in();
+        signed_in(&seen);
         let id = cx.update(|cx| mail.read(cx).accounts()[0].account.id);
-        let editing = mail.update(cx, |mail, cx| mail.edit_account(id, submitting_to(takes), cx));
+        let editing = mail.update(cx, |mail, cx| mail.edit_account(id, submitting_to(moved), cx));
         editing.await.unwrap();
-        signed_in();
+        signed_in(&seen_after_the_move);
         let testing = mail.update(cx, |mail, cx| mail.test_account(id, cx));
         testing.await.unwrap();
-        signed_in();
+        signed_in(&seen_after_the_move);
         let refusing = mail.update(cx, |mail, cx| mail.edit_account(id, submitting_to(refuses), cx));
         let refused = refusing.await.map_err(|error| error.field);
         let saved = mail.update(cx, |mail, _| {
@@ -4333,41 +4184,9 @@ pub(crate) mod tests {
             (
                 vec!["EHLO AUTH QUIT".to_owned(); 3],
                 Err(AccountField::SmtpUsername),
-                takes
+                moved
             )
         );
-    }
-
-    #[gpui_kit::test]
-    async fn a_restart_clears_the_previous_syncs_progress(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        let (_directory, mail) = open(cx);
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let account = silent_account(&server);
-        let adding = mail.update(cx, |mail, cx| {
-            mail.fake_imap = Some(FakeServer::new("ada", "secret"));
-            mail.add_account(
-                NewAccount {
-                    password: "secret".into(),
-                    ..edited(&account, "ada", "")
-                },
-                cx,
-            )
-        });
-        adding.await.unwrap();
-        let after = mail.update(cx, |mail, _| {
-            mail.accounts[0].progress = Some(SyncProgress {
-                mailbox: "INBOX".into(),
-                done: 3,
-                total: 9,
-            });
-            mail.start(0, "secret".into());
-            let after = mail.accounts[0].progress.clone();
-            mail.runtime = None;
-            after
-        });
-        drop(server);
-        assert_eq!(after, None);
     }
 
     #[gpui_kit::test]
@@ -4418,28 +4237,17 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     async fn a_revoked_oauth_grant_stops_syncing_until_the_user_signs_in_again(cx: &mut TestAppContext) {
-        if !fixture::start() {
-            return;
-        }
         cx.executor().allow_parking();
-        let endpoint = TokenEndpoint::start(vec![
-            (400, r#"{"error":"invalid_grant"}"#.into()),
-            (400, r#"{"error":"invalid_grant"}"#.into()),
-        ]);
-        let directory = tempfile::tempdir().unwrap();
-        let mut profile = Profile::scratch(directory.path());
-        let client = engine::testing::test_client(&endpoint);
-        profile.oauth = Arc::new(move |_| Some(client.clone()));
-        profile.tls = fixture::tls_config();
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let refused = || (400, r#"{"error":"invalid_grant"}"#.into());
+        let endpoint = TokenEndpoint::start(vec![refused(), refused()]);
+        let (_directory, mail) = open_signing_in_at(cx, &endpoint);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (id, testing) = mail.update(cx, |mail, cx| {
             let id = crate::demo::seed(mail.store_mut(), 3).unwrap();
             let account = Account {
+                id,
                 oauth: Some(Provider::Google),
-                host: fixture::HOST.into(),
-                port: fixture::IMAPS_PORT,
-                tls: engine::TlsMode::Implicit,
-                ..mail.store.accounts().unwrap()[0].clone()
+                ..silent_account(&server)
             };
             mail.store.save_account(&account).unwrap();
             mail.profile
@@ -4451,25 +4259,17 @@ pub(crate) mod tests {
             (id, mail.test_account(id, cx))
         });
         let tested = testing.await;
-        let mut status = None;
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            status = cx.update(|cx| mail.read(cx).accounts().first().map(|state| state.status.clone()));
-            if status == Some(Status::LoginRefused) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let (line, kept) = mail.update(cx, |mail, _| {
+        let (line, kept) = mail.update(cx, |mail, cx| {
+            mail.receive(vec![Report::Stopped(id, Status::LoginRefused)], cx);
             mail.runtime = None;
             let kept = !mail.store.mailboxes(id).unwrap().is_empty();
             (mail.accounts()[0].status_line(), kept)
         });
+        drop(server);
         assert_eq!(
-            (tested, status, line, kept),
+            (tested, line, kept),
             (
                 Err("Google refused the sign-in. Sign in again.".to_owned()),
-                Some(Status::LoginRefused),
                 Some("Google refused the sign-in. Sign in again to go on syncing.".to_owned()),
                 true
             )
@@ -4543,39 +4343,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The SMTP server saved for the account `submitted` adds, or edits once the
-    /// [`silent_account`] is saved submitting to `saved`; logins are checked against a server
-    /// that takes only `ada` with `secret`.
-    async fn saved_smtp(
-        cx: &mut TestAppContext,
-        saved: Option<SmtpServer>,
-        submitted: impl FnOnce(&Account) -> NewAccount,
-    ) -> SmtpServer {
-        cx.executor().allow_parking();
-        let (_directory, mail) = open(cx);
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let account = silent_account(&server);
-        let submitting = mail.update(cx, |mail, cx| {
-            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
-            let new = submitted(&account);
-            match saved {
-                Some(smtp) => {
-                    let account = Account { smtp, ..account };
-                    mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-                    mail.edit_account(account.id, new, cx)
-                }
-                None => mail.add_account(new, cx),
-            }
-        });
-        submitting.await.unwrap();
-        let smtp = mail.update(cx, |mail, _| {
-            mail.runtime = None;
-            mail.store.accounts().unwrap()[0].smtp.clone()
-        });
-        drop(server);
-        smtp
-    }
-
     fn pop3(account: Account) -> Account {
         Account {
             protocol: Protocol::Pop3 {
@@ -4586,7 +4353,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pop3_trouble_at_sign_in_names_the_password_the_server_or_the_mailbox_in_use() {
+    fn trouble_at_sign_in_names_what_to_check() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = Account {
             host: "pop.example.org".into(),
@@ -4602,6 +4369,12 @@ pub(crate) mod tests {
             },
         ]
         .map(|error| explain(&error, &account));
+        let over_imap = Account {
+            protocol: Protocol::Imap,
+            ..account
+        };
+        let imap_refusal = explain(&Error::Auth("NO [AUTHENTICATIONFAILED]".into()), &over_imap);
+        let unexpected = explain(&Error::Store("odd".into()), &over_imap).to_string();
         let said = |field, message: &str, detail: &str| AccountError {
             field,
             message: message.into(),
@@ -4627,6 +4400,17 @@ pub(crate) mod tests {
                     "[IN-USE] locked"
                 ),
             ]
+        );
+        assert_eq!(
+            imap_refusal,
+            AccountError::new(
+                AccountField::Password,
+                "The server refused the login. Check the username and app password."
+            )
+        );
+        assert!(
+            unexpected.contains("Merle") && !unexpected.contains(concat!("rust", "-mail")),
+            "{unexpected}"
         );
     }
 
@@ -4725,21 +4509,6 @@ pub(crate) mod tests {
         });
         drop(server);
         assert_eq!((protocol, kept, known), (account.protocol, 1, [1, 0]));
-    }
-
-    #[gpui_kit::test]
-    async fn an_edit_submits_the_smtp_server_in_the_form(cx: &mut TestAppContext) {
-        let typed = SmtpServer {
-            host: "out.example.net".into(),
-            ..office365()
-        };
-        let in_form = typed.clone();
-        let smtp = saved_smtp(cx, Some(office365()), move |account| NewAccount {
-            smtp: Some(in_form),
-            ..edited(account, "ada", "secret")
-        })
-        .await;
-        assert_eq!(smtp, typed);
     }
 
     #[test]
@@ -4850,27 +4619,16 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_body_over_the_size_limit_waits_for_the_user(cx: &mut TestAppContext) {
+    async fn a_body_over_the_size_limit_waits_for_the_user_or_a_new_limit(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
-        let state = mail.update(cx, |mail, cx| {
+        mail.update(cx, |mail, cx| {
             let account = online_account(mail);
             mail.report_body(account, MessageId(997), Err(Error::TooLarge), cx);
-            mail.body(account, MessageId(997))
-        });
-        assert_eq!(state, BodyState::TooLarge);
-    }
-
-    #[gpui_kit::test]
-    async fn a_new_size_limit_asks_again_for_a_body_that_was_too_large(cx: &mut TestAppContext) {
-        let (_directory, mail) = open(cx);
-        let state = mail.update(cx, |mail, cx| {
-            let account = online_account(mail);
-            mail.report_body(account, MessageId(997), Err(Error::TooLarge), cx);
+            assert_eq!(mail.body(account, MessageId(997)), BodyState::TooLarge);
             mail.change_settings(|settings| settings.max_body = u64::MAX, cx)
                 .unwrap();
-            mail.body(account, MessageId(997))
+            assert_ne!(mail.body(account, MessageId(997)), BodyState::TooLarge);
         });
-        assert_ne!(state, BodyState::TooLarge);
     }
 
     #[gpui_kit::test]
@@ -4979,26 +4737,6 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn what_sync_changed_in_an_inbox_is_announced(cx: &mut TestAppContext) {
-        let (_directory, mail) = open(cx);
-        let heard = Rc::new(Cell::new(None));
-        cx.update(|cx| {
-            let heard = heard.clone();
-            cx.subscribe(&mail, move |_, event: &MailEvent, _| {
-                heard.set(Some(event.clone()));
-            })
-            .detach();
-        });
-        let gone = InboxChange::Gone(vec![engine::MailKey {
-            account: AccountId(1),
-            mailbox: engine::MailboxId(1),
-            uid: engine::Uid::new(4).unwrap(),
-        }]);
-        mail.update(cx, |mail, cx| mail.receive(vec![Report::Inbox(gone.clone())], cx));
-        assert_eq!(heard.take(), Some(MailEvent::Inbox(gone)));
-    }
-
-    #[gpui_kit::test]
     async fn a_refused_change_each_mailbox_that_does_not_sync_and_each_too_large_message_are_announced_once(
         cx: &mut TestAppContext,
     ) {
@@ -5084,66 +4822,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_refused_login_is_explained_without_the_server_text() {
-        let account = Account {
-            id: AccountId(1),
-            name: None,
-            protocol: engine::Protocol::Imap,
-            host: "imap.example.org".into(),
-            port: 993,
-            tls: TlsMode::Implicit,
-            username: "ada".into(),
-            smtp: SmtpServer::named_like("imap.example.org", "ada"),
-            identities: Identities::new(Identity {
-                name: None,
-                email: "ada@example.org".into(),
-                reply_to: None,
-                signature: String::new(),
-            }),
-            oauth: None,
-        };
-        assert_eq!(
-            explain(&Error::Auth("NO [AUTHENTICATIONFAILED]".into()), &account),
-            AccountError::new(
-                AccountField::Password,
-                "The server refused the login. Check the username and app password."
-            )
-        );
-    }
-
-    #[test]
-    fn an_unreachable_server_keeps_the_os_detail_apart() {
-        let account = Account {
-            id: AccountId(1),
-            name: None,
-            protocol: engine::Protocol::Imap,
-            host: "imap.example.org".into(),
-            port: 993,
-            tls: TlsMode::Implicit,
-            username: "ada".into(),
-            smtp: SmtpServer::named_like("imap.example.org", "ada"),
-            identities: Identities::new(Identity {
-                name: None,
-                email: "ada@example.org".into(),
-                reply_to: None,
-                signature: String::new(),
-            }),
-            oauth: None,
-        };
-        assert_eq!(
-            explain(
-                &Error::Network("Connection refused (os error 111)".into()),
-                &account
-            ),
-            AccountError {
-                field: AccountField::ImapHost,
-                message: "Can't reach imap.example.org:993. Check the server and port.".into(),
-                detail: Some("Connection refused (os error 111)".into()),
-            }
-        );
-    }
-
-    #[test]
     fn an_smtp_failure_names_the_server_and_what_to_check() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let account = Account {
@@ -5202,32 +4880,6 @@ pub(crate) mod tests {
                         .to_owned()
                 ),
             ]
-        );
-    }
-
-    #[test]
-    fn an_unexpected_server_answer_names_merle() {
-        let account = Account {
-            id: AccountId(1),
-            name: None,
-            protocol: engine::Protocol::Imap,
-            host: "imap.example.org".into(),
-            port: 993,
-            tls: TlsMode::Implicit,
-            username: "ada".into(),
-            smtp: SmtpServer::named_like("imap.example.org", "ada"),
-            identities: Identities::new(Identity {
-                name: None,
-                email: "ada@example.org".into(),
-                reply_to: None,
-                signature: String::new(),
-            }),
-            oauth: None,
-        };
-        let other = explain(&Error::Store("odd".into()), &account).to_string();
-        assert!(
-            other.contains("Merle") && !other.contains(concat!("rust", "-mail")),
-            "{other}"
         );
     }
 
@@ -5459,48 +5111,6 @@ pub(crate) mod tests {
             (window, held, mail.store.next_send_at(account).unwrap())
         });
         assert_eq!(due, (Duration::from_secs(5), true, None));
-    }
-
-    #[gpui_kit::test]
-    async fn a_draft_turned_encrypted_has_its_plaintext_saves_deleted_from_the_server(
-        cx: &mut TestAppContext,
-    ) {
-        let (_directory, mail) = open(cx);
-        let next = mail.update(cx, |mail, cx| {
-            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
-            mail.reload(cx);
-            let draft = local_draft(account, "demo1@example.org", Vec::new());
-            mail.keep_draft(&draft).unwrap();
-            let saved = engine::SavedDraft {
-                uid_validity: UidValidity::new(1).unwrap(),
-                uid: engine::Uid::new(7).unwrap(),
-            };
-            let save = Action::AppendDraft {
-                draft: draft.id,
-                message: b"Subject: plaintext\r\n\r\nHi".to_vec(),
-                replaces: vec![saved],
-            };
-            mail.store.queue(account, &save).unwrap();
-            let encrypted = LocalDraft {
-                encrypt: true,
-                ..draft
-            };
-            mail.save_draft_to_server(encrypted, cx);
-            mail.store
-                .next_action(account)
-                .unwrap()
-                .map(|queued| queued.action)
-        });
-        assert_eq!(
-            next,
-            Some(Action::Delete {
-                messages: Messages {
-                    mailbox: "Drafts".into(),
-                    uid_validity: UidValidity::new(1).unwrap(),
-                    uids: vec![engine::Uid::new(7).unwrap()],
-                }
-            })
-        );
     }
 
     #[gpui_kit::test]

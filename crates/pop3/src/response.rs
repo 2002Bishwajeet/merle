@@ -215,58 +215,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ok_status_keeps_its_text() {
+    fn a_status_keeps_its_text_and_anything_else_loses_the_connection() {
         assert_eq!(status(b"+OK 2 320\r\n").unwrap(), Reply::Ok("2 320".into()));
-    }
-
-    #[test]
-    fn err_status_keeps_its_text() {
+        assert_eq!(status(b"+OK\r\n").unwrap(), Reply::Ok(String::new()));
         assert_eq!(
             status(b"-ERR no such message\r\n").unwrap(),
             Reply::Err("no such message".into())
         );
-    }
-
-    #[test]
-    fn a_bare_ok_has_empty_text() {
-        assert_eq!(status(b"+OK\r\n").unwrap(), Reply::Ok(String::new()));
-    }
-
-    #[test]
-    fn anything_else_loses_the_connection() {
         assert!(matches!(status(b"* OK IMAP\r\n"), Err(Error::Network(_))));
     }
 
     #[test]
-    fn in_use_asks_to_come_back_later() {
-        assert!(matches!(refusal("[IN-USE] locked".into()), Error::Busy { .. }));
-    }
-
-    #[test]
-    fn login_delay_asks_to_come_back_later() {
-        assert!(matches!(refusal("[LOGIN-DELAY] wait".into()), Error::Busy { .. }));
-    }
-
-    #[test]
-    fn sys_temp_asks_to_come_back_later() {
-        assert!(matches!(refusal("[SYS/TEMP] disk".into()), Error::Busy { .. }));
-    }
-
-    #[test]
-    fn too_many_connections_is_not_a_refused_password() {
+    fn a_refusal_is_read_by_its_response_code() {
+        for later in ["[IN-USE] locked", "[LOGIN-DELAY] wait", "[SYS/TEMP] disk"] {
+            assert!(matches!(refusal(later.into()), Error::Busy { .. }), "{later}");
+        }
         assert!(matches!(
             refusal("too many connections for this user".into()),
             Error::TooManyConnections(_)
         ));
-    }
-
-    #[test]
-    fn auth_refuses_the_credentials() {
         assert!(matches!(refusal("[AUTH] bad".into()), Error::Auth(_)));
-    }
-
-    #[test]
-    fn an_uncoded_refusal_is_a_protocol_error() {
         assert!(matches!(refusal("no".into()), Error::Protocol(_)));
     }
 
@@ -276,53 +244,24 @@ mod tests {
             unique_id_line(b"3 QhdPYR:00WBw1Ph7x7\r\n").unwrap(),
             (3, "QhdPYR:00WBw1Ph7x7".into())
         );
+        for bad in ["3\r\n", "3 a\x01b\r\n", "0 abc\r\n", "-1 abc\r\n"] {
+            assert!(unique_id_line(bad.as_bytes()).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
-    fn a_unique_id_line_without_unique_id_is_refused() {
-        assert!(unique_id_line(b"3\r\n").is_err());
-    }
-
-    #[test]
-    fn a_unique_id_with_control_characters_is_refused() {
-        assert!(unique_id_line(b"3 a\x01b\r\n").is_err());
-    }
-
-    #[test]
-    fn message_number_zero_is_refused() {
-        assert!(unique_id_line(b"0 abc\r\n").is_err());
-        assert!(scan_line(b"0 120\r\n").is_err());
-    }
-
-    #[test]
-    fn a_negative_message_number_is_refused() {
-        assert!(unique_id_line(b"-1 abc\r\n").is_err());
-    }
-
-    #[test]
-    fn scan_lines_have_a_number_and_a_size() {
+    fn scan_lines_have_a_number_and_a_size_and_what_follows_is_ignored() {
         assert_eq!(scan_line(b"2 200\r\n").unwrap(), (2, 200));
-    }
-
-    #[test]
-    fn whatever_follows_the_size_in_a_scan_line_is_ignored() {
         assert_eq!(scan_line(b"1 120 extra-info here\r\n").unwrap(), (1, 120));
-    }
-
-    #[test]
-    fn a_scan_line_without_a_numeric_size_is_refused() {
-        assert!(scan_line(b"1 big\r\n").is_err());
-        assert!(scan_line(b"1\r\n").is_err());
+        for bad in ["0 120\r\n", "1 big\r\n", "1\r\n"] {
+            assert!(scan_line(bad.as_bytes()).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
     fn the_apop_timestamp_is_the_bracketed_part_of_the_greeting() {
         let greeting = "POP3 server ready <1896.697170952@dbc.mtview.ca.us>";
         assert_eq!(timestamp(greeting), Some("<1896.697170952@dbc.mtview.ca.us>"));
-    }
-
-    #[test]
-    fn a_greeting_without_timestamp_offers_no_apop() {
         assert_eq!(timestamp("Stalwart POP3 at your service."), None);
     }
 
@@ -332,10 +271,6 @@ mod tests {
             login_delay(b"TOP\r\nLOGIN-DELAY 900\r\nUIDL\r\n"),
             Some(Duration::from_secs(900))
         );
-    }
-
-    #[test]
-    fn no_login_delay_without_the_capability() {
         assert_eq!(login_delay(b"TOP\r\nUIDL\r\n"), None);
     }
 
