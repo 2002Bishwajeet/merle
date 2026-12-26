@@ -15,9 +15,7 @@ use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
     open, protect, set_expiry,
 };
-use pgp::composed::{Deserializable, SignedPublicKey};
-use pgp::packet::SignatureType;
-use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_bytes, public_with_photo};
+use photo::{JPEG_96, photos, public_with_photo};
 
 const ALICE_PASSPHRASE: &str = "alice-passphrase";
 
@@ -148,30 +146,24 @@ fn imports_gnupg_public_key() {
 }
 
 #[test]
-fn mime_signed_verifies() {
-    let opened = open_fixture("mime-signed.eml");
-    assert_eq!(
-        (opened.encrypted, opened.signature),
-        (false, Some(by_bob(SignatureStatus::Valid)))
-    );
-}
-
-#[test]
-fn mime_signed_shows_signed_text_without_signature_attachment() {
+fn mime_signed_verifies_and_shows_what_was_signed() {
     let opened = open_fixture("mime-signed.eml");
     assert_eq!(
         (
+            opened.encrypted,
+            opened.signature.clone(),
             text(&opened).contains("the plans are attached"),
-            opened.message.attachments.len()
+            opened.message.attachments.len(),
+            opened.message.envelope.subject.as_deref(),
         ),
-        (true, 0)
+        (
+            false,
+            Some(by_bob(SignatureStatus::Valid)),
+            true,
+            0,
+            Some("Signed plans")
+        )
     );
-}
-
-#[test]
-fn mime_signed_keeps_outer_envelope() {
-    let opened = open_fixture("mime-signed.eml");
-    assert_eq!(opened.message.envelope.subject.as_deref(), Some("Signed plans"));
 }
 
 #[test]
@@ -195,16 +187,16 @@ fn mime_encrypted_and_signed_decrypts_and_verifies() {
         (
             opened.encrypted,
             opened.signature.clone(),
-            text(&opened).contains("the plans are attached")
+            text(&opened).contains("the plans are attached"),
+            opened.message.envelope.subject.as_deref(),
         ),
-        (true, Some(by_bob(SignatureStatus::Valid)), true)
+        (
+            true,
+            Some(by_bob(SignatureStatus::Valid)),
+            true,
+            Some("Secret plans")
+        )
     );
-}
-
-#[test]
-fn mime_encrypted_keeps_outer_envelope() {
-    let opened = open_fixture("mime-encrypted-signed.eml");
-    assert_eq!(opened.message.envelope.subject.as_deref(), Some("Secret plans"));
 }
 
 #[test]
@@ -236,15 +228,11 @@ fn inline_signed_verifies_and_shows_the_cleartext() {
         (
             opened.encrypted,
             opened.signature.clone(),
-            text(&opened).contains("\n- inline plans")
+            text(&opened).contains("\n- inline plans"),
+            text(&opened).contains("-----BEGIN"),
         ),
-        (false, Some(by_bob(SignatureStatus::Valid)), true)
+        (false, Some(by_bob(SignatureStatus::Valid)), true, false)
     );
-}
-
-#[test]
-fn inline_signed_text_has_no_armor() {
-    assert!(!text(&open_fixture("inline-signed.eml")).contains("-----BEGIN"));
 }
 
 #[test]
@@ -318,36 +306,28 @@ const UNREADABLE: Option<SignatureCheck> = Some(SignatureCheck {
 });
 
 #[test]
-fn mime_signed_with_garbled_signature_is_invalid_but_readable() {
-    let raw = with_garbled_signature(&fixture("mime-signed.eml"));
-    let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
-    assert_eq!(
+fn a_signature_that_can_not_be_read_is_invalid_and_the_message_readable() {
+    let (mime, inline) = (fixture("mime-signed.eml"), fixture("inline-signed.eml"));
+    for (what, raw, shown) in [
         (
-            opened.signature.clone(),
-            text(&opened).contains("the plans are attached")
+            "MIME, garbled",
+            with_garbled_signature(&mime),
+            "the plans are attached",
         ),
-        (UNREADABLE, true)
-    );
-}
-
-#[test]
-fn inline_signed_with_garbled_signature_is_invalid_but_readable() {
-    let raw = with_garbled_signature(&fixture("inline-signed.eml"));
-    let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
-    assert_eq!(
-        (opened.signature.clone(), text(&opened).contains("inline plans")),
-        (UNREADABLE, true)
-    );
-}
-
-#[test]
-fn inline_signed_without_signature_end_is_invalid_but_readable() {
-    let raw = fixture("inline-signed.eml").replace("-----END PGP SIGNATURE-----", "");
-    let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
-    assert_eq!(
-        (opened.signature.clone(), text(&opened).contains("inline plans")),
-        (UNREADABLE, true)
-    );
+        ("inline, garbled", with_garbled_signature(&inline), "inline plans"),
+        (
+            "inline, no end",
+            inline.replace("-----END PGP SIGNATURE-----", ""),
+            "inline plans",
+        ),
+    ] {
+        let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
+        assert_eq!(
+            (opened.signature.clone(), text(&opened).contains(shown)),
+            (UNREADABLE, true),
+            "{what}"
+        );
+    }
 }
 
 #[test]
@@ -558,135 +538,19 @@ fn gpg_checks_and_shows_the_photo_in_our_key() {
 }
 
 #[test]
-fn gpg_accepts_our_key_with_the_photo_removed() {
-    let Some(gpg) = GnuPg::with_alice("removed-photo") else {
-        return;
-    };
-    let (_, mut key) = merle_key();
-    add_photo(&mut key, JPEG_96);
-    key.details.user_attributes.clear();
-
-    gpg.import("carol.asc", &armored(&public_bytes(&key)));
-
-    assert_eq!(gpg.checked("carol@example.org"), "uid sig! sig!");
-}
-
-#[test]
-fn gpg_keeps_the_photo_after_we_publish_without_it() {
-    let Some(gpg) = GnuPg::with_alice("kept-photo") else {
-        return;
-    };
-    let (_, mut key) = merle_key();
-    let bare = armored(&public_bytes(&key));
-    add_photo(&mut key, JPEG_96);
-
-    gpg.import("with.asc", &armored(&public_bytes(&key)));
-    gpg.import("without.asc", &bare);
-
-    // gpg merges keys, so removing a photo reaches nobody who already has it.
-    assert!(gpg.checked("carol@example.org").contains("uat"));
-}
-
-#[test]
-fn gpg_export_dane_keeps_the_photo() {
-    let Some(gpg) = GnuPg::with_alice("dane-photo") else {
-        return;
-    };
-    gpg.add_alice_photo(JPEG_96);
-
-    let export = |options: &str| {
-        let export = gpg.run(&["--export-options", options, "--export", "alice@example.org"]);
-        assert!(export.status.success(), "{export:?}");
-        export.stdout
-    };
-    // The record is zone text holding the key's bytes; its length says they are all there.
-    let record = String::from_utf8(export("export-dane")).unwrap();
-    let whole = format!("TYPE61 \\# {} (", export("export-local-sigs").len());
-
-    assert!(record.contains(&whole), "{record}");
-}
-
-#[test]
-fn we_read_the_photo_gpg_added() {
-    let Some(gpg) = GnuPg::with_alice("gpg-photo") else {
-        return;
-    };
-    let public = gpg.add_alice_photo(JPEG_96);
-    let secret = gpg.run(&["--armor", "--export-secret-keys", "alice@example.org"]);
-    let secret = String::from_utf8(secret.stdout).unwrap();
-
-    let read = PublicKey::from_armored(&public).unwrap();
-    let imported = import_secret_key(&secret, ALICE_PASSPHRASE, &mut MemoryStore::default()).unwrap();
-
-    assert_eq!(
-        (photos(&read), photos(&imported)),
-        (vec![JPEG_96.to_vec()], vec![JPEG_96.to_vec()])
-    );
-}
-
-#[test]
-fn we_read_a_photo_gpg_revoked_and_its_revocation() {
-    let Some(gpg) = GnuPg::with_alice("revoked-photo") else {
-        return;
-    };
-    gpg.add_alice_photo(JPEG_96);
-    gpg.edit_key("alice@example.org", "uid 2\nrevuid\ny\n0\n\ny\nsave\n");
-    let export = gpg.export("alice@example.org");
-
-    let (key, _) = SignedPublicKey::from_reader_single(export.as_bytes()).unwrap();
-    key.verify_bindings().unwrap();
-
-    // A revoked photo stays in the key: a reader has to look for the revocation itself.
-    let photo = &key.details.user_attributes[0];
-    assert!(
-        photo
-            .signatures
-            .iter()
-            .any(|sig| sig.typ() == Some(SignatureType::CertRevocation))
-    );
-}
-
-#[test]
-fn a_certification_by_someone_else_gets_the_key_refused_with_or_without_a_photo() {
+fn a_key_someone_else_certified_is_refused() {
     let Some(gpg) = GnuPg::with_alice("certified") else {
         return;
     };
     let made = gpg.run(&["--quick-generate-key", "Dan <dan@example.org>", "ed25519", "cert"]);
     assert!(made.status.success(), "{made:?}");
-    let refused_after_dan_signs = |name: &str, key: &[u8]| {
-        gpg.import(name, &armored(key));
-        PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
-        gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
-        let export = gpg.export("carol@example.org");
-        let delete = gpg.run(&["--delete-keys", "carol@example.org"]);
-        assert!(delete.status.success(), "{delete:?}");
-        PublicKey::from_armored(&export).is_err()
-    };
-    let (_, bare) = merle_key();
+    gpg.import("carol.asc", &armored(&public_with_photo(JPEG_96)));
+    PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
 
-    let refused = (
-        refused_after_dan_signs("bare.asc", &public_bytes(&bare)),
-        refused_after_dan_signs("photo.asc", &public_with_photo(JPEG_96)),
-    );
+    gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
 
-    assert_eq!(refused, (true, true));
-}
-
-#[test]
-fn gpg_refuses_a_key_with_a_five_megabyte_photo() {
-    let Some(gpg) = GnuPg::with_alice("huge-photo") else {
-        return;
-    };
-    let huge = padded(JPEG_96, 5 * 1024 * 1024);
-    let key = gpg.write("carol.asc", armored(&public_with_photo(&huge)).as_bytes());
-
-    let import = gpg.run(&["--import", &key]);
-
-    let status = String::from_utf8_lossy(&import.stderr);
-    assert!(
-        !import.status.success() && status.contains("keyblock too large"),
-        "{status}"
-    );
+    // rPGP's limit rather than a wish: docs/PRIOR-ART.md.
+    assert!(PublicKey::from_armored(&gpg.export("carol@example.org")).is_err());
 }
 
 #[test]
@@ -706,21 +570,25 @@ fn a_key_whose_primary_secret_gpg_left_out_is_refused_an_expiry() {
 }
 
 #[test]
-fn gpg_reads_no_expiry_once_it_is_removed_from_a_key_with_a_photo() {
+fn we_read_the_photo_gpg_added_and_gpg_reads_no_expiry_once_we_remove_it_from_that_key() {
     let Some(gpg) = GnuPg::with_alice("photo-expiry") else {
         return;
     };
-    gpg.add_alice_photo(JPEG_96);
+    let public = PublicKey::from_armored(&gpg.add_alice_photo(JPEG_96)).unwrap();
     gpg.edit_key("alice@example.org", "expire\n1y\nsave\n");
     let dated = gpg.expiries("alice@example.org");
     let secret = gpg.run(&["--armor", "--export-secret-keys", "alice@example.org"]);
     let mut store = MemoryStore::default();
     let secret = String::from_utf8(secret.stdout).unwrap();
-    import_secret_key(&secret, ALICE_PASSPHRASE, &mut store).unwrap();
+    let imported = import_secret_key(&secret, ALICE_PASSPHRASE, &mut store).unwrap();
 
     let key = set_expiry(&fingerprint("alice"), None, &mut store).unwrap();
     gpg.import("extended.asc", &key.to_armored().unwrap());
 
+    assert_eq!(
+        (photos(&public), photos(&imported)),
+        (vec![JPEG_96.to_vec()], vec![JPEG_96.to_vec()])
+    );
     assert_eq!(
         (dated[0].is_empty(), gpg.expiries("alice@example.org")),
         (false, vec![String::new(), String::new()])

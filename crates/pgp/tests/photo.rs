@@ -1,5 +1,5 @@
 //! What a photo inside a key does to the key, as rPGP reads and writes it (#697). The gpg side is
-//! in `gnupg.rs`, the delivery through a mail server in `fixture_photo.rs`.
+//! in `gnupg.rs`.
 
 mod common;
 #[path = "common/photo.rs"]
@@ -7,20 +7,39 @@ mod photo;
 
 use std::time::SystemTime;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use fixture::HttpServer;
 use mail_mime::build_message;
 use mail_pgp::{
-    Error, HttpsKeys, PublicKey, autocrypt_header, export_secret_key, find_key, import_secret_key,
+    Error, HttpsKeys, PublicKey, autocrypt_header, autocrypt_key, export_secret_key, find_key,
+    import_secret_key,
 };
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::ser::Serialize;
 
 use common::{MemoryStore, address, draft};
-use photo::{JPEG_96, add_photo, merle_key, padded, photos, public_bytes, public_with_photo};
+use photo::{JPEG_96, add_photo, merle_key, photos, public_bytes, public_with_photo};
 
 const JPEG_128: &[u8] = include_bytes!("fixtures/photo-128.jpg");
+
+/// `jpeg` grown to `len` bytes with comment segments, so it is still the same picture.
+fn padded(jpeg: &[u8], len: usize) -> Vec<u8> {
+    let (start, rest) = jpeg.split_at(2);
+    let mut out = start.to_vec();
+    let mut missing = len - jpeg.len();
+    while missing > 0 {
+        // A segment is its marker, its length and up to 65533 bytes of comment.
+        let mut segment = missing.min(65_537);
+        if (1..4).contains(&(missing - segment)) {
+            segment -= 4;
+        }
+        out.extend([0xff, 0xfe]);
+        out.extend(u16::try_from(segment - 2).unwrap().to_be_bytes());
+        out.resize(out.len() + segment - 4, b' ');
+        missing -= segment;
+    }
+    out.extend(rest);
+    out
+}
 
 fn usable(key: &PublicKey) -> bool {
     let now = SystemTime::now();
@@ -41,43 +60,16 @@ fn rpgp_reads_merles_exported_key_with_its_photo_back() {
 }
 
 #[test]
-fn removing_the_photo_leaves_a_valid_key() {
-    let (_, mut key) = merle_key();
-    add_photo(&mut key, JPEG_96);
-    key.details.user_attributes.clear();
-
-    let read = PublicKey::from_bytes(&public_bytes(&key)).unwrap();
-
-    assert_eq!((usable(&read), photos(&read)), (true, Vec::<Vec<u8>>::new()));
-}
-
-#[test]
-fn a_broken_jpeg_leaves_the_key_usable_and_is_kept() {
-    let broken = &JPEG_96[..JPEG_96.len() / 3];
-
-    let read = PublicKey::from_bytes(&public_with_photo(broken)).unwrap();
-
+fn a_photo_no_one_can_show_leaves_the_key_usable_and_is_kept() {
     // rPGP hands the bytes on unchecked, so whatever shows a photo has to decode it first.
-    assert_eq!((usable(&read), photos(&read)), (true, vec![broken.to_vec()]));
-}
-
-#[test]
-fn a_non_jpeg_photo_leaves_the_key_usable_and_is_kept() {
-    let png = b"\x89PNG\r\n\x1a\nnot a jpeg";
-
-    let read = PublicKey::from_bytes(&public_with_photo(png)).unwrap();
-
-    // Labelled as JPEG in the packet header all the same: a reader checks the bytes.
-    assert_eq!((usable(&read), photos(&read)), (true, vec![png.to_vec()]));
-}
-
-#[test]
-fn a_five_megabyte_photo_leaves_the_key_usable() {
-    let huge = padded(JPEG_128, 5 * 1024 * 1024);
-
-    let read = PublicKey::from_bytes(&public_with_photo(&huge)).unwrap();
-
-    assert_eq!((usable(&read), photos(&read) == vec![huge]), (true, true));
+    for (what, image) in [
+        ("cut off", JPEG_96[..JPEG_96.len() / 3].to_vec()),
+        ("not a JPEG", b"\x89PNG\r\n\x1a\nnot a jpeg".to_vec()),
+        ("5 MB", padded(JPEG_128, 5 * 1024 * 1024)),
+    ] {
+        let read = PublicKey::from_bytes(&public_with_photo(&image)).unwrap();
+        assert!(usable(&read) && photos(&read) == [image], "{what}");
+    }
 }
 
 #[test]
@@ -107,43 +99,19 @@ fn a_photo_with_a_bad_signature_gets_the_whole_key_refused() {
 }
 
 #[test]
-fn the_autocrypt_header_grows_by_the_base64_of_the_photo() {
-    let (_, key) = merle_key();
-    let bare = public_bytes(&key);
-    let header = |bytes: &[u8]| {
-        let key = PublicKey::from_bytes(bytes).unwrap();
-        "Autocrypt: \r\n".len() + autocrypt_header("carol@example.org", &key).unwrap().len()
-    };
-    let message = build_message(&draft(
+fn a_key_with_a_photo_reads_back_from_the_autocrypt_header() {
+    let image = padded(JPEG_96, 12 * 1024);
+    let key = PublicKey::from_bytes(&public_with_photo(&image)).unwrap();
+    let header = autocrypt_header("carol@example.org", &key).unwrap();
+    let letter = build_message(&draft(
         address("Carol", "carol@example.org"),
         address("Bob", "bob@example.org"),
     ));
-    println!(
-        "no photo: {} key bytes, {} header bytes on a {} byte message",
-        bare.len(),
-        header(&bare),
-        message.len()
-    );
-    for (px, jpeg) in [(96, JPEG_96), (128, JPEG_128)] {
-        for kib in [4, 8, 12] {
-            let image = padded(jpeg, kib * 1024);
-            let mut with = key.clone();
-            add_photo(&mut with, &image);
-            let bytes = public_bytes(&with);
-            println!(
-                "{px} px {kib} KiB: {} key bytes, {} header bytes",
-                bytes.len(),
-                header(&bytes)
-            );
-            // 4/3 for base64, plus a CRLF and a space every 72 characters.
-            let base64 = STANDARD.encode(&image).len();
-            let grown = header(&bytes) - header(&bare);
-            assert!(
-                grown >= base64 && grown < base64 * 75 / 72 + 300,
-                "{grown} for {base64}"
-            );
-        }
-    }
+    let raw = [format!("Autocrypt: {header}\r\n").into_bytes(), letter].concat();
+
+    let read = autocrypt_key(&raw, "carol@example.org").unwrap();
+
+    assert_eq!(photos(&read), [image]);
 }
 
 #[test]

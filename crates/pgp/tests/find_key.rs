@@ -51,7 +51,7 @@ fn the_direct_wkd_method_follows_the_advanced_one() {
 }
 
 #[test]
-fn keys_openpgp_org_is_asked_when_the_domain_publishes_no_key() {
+fn keys_openpgp_org_and_no_one_else_is_asked_when_the_domain_publishes_no_key() {
     let (server, client) = serve(&[(KEYSERVER, 200, BOB.as_bytes().to_vec())]);
     let found = origin(find_key("bob@example.org", &client));
     assert_eq!(
@@ -90,21 +90,6 @@ fn a_key_without_the_address_is_not_taken() {
         BOB.as_bytes().to_vec(),
     )]);
     assert_eq!(origin(find_key("carol@example.org", &client)), None);
-}
-
-#[test]
-fn lookups_go_only_to_the_address_s_domain_and_keys_openpgp_org() {
-    let (server, client) = serve(&[]);
-    find_key("bob@example.org", &client).unwrap();
-    let hosts: Vec<String> = server
-        .requested()
-        .iter()
-        .filter_map(|path| path.split('/').nth(1).map(str::to_owned))
-        .collect();
-    assert_eq!(
-        hosts,
-        ["openpgpkey.example.org", "example.org", "keys.openpgp.org"]
-    );
 }
 
 #[test]

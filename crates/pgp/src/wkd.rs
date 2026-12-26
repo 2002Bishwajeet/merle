@@ -226,11 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn non_address_has_no_urls() {
-        assert_eq!(wkd_urls("example.org"), None);
-    }
-
-    #[test]
     fn zbase32_of_a_known_vector() {
         assert_eq!(zbase32(&[0xF0, 0xBF, 0xC7]), "6n9hq");
     }

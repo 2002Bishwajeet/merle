@@ -55,7 +55,7 @@ None of the three is a full model for us. All of them store mail unencrypted, tw
 
 ## Photos inside OpenPGP keys (#697)
 
-Tried with rPGP 0.22.1, GnuPG 2.4.9 and the fixture: `crates/pgp/tests/{photo,gnupg,fixture_photo}.rs`.
+Tried with rPGP 0.22.1, GnuPG 2.4.9 and the fixture: `crates/pgp/tests/{photo,gnupg}.rs` keep what Merle has to hold to.
 
 **rPGP and gpg.** A photo made by rPGP passes `gpg --check-signatures`, and gpg hands the same JPEG to a viewer; a photo gpg added reads back in Merle, from the public and the secret key. Merle's exported key keeps it, and a key with it removed is valid. Removal reaches nobody who already has the key, because gpg merges what it imports.
 
