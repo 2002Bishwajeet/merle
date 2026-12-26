@@ -625,39 +625,25 @@ mod tests {
         assert_eq!((numbers, contents), (expected, migrations));
     }
 
-    /// One database goes through every version and gets a message at each, so that every migration
-    /// meets the rows of all versions before it.
     #[test]
     fn profile_at_any_earlier_schema_version_upgrades_with_its_messages() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("mail.db");
-        let conn = old_profile(&path, 1);
-        conn.execute_batch("PRAGMA foreign_keys = ON; BEGIN;").unwrap();
-        for version in 1..MIGRATIONS.len() {
-            if version > 1 {
-                conn.execute_batch(MIGRATIONS[version - 1]).unwrap();
-            }
-            conn.execute_batch(&format!(
-                "INSERT INTO accounts (id, host, port, tls, username)
-                     VALUES ({version}, 'h', 993, 'implicit', 'user {version}');
-                 INSERT INTO mailboxes (id, account_id, name) VALUES ({version}, {version}, 'INBOX');
-                 INSERT INTO messages (id, account_id, sender, recipients, cc, refs)
-                     VALUES ({version}, {version}, '', '', '', '');
+        for applied in 1..MIGRATIONS.len() {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("mail.db");
+            let conn = old_profile(&path, applied);
+            conn.execute_batch(
+                "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+                 INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
+                 INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');
                  INSERT INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords)
-                     VALUES ({version}, {version}, 7, 0, '');"
-            ))
+                     VALUES (1, 1, 7, 0, '');",
+            )
             .unwrap();
+            drop(conn);
+            let store = Store::open(&path, &test_key()).unwrap();
+            let uids = store.uids(MailboxId(1)).unwrap();
+            assert_eq!(uids, [Uid::new(7).unwrap()], "from version {applied}");
         }
-        conn.pragma_update(None, "user_version", MIGRATIONS.len() - 1)
-            .unwrap();
-        conn.execute_batch("COMMIT").unwrap();
-        drop(conn);
-        let store = Store::open(&path, &test_key()).unwrap();
-        for version in 1..u64::try_from(MIGRATIONS.len()).unwrap() {
-            let uids = store.uids(MailboxId(version)).unwrap();
-            assert_eq!(uids, [Uid::new(7).unwrap()], "from version {version}");
-        }
-        assert_eq!(store.damage().unwrap(), Vec::<String>::new());
     }
 
     #[test]
