@@ -5,7 +5,8 @@
 # open a category in Inbox, then another, which closes it, and pick the size that waits (#671);
 # write new messages in plain text and switch back (#56); generate a key, find a contact's key
 # online and accept it, and open the import form; turn agents on, look at what they may see and at the question before they see an account (#744);
-# look at About, then at an update ready to install (#273). Then add an account whose server the
+# look at About before and after a check for updates, copy the details for a report and scroll to the
+# credits (#674), then look at a check that failed and at an update ready to install (#273). Then add an account whose server the
 # provider database knows, and one whose server was guessed from DNS, which asks to be checked
 # first. Light and dark at each step.
 seed 30
@@ -128,15 +129,36 @@ click cancel
 wait 500
 appearance dark
 click settings/About
+wait-idle
 screenshot settings-08-about-dark.png
 appearance light
+wait-idle
 screenshot settings-08-about-light.png
+update-checked
+click copy-details
+expect check-now
+expect about-copied
+screenshot settings-08b-about-checked-light.png
+scroll settings-view/About 900
+wait 300
+screenshot settings-08b-about-credits-light.png
+scroll settings-view/About -900
+appearance dark
+wait-idle
+screenshot settings-08b-about-checked-dark.png
+update-checked failed
+wait 200
+screenshot settings-08c-update-failed-dark.png
+appearance light
+wait-idle
+screenshot settings-08c-update-failed-light.png
 # An update is ready (#273): About offers Restart to update, and one toast says so.
 update-ready 0.4.0
 wait 500
 expect restart-to-update
 screenshot settings-08-update-ready-light.png
 appearance dark
+wait-idle
 screenshot settings-08-update-ready-dark.png
 wait 6000
 click settings/Accounts
@@ -223,8 +245,10 @@ screenshot settings-900x700-agents-light.png
 appearance dark
 screenshot settings-900x700-agents-dark.png
 click settings/About
+wait-idle
 screenshot settings-900x700-about-dark.png
 appearance light
+wait-idle
 screenshot settings-900x700-about-light.png
 key escape
 resize 1280x800

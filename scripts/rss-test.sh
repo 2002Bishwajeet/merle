@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Runs rss.sh against a made-up /proc and /sys.
+#   scripts/rss-test.sh [split|budget|growth|gpu|drivers|swap|wakeups|software]
+set -uo pipefail
+rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail=0 ran=0 only=${1:-}
+pid=99999999 # past the kernel's largest pid, so it has no children
+proc=$tmp/proc/$pid
+mkdir -p "$proc" "$tmp/sys/kernel/mm/transparent_hugepage"
+echo "always [madvise] never" >"$tmp/sys/kernel/mm/transparent_hugepage/enabled"
+ln -s "/opt/my apps/merle" "$proc/exe"
+
+# mapping <permissions and offset> <name> <MB RSS> <MB PSS> <MB private and clean> <MB private and dirty> <MB huge>
+mapping() {
+  echo "7f0000000000-7f0010000000 $1 00:00 0                  $2"
+  printf '%s: %d kB\n' Rss $(($3 * 1024)) Pss $(($4 * 1024)) Pss_Dirty 999999 Shared_Clean 999999 \
+    Private_Clean $(($5 * 1024)) Private_Dirty $(($6 * 1024)) AnonHugePages $(($7 * 1024)) \
+    Swap 999999 SwapPss 1024
+  echo "VmFlags: rd wr mr"
+}
+{
+  mapping "rw-p 00000000" "[heap]" 40 40 0 40 6
+  mapping "rw-p 00000000" "" 60 60 0 60 4
+  mapping "r-xp 00001000" "/opt/my apps/merle" 30 30 28 0 0
+  mapping "r--p 00001000" "/usr/lib/libLLVM.so.20.1" 50 25 5 1 0
+  mapping "r-xp 00001000" "/usr/lib/libvulkan_lvp.so" 10 5 0 0 0
+  mapping "r-xp 00000000" "" 3 3 0 3 0
+  mapping "rw-p 00000000" "[stack]" 1 1 0 1 0
+  mapping "r-xp 00001000" "/usr/lib/libc.so.6" 2 0 0 0 0
+} >"$proc/smaps"
+printf '\x00\x00\x40\x05\x00\x00\x00\x00\x00\x00\x20\x06\x00\x00\x00\x00' >"$tmp/renderer" # 84 MB of 98 MB
+
+# check <group> <name> <exit> <lines the output must hold, spaces squeezed...> -- <rss.sh arguments...>
+check() {
+  local group=$1 name=$2 want=$3 words=(); shift 3
+  while [ "$1" != -- ]; do words+=("$1"); shift; done; shift
+  [ -z "$only" ] || [ "$only" = "$group" ] || return 0
+  ran=1
+  out=$(RSS_ROOT=$tmp "$rss" "$@" 2>&1); code=$?
+  out=$(tr -s ' ' <<<"$out")
+  [ "$code" = "$want" ] || { echo "FAIL $name: exit $code, want $want:"; sed 's/^/    /' <<<"$out"; fail=1; return; }
+  for w in "${words[@]}"; do
+    grep -qxF -- "$w" <<<"$out" || { echo "FAIL $name: no line '$w' in:"; sed 's/^/    /' <<<"$out"; fail=1; return; }
+  done
+  echo "ok $name"
+}
+
+RENDERER_HEAP=$tmp/renderer check split "splits memory by who holds it" 0 \
+  "memory after a restart: 164 MB PSS, 138 MB private (budget 164 MB PSS)" \
+  " MB PSS private written RSS" \
+  " heap 100 100 100 100" \
+  " in use by the software renderer 84" \
+  " in use by the rest 14" \
+  " Merle's own binary 30 28 0 30" \
+  " graphics driver code 30 6 1 60" \
+  " everything else 4 4 4 6" \
+  " total 164 138 105 196" \
+  " in huge pages, of the total 10" \
+  " moved to swap, not in the total 8" \
+  " transparent huge pages on this system: always [madvise] never" \
+  -- "$pid" 164 "after a restart"
+check budget "fails over the budget" 1 \
+  "memory after a restart: 164 MB PSS, 138 MB private (budget 163 MB PSS)" -- "$pid" 163 "after a restart"
+check budget "fails when the process is gone" 2 \
+  "memory: no process 99999998 to measure after a restart" -- 99999998 500 "after a restart"
+# reading <file> <MB PSS, private, written and RSS>: the line of a reading that has its totals.
+reading() { printf '  %-40s %5d %8d %8d %5d\n' total "${@:2}" >"$tmp/$1"; }
+reading restarted 188 187 66 194
+reading synced 213 212 87 219
+reading synced-more 214 213 87 220
+check growth "allows a first sync to leave 25 MB of private memory" 0 \
+  "memory: a first sync left 25 MB of private memory more than a restart holds (at most 25 MB allowed)" \
+  -- growth "$tmp/synced" "$tmp/restarted" 25
+check growth "fails when a first sync leaves more, though less of it is written" 1 \
+  "memory: a first sync left 26 MB of private memory more than a restart holds (at most 25 MB allowed)" \
+  -- growth "$tmp/synced-more" "$tmp/restarted" 25
+check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
+  -- growth "$tmp/synced" /dev/null 25
+# --gpu: the same process, with its open files and threads. Waiting the minute runs $RSS_SLEEP, which moves the made-up
+# threads on.
+export RSS_SLEEP=$tmp/minute
+# thread <tid> <name> <times it has gone to sleep>
+thread() {
+  mkdir -p "$proc/task/$1"
+  echo "$2" >"$proc/task/$1/comm"
+  printf 'Name:\t%s\nvoluntary_ctxt_switches:\t%s\nnonvoluntary_ctxt_switches:\t999\n' "$2" "$3" >"$proc/task/$1/status"
+}
+threads() { rm -rf "$proc/task"; thread 7 merle 100; thread 8 "tokio worker" 50; thread 9 short 1; }
+{
+  echo '#!/usr/bin/env bash'
+  declare -f thread
+  printf 'proc=%q\n' "$proc"
+  cat <<'MINUTE'
+[ "$1" = 60 ] || exit 1
+thread 7 merle 220
+thread 8 "tokio worker" 53
+rm -rf "$proc/task/9"
+thread 10 late 5
+MINUTE
+} >"$RSS_SLEEP"
+chmod +x "$RSS_SLEEP"
+# fdinfo <fd> <drm-client-id, or none for a file that isn't the GPU's> <lines...>
+fdinfo() {
+  mkdir -p "$proc/fdinfo"
+  {
+    printf 'pos:\t0\nflags:\t02\n'
+    [ -z "$2" ] || printf 'drm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t%s\n' "$2"
+    printf '%s\n' "${@:3}"
+  } >"$proc/fdinfo/$1"
+}
+
+threads
+fdinfo 1 ""
+fdinfo 3 5 "drm-memory-vram: 20480 KiB" "drm-memory-gtt: 2 MiB" "drm-resident-vram: 999999 KiB" "drm-total-vram: 999999 KiB"
+fdinfo 4 5 "drm-memory-vram: 20480 KiB" "drm-memory-gtt: 2 MiB"
+fdinfo 5 6 "drm-memory-vram: 10485760"
+check gpu "prints the split and each GPU client once" 0 \
+  "memory of process $pid: 164 MB PSS, 138 MB private" \
+  " total 164 138 105 196" \
+  " heap 100 100 100 100" \
+  "GPU memory, MB, not in the total above" \
+  " vram 30" \
+  " gtt 2" \
+  " all 32" \
+  -- --gpu "$pid"
+check drivers "names the driver files and sees the GPU" 0 \
+  "graphics driver files: libLLVM.so.20.1 libvulkan_lvp.so" \
+  "software renderer: not in use" \
+  -- --gpu "$pid"
+check swap "warns about swapped memory" 0 \
+  "warning: 8 MB of the process is swapped out, so the other numbers are too low" \
+  -- --gpu "$pid"
+threads
+check wakeups "counts each thread's wake-ups over a minute" 0 \
+  "wake-ups a second, over 60 seconds" \
+  " 2.00 merle (7)" \
+  " 0.05 tokio worker (8)" \
+  " 2 threads started or ended meanwhile and are not listed" \
+  -- --gpu "$pid"
+# A GPU client without memory counts only when lavapipe isn't loaded.
+rm -rf "$proc/fdinfo"
+fdinfo 3 5
+check drivers "doubts a client without memory when lavapipe is loaded" 0 \
+  "software renderer: in use (no GPU is held by the process)" -- --gpu "$pid"
+cp "$proc/smaps" "$tmp/smaps"
+sed -i 's/libvulkan_lvp/libvulkan_radeon/' "$proc/smaps"
+check drivers "takes a client without memory for a GPU without lavapipe" 0 "software renderer: not in use" -- --gpu "$pid"
+cp "$tmp/smaps" "$proc/smaps"
+# Intel's drivers have no drm-memory-* lines.
+rm -rf "$proc/fdinfo"
+fdinfo 3 5 "drm-total-system0: 999999 KiB" "drm-resident-system0: 4096 KiB"
+check gpu "reads what is resident where a driver has no drm-memory lines" 0 " system0 4" " all 4" -- --gpu "$pid"
+# NVIDIA's own driver reports nothing, and opens device files of its own.
+rm -rf "$proc/fdinfo"
+mkdir -p "$proc/fd"
+ln -s /dev/nvidia0 "$proc/fd/3"
+check drivers "takes NVIDIA's device for a GPU" 0 "GPU memory: none reported by the driver" \
+  "software renderer: not in use (NVIDIA's device alone says so, and lavapipe is loaded too)" -- --gpu "$pid"
+printf 'HOME=/root\0VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json\0' >"$proc/environ"
+check drivers "believes a process set to use only lavapipe over NVIDIA's device" 0 \
+  "software renderer: in use (the process is set to use only lavapipe)" -- --gpu "$pid"
+rm "$proc/environ"
+rm -rf "$proc/fd"
+check software "runs without a GPU and says so" 0 \
+  "software renderer: in use (no GPU is held by the process)" \
+  "GPU memory: none reported by the driver" \
+  " total 164 138 105 196" \
+  "wake-ups a second, over 60 seconds" \
+  -- --gpu "$pid"
+check software "fails when the process is gone" 2 "memory: no process 99999998 to measure" -- --gpu 99999998
+
+[ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
+exit $fail
