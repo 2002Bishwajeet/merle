@@ -195,7 +195,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0049_agent_access.sql"),
     include_str!("../migrations/0050_agent_grants.sql"),
     include_str!("../migrations/0051_google_photo.sql"),
-    include_str!("../migrations/0052_login_refused.sql"),
+    include_str!("../migrations/0052_agent_agreement.sql"),
+    include_str!("../migrations/0053_login_refused.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -735,6 +736,38 @@ mod tests {
             )?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_update_counts_the_accounts_agents_see_as_agreed_to() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = old_profile(&path, migrations_before("agreed INTEGER"));
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username)
+                 VALUES (1, 'h', 993, 'implicit', 'a'), (2, 'h', 993, 'implicit', 'b'),
+                     (3, 'h', 993, 'implicit', 'c');
+             INSERT INTO agent_accounts (account_id, access, decrypt)
+                 VALUES (1, 'read', 0), (2, 'nothing', 1), (3, 'send', 0);
+             INSERT INTO settings (name, value) VALUES ('agents_enabled', '1');",
+        )
+        .unwrap();
+        drop(conn);
+        let agents = Store::open(&path, &test_key())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .agents;
+        let seen: Vec<_> = (1..=3)
+            .map(|id| agents.sees_account(engine::AccountId(id)))
+            .collect();
+        assert_eq!(
+            (agents.agreed_accounts, seen),
+            (
+                vec![engine::AccountId(1), engine::AccountId(3)],
+                vec![true, false, true]
+            )
+        );
     }
 
     #[test]

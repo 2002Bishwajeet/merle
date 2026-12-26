@@ -24,6 +24,14 @@ Code adapted from other projects is listed here with its licence and source.
 | `crates/engine/src/category.rs` (`category_by_rules`), `crates/store/src/categories.rs` (`judge`) | Overlook at 638f2bf: `crates/overlook-core/src/focus.rs` (`classify_focus`: the message's own override, then the sender's rule, then people the user wrote to, then the automated senders); Spool at 4d74a01: `crates/app/src/clients.rs` (`is_automated`: senders told from people by their address), for five categories instead of two | MIT |
 | `crates/smtp/src/lib.rs` (`Smtp::connect`, `submit`) | [lettre](https://github.com/lettre/lettre) 0.11.26, Copyright (c) 2014-2024 Alexis Mousset, (c) 2019-2025 Paolo Barbolini, (c) 2018 K.: `AsyncSmtpConnection::send` and `AsyncSmtpTransport::connection` (the SMTPUTF8 and 8BITMIME checks, MAIL, RCPT and DATA in turn), split so a hook runs before the end-of-data marker | MIT |
 
+## Patched dependencies
+
+Published crates we build from a changed copy. `third_party/README.md` lists the changes.
+
+| Our copy | Source | Licence |
+|---|---|---|
+| `third_party/gpui-pre-wgpu` | [gpui-pre-wgpu](https://crates.io/crates/gpui-pre-wgpu) 0.3.16, a snapshot of [Zed](https://github.com/zed-industries/zed)'s `gpui_wgpu`, Copyright 2022 - 2025 Zed Industries, Inc. | Apache-2.0, `third_party/gpui-pre-wgpu/LICENSE-APACHE` |
+
 ## Bundled assets
 
 Fonts and other files shipped inside the app, with their licence text next to them.
