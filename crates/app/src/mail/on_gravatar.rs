@@ -93,7 +93,7 @@ impl Mail {
     }
 
     /// Shows `account` as if gravatar.com had answered with `picture`, or that it has none.
-    #[cfg(feature = "driver")]
+    #[cfg(any(test, feature = "driver"))]
     pub(crate) fn show_gravatar_answer(
         &mut self,
         account: AccountId,

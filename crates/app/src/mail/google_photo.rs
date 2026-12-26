@@ -14,12 +14,12 @@ use crate::photo::{Photo, Picture, encode};
 /// Why Google is asked, which says what its answer may change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask {
-    /// The user just signed in: its name fills an empty one, and its photo shows unless the user chose
-    /// one or none.
+    /// The user just signed in: its name fills an empty one, unless it answered for the account before and
+    /// the user emptied it since, and its photo shows unless the user chose one or none.
     SignedIn,
     /// The photo from Google may have changed there.
     Again,
-    /// The user wants the photo from Google instead of what they chose.
+    /// The user wants the photo from Google instead of what they chose, and nothing else.
     Instead,
 }
 
@@ -139,6 +139,7 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Option<Task<Answer>> {
         let grant = self.google_grant(account)?;
+        let with_name = why == Ask::SignedIn && !self.store.may_ask_google(account).unwrap_or(true);
         self.record_google_asked(account, Some(SystemTime::now()));
         let with_photo = why == Ask::Instead || !self.photo_is_chosen(account);
         let google = self.profile.google.clone();
@@ -149,7 +150,7 @@ impl Mail {
                 let png = middle_png(&google.picture(&at).ok()?).ok()?;
                 Photo::decode(&png).map(|photo| (png, photo))
             });
-            Ok((name, photo))
+            Ok((name.filter(|_| with_name), photo))
         }))
     }
 
@@ -177,7 +178,6 @@ impl Mail {
             account.name.is_none() && sender.is_none_or(|name| name.is_empty())
         });
         if unnamed
-            && why != Ask::Again
             && let Some(name) = name
             && let Err(error) = self.rename_account(account, &name, cx)
         {
@@ -421,6 +421,16 @@ mod tests {
         opened.come_back(cx, 25);
         assert_eq!(opened.google.paths().len(), 4);
         assert_eq!(opened.shown(cx).0, "");
+        opened.sign_in(cx, PERMITTED).await;
+        assert_eq!(opened.shown(cx).0, "", "a new sign-in");
+        choose(&opened, cx).await;
+        Mail::use_google_photo(opened.mail.downgrade(), ADA, &mut cx.to_async()).await;
+        assert_eq!(opened.shown(cx), (String::new(), Some((SIDE, BLUE))));
+        let sender = cx.update(|cx| {
+            let mail = opened.mail.read(cx);
+            mail.identities(ADA).unwrap().default_identity().name
+        });
+        assert_eq!(sender, None);
     }
 
     #[gpui_kit::test]

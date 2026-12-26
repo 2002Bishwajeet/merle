@@ -1499,6 +1499,70 @@ mod tests {
         assert_eq!(stored(cx), "B Moreau", "another page");
     }
 
+    /// The first account opened in Settings, called "Work" here since before others saw a name of it.
+    async fn on_work(cx: &mut TestAppContext) -> Opened {
+        let opened = open_settings(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            let mut account = store.accounts().unwrap().remove(0);
+            let mut unnamed = account.identities.default_identity();
+            let email = unnamed.email.clone();
+            unnamed.name = None;
+            account.identities.replace(&email, unnamed);
+            account.name = Some("Work".into());
+            store.save_account(&account).unwrap();
+        })
+        .await;
+        opened.show(Area::Accounts, cx);
+        opened.click("account-1", cx);
+        opened
+    }
+
+    #[gpui_kit::test]
+    async fn an_old_name_only_seen_here_goes_with_an_empty_field(cx: &mut TestAppContext) {
+        let called = |opened: &Opened, cx: &mut TestAppContext| {
+            cx.update(|cx| opened.mail.read(cx).accounts()[0].label())
+        };
+        for typed_first in [false, true] {
+            let opened = on_work(cx).await;
+            opened.click("account-name", cx);
+            opened.press("tab", cx);
+            assert_eq!(called(&opened, cx), "Work", "only passing the field");
+            opened.click("account-name", cx);
+            if typed_first {
+                opened.act(cx, |window, cx| window.input("B", cx));
+                opened.press("backspace", cx);
+                opened.press("tab", cx);
+            } else {
+                opened.press("enter", cx);
+            }
+            assert_eq!(called(&opened, cx), "demo1@example.org", "{typed_first}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_name_changed_elsewhere_shows_in_the_open_account_but_not_over_one_being_typed(
+        cx: &mut TestAppContext,
+    ) {
+        let (opened, [first, _]) = on_accounts(cx).await;
+        opened.click("account-1", cx);
+        let rename = |name: &str, cx: &mut TestAppContext| {
+            opened.act(cx, |_, cx| {
+                opened
+                    .mail
+                    .update(cx, |mail, cx| mail.rename_account(first, name, cx))
+                    .unwrap();
+            });
+            opened.screen.read_with(cx, |screen, cx| {
+                screen.account.as_ref().expect("it is open").typed(cx)
+            })
+        };
+        assert_eq!(rename("Ada", cx), "Ada");
+        opened.click("account-name", cx);
+        opened.press("ctrl-a", cx);
+        opened.act(cx, |window, cx| window.input("Bea", cx));
+        assert_eq!(rename("Ada Lovelace", cx), "Bea");
+    }
+
     #[gpui_kit::test]
     async fn a_name_that_is_not_kept_goes_back_and_says_why_under_it(cx: &mut TestAppContext) {
         let (opened, _) = on_accounts(cx).await;

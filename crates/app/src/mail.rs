@@ -1655,6 +1655,13 @@ impl Mail {
         Some(&self.account(account)?.identities)
     }
 
+    /// Whether `account` is called something else here than in the mail it sends.
+    pub(crate) fn named_apart(&self, account: AccountId) -> bool {
+        self.account(account).is_some_and(|account| {
+            account.name.is_some() && account.name != account.identities.default_identity().name
+        })
+    }
+
     fn account(&self, account: AccountId) -> Option<&Account> {
         let state = self.accounts.iter().find(|state| state.account.id == account)?;
         Some(&state.account)

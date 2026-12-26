@@ -35,10 +35,12 @@ pub(super) struct OpenAccount {
     name: Entity<InputState>,
     /// The name as it was last saved, which Esc brings back.
     saved: String,
+    /// The user typed in the field, or pressed Return in it, since the name was last saved.
+    touched: bool,
     /// The focus of `Change photo…`, which the dialog gives back.
     photo: FocusHandle,
     in_view: Rc<Cell<bool>>,
-    _events: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl OpenAccount {
@@ -192,17 +194,26 @@ impl SettingsScreen {
                 .placeholder(identity.email)
         });
         let events = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } | InputEvent::Change = event
+                && let Some(open) = &mut this.account
+            {
+                open.touched = true;
+            }
             if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
                 this.save_name(window, cx);
             }
+        });
+        let renames = cx.observe_in(&self.mail, window, |this, _, window, cx| {
+            this.follow_name(window, cx);
         });
         self.account = Some(OpenAccount {
             account,
             name,
             saved,
+            touched: false,
             photo: cx.focus_handle(),
             in_view: Rc::default(),
-            _events: events,
+            _events: [events, renames],
         });
         cx.notify();
     }
@@ -214,14 +225,35 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// Saves the name typed in the open account, if it isn't the one it has.
+    /// Shows the open account's name when something else than its field changed it, but not over one being
+    /// typed.
+    fn follow_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.account else { return };
+        let Some(identities) = self.mail.read(cx).identities(open.account) else {
+            return;
+        };
+        let named = identities.default_identity().name.unwrap_or_default();
+        if named == open.saved {
+            return;
+        }
+        open.saved = named;
+        if !open.touched {
+            self.bring_name_back(window, cx);
+        }
+    }
+
+    /// Saves the name typed in the open account, if it isn't the one it has. An account may still have a
+    /// name only this computer sees, from when it had one apart; what the user leaves in the field then
+    /// replaces that too.
     pub(super) fn keep_name(&mut self, cx: &mut App) -> Option<Result<(), String>> {
         let open = self.account.as_mut()?;
+        let touched = std::mem::take(&mut open.touched);
         let name = open.typed(cx).trim().to_owned();
-        if name == open.saved {
+        let account = open.account;
+        let named_apart = self.mail.read(cx).named_apart(account);
+        if name == open.saved && !(touched && named_apart) {
             return None;
         }
-        let account = open.account;
         let kept = self
             .mail
             .update(cx, |mail, cx| mail.rename_account(account, &name, cx));
@@ -244,7 +276,10 @@ impl SettingsScreen {
 
     /// Puts the saved name in the field again. Whether another one was in it.
     fn bring_name_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(open) = &self.account else { return false };
+        let Some(open) = &mut self.account else {
+            return false;
+        };
+        open.touched = false;
         let saved = open.saved.clone();
         open.name.update(cx, |name, cx| {
             let typed = *name.value() != *saved;
