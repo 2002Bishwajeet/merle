@@ -2,9 +2,10 @@
 //! kept in the store, the keys compose and Settings show, and the keys Autocrypt headers offer.
 //! `mail_service` protects outgoing mail. Secret keys never leave the encrypted store (ADR-0003).
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
@@ -314,6 +315,201 @@ fn record_backup(store: &mut Store, fingerprint: &Fingerprint, keys: &ReadOnlyKe
     store
         .record_key_backup(&fingerprint.0, &held)
         .map_err(|error| error.to_string())
+}
+
+/// How long before a key expires its owner is asked to extend it.
+const EXPIRES_SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// What the user's S/MIME certificates that are valid now do for the mail of an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Certified {
+    Signs,
+    SignsAndEncrypts,
+}
+
+/// How it stands with the key of one of the user's addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyState {
+    NoKey,
+    /// No key, but an S/MIME certificate instead.
+    Certificate(Certified),
+    NotBackedUp,
+    /// The last backup was written then.
+    BackedUp(SystemTime),
+    /// In use, but for 30 days at most.
+    Expires(SystemTime),
+    /// In use, but what it signs with is for 30 days at most.
+    SigningExpires(SystemTime),
+    Expired(SystemTime),
+    /// It still signs, but what it encrypts with expired then.
+    EncryptionExpired(SystemTime),
+    /// Mail can still be encrypted to it, but what it signs with expired then.
+    SigningExpired(SystemTime),
+    CannotEncrypt,
+    CannotSign,
+    Revoked,
+    /// The key is for an address the user has no account for.
+    OtherAddress,
+    /// Mail from the key's address uses another one.
+    Replaced,
+}
+
+/// What to do first about a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyStep {
+    Create,
+    BackUp,
+    Extend,
+}
+
+impl KeyState {
+    /// What the key needs, if anything.
+    pub fn next(self) -> Option<KeyStep> {
+        match self {
+            Self::NoKey
+            | Self::Certificate(Certified::Signs)
+            | Self::CannotEncrypt
+            | Self::CannotSign
+            | Self::Revoked
+            | Self::OtherAddress => Some(KeyStep::Create),
+            Self::NotBackedUp => Some(KeyStep::BackUp),
+            Self::Expires(_)
+            | Self::SigningExpires(_)
+            | Self::Expired(_)
+            | Self::EncryptionExpired(_)
+            | Self::SigningExpired(_) => Some(KeyStep::Extend),
+            Self::BackedUp(_) | Self::Certificate(Certified::SignsAndEncrypts) | Self::Replaced => None,
+        }
+    }
+
+    /// The day the state is about, when the key or a part of it expires or did.
+    pub fn ends(self) -> Option<SystemTime> {
+        match self {
+            Self::Expires(at)
+            | Self::SigningExpires(at)
+            | Self::Expired(at)
+            | Self::EncryptionExpired(at)
+            | Self::SigningExpired(at) => Some(at),
+            _ => None,
+        }
+    }
+}
+
+/// Whether mail from an address of the key with `fingerprint`, one of the user's `own`, uses it at `now`.
+pub fn mail_uses(own: &[PublicKey], fingerprint: &Fingerprint, now: SystemTime) -> bool {
+    let Some(key) = own.iter().find(|key| key.fingerprint() == *fingerprint) else {
+        return false;
+    };
+    key.emails().iter().any(|email| {
+        own_signing_key(own, email, now) == Some(key) || own_encryption_key(own, email, now) == Some(key)
+    })
+}
+
+/// The user's keys, and what tells how each stands.
+pub struct OwnKeys<'k, 'a> {
+    pub keys: &'k [PublicKey],
+    /// When the last backup of each was written.
+    pub backups: &'a HashMap<Fingerprint, SystemTime>,
+    /// Every address the user sends from.
+    pub addresses: &'a [String],
+    pub now: SystemTime,
+}
+
+impl<'k> OwnKeys<'k, '_> {
+    /// The key of the user's address `email` and how it stands: the one its mail uses, or else the one
+    /// that could last. `certificate` is what its S/MIME certificates do.
+    pub fn of(&self, email: &str, certificate: Option<Certified>) -> (KeyState, Option<&'k PublicKey>) {
+        let signs = own_signing_key(self.keys, email, self.now);
+        match (signs, own_encryption_key(self.keys, email, self.now)) {
+            (Some(signer), Some(key)) => (self.in_use(key, signer == key), Some(key)),
+            (Some(key), None) => (self.only_signs(key, email), Some(key)),
+            (None, Some(key)) => {
+                let state = key
+                    .signs_until(self.now)
+                    .filter(|until| *until <= self.now)
+                    .map_or(KeyState::CannotSign, KeyState::SigningExpired);
+                (state, Some(key))
+            }
+            (None, None) => match (self.lapsed(email), certificate) {
+                (Some((state, key)), _) => (state, Some(key)),
+                (None, Some(does)) => (KeyState::Certificate(does), None),
+                (None, None) if self.keys.iter().any(|key| self.is_foreign(key)) => {
+                    (KeyState::OtherAddress, None)
+                }
+                (None, None) => (KeyState::NoKey, None),
+            },
+        }
+    }
+
+    /// How it stands with `key`, which [`Self::of`] gives for none of the accounts. It may still sign their
+    /// mail, when another key encrypts it.
+    pub fn spare(&self, key: &PublicKey) -> KeyState {
+        let used = self.addresses.iter().find_map(|email| {
+            let (state, theirs) = self.of(email, None);
+            (theirs == Some(key)).then_some(state)
+        });
+        let signs = || {
+            let signed = |email: &&String| own_signing_key(self.keys, email, self.now) == Some(key);
+            let email = self.addresses.iter().find(signed)?;
+            Some(self.only_signs(key, email))
+        };
+        match used.or_else(signs) {
+            Some(state) => state,
+            None if self.is_foreign(key) => KeyState::OtherAddress,
+            None => KeyState::Replaced,
+        }
+    }
+
+    fn is_foreign(&self, key: &PublicKey) -> bool {
+        !self.addresses.iter().any(|email| key.has_email(email))
+    }
+
+    /// How it stands with `key`, which mail is encrypted to, and signed with too if it `signs`.
+    fn in_use(&self, key: &PublicKey, signs: bool) -> KeyState {
+        let soon = |until: &SystemTime| *until <= self.now + EXPIRES_SOON;
+        let encrypts_until = key.encrypts_until(self.now).filter(soon);
+        let signs_until = key.signs_until(self.now).filter(|until| signs && soon(until));
+        match (encrypts_until, signs_until) {
+            (Some(at), Some(signing)) if signing < at => KeyState::SigningExpires(signing),
+            (Some(at), _) => KeyState::Expires(at),
+            (None, Some(signing)) => KeyState::SigningExpires(signing),
+            (None, None) => self
+                .backups
+                .get(&key.fingerprint())
+                .map_or(KeyState::NotBackedUp, |at| KeyState::BackedUp(*at)),
+        }
+    }
+
+    /// How it stands with `key`, which signs mail from `email` but can't encrypt it.
+    fn only_signs(&self, key: &PublicKey, email: &str) -> KeyState {
+        self.stopped_encrypting(key, email)
+            .map_or(KeyState::CannotEncrypt, KeyState::EncryptionExpired)
+    }
+
+    /// When `key` stopped encrypting for `email`, if extending it is all that takes to encrypt again.
+    fn stopped_encrypting(&self, key: &PublicKey, email: &str) -> Option<SystemTime> {
+        match key.check_encrypts_for(email, self.now) {
+            Err(Unusable::Expired | Unusable::NoEncryptionSubkey) => {
+                key.encrypts_until(self.now).filter(|until| *until <= self.now)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key for `email` when none can be used now: the one that expired last, or else any.
+    fn lapsed(&self, email: &str) -> Option<(KeyState, &'k PublicKey)> {
+        let theirs = self.keys.iter().filter(|key| key.has_email(email));
+        let key = theirs.max_by_key(|key| self.stopped_encrypting(key, email))?;
+        let state = match (
+            self.stopped_encrypting(key, email),
+            key.check_encrypts_for(email, self.now),
+        ) {
+            (Some(at), _) => KeyState::Expired(at),
+            (None, Err(Unusable::Revoked)) => KeyState::Revoked,
+            _ => KeyState::CannotEncrypt,
+        };
+        Some((state, key))
+    }
 }
 
 /// What compose can do with the keys there are for a draft.
@@ -711,6 +907,247 @@ mod tests {
             (restored, PublicKey::from_bytes(&backup.held).unwrap()),
             (key.clone(), key)
         );
+    }
+
+    #[test]
+    fn each_state_of_a_key_has_its_next_step() {
+        use mail_pgp::testing::{Subkey, TestKey, day};
+        let ann = || TestKey::new(&["ann@example.org"]);
+        let older = || ann().certify(1, Some(20));
+        let signing_until =
+            |days| TestKey::with_signing_subkey(&["ann@example.org"]).bind(Subkey::Signing, 1, Some(days));
+        let now = day(100);
+        let of = |keys: &[TestKey], backed_up: bool, certificate: Option<Certified>| {
+            let keys: Vec<_> = keys.iter().map(TestKey::public_key).collect();
+            let backups = keys
+                .iter()
+                .filter(|_| backed_up)
+                .map(|key| (key.fingerprint(), day(50)))
+                .collect();
+            let addresses = ["ann@example.org".to_owned(), "bob@example.org".to_owned()];
+            let own = OwnKeys {
+                keys: &keys,
+                backups: &backups,
+                addresses: &addresses,
+                now,
+            };
+            let (state, key) = own.of("ann@example.org", certificate);
+            let which = key.map(|key| keys.iter().position(|other| other == key).unwrap());
+            (state, state.next(), which)
+        };
+        let table = [
+            (of(&[], false, None), KeyState::NoKey, Some(KeyStep::Create), None),
+            (
+                of(&[ann()], false, None),
+                KeyState::NotBackedUp,
+                Some(KeyStep::BackUp),
+                Some(0),
+            ),
+            (
+                of(&[ann()], true, None),
+                KeyState::BackedUp(day(50)),
+                None,
+                Some(0),
+            ),
+            (
+                of(&[ann().certify(1, Some(131))], true, None),
+                KeyState::BackedUp(day(50)),
+                None,
+                Some(0),
+            ),
+            (
+                of(&[ann().certify(1, Some(130))], true, None),
+                KeyState::Expires(day(130)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(&[older(), ann().certify(1, Some(60))], true, None),
+                KeyState::Expired(day(60)),
+                Some(KeyStep::Extend),
+                Some(1),
+            ),
+            (
+                of(&[ann().bind(Subkey::Encryption, 1, Some(130))], true, None),
+                KeyState::Expires(day(130)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(&[ann().bind(Subkey::Encryption, 1, Some(10))], true, None),
+                KeyState::EncryptionExpired(day(10)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(
+                    &[TestKey::with_signing_subkey(&["ann@example.org"])
+                        .bind(Subkey::Encryption, 1, Some(10))
+                        .bind(Subkey::Signing, 1, Some(10))],
+                    true,
+                    None,
+                ),
+                KeyState::Expired(day(10)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(&[ann().revoke_subkey(Subkey::Encryption, 1)], false, None),
+                KeyState::CannotEncrypt,
+                Some(KeyStep::Create),
+                Some(0),
+            ),
+            (
+                of(&[signing_until(10)], false, None),
+                KeyState::SigningExpired(day(10)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(
+                    &[TestKey::with_signing_subkey(&["ann@example.org"]).revoke_subkey(Subkey::Signing, 1)],
+                    false,
+                    None,
+                ),
+                KeyState::CannotSign,
+                Some(KeyStep::Create),
+                Some(0),
+            ),
+            (
+                of(&[signing_until(130)], true, None),
+                KeyState::SigningExpires(day(130)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(&[signing_until(131)], true, None),
+                KeyState::BackedUp(day(50)),
+                None,
+                Some(0),
+            ),
+            (
+                of(
+                    &[signing_until(120).bind(Subkey::Encryption, 1, Some(110))],
+                    true,
+                    None,
+                ),
+                KeyState::Expires(day(110)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(
+                    &[signing_until(110).bind(Subkey::Encryption, 1, Some(120))],
+                    true,
+                    None,
+                ),
+                KeyState::SigningExpires(day(110)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(
+                    &[ann().revoke_subkey(Subkey::Encryption, 1), signing_until(10)],
+                    true,
+                    None,
+                ),
+                KeyState::BackedUp(day(50)),
+                None,
+                Some(1),
+            ),
+            (
+                of(&[ann().revoke(1)], true, None),
+                KeyState::Revoked,
+                Some(KeyStep::Create),
+                Some(0),
+            ),
+            (
+                of(&[TestKey::new(&["ann@example.net"])], true, None),
+                KeyState::OtherAddress,
+                Some(KeyStep::Create),
+                None,
+            ),
+            (
+                of(&[TestKey::new(&["bob@example.org"])], true, None),
+                KeyState::NoKey,
+                Some(KeyStep::Create),
+                None,
+            ),
+            (
+                of(&[], false, Some(Certified::SignsAndEncrypts)),
+                KeyState::Certificate(Certified::SignsAndEncrypts),
+                None,
+                None,
+            ),
+            (
+                of(&[], false, Some(Certified::Signs)),
+                KeyState::Certificate(Certified::Signs),
+                Some(KeyStep::Create),
+                None,
+            ),
+            (
+                of(&[older(), ann()], false, Some(Certified::SignsAndEncrypts)),
+                KeyState::NotBackedUp,
+                Some(KeyStep::BackUp),
+                Some(1),
+            ),
+        ];
+        for (row, (given, state, next, which)) in table.into_iter().enumerate() {
+            assert_eq!(given, (state, next, which), "row {row}");
+        }
+    }
+
+    #[test]
+    fn a_key_no_account_uses_is_in_use_elsewhere_replaced_or_for_another_address() {
+        use mail_pgp::testing::{Subkey, TestKey, day};
+        let keys = [
+            TestKey::new(&["ann@example.org"]).certify(1, Some(20)),
+            TestKey::new(&["ann@example.org"]),
+            TestKey::new(&["alias@example.org"]),
+            TestKey::new(&["ann@example.net"]),
+        ]
+        .map(|key| key.public_key());
+        let own = OwnKeys {
+            keys: &keys,
+            backups: &HashMap::new(),
+            addresses: &["ann@example.org".to_owned(), "alias@example.org".to_owned()],
+            now: day(100),
+        };
+        assert_eq!(
+            [0, 2, 3].map(|key| own.spare(&keys[key])),
+            [KeyState::Replaced, KeyState::NotBackedUp, KeyState::OtherAddress]
+        );
+
+        let encrypts = TestKey::with_signing_subkey(&["ann@example.org"]).bind(Subkey::Signing, 1, Some(10));
+        let signer = || TestKey::new(&["ann@example.org"]);
+        for (signs, state) in [
+            (
+                signer().revoke_subkey(Subkey::Encryption, 1),
+                KeyState::CannotEncrypt,
+            ),
+            (
+                signer().bind(Subkey::Encryption, 1, Some(10)),
+                KeyState::EncryptionExpired(day(10)),
+            ),
+        ] {
+            let keys = [signs.public_key(), encrypts.public_key()];
+            let own = OwnKeys { keys: &keys, ..own };
+            assert_eq!(own.of("ann@example.org", None).1, Some(&keys[1]));
+            assert_eq!(own.spare(&keys[0]), state);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_can_be_read_by_its_user_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, mut store, key) = with_key(&ann());
+        let to = dir.path().join("backup.asc");
+        std::fs::write(&to, "an older backup").unwrap();
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o644)).unwrap();
+        back_up(&mut store, &key.fingerprint(), "correct horse", &to).unwrap();
+        let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

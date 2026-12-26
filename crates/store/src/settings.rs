@@ -416,7 +416,28 @@ impl Store {
         Ok(())
     }
 
-    /// Every secret key, oldest first. The caller wipes them.
+    /// Puts the secret key with `fingerprint` before the others of its address, which mail uses the
+    /// first of.
+    pub fn put_secret_key_first(&mut self, fingerprint: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE secret_keys SET rowid = (SELECT min(rowid) - 1 FROM secret_keys) WHERE fingerprint = ?1",
+            [fingerprint],
+        )?;
+        Ok(())
+    }
+
+    /// Puts the secret key with `fingerprint` after all others, so mail uses it only for addresses
+    /// without another that works.
+    pub fn put_secret_key_last(&mut self, fingerprint: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE secret_keys SET rowid = (SELECT max(rowid) + 1 FROM secret_keys) WHERE fingerprint = ?1",
+            [fingerprint],
+        )?;
+        Ok(())
+    }
+
+    /// Every secret key, oldest first but for those put [first](Self::put_secret_key_first) or
+    /// [last](Self::put_secret_key_last). The caller wipes them.
     pub fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
         let mut select = self
             .conn

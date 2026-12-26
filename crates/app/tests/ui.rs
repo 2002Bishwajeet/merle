@@ -2154,7 +2154,7 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Element
 }
 
 #[gpui_kit::test]
-async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(cx: &mut TestAppContext) {
+async fn settings_extends_an_expired_key_and_exports_it(cx: &mut TestAppContext) {
     let mut expired = None;
     let Opened { window, inbox, .. } = &open_with(cx, |store| {
         app::demo::seed(store, 0).unwrap();
@@ -2173,8 +2173,7 @@ async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(
     click_area(cx, *window, "Encryption");
     let named = |name: String| ElementId::Name(name.into());
     let buttons = [
-        named(format!("generate-key-{email}")),
-        named(format!("export-key-{fingerprint}")),
+        named(format!("extend-key-{email}")),
         named(format!("export-key-{email}")),
     ];
     let shown = |cx: &mut TestAppContext| {
@@ -2189,19 +2188,20 @@ async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(
         .unwrap();
     settle(cx, *window);
     let after = shown(cx);
-    let keys = cx.update(|cx| {
-        inbox
-            .read(cx)
-            .mail()
-            .read(cx)
-            .store()
-            .secret_keys()
-            .unwrap()
-            .len()
-    });
+    let mail = cx.update(|cx| inbox.read(cx).mail().clone());
+    let usable: Vec<_> = mail
+        .update(cx, |mail, _| mail.public_keys())
+        .unwrap()
+        .iter()
+        .map(|key| {
+            let now = SystemTime::now();
+            let usable = key.signs_for(&email, now) && key.encrypts_for(&email, now);
+            (key.fingerprint(), usable)
+        })
+        .collect();
     assert_eq!(
-        (before, after, keys),
-        ([true, true, false], [false, true, true], 2)
+        (before, after, usable),
+        ([true, true], [false, true], vec![(fingerprint, true)])
     );
 }
 
@@ -2232,6 +2232,8 @@ async fn a_cancelled_export_stores_no_backup_date(cx: &mut TestAppContext) {
     .unwrap();
     settle(cx, *window);
     type_text(cx, *window, "correct horse");
+    press(cx, *window, "tab");
+    type_text(cx, *window, "correct horse");
     let mut export_to = |to: Option<std::path::PathBuf>| {
         click(cx, *window, "finish-export");
         cx.simulate_new_path_selection(move |_| to);
@@ -2260,7 +2262,7 @@ async fn settings_lists_keys_and_certificates_and_removes_your_own_only_once_you
         let accounts = store.accounts().unwrap();
         owner.clone_from(&accounts[0].identities.default_identity().email);
         TestKey::with_signing_subkey(&[&owner])
-            .bind(Subkey::Signing, 1, Some(10))
+            .revoke_subkey(Subkey::Signing, 1)
             .save(&mut app::openpgp::Keys(store));
         let carol = mail_pgp::PublicKey::from_armored(include_str!("fixtures/bob-and-boss.pub.asc")).unwrap();
         store

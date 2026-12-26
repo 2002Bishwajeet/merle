@@ -231,7 +231,7 @@ impl SettingsScreen {
         let words = SharedString::from(agents::account_words(agents, id, &shown));
         let (this, opening) = (cx.weak_entity(), row.clone());
         Row::new(state.label())
-            .avatar(
+            .lead(
                 Avatar::new(&state.title(), &state.email())
                     .photo(state.photo.clone())
                     .diameter(theme::agents_avatar()),

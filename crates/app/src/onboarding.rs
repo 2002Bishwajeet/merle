@@ -874,10 +874,7 @@ impl Onboarding {
                                 .aria_label(sent.clone())
                                 .child(muted_line(sent, cx)),
                         )
-                        .child(muted_line(
-                            "Back it up any time from Settings › Encryption › Export secret key.",
-                            cx,
-                        )),
+                        .child(muted_line("Back it up any time from Settings › Encryption.", cx)),
                 )
                 .child(
                     step_button("seal-continue", "Continue")
@@ -2056,7 +2053,7 @@ mod tests {
         assert_eq!(offered, (false, Some("Create my key".to_owned())));
         assert_eq!(
             (keys.len(), shown),
-            (3, keys.last().map(|key| key.fingerprint().0))
+            (3, keys.first().map(|key| key.fingerprint().0))
         );
     }
 

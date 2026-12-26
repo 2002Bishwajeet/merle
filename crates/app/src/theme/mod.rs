@@ -66,6 +66,27 @@ impl RootPlugin for RemSize {
     }
 }
 
+/// Sets the rem of the windows opened from now on to what the largest text size gives, 1.25 times the
+/// usual one (docs/DESIGN.md, "Settings").
+#[cfg(test)]
+pub fn show_largest_text(cx: &mut App) {
+    struct LargestText;
+
+    impl Render for LargestText {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    impl RootPlugin for LargestText {
+        fn prepare(&mut self, window: &mut Window, _: &mut Context<Self>) {
+            window.set_rem_size(px(REM_SIZE * 1.25));
+        }
+    }
+
+    Root::register_plugin::<LargestText>(cx, |_, _| LargestText);
+}
+
 /// Applies the appearance and accent the user chose, in every window. Does nothing before
 /// `gpui_kit::init`, as in tests that open the mail without any UI.
 pub fn apply(settings: &Settings, cx: &mut App) {
@@ -231,6 +252,12 @@ pub fn follow_system_appearance<T: 'static>(window: &mut Window, cx: &mut Contex
 /// The size a new main window opens at.
 pub fn window_size() -> Size<Pixels> {
     size(px(1280.), px(800.))
+}
+
+/// The smaller of the two window sizes screens are checked at.
+#[cfg(test)]
+pub fn narrow_window_size() -> Size<Pixels> {
+    size(px(900.), px(700.))
 }
 
 /// The width of the message list column for a saved `width`, held between 308 and 504 px.
@@ -879,6 +906,16 @@ pub fn settings_row_height() -> Rems {
     rems(56. / REM_SIZE)
 }
 
+/// The padding of the card a key is shown on: at its sides, and at its top and bottom.
+pub fn key_card_padding() -> (Rems, Rems) {
+    (rems(24. / REM_SIZE), rems(20. / REM_SIZE))
+}
+
+/// The waves on a key's card: how far under its top, how wide and how high.
+pub fn key_waves() -> (Rems, Rems, Rems) {
+    (rems(56. / REM_SIZE), rems(324. / REM_SIZE), rems(92. / REM_SIZE))
+}
+
 /// The least height of an account's row in Settings › Agents, and its avatar.
 pub fn agents_row_height() -> Rems {
     rems(60. / REM_SIZE)
@@ -949,6 +986,8 @@ pub enum TextRole {
     SectionTitle,
     /// Field labels: 14/20 at 500.
     Label,
+    /// The fingerprint of the user's own key: 16/26 at 400.
+    Fingerprint,
     /// The reader's subject: 22/28 at 600.
     Subject,
     /// The settings view title: 24/32 at 600.
@@ -991,6 +1030,7 @@ impl TextRole {
             Self::PaneTitle => (16., 24., FontWeight::SEMIBOLD),
             Self::SectionTitle => (16., 24., FontWeight::MEDIUM),
             Self::Label => (14., 20., FontWeight::MEDIUM),
+            Self::Fingerprint => (16., 26., FontWeight::NORMAL),
             Self::Subject => (22., 28., FontWeight::SEMIBOLD),
             Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
             Self::Lead => (18., 28., FontWeight::NORMAL),
@@ -1427,6 +1467,8 @@ mod tests {
                 ("ink", "label-4"),
                 ("error", "sheet"),
                 ("ok", "sheet"),
+                ("error", "selected"),
+                ("ok", "selected"),
             ]);
             let role = |name| {
                 let (_, value) = named(&roles)
