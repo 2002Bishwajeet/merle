@@ -42,6 +42,9 @@ use crate::scope;
 use crate::shared::Shared;
 
 mod changes;
+mod sends;
+
+pub(crate) use sends::PAGE as APPROVAL_PAGE;
 
 const SEARCH_DEFAULT: usize = 20;
 const SEARCH_MAX: usize = 50;
@@ -116,9 +119,14 @@ tokio::task_local! {
     static CALL: RefCell<Call>;
 }
 
+/// Where a request over HTTP came from, which the endpoint puts with it.
+#[derive(Debug, Clone)]
+pub(crate) struct CameFrom(pub(crate) String);
+
 #[derive(Debug)]
 struct Call {
     agent: Agent,
+    source: Option<String>,
     /// The accounts its grant is for, unless it is for every one.
     accounts: Option<Vec<AccountId>>,
     touched: Touched,
@@ -144,6 +152,11 @@ fn agent() -> Agent {
         .unwrap_or_else(|_| Agent::from(""))
 }
 
+/// Where the call running in this task came from, over HTTP.
+fn source() -> Option<String> {
+    CALL.try_with(|call| call.borrow().source.clone()).ok().flatten()
+}
+
 /// The MCP server (ADR-0006): reads come from the local store, drafts go to the account's
 /// Drafts mailbox over IMAP, or to the local one of a POP3 account, and the changes the user
 /// switched on go through the store's queue. Sends wait for the user's approval, and nothing is
@@ -156,6 +169,9 @@ pub struct MailServer<C> {
     follow_settings: bool,
     /// Whether every agent needs a grant, which says what it may do: over HTTP, on a server.
     needs_grant: bool,
+    /// The address of Merle's own page where the owner approves what agents with a grant ask to send, once there
+    /// is one. Without it none may ask.
+    approval_page: Option<Arc<str>>,
     imap_sessions: Arc<Semaphore>,
     /// The places for long requests over HTTP, whichever endpoint they come to.
     large_requests: Arc<Semaphore>,
@@ -538,6 +554,7 @@ impl<C: Connect> MailServer<C> {
             connect,
             follow_settings: true,
             needs_grant: false,
+            approval_page: None,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
             large_requests: Arc::new(Semaphore::new(LARGE_REQUESTS)),
             running: Arc::default(),
@@ -553,9 +570,10 @@ impl<C: Connect> MailServer<C> {
         self
     }
 
-    /// Takes calls only from agents with a grant, for what its scopes open, and offers no sending.
+    /// Takes calls only from agents with a grant, for what its scopes open. A send is queued for the owner.
     pub(crate) fn for_grants(mut self) -> Self {
         self.needs_grant = true;
+        self.tool_router += Self::send_router();
         self
     }
 
@@ -586,9 +604,7 @@ impl<C: Connect> MailServer<C> {
         if !self.needs_grant {
             return Ok(None);
         }
-        let request = context.extensions.get::<hyper::http::request::Parts>();
-        request
-            .and_then(|request| request.extensions.get::<Arc<AgentGrant>>())
+        sent_with::<Arc<AgentGrant>>(context)
             .map(|grant| Some(&**grant))
             .ok_or_else(|| ErrorData::internal_error("The request came with no grant.", None))
     }
@@ -628,14 +644,14 @@ impl<C: Connect> MailServer<C> {
     }
 
     /// The furthest the agent with `grant` may go with any of its accounts. While the settings are not followed,
-    /// and where agents need a grant, sending stays off.
+    /// and where agents need a grant but no page is there to approve on, sending stays off.
     fn highest_access(&self, store: &Store, grant: Option<&AgentGrant>) -> AgentAccess {
         if !self.follow_settings {
             return AgentAccess::Draft;
         }
         let accounts = grant.and_then(|grant| grant.accounts.as_deref());
         let highest = agents(store, accounts).map_or(AgentAccess::Nothing, |agents| agents.highest_access());
-        if self.needs_grant {
+        if self.needs_grant && self.approval_page.is_none() {
             highest.min(AgentAccess::Draft)
         } else {
             highest
@@ -1428,19 +1444,7 @@ impl<C: Connect> MailServer<C> {
         if !matches!(asked, Ok(Ok(_))) {
             forget(&mut self.store(), &draft.attachments);
         }
-        let send = asked.map_err(store_failed)?.map_err(|refused| match refused {
-            SendRefused::AnotherWaits => "Another email waits for the user's approval. Wait until they \
-                decide on it, then try again."
-                .to_owned(),
-            SendRefused::HourlyLimit => format!(
-                "Agents may send {} emails an hour. Try again later.",
-                mail_store::AGENT_SENDS_PER_HOUR
-            ),
-            SendRefused::DailyLimit => format!(
-                "Agents may send {} emails a day. Try again tomorrow.",
-                mail_store::AGENT_SENDS_PER_DAY
-            ),
-        })?;
+        let send = asked.map_err(store_failed)?.map_err(refused_send)?;
         touched(Touched {
             account: Some(account.id),
             draft: Some(draft.id),
@@ -1635,7 +1639,11 @@ impl<C: Connect> MailServer<C> {
         )
     )]
     async fn send_email(&self, Parameters(args): Parameters<DraftArgs>) -> Reply {
-        self.ask_to_send(&args).await
+        if self.needs_grant {
+            self.queue_send(&args).await
+        } else {
+            self.ask_to_send(&args).await
+        }
     }
 }
 
@@ -1644,7 +1652,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("merle", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions(self.needs_grant))
+            .with_instructions(instructions(self.needs_grant, self.approval_page.is_some()))
     }
 
     async fn list_tools(
@@ -1667,6 +1675,10 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                     "undo_action" => !changes.is_empty(),
                     name => AgentTool::from_key(name)
                         .map_or(access >= needed_access(name), |tool| changes.contains(&tool)),
+                })
+                .map(|tool| match tool.name.as_ref() {
+                    "send_email" if self.needs_grant => sends::queues(tool),
+                    _ => tool,
                 })
                 .collect(),
             ..ListToolsResult::default()
@@ -1701,7 +1713,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 }
                 Ok(Some(why)) => Some(why.to_owned()),
                 Ok(None)
-                    if tool == "send_email"
+                    if needed_access(&tool) == AgentAccess::Send
                         && self.highest_access(&store, grant.as_ref()) < AgentAccess::Send =>
                 {
                     Some(SEND_OFF.to_owned())
@@ -1727,6 +1739,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
                 client: client.clone().unwrap_or_default(),
                 grant: grant.as_ref().map(|grant| grant.id),
             },
+            source: sent_with::<CameFrom>(&context).map(|CameFrom(source)| source.clone()),
             accounts: grant.as_ref().and_then(|grant| grant.accounts.clone()),
             touched: Touched::default(),
         };
@@ -1739,9 +1752,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             ),
             None => {
                 CALL.scope(RefCell::new(call), async {
-                    let running = self
-                        .tool_router
-                        .call(ToolCallContext::new(self, request, context));
+                    let running = self.run(request, context);
                     // A panic is logged where it happened, by the process's own hook.
                     let response = AssertUnwindSafe(running)
                         .catch_unwind()
@@ -1796,6 +1807,63 @@ impl<C: Connect> ServerHandler for MailServer<C> {
     }
 }
 
+impl<C: Connect> MailServer<C> {
+    async fn run(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if !self.needs_grant || request.name != "send_email" {
+            return self
+                .tool_router
+                .call(ToolCallContext::new(self, request, context))
+                .await;
+        }
+        // The client offered the page and calls again: the send is queued already.
+        if let Some(send) = &request.request_state {
+            return Ok(match self.state_of(send.parse().ok()) {
+                Ok(told) => CallToolResult::success(vec![ContentBlock::text(told)]),
+                Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
+            }
+            .into());
+        }
+        let asking = ToolCallContext::new(self, request, context.clone());
+        let answer = self.tool_router.call(asking).await?;
+        let queued = CALL.with(|call| call.borrow().touched.send);
+        let offered = match queued {
+            Some(send) => self.offer_page(&context, send).await,
+            None => None,
+        };
+        Ok(offered.unwrap_or(answer))
+    }
+}
+
+/// What the endpoint put with an HTTP request.
+fn sent_with<T: Send + Sync + 'static>(context: &RequestContext<RoleServer>) -> Option<&T> {
+    let request = context.extensions.get::<hyper::http::request::Parts>()?;
+    request.extensions.get()
+}
+
+fn refused_send(refused: SendRefused) -> String {
+    match refused {
+        SendRefused::AnotherWaits => "Another email waits for the user's approval. Wait until they \
+            decide on it, then try again."
+            .to_owned(),
+        SendRefused::TooManyWait => format!(
+            "{} emails wait for the user's approval already. Wait until they decide on some, then try again.",
+            mail_store::SENDS_WAITING
+        ),
+        SendRefused::HourlyLimit => format!(
+            "Agents may send {} emails an hour. Try again later.",
+            mail_store::AGENT_SENDS_PER_HOUR
+        ),
+        SendRefused::DailyLimit => format!(
+            "Agents may send {} emails a day. Try again tomorrow.",
+            mail_store::AGENT_SENDS_PER_DAY
+        ),
+    }
+}
+
 /// What the settings let agents do, with `accounts` alone if they are named.
 fn agents(store: &Store, accounts: Option<&[AccountId]>) -> mail_store::Result<Agents> {
     let mut agents = store.settings()?.agents;
@@ -1808,7 +1876,7 @@ fn agents(store: &Store, accounts: Option<&[AccountId]>) -> mail_store::Result<A
 /// The level an account needs for `tool`, one that reads mail or is in [`WRITE_TOOLS`].
 fn needed_access(tool: &str) -> AgentAccess {
     match tool {
-        "send_email" => AgentAccess::Send,
+        "send_email" | "send_status" => AgentAccess::Send,
         tool if WRITE_TOOLS.contains(&tool) => AgentAccess::Draft,
         _ => AgentAccess::Read,
     }
@@ -1824,12 +1892,18 @@ fn access_off(access: AgentAccess) -> &'static str {
 }
 
 /// Ported from the owner's mcp-gateway mail server (`tools.ts`), without sending.
-fn instructions(is_server: bool) -> String {
-    let sending = if is_server {
-        ""
-    } else {
-        " In accounts where the user allows it, send_email asks them to send an email: they see the whole \
-         message in the app and approve or reject it there."
+fn instructions(is_server: bool, has_page: bool) -> String {
+    let sending = match (is_server, has_page) {
+        (true, false) => "",
+        (true, true) => {
+            " In accounts where the user allows it, send_email queues an email for them to approve: they see the \
+             whole message on Merle's own page and approve or reject it there, and send_status tells you what \
+             became of it. No answer in this chat approves a send."
+        }
+        (false, _) => {
+            " In accounts where the user allows it, send_email asks them to send an email: they see the whole \
+             message in the app and approve or reject it there."
+        }
     };
     format!(
         "Mail reads the user's mail from the Merle app's local store. The user sets how far you may go \

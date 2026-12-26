@@ -24,6 +24,7 @@ mod pop3;
 mod remote;
 mod sealed;
 mod search;
+mod sends;
 mod settings;
 mod snooze;
 mod tabs;
@@ -74,6 +75,7 @@ pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
 pub use sealed::{SEAL_COMMAND, to_journal};
 pub use search::{Found, Order};
+pub use sends::{AskedBy, Leave, QueuedSend, SEND_WAITS, SENDS_WAITING, SendDigest};
 pub use settings::{KeptKey, KeyBackup};
 pub use writer::{Holder, SyncLock};
 
@@ -205,7 +207,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0052_agent_agreement.sql"),
     include_str!("../migrations/0053_login_refused.sql"),
     include_str!("../migrations/0054_remote_grants.sql"),
-    include_str!("../migrations/0055_own_tabs.sql"),
+    include_str!("../migrations/0055_server_sends.sql"),
+    include_str!("../migrations/0056_own_tabs.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

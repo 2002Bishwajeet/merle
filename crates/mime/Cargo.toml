@@ -10,6 +10,8 @@ ammonia = "4"
 engine = { path = "../engine" }
 html2text = { version = "0.17", features = ["css"] }
 html5ever = "0.40"
+# Punycode for the domains whoever approves a send is shown.
+idna = "1"
 # Without default features: the generated Message-ID must not carry the local hostname.
 mail-builder = { version = "2", default-features = false }
 mail-parser = { version = "1", features = ["full_encoding"] }

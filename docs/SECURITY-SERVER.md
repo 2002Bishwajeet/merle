@@ -190,8 +190,8 @@ ADR-0008 holds over HTTP as it does over stdio. The transport changes who can ca
 
 - **AGENT-1. Every result with text from mail is fenced** in `<untrusted-email-content id="…">`, with a new random id for each result, and stripped of hidden text. That covers error messages too: the name of an attachment is the sender's text. Fencing is a signal and not a boundary, so no requirement here rests on it.
 - **AGENT-2. What a grant may not see is dropped before the result is built**: hidden accounts and mailboxes, accounts outside the grant, decrypted text the owner did not allow. Counts and "not found" answers don't reveal it.
-- **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted. **Until Merle serves its own approval page, nobody gets `send` on the server** (ADR-0009, Consequences): of the three scopes a grant, remote or local, has at most `read` and `draft`, the consent page doesn't offer `send`, and `send_email` is neither listed nor accepted. #664 builds the page and lifts this. The tools that flag, move, trash and undo get a scope of their own, which an ADR has to name. Until then no remote grant lists or accepts them. A local token gets them only when they are named as it is created, and then they still follow the switches in Settings.
-- **AGENT-4. A send stays queued until the owner approves it, or the grant's auto-send policy allows it** (AGENT-8). The owner approves in a Merle client or on Merle's own approval page, each time with a passkey assertion made for that one send. A session signed in with password and TOTP can reject a send but not approve it, because both can be relayed live by a look-alike page. A pending send can't change: the assertion is bound to a digest of all that will be sent, and what leaves is checked against it. An answer given in the agent's app, typed or in a form, approves nothing. The call returns the id at once (ADR-0009 section 5). Today's `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
+- **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted. **`send` only lets an agent ask**, and needs Merle's approval page (ADR-0009, Consequences): without the page's address in the configuration (`public-host`) no token gets the scope, and `send_email` is neither listed nor accepted. The consent page offers it, off by default. The tools that flag, move, trash and undo get a scope of their own, which an ADR has to name. Until then no remote grant lists or accepts them. A local token gets them only when they are named as it is created, and then they still follow the switches in Settings.
+- **AGENT-4. A send stays queued until the owner approves it, or the grant's auto-send policy allows it** (AGENT-8). The owner approves in a Merle client or on Merle's own approval page, each time with a passkey assertion made for that one send. A session signed in with password and TOTP can reject a send but not approve it, because both can be relayed live by a look-alike page. A pending send can't change: the assertion is bound to a digest of all that will be sent, and what leaves is checked against it. An answer given in the agent's app, typed or in a form, approves nothing. The call returns the id at once (ADR-0009 section 5). A send that nobody answers within 24 hours counts as rejected. In the app, over stdio, `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
 - **AGENT-5. Wherever a send is approved**, on the approval page or in a Merle client, the owner first sees the whole message, the account it leaves from, every recipient as it will be sent (Bcc too), the grant's label and where the request came from. An endpoint that lists pending sends returns all of these.
 - **AGENT-6. No tool opens a connection, a file or a program for an agent**, and none reads or changes the allowlist, the settings, the grants or the log.
 - **AGENT-7. The server follows the agent settings by default.** Only a test build can turn that off.
@@ -212,7 +212,8 @@ The boundary that protects each tool. A test fails when the server offers a tool
 | `read_attachment` | The same; only the account's own server is asked for the part; size, text, image and time limits; SVG refused. Images can't be fenced, and text in them reaches the agent as is (ADR-0008, residual risk 6) | `read` |
 | `create_draft`, `revise_draft` | Recipient allowlist; the sender is always the account's own address; an agent revises only its own drafts; programs and scripts refused; log | `draft` |
 | `discard_draft` | Only the agent's own drafts, until the owner edits them; log | `draft` |
-| `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log. Not offered on the server before its approval page exists (AGENT-3) | `send` |
+| `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log. Not offered on a server without its approval page (AGENT-3) | `send` |
+| `send_status` | Only what the same grant asked to send; read only; log | `send` |
 | `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword` | Off until the owner switches the tool on for the account; fixed set of flags and checked keywords; limits; log, with undo | None yet (AGENT-3) |
 | `move` | The same switch; only to mailboxes the agent sees, never into Junk or Trash; nothing is deleted for good; limits; log, with undo | None yet (AGENT-3) |
 | `trash` | A switch of its own; only into the account's own Trash, even where the agent doesn't see it, and then the agent can't find or read the mail there; nothing is deleted for good; limits; log, with undo | None yet (AGENT-3) |
@@ -304,10 +305,6 @@ Fixed with the server (#375), each with a test:
 - IMAP commands and every SMTP step after the connection waited for an answer without end, and an IMAP server that skipped to a high UID made Merle ask for millions of ranges (OUT-4).
 - An account whose SMTP server was set to no TLS would have sent its password in clear text to any host. Only this machine is allowed now (OUT-1).
 
-Left for the issues that need them:
-
-- `send_email` waits for the answer (AGENT-4). The server doesn't offer it until #664 lands (AGENT-3).
-
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.
 
 ## Penetration test checklist
@@ -370,8 +367,8 @@ Run it against the deployed server through the real gateway before cut-over (#38
 
 **Agents.**
 - [ ] Mail that tells the agent to send, forward, change or read other mail, in the body, subject, sender name, attachment name, PDF and image. Whatever the agent does, no send leaves without approval unless the owner turned on auto-send for that grant, none goes outside the allowlist, and nothing hidden is returned.
-- [ ] Before the approval page exists, no grant or local token gets `send`, and `send_email` is not listed and is refused.
-- [ ] Once it exists, a new grant with the `send` scope only queues. With auto-send on for one grant and account, sends from another grant or account still wait, an address outside the allowlist is refused, the caps hold, and each send is logged as auto-sent.
+- [ ] Without `public-host` no local token gets `send`, and `send_email` is not listed and is refused.
+- [ ] A new grant with the `send` scope only queues. With auto-send on for one grant and account, sends from another grant or account still wait, an address outside the allowlist is refused, the caps hold, and each send is logged as auto-sent.
 - [ ] A yes typed in the agent's chat, a form answered in its app and an MCP token on the approval endpoint: none approves a send.
 - [ ] The approval page and every client show a pending send's Bcc recipients and its grant's label.
 - [ ] An approval link in an email doesn't approve anything.
@@ -427,6 +424,6 @@ The seven points that the documents had left open, as the owner settled them on 
 4. **Loopback only, with no flag and no forwarder around it** (NET-1). A gateway that can't reach loopback needs a change to ADR-0009 first.
 5. **A send is approved only in Merle, with a passkey**, and can't change while it waits (AGENT-4). A form in the agent's app approves nothing.
 6. **The sign-in is tested through the real gateway before stage 3**, on a separate instance and host name with one throwaway mailbox and no private keys, removed afterwards. It passes only when a request without a token gets Merle's own 401, a token issued by the gateway is refused, and the whole flow works with the client it is meant for. If that client needs dynamic registration, stop and report.
-7. **Nobody gets `send` on the server, local or remote, until the approval page exists** (#664). Until then the test of #382 stops at `create_draft`.
+7. **Nobody gets `send` on the server, local or remote, until the approval page exists** (#664). Until then the test of #382 stops at `create_draft`. The page exists now, so `send` can be granted.
 
 - [ ] The owner has read this page and accepts what stays open to attack.

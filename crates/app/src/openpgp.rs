@@ -417,7 +417,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
         let mut seen = Vec::new();
         for (email, key) in to {
             if !seen.contains(&email) {
-                let shown = crate::agents::shown_address(&Address {
+                let shown = mail_mime::shown_address(&Address {
                     name: None,
                     email: email.clone(),
                 });

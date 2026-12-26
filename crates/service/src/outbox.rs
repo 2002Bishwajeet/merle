@@ -10,12 +10,12 @@ use engine::{
 };
 use mail_mime::{AttachmentUnreadable, Draft, build_message};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{Key, Store};
+use mail_store::{Key, Leave, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, oneshot};
 
-use crate::openpgp;
 use crate::worker::{IDLE_STORE, Login, Report, next_or_let_go, wait_for};
+use crate::{approval, openpgp};
 
 /// How long mail that couldn't be sent waits before the next try, unless sync wakes it sooner.
 const SEND_RETRY: Duration = Duration::from_secs(60);
@@ -23,6 +23,8 @@ const SEND_RETRY: Duration = Duration::from_secs(60);
 /// the drafts: an SMTP server that is never reached may not be where it was guessed to be, and
 /// one may keep turning a message away.
 pub(crate) const SEND_TRIES: u32 = 5;
+
+const NOT_WHAT_WAS_APPROVED: &str = "it isn't what was approved";
 
 /// Asks a worker for a send round, answered once one that started after the asking is over.
 pub(crate) type RoundAsked = oneshot::Sender<()>;
@@ -187,7 +189,7 @@ impl Sender {
             .unwrap_or_default();
         let outcomes = match connected {
             Err(error @ Error::Auth(_)) => failed_all(store, drafts, &error),
-            Err(_) => self.wait(store, submission, drafts),
+            Err(_) => self.wait(store, drafts),
             Ok(imap) => match (submission.connect)(&submission.account.smtp, &login.credential) {
                 Ok(mut smtp) => match imap {
                     Some(mut imap) => {
@@ -224,16 +226,11 @@ impl Sender {
     }
 
     /// Keeps `drafts` waiting while the server can't be reached, counting their recipients.
-    fn wait(
-        &mut self,
-        store: &mut Store,
-        submission: &Submission,
-        drafts: Vec<LocalDraft>,
-    ) -> Vec<(u64, Sending)> {
+    fn wait(&mut self, store: &mut Store, drafts: Vec<LocalDraft>) -> Vec<(u64, Sending)> {
         drafts
             .into_iter()
             .map(|draft| {
-                let outcome = match self.message(store, submission, &draft) {
+                let outcome = match self.message(store, &draft) {
                     Ok(message) => {
                         self.counted(store, &draft, message);
                         Sending::Waiting
@@ -268,7 +265,7 @@ impl Sender {
         let server_saves = submission.account.protocol == Protocol::Imap && server_saves_sent(&server.host);
         let mut outcomes = Vec::new();
         for draft in drafts {
-            let message = match self.message(store, submission, &draft) {
+            let message = match self.message(store, &draft) {
                 Ok(message) => message,
                 Err(problem) => {
                     outcomes.push((draft.id, not_sent(store, draft, &problem)));
@@ -309,6 +306,9 @@ impl Sender {
                 }
                 Sending::Sent => {
                     self.counted(store, &draft, message);
+                    if let Err(error) = store.send_left(draft.id) {
+                        log::warn!("the agent isn't told that draft {} left: {error}", draft.id);
+                    }
                     if let Err(error) = store.remove_draft(draft.id) {
                         log::warn!("sent draft {} stays in the store: {error}", draft.id);
                     }
@@ -329,19 +329,20 @@ impl Sender {
     }
 
     /// The message `draft` goes out as: the one built for it before, or built now.
-    fn message(
-        &self,
-        store: &mut Store,
-        submission: &Submission,
-        draft: &LocalDraft,
-    ) -> Result<Outgoing, String> {
+    fn message(&self, store: &mut Store, draft: &LocalDraft) -> Result<Outgoing, String> {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
-        let identities = store
-            .identities(submission.account.id)
-            .map_err(|error| error.to_string())?;
-        let built = build_draft(&identities, draft, Some(&*store)).map_err(|error| error.to_string())?;
+        let built = approval::built(store, draft)?;
+        let is_approved = match store.may_leave(draft.id).map_err(|error| error.to_string())? {
+            Leave::Free => true,
+            Leave::Approved(digest) => approval::digest(&built, draft) == digest,
+            Leave::Refused => false,
+        };
+        if !is_approved {
+            log::error!("draft {} is not what was approved and doesn't leave", draft.id);
+            return Err(NOT_WHAT_WAS_APPROVED.to_owned());
+        }
         Ok(Outgoing {
             from: built.from.email.clone(),
             recipients: draft
@@ -368,10 +369,7 @@ impl Sender {
 /// Puts `draft` back among the drafts being written, as not sent because of `problem`. An
 /// agent's send of it is given back to the agents' limits.
 pub(crate) fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> Sending {
-    if let Err(error) = store.give_back_agent_send(draft.id) {
-        log::warn!("agent send of draft {} stays counted: {error}", draft.id);
-    }
-    let subject = back_in_drafts(store, draft);
+    let subject = back_in_drafts(store, draft, false);
     Sending::Failed(format!(
         "Couldn't send {subject}: {problem}. It's in your drafts."
     ))
@@ -380,7 +378,7 @@ pub(crate) fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> S
 /// Puts `draft` back among the drafts being written, as possibly sent: the SMTP server had the
 /// whole message when the connection or its answer was lost, so it isn't sent again by itself.
 fn maybe_sent(store: &mut Store, draft: LocalDraft) -> Sending {
-    let subject = back_in_drafts(store, draft);
+    let subject = back_in_drafts(store, draft, true);
     let mut letters = subject.chars();
     let subject: String = letters
         .next()
@@ -393,10 +391,9 @@ fn maybe_sent(store: &mut Store, draft: LocalDraft) -> Sending {
     ))
 }
 
-/// Puts `draft` back among the drafts being written, and names it.
-fn back_in_drafts(store: &mut Store, mut draft: LocalDraft) -> String {
-    draft.sending = false;
-    if let Err(error) = store.put_draft(&draft) {
+/// Puts `draft` back among the drafts being written, as not sent or as possibly sent, and names it.
+fn back_in_drafts(store: &mut Store, mut draft: LocalDraft, maybe_sent: bool) -> String {
+    if let Err(error) = store.back_in_drafts(&mut draft, maybe_sent) {
         log::warn!("draft {} stays handed over: {error}", draft.id);
     }
     match draft.subject.trim() {
@@ -415,7 +412,7 @@ fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<
 
 /// `draft` as the mime crate builds it, from the identity it is sent as, with its files read:
 /// those `store` keeps from it, the rest from the disk.
-fn build_draft(
+pub(crate) fn build_draft(
     identities: &Identities,
     draft: &LocalDraft,
     store: Option<&Store>,
