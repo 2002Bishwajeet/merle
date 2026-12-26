@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, PersistError};
 use zeroize::Zeroizing;
 
+use crate::grants::revoke_all;
 use crate::key::KEY_LEN;
 use crate::passphrase::{WRAPPED_LEN, Wrapped};
 use crate::{
@@ -394,7 +396,7 @@ pub fn to_journal(priority: u8, message: &str) {
     let entry = format!("PRIORITY={priority}\nSYSLOG_IDENTIFIER=merle-server\nMESSAGE={message}\n");
     let sent = UnixDatagram::unbound().and_then(|journal| journal.send_to(entry.as_bytes(), socket));
     if let Err(error) = sent {
-        log::warn!("the journal didn't get what was done: {error}");
+        log::warn!("the journal didn't get a line: {error}");
     }
 }
 
@@ -656,7 +658,8 @@ impl Sealed {
         Ok(())
     }
 
-    /// Seals every row that is under our root key under `root` instead, or none of them.
+    /// Seals every row that is under our root key under `root` instead, or none of them. Agents' tokens can't be
+    /// hashed again, so they are revoked.
     fn reseal(&self, root: &RootKey) -> Result<()> {
         let mut store = self.store();
         let changes = store.write()?;
@@ -673,6 +676,7 @@ impl Sealed {
                 }
             }
         }
+        revoke_all(&changes, SystemTime::now())?;
         may_crash();
         changes.commit()?;
         may_crash();

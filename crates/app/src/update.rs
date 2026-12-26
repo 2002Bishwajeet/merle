@@ -61,7 +61,7 @@ pub(crate) enum Install {
 }
 
 impl Install {
-    fn detect() -> Self {
+    pub(crate) fn detect() -> Self {
         let Ok(exe) = std::env::current_exe() else {
             return Self::Unpackaged;
         };
@@ -76,6 +76,12 @@ impl Install {
 
     fn updates_itself(self) -> bool {
         matches!(self, Self::AppImage | Self::App | Self::Nsis)
+    }
+
+    /// Whether macOS's notification centre takes a call from it: outside an app bundle the call aborts.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn in_app_bundle(self) -> bool {
+        self == Self::App
     }
 }
 
@@ -1441,6 +1447,17 @@ mod tests {
         );
         let updating: Vec<bool> = kinds.iter().map(|kind| kind.updates_itself()).collect();
         assert_eq!(updating, [true, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn only_merle_in_an_app_bundle_may_call_the_notification_centre() {
+        let bundled = [
+            "/Applications/Merle.app/Contents/MacOS/merle",
+            "/Users/ann/merle/target/release/merle",
+            "/Users/ann/merle/target/debug/deps/app-0123456789abcdef",
+        ]
+        .map(|exe| install_kind("macos", Path::new(exe), false, false).in_app_bundle());
+        assert_eq!(bundled, [true, false, false]);
     }
 
     #[test]

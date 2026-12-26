@@ -16,7 +16,16 @@ engine = { path = "../crates/engine" }
 html5ever = "0.40"
 imap = { path = "../crates/imap", features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
+mail-mcp = { path = "../crates/mcp", features = ["fuzzing"] }
 mail-mime = { path = "../crates/mime" }
+mail-pgp = { path = "../crates/pgp" }
+
+[[bin]]
+name = "attachments"
+path = "fuzz_targets/attachments.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "imap"
@@ -35,6 +44,13 @@ bench = false
 [[bin]]
 name = "oauth"
 path = "fuzz_targets/oauth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pgp"
+path = "fuzz_targets/pgp.rs"
 test = false
 doc = false
 bench = false

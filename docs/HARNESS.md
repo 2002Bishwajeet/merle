@@ -31,12 +31,14 @@ It writes its result to `.harness/gate.json`.
 ## Fuzzing
 
 `scripts/fuzz.sh [seconds] [target…]` fuzzes the parsers that read what a server or a sender wrote, 60 seconds each by default:
+- `attachments`: a file through the readers agents are given attachments by: text, HTML, PDF, DOCX, ODT and images;
 - `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
 - `mime`: a raw message through `crates/mime`'s parser and decoders;
 - `oauth`: the address pasted to end a sign-in on a server;
+- `pgp`: a raw message through `crates/pgp`, as a protected message and as each form of key;
 - `sanitize`: HTML through the sanitiser. Its output, parsed again, must hold no script, event handler or fetchable URL.
 
-It starts from the fixture corpus, the MIME test corpus and `fuzz/seeds/`. A crash fails the run and leaves its input in `fuzz/artifacts/<target>/`; replay it with `cargo +nightly fuzz run <target> <file>`, fix it, and add the input to a regression test.
+It starts from the fixture corpus, the MIME test corpus, the OpenPGP fixtures and `fuzz/seeds/`. A crash fails the run and leaves its input in `fuzz/artifacts/<target>/`; replay it with `cargo +nightly fuzz run <target> <file>`, fix it, and add the input to a regression test.
 
 It needs nightly Rust and cargo-fuzz: `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. `fuzz/` is outside the workspace, so the gate and `cargo deny` don't see it, and the pinned toolchain stays as it is. Locally, run it as `scripts/harness/serial.sh scripts/fuzz.sh`. No workflow runs it yet: to schedule it, add a job on a GitHub-hosted runner with the two installs and `scripts/fuzz.sh 600`, uploading `fuzz/artifacts` when it fails.
 
