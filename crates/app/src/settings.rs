@@ -353,8 +353,8 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// Whether a connection test, a question to gravatar.com, a key or certificate import or export, a key lookup, or reading
-    /// contacts' keys and certificates is under way, or About's print isn't here yet.
+    /// Whether a connection test, a question to gravatar.com, a key or certificate import or export, a key
+    /// lookup, or reading contacts' keys and certificates is under way, or About's print isn't here yet.
     pub fn checking(&self, cx: &App) -> bool {
         self.checks
             .values()

@@ -113,19 +113,18 @@ impl SettingsScreen {
             }
             _ => state.status_line().unwrap_or_else(|| "Up to date".to_owned()),
         };
-        let address = (title != email).then(|| address_line(&email));
-        let mut spoken = vec![title.clone(), status.clone()];
-        if address.is_some() {
-            spoken.insert(1, email.clone());
-        }
+        let spoken = match title != email {
+            true => format!("{title}, {email}, {status}"),
+            false => format!("{title}, {status}"),
+        };
         let note = v_flex()
-            .children(address)
+            .children((title != email).then(|| address_line(&email)))
             .children(trouble.as_ref().map(|trouble| trouble.line(cx)));
         let this = cx.weak_entity();
         Row::new(title.clone())
             .height(theme::accounts::account_row_height())
             .note(note)
-            .spoken(spoken.join(", "))
+            .spoken(spoken)
             .map(|row| match &trouble {
                 Some(trouble) => {
                     let fix = trouble.fix;
@@ -274,7 +273,6 @@ impl SettingsScreen {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let id = open.account;
-        // The button beside it is there for the keyboard and a screen reader.
         let photo = div()
             .id(SharedString::from(format!("photo-badge-{}", id.0)))
             .relative()
