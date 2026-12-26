@@ -328,7 +328,6 @@ impl RenderOnce for ReaderHeader {
                         .text()
                         .text_color(theme.muted_foreground)
                         .label("Unsubscribe")
-                        .tooltip("Leave this mailing list")
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             });

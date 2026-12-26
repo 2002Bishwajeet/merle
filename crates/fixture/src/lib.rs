@@ -149,6 +149,12 @@ fn ring_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
+/// Gives reqwest, which brings no TLS provider of its own, one for this process.
+pub fn give_reqwest_tls() {
+    // It is there already when tests share a process.
+    ring_provider().install_default().ok();
+}
+
 /// TLS client config that accepts the fixture's self-signed certificate. Tests only.
 pub fn tls_config() -> Arc<ClientConfig> {
     let provider = Arc::new(ring_provider());

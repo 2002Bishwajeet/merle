@@ -56,7 +56,7 @@ impl Mail {
     pub(crate) fn change_photo_on_google(&mut self, account: AccountId, cx: &mut Context<Self>) {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
             state.photo_changing = true;
-            cx.open_url(PERSONAL_INFO);
+            crate::launch::url(PERSONAL_INFO, cx);
         }
     }
 

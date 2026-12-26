@@ -85,6 +85,9 @@ impl GnuPg {
             socket.display()
         );
         let gpg = GnuPg(home);
+        // Without it the agent times this machine first, to make guessing a passphrase slow. That takes seconds
+        // of CPU, and on a busy machine the key it then writes sometimes fails with "Corrupted protection".
+        gpg.write("gpg-agent.conf", b"s2k-count 65536\n");
         let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
         let import = gpg.run(&["--import", &key]);
         assert!(import.status.success(), "{import:?}");
@@ -644,29 +647,30 @@ fn we_read_a_photo_gpg_revoked_and_its_revocation() {
 }
 
 #[test]
-fn a_certification_by_someone_else_gets_the_key_refused_with_or_without_a_photo() {
+fn a_certification_by_someone_else_is_dropped_with_or_without_a_photo() {
     let Some(gpg) = GnuPg::with_alice("certified") else {
         return;
     };
     let made = gpg.run(&["--quick-generate-key", "Dan <dan@example.org>", "ed25519", "cert"]);
     assert!(made.status.success(), "{made:?}");
-    let refused_after_dan_signs = |name: &str, key: &[u8]| {
+    let read_after_dan_signs = |name: &str, key: &[u8]| {
         gpg.import(name, &armored(key));
         PublicKey::from_armored(&gpg.export("carol@example.org")).unwrap();
         gpg.edit_key("carol@example.org", "uid *\nsign\ny\ny\nsave\n");
         let export = gpg.export("carol@example.org");
         let delete = gpg.run(&["--delete-keys", "carol@example.org"]);
         assert!(delete.status.success(), "{delete:?}");
-        PublicKey::from_armored(&export).is_err()
+        let read = PublicKey::from_armored(&export).unwrap();
+        read.encrypts_for("carol@example.org", SystemTime::now())
     };
     let (_, bare) = merle_key();
 
-    let refused = (
-        refused_after_dan_signs("bare.asc", &public_bytes(&bare)),
-        refused_after_dan_signs("photo.asc", &public_with_photo(JPEG_96)),
+    let usable = (
+        read_after_dan_signs("bare.asc", &public_bytes(&bare)),
+        read_after_dan_signs("photo.asc", &public_with_photo(JPEG_96)),
     );
 
-    assert_eq!(refused, (true, true));
+    assert_eq!(usable, (true, true));
 }
 
 #[test]

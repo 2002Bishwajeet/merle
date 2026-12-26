@@ -24,7 +24,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use mail_store::{DatedThread, Departure, StoredMessage, ThreadRow};
 
-use crate::components::{LoadingRows, MessageRow, ROW_GROUP, check_disc};
+use crate::components::{Hint, Hinted as _, LoadingRows, MessageRow, ROW_GROUP, check_disc};
 use crate::mail::Mail;
 use crate::quiet::Quiet;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -572,7 +572,7 @@ impl ThreadList {
                 .size(theme::row_button_size())
                 .tab_stop(false)
                 .accessibility_label(label)
-                .tooltip(label)
+                .hint(Hint::new(label), cx)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     act(button, row.clone(), window, cx);

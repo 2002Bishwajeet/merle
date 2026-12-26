@@ -1,11 +1,13 @@
-//! MCP over Streamable HTTP, for agents on the server's own machine (docs/SECURITY-SERVER.md). rmcp speaks the
-//! protocol; what it leaves open is here: who may connect, how many, how much they may send and for how long.
+//! MCP over Streamable HTTP, for agents on the server's own machine and, behind a gateway, for those elsewhere
+//! (docs/SECURITY-SERVER.md). rmcp speaks the protocol; what it leaves open is here: who may connect, how many, how
+//! much they may send and for how long.
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
@@ -23,8 +25,9 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use mail_store::{AgentGrant, ClientAction, TokenKey};
+use mail_store::{AgentGrant, ClientAction, PublicEndpoint, Store, TokenKey};
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -32,22 +35,33 @@ use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 use crate::shared::Shared;
-use crate::{MAX_MESSAGE, MailServer};
+use crate::{MAX_MESSAGE, MailServer, scope};
 
+mod authorization;
+mod client;
+mod documents;
+#[cfg(feature = "fuzzing")]
+mod fuzzing;
+mod limits;
+mod passkey;
 mod sessions;
 
+use authorization::Authorization;
+pub use documents::Documents;
+#[cfg(feature = "fuzzing")]
+pub use fuzzing::authorize_any;
 use sessions::{CALLER, Caller, Sessions};
 
 const PATH: &str = "/mcp";
 /// What a gateway adds to a request it passes on, besides anything that starts with [`FORWARDED_PREFIXES`].
 const FORWARDED: [&str; 3] = ["forwarded", "x-real-ip", "via"];
 const FORWARDED_PREFIXES: [&str; 2] = ["x-forwarded-", "tailscale-"];
+const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
 const HEADERS_MAX: usize = 64 << 10;
 const BODY_TIME: Duration = Duration::from_secs(60);
-/// A body longer than this is one of the [`LARGE_BODIES`] in memory at a time.
+/// A body longer than this needs one of the server's places for large ones.
 const LARGE_BODY: usize = 1 << 20;
-const LARGE_BODIES: usize = 2;
 /// How long, and how much, an answered client may still send, so that it gets to read the answer.
 const LINGER_TIME: Duration = Duration::from_secs(2);
 const LINGER_MAX: u64 = 1 << 20;
@@ -94,7 +108,8 @@ impl Default for Times {
     }
 }
 
-/// The local endpoint: `http://127.0.0.1:<port>/mcp`, for whoever has a token.
+/// The local endpoint, `http://127.0.0.1:<port>/mcp`, for whoever has a local token; or the public one,
+/// `https://<name>/mcp` through a gateway, for whoever got a token from its own authorization server.
 pub struct HttpEndpoint<C: Connect> {
     listener: TcpListener,
     door: Arc<Door<C>>,
@@ -103,23 +118,60 @@ pub struct HttpEndpoint<C: Connect> {
 impl<C: Connect> HttpEndpoint<C> {
     /// Listens on `port` of the loopback address. No other address can be given (NET-1).
     pub async fn bind(server: MailServer<C>, key: TokenKey, port: NonZeroU16) -> std::io::Result<Self> {
-        Self::listen(server, key, port.get(), Times::default()).await
+        Self::listen(server, key, None, port.get(), Times::default()).await
+    }
+
+    /// Listens for the gateway that `endpoint` names, on the loopback address too.
+    pub async fn bind_public(
+        server: MailServer<C>,
+        key: TokenKey,
+        endpoint: &PublicEndpoint,
+        documents: Documents,
+    ) -> std::io::Result<Self> {
+        let port = endpoint.port.get();
+        Self::listen(server, key, Some((endpoint, documents)), port, Times::default()).await
     }
 
     /// Listens on a free port.
     #[cfg(feature = "testing")]
     pub async fn on_a_free_port(server: MailServer<C>, key: TokenKey, times: Times) -> std::io::Result<Self> {
-        Self::listen(server, key, 0, times).await
+        Self::listen(server, key, None, 0, times).await
     }
 
-    async fn listen(server: MailServer<C>, key: TokenKey, port: u16, times: Times) -> std::io::Result<Self> {
+    /// The public endpoint on a free port, whatever port `endpoint` names.
+    #[cfg(feature = "testing")]
+    pub async fn public_on_a_free_port(
+        server: MailServer<C>,
+        key: TokenKey,
+        endpoint: &PublicEndpoint,
+        documents: Documents,
+    ) -> std::io::Result<Self> {
+        Self::listen(server, key, Some((endpoint, documents)), 0, Times::default()).await
+    }
+
+    async fn listen(
+        server: MailServer<C>,
+        key: TokenKey,
+        public: Option<(&PublicEndpoint, Documents)>,
+        port: u16,
+        times: Times,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let server = server.for_grants();
         let sessions = Arc::new(Sessions::new(times.session_idle));
+        let large_bodies = server.large_requests();
         let config = StreamableHttpServerConfig::default()
             .enforce_origin_validation()
             .with_sse_keep_alive(Some(times.stream_comment))
             .with_max_request_body_bytes(MAX_MESSAGE);
+        let config = match public {
+            Some((endpoint, _)) => config.with_allowed_hosts([endpoint.host.clone()]),
+            None => config,
+        };
+        let key = Arc::new(key);
+        let public = public.map(|(endpoint, documents)| {
+            Authorization::new(server.shared(), Arc::clone(&key), endpoint, documents)
+        });
         let door = Door {
             port: listener.local_addr()?.port(),
             headers_time: times.headers,
@@ -128,8 +180,10 @@ impl<C: Connect> HttpEndpoint<C> {
             mcp: StreamableHttpService::new(move || Ok(server.clone()), Arc::clone(&sessions), config),
             sessions,
             places: Mutex::default(),
-            large_bodies: Arc::new(Semaphore::new(LARGE_BODIES)),
+            large_bodies,
             refused: Mutex::default(),
+            public,
+            nameless_gateway: AtomicBool::new(false),
         };
         Ok(Self {
             listener,
@@ -156,9 +210,9 @@ impl<C: Connect> HttpEndpoint<C> {
                 // Those past the limits were told to close, so this waits only for their tasks to run.
                 accepted = self.listener.accept(), if connections.len() < TASKS_MAX => match accepted {
                     Ok((stream, peer)) => {
-                        let source = source(peer.ip());
-                        let place = self.door.places().enter(&source);
-                        connections.spawn(Arc::clone(&self.door).connection(stream, place, source));
+                        let peer = peer.ip();
+                        let place = self.door.places().enter(self.door.known_source(peer));
+                        connections.spawn(Arc::clone(&self.door).connection(stream, place, peer));
                     }
                     Err(error) => {
                         log::warn!("the agents' endpoint can't take a connection: {error}");
@@ -167,7 +221,7 @@ impl<C: Connect> HttpEndpoint<C> {
                 },
                 Some(_) = connections.join_next() => {}
                 _ = second.tick(), if self.door.is_busy() => self.door.close_revoked().await,
-                _ = minute.tick(), if self.door.has_refused() => self.door.log_refused(),
+                _ = minute.tick(), if self.door.remembers_strangers() => self.door.forget_strangers(),
             }
         }
         connections.shutdown().await;
@@ -190,7 +244,11 @@ struct Door<C: Connect> {
     port: u16,
     headers_time: Duration,
     store: Shared,
-    key: TokenKey,
+    key: Arc<TokenKey>,
+    /// Set for the public endpoint, which agents reach through a gateway.
+    public: Option<Authorization>,
+    /// Whether the log says already that the gateway doesn't say who sends its requests.
+    nameless_gateway: AtomicBool,
     mcp: StreamableHttpService<MailServer<C>, Sessions>,
     sessions: Arc<Sessions>,
     places: Mutex<Places>,
@@ -218,18 +276,47 @@ impl<C: Connect> Door<C> {
         self.places().open() > 0 || self.sessions.count() > 0
     }
 
-    fn has_refused(&self) -> bool {
-        !self.refused().sources.is_empty()
+    fn remembers_strangers(&self) -> bool {
+        !self.refused().sources.is_empty() || self.public.as_ref().is_some_and(Authorization::remembers)
     }
 
-    async fn connection(self: Arc<Self>, stream: TcpStream, place: Connection, source: String) {
+    fn forget_strangers(&self) {
+        self.log_refused();
+        if let Some(public) = &self.public {
+            public.forget_old();
+        }
+    }
+
+    /// The source of a connection from `peer`, unless that is the gateway, which says it with each request.
+    fn known_source(&self, peer: IpAddr) -> Option<String> {
+        let is_gateway = self.public.as_ref().is_some_and(|public| public.gateway == peer);
+        (!is_gateway).then(|| source(peer))
+    }
+
+    /// Who sent a request that `peer` hands over: the last address its gateway names, which is the only one the
+    /// gateway saw itself (NET-5).
+    fn sent_by(&self, headers: &HeaderMap, peer: IpAddr) -> Result<String, Answer> {
+        if let Some(source) = self.known_source(peer) {
+            return Ok(source);
+        }
+        let hops = headers.get_all(FORWARDED_FOR).iter().next_back();
+        let last = hops.and_then(|hops| hops.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+        last.map(source).ok_or_else(|| {
+            if !self.nameless_gateway.swap(true, Ordering::Relaxed) {
+                log::error!("the gateway sends requests without X-Forwarded-For, which are refused");
+            }
+            says(StatusCode::BAD_REQUEST, "The gateway doesn't say who sent this.")
+        })
+    }
+
+    async fn connection(self: Arc<Self>, stream: TcpStream, place: Connection, peer: IpAddr) {
         let _place = Place {
             door: &self,
             id: place.id,
         };
         let service = service_fn(|request| {
-            let (door, place, source) = (Arc::clone(&self), place.clone(), source.clone());
-            async move { Ok::<_, Infallible>(door.answer(request, place, &source).await) }
+            let (door, place) = (Arc::clone(&self), place.clone());
+            async move { Ok::<_, Infallible>(door.answer(request, place, peer).await) }
         });
         let connection = http1::Builder::new()
             .timer(TokioTimer::new())
@@ -264,9 +351,15 @@ impl<C: Connect> Door<C> {
         }
     }
 
-    async fn answer(&self, request: Request<Incoming>, connection: Connection, source: &str) -> Answer {
-        let mut answer = match self.check(&request, connection, source) {
-            Ok(grant) => self.pass_on(request, grant).await,
+    async fn answer(&self, request: Request<Incoming>, connection: Connection, peer: IpAddr) -> Answer {
+        let mut answer = match self.sent_by(request.headers(), peer) {
+            Ok(source) => {
+                let answered = self.answer_to(request, connection, &source).await;
+                answered.unwrap_or_else(|refusal| {
+                    self.note_refused(&source);
+                    refusal
+                })
+            }
             Err(refusal) => refusal,
         };
         let headers = answer.headers_mut();
@@ -278,22 +371,46 @@ impl<C: Connect> Door<C> {
         answer
     }
 
-    /// The grant of whoever sent `request`, or why it goes no further. Nothing of its body is read yet.
-    fn check(
+    fn note_refused(&self, source: &str) {
+        let mut refused = self.refused();
+        if refused.sources.len() >= SOURCES_LOGGED && !refused.sources.contains_key(source) {
+            refused.others += 1;
+        } else {
+            *refused.sources.entry(source.to_owned()).or_default() += 1;
+        }
+    }
+
+    /// The answer to a request of `source`, or as an error the one to a request that is refused before anything
+    /// of its body is used, for want of a credential.
+    async fn answer_to(
         &self,
-        request: &Request<Incoming>,
+        request: Request<Incoming>,
         connection: Connection,
         source: &str,
-    ) -> Result<AgentGrant, Answer> {
-        let grant = self.grant(request, source).inspect_err(|_| {
-            let mut refused = self.refused();
-            if refused.sources.len() >= SOURCES_LOGGED && !refused.sources.contains_key(source) {
-                refused.others += 1;
-            } else {
-                *refused.sources.entry(source.to_owned()).or_default() += 1;
+    ) -> Result<Answer, Answer> {
+        self.check_address(&request)?;
+        match &self.public {
+            Some(public) if request.uri().path() != PATH => {
+                self.places().name(connection.id, source);
+                let admit = || {
+                    self.places().admit(connection, None);
+                };
+                public.answer(request, source, admit).await
             }
-        })?;
-        if !self.places().admit(connection, grant.id) {
+            _ => {
+                let grant = self.grant(request.headers(), source).inspect_err(|_| {
+                    self.places().name(connection.id, source);
+                })?;
+                match self.admit(connection, grant) {
+                    Ok(grant) => Ok(self.pass_on(request, grant).await),
+                    Err(refusal) => Ok(refusal),
+                }
+            }
+        }
+    }
+
+    fn admit(&self, connection: Connection, grant: AgentGrant) -> Result<AgentGrant, Answer> {
+        if !self.places().admit(connection, Some(grant.id)) {
             return Err(busy("Too many connections."));
         }
         let now = SystemTime::now();
@@ -304,7 +421,8 @@ impl<C: Connect> Door<C> {
         Ok(grant)
     }
 
-    fn grant(&self, request: &Request<Incoming>, source: &str) -> Result<AgentGrant, Answer> {
+    /// Whether `request` is short enough and for this endpoint, by the way it is meant to come.
+    fn check_address(&self, request: &Request<Incoming>) -> Result<(), Answer> {
         let headers = request.headers();
         // hyper's own limit is on its buffer, which it may fill further.
         let fields = headers
@@ -316,12 +434,13 @@ impl<C: Connect> Door<C> {
                 "The headers have at most 64 KiB.",
             ));
         }
-        if headers.keys().any(|name| {
+        let is_forwarded = headers.keys().any(|name| {
             FORWARDED.contains(&name.as_str())
                 || FORWARDED_PREFIXES
                     .iter()
                     .any(|prefix| name.as_str().starts_with(prefix))
-        }) {
+        });
+        if self.public.is_none() && is_forwarded {
             return Err(says(
                 StatusCode::FORBIDDEN,
                 "This endpoint is for this machine only: no gateway may forward to it.",
@@ -336,41 +455,61 @@ impl<C: Connect> Door<C> {
                 "This is not the host it asks for.",
             ));
         }
+        Ok(())
+    }
+
+    /// The grant of whoever sent `headers`.
+    fn grant(&self, headers: &HeaderMap, source: &str) -> Result<AgentGrant, Answer> {
         if headers.contains_key(ORIGIN) {
             return Err(says(StatusCode::FORBIDDEN, "No web page may use this endpoint."));
         }
         if !headers.contains_key(AUTHORIZATION) {
-            return Err(unauthorized());
+            return Err(self.unauthorized(None));
         }
         let token = only(headers, AUTHORIZATION)
             .and_then(|value| value.split_once(' '))
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
             .map(|(_, token)| token);
         let mut store = self.store.lock();
-        let grant = token.map(|token| store.grant_of(token, &self.key)).transpose();
-        if let Some(grant) = grant.map_err(failed)?.flatten() {
+        let grant = token.map(|token| match &self.public {
+            None => store.grant_of(token, &self.key),
+            Some(public) => store.remote_grant_of(token, &public.resource, &self.key, SystemTime::now()),
+        });
+        if let Some(grant) = grant.transpose().map_err(failed)?.flatten() {
             return Ok(grant);
         }
-        let refused = store
-            .count_failed_auth(source, SystemTime::now())
-            .map_err(failed)?;
-        let Some(refused) = refused else {
-            return Err(unauthorized());
-        };
-        if refused.locked_now {
-            log::warn!(
-                "too many wrong tokens at the agents' endpoint: their source is locked out for an hour"
-            );
+        Err(count_failure(&mut store, source).unwrap_or_else(|| self.unauthorized(Some("invalid_token"))))
+    }
+
+    fn unauthorized(&self, error: Option<&str>) -> Answer {
+        let answer = says(StatusCode::UNAUTHORIZED, "A valid token is needed.");
+        self.challenged(answer, error, None)
+    }
+
+    /// `answer` with what a client needs to do better: why its token is refused, and where it gets one.
+    fn challenged(&self, mut answer: Answer, error: Option<&str>, scope: Option<&str>) -> Answer {
+        let mut said = "Bearer realm=\"merle\"".to_owned();
+        for (name, value) in [("error", error), ("scope", scope)] {
+            if let Some(value) = value {
+                said += &format!(", {name}=\"{value}\"");
+            }
         }
-        let mut answer = says(StatusCode::TOO_MANY_REQUESTS, "Too many wrong tokens.");
-        let seconds = refused.retry_after.as_secs().max(1);
-        answer.headers_mut().insert(RETRY_AFTER, seconds.into());
-        Err(answer)
+        if let Some(public) = &self.public {
+            said += &format!(", {}", public.metadata_pointer());
+        }
+        let said = HeaderValue::try_from(said).ok();
+        answer
+            .headers_mut()
+            .extend(said.map(|said| (WWW_AUTHENTICATE, said)));
+        answer
     }
 
     /// Whether `host` is a name of this endpoint. Any other means a web page's own name was pointed at this
     /// machine (DNS rebinding).
     fn is_ours(&self, host: &str) -> bool {
+        if let Some(public) = &self.public {
+            return host.eq_ignore_ascii_case(&public.host);
+        }
         let name = match host.rsplit_once(':') {
             Some((name, port)) if port.parse() == Ok(self.port) => name,
             None if self.port == 80 => host,
@@ -395,6 +534,7 @@ impl<C: Connect> Door<C> {
             }
         };
         parts.headers.remove(AUTHORIZATION);
+        let missing = self.public.as_ref().and_then(|_| missing_scope(&body, &grant));
         let caller = Caller::new(grant.id);
         parts.extensions.insert(Arc::new(grant));
         let request = Request::from_parts(parts, Full::new(body));
@@ -406,6 +546,15 @@ impl<C: Connect> Door<C> {
             .await;
         if no_session_left {
             return busy("Too many sessions.");
+        }
+        if let Some(scopes) = missing
+            && answer.status() == StatusCode::OK
+        {
+            // The call was refused and logged by the time its answer is whole.
+            let Ok(refusal) = answer.into_body().collect().await;
+            let mut answer = Response::new(BoxBody::new(Full::from(refusal.to_bytes())));
+            *answer.status_mut() = StatusCode::FORBIDDEN;
+            return self.challenged(answer, Some("insufficient_scope"), Some(&scopes));
         }
         answer.map(|body| {
             BoxBody::new(Holding {
@@ -446,7 +595,7 @@ impl<C: Connect> Door<C> {
 
     /// Ends the streams and sessions of every grant that was revoked (REQ-16).
     async fn close_revoked(&self) {
-        let live: Vec<u64> = match self.store.lock().grants() {
+        let live: Vec<u64> = match self.store.lock().grants(SystemTime::now()) {
             Ok(grants) => grants.into_iter().map(|grant| grant.id).collect(),
             Err(error) => {
                 log::error!("the agents' connections are closed, as their tokens can't be checked: {error}");
@@ -479,6 +628,45 @@ impl<C: Connect> Door<C> {
     }
 }
 
+/// The scopes a call in `body` needs, with those `grant` has, if it lacks one that agents can be given (AUTH-4).
+fn missing_scope(body: &[u8], grant: &AgentGrant) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Message {
+        method: String,
+        params: Option<Params>,
+    }
+    #[derive(Deserialize)]
+    struct Params {
+        name: Option<String>,
+    }
+    let message: Message = serde_json::from_slice(body).ok()?;
+    let tool = message.params.filter(|_| message.method == "tools/call")?.name?;
+    let needed = scope::scope_of(&tool).filter(|_| !scope::opens(grant, &tool))?;
+    Some(format!("{} {needed}", grant.scopes.join(" ")))
+}
+
+/// Counts a wrong token, code or passkey of `source`, and answers it once there were too many (REQ-5).
+fn count_failure(store: &mut Store, source: &str) -> Option<Answer> {
+    let refused = match store.count_failed_auth(source, SystemTime::now()) {
+        Ok(refused) => refused?,
+        Err(error) => return Some(failed(error)),
+    };
+    if refused.locked_now {
+        log::warn!("too many wrong tokens at the agents' endpoint: their source is locked out for an hour");
+    }
+    Some(too_many(refused.retry_after))
+}
+
+fn too_many(wait: Duration) -> Answer {
+    let mut answer = says(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many requests from this address.",
+    );
+    let seconds = wait.as_secs().max(1);
+    answer.headers_mut().insert(RETRY_AFTER, seconds.into());
+    answer
+}
+
 /// The only value of header `name`, so that no two readers can pick a different one.
 fn only(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
@@ -489,13 +677,6 @@ fn only(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
 fn says(status: StatusCode, text: &'static str) -> Answer {
     let mut answer = Response::new(BoxBody::new(Full::from(text)));
     *answer.status_mut() = status;
-    answer
-}
-
-fn unauthorized() -> Answer {
-    let mut answer = says(StatusCode::UNAUTHORIZED, "A valid token is needed.");
-    let bearer = HeaderValue::from_static("Bearer realm=\"merle\"");
-    answer.headers_mut().insert(WWW_AUTHENTICATE, bearer);
     answer
 }
 
@@ -560,7 +741,7 @@ struct Connection {
 #[derive(Default)]
 struct Places {
     last: u64,
-    /// Those that showed no token, or not yet, oldest first.
+    /// Those that showed no credential, or not yet, oldest first.
     strangers: VecDeque<Stranger>,
     /// Those that lost their place and may still show a token, oldest first.
     leaving: VecDeque<Connection>,
@@ -569,12 +750,14 @@ struct Places {
 
 struct Stranger {
     connection: Connection,
-    source: String,
+    /// `None` until the gateway says it, with the headers of the request.
+    source: Option<String>,
 }
 
 struct Known {
     connection: Connection,
-    grant: u64,
+    /// `None` for the owner, who signs in.
+    grant: Option<u64>,
 }
 
 impl Places {
@@ -582,19 +765,16 @@ impl Places {
         self.strangers.len() + self.known.len()
     }
 
-    /// Which stranger a new connection of `source` closes, if it has to close one.
-    fn in_the_way(&self, source: &str) -> Option<usize> {
-        let of_source = |stranger: &Stranger| stranger.source == source;
-        if self.strangers.iter().filter(|s| of_source(s)).count() >= STRANGERS_PER_SOURCE {
-            self.strangers.iter().position(of_source)
-        } else {
-            (self.strangers.len() >= STRANGERS_MAX).then_some(0)
-        }
+    /// The oldest stranger of `source`, if it has as many as it may.
+    fn oldest_of(&self, source: &str) -> Option<usize> {
+        let of_source = |stranger: &Stranger| stranger.source.as_deref() == Some(source);
+        let is_full = self.strangers.iter().filter(|s| of_source(s)).count() >= STRANGERS_PER_SOURCE;
+        self.strangers.iter().position(of_source).filter(|_| is_full)
     }
 
-    fn enter(&mut self, source: &str) -> Connection {
-        let in_the_way = self.in_the_way(source);
-        if let Some(stranger) = in_the_way.and_then(|index| self.strangers.remove(index)) {
+    /// Has the stranger at `index` leave.
+    fn close(&mut self, index: usize) {
+        if let Some(stranger) = self.strangers.remove(index) {
             stranger.connection.close.notify_one();
             self.leaving.push_back(stranger.connection);
         }
@@ -603,6 +783,15 @@ impl Places {
         {
             oldest.close.notify_one();
         }
+    }
+
+    /// Takes in a connection, of `source` if that is known, in place of the one that is in its way.
+    fn enter(&mut self, source: Option<String>) -> Connection {
+        let is_full = self.strangers.len() >= STRANGERS_MAX;
+        let in_the_way = source.as_deref().and_then(|source| self.oldest_of(source));
+        if let Some(index) = in_the_way.or(is_full.then_some(0)) {
+            self.close(index);
+        }
         self.last += 1;
         let connection = Connection {
             id: self.last,
@@ -610,15 +799,30 @@ impl Places {
         };
         self.strangers.push_back(Stranger {
             connection: connection.clone(),
-            source: source.to_owned(),
+            source,
         });
         connection
     }
 
-    /// Moves `connection` to those with a token, of `grant`, if there is a place.
-    fn admit(&mut self, connection: Connection, grant: u64) -> bool {
+    /// Says that connection `id`, whose source was not known, is of `source`.
+    fn name(&mut self, id: u64, source: &str) {
+        let is_nameless = |stranger: &Stranger| stranger.connection.id == id && stranger.source.is_none();
+        if !self.strangers.iter().any(is_nameless) {
+            return;
+        }
+        if let Some(index) = self.oldest_of(source) {
+            self.close(index);
+        }
+        if let Some(stranger) = self.strangers.iter_mut().find(|stranger| is_nameless(stranger)) {
+            stranger.source = Some(source.to_owned());
+        }
+    }
+
+    /// Moves `connection` to those with a credential, if there is a place: a token of `grant`, or the owner's
+    /// passkey, for which there always is one.
+    fn admit(&mut self, connection: Connection, grant: Option<u64>) -> bool {
         self.leave(connection.id);
-        let is_room = self.known.len() < KNOWN_MAX;
+        let is_room = grant.is_none() || self.known.len() < KNOWN_MAX;
         if is_room {
             self.known.push(Known { connection, grant });
         }
@@ -641,7 +845,8 @@ impl Places {
 
     /// Closes the connections of every grant that is not in `live`.
     fn keep(&mut self, live: &[u64]) {
-        for revoked in self.known.extract_if(.., |known| !live.contains(&known.grant)) {
+        let is_revoked = |known: &mut Known| known.grant.is_some_and(|grant| !live.contains(&grant));
+        for revoked in self.known.extract_if(.., is_revoked) {
             revoked.connection.close.notify_one();
         }
     }
@@ -678,25 +883,25 @@ mod tests {
     fn a_new_connection_closes_the_oldest_without_a_token_and_never_one_with_it() {
         let mut places = Places::default();
         let is_closed = |connection: &Connection| connection.close.notified().now_or_never().is_some();
-        let known = places.enter("a");
-        assert!(places.admit(known.clone(), 1));
-        let of_a: Vec<_> = (0..4).map(|_| places.enter("a")).collect();
+        let known = places.enter(Some("a".into()));
+        assert!(places.admit(known.clone(), Some(1)));
+        let of_a: Vec<_> = (0..4).map(|_| places.enter(Some("a".into()))).collect();
         assert!(!of_a.iter().any(is_closed));
-        places.enter("a");
+        places.enter(Some("a".into()));
         assert_eq!(
             of_a.iter().map(is_closed).collect::<Vec<_>>(),
             [true, false, false, false]
         );
 
-        let others: Vec<_> = (0..28).map(|n| places.enter(&n.to_string())).collect();
+        let others: Vec<_> = (0..28).map(|n| places.enter(Some(n.to_string()))).collect();
         assert_eq!(places.strangers.len(), STRANGERS_MAX);
         assert!(!is_closed(&of_a[1]) && !others.iter().any(is_closed));
-        places.enter("new");
+        places.enter(Some("new".into()));
         assert_eq!(places.strangers.len(), STRANGERS_MAX);
         assert!(is_closed(&of_a[1]) && !is_closed(&known));
         assert!(places.is_leaving(of_a[1].id) && !places.knows(of_a[1].id));
         assert!(
-            places.admit(of_a[1].clone(), 1),
+            places.admit(of_a[1].clone(), Some(1)),
             "its token was waiting to be read"
         );
         assert!(!places.is_leaving(of_a[1].id));
@@ -705,16 +910,16 @@ mod tests {
     #[test]
     fn a_flood_of_connections_leaves_a_bounded_number_open() {
         let mut places = Places::default();
-        let first = places.enter("a");
+        let first = places.enter(Some("a".into()));
         let fill = STRANGERS_PER_SOURCE + LEAVING_MAX;
         for _ in 1..fill {
-            places.enter("a");
+            places.enter(Some("a".into()));
         }
         assert!(places.is_leaving(first.id));
-        places.enter("a");
+        places.enter(Some("a".into()));
         assert!(!places.is_leaving(first.id));
         for _ in 0..1000 {
-            places.enter("a");
+            places.enter(Some("a".into()));
         }
         assert_eq!(places.strangers.len() + places.leaving.len(), fill);
     }
@@ -723,14 +928,18 @@ mod tests {
     fn at_most_64_connections_have_a_token_and_a_revoked_one_loses_its_own() {
         let mut places = Places::default();
         let admitted = (0..70).filter(|n| {
-            let connection = places.enter("a");
-            places.admit(connection, n % 2)
+            let connection = places.enter(Some("a".into()));
+            places.admit(connection, Some(n % 2))
         });
         assert_eq!(admitted.count(), KNOWN_MAX);
+        let owner = places.enter(Some("a".into()));
+        assert!(places.admit(owner.clone(), None), "the owner still signs in");
         places.keep(&[1]);
-        assert_eq!(places.known.len(), KNOWN_MAX / 2);
-        let connection = places.enter("a");
-        assert!(places.admit(connection.clone(), 1));
+        assert_eq!(places.known.len(), KNOWN_MAX / 2 + 1);
+        assert!(places.knows(owner.id));
+        places.leave(owner.id);
+        let connection = places.enter(Some("a".into()));
+        assert!(places.admit(connection.clone(), Some(1)));
         places.leave(connection.id);
         assert_eq!(places.known.len(), KNOWN_MAX / 2);
     }

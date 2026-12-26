@@ -133,8 +133,7 @@ fn wkd_urls(email: &str) -> Option<[String; 2]> {
 fn key_for(body: &[u8], email: &str) -> Option<PublicKey> {
     let (keys, _) = SignedPublicKey::from_reader_many(body).ok()?;
     keys.filter_map(std::result::Result::ok)
-        .filter(|key| key.verify_bindings().is_ok())
-        .map(PublicKey)
+        .filter_map(|key| PublicKey::checked(key).ok())
         .find(|key| key.has_email(email))
 }
 

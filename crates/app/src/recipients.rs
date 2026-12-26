@@ -17,6 +17,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, actions, deferred, div, prelude::FluentBuilder as _,
 };
 
+use crate::components::{Hint, Hinted as _};
 use crate::mail::Mail;
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -236,6 +237,7 @@ impl RecipientInput {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let label = address.name.clone().unwrap_or_else(|| address.email.clone());
+        let remove = format!("Remove {}", address.email);
         h_flex()
             .flex_none()
             .gap(space.xs)
@@ -252,7 +254,7 @@ impl RecipientInput {
                     .ghost()
                     .xsmall()
                     .label(label)
-                    .tooltip(address.email.clone())
+                    .hint(Hint::new(address.email.clone()), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.edit(index, window, cx))),
             )
             .child(
@@ -260,7 +262,8 @@ impl RecipientInput {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Close))
-                    .accessibility_label(format!("Remove {}", address.email))
+                    .accessibility_label(remove.clone())
+                    .hint(Hint::new(remove), cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx))),
             )
     }

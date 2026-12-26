@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use common::{all_scopes, call, failed, join, listen, listen_with, text, token_key};
 use engine::testing::{FakeServer, FakeSession};
@@ -860,7 +860,7 @@ async fn the_log_names_the_client_and_the_token() {
         (logged.client.as_deref(), grant.id, &*grant.label),
         (Some("agent"), id, "agent 0")
     );
-    let used = setup.store().grants().unwrap()[0].last_used_at;
+    let used = setup.store().grants(SystemTime::now()).unwrap()[0].last_used_at;
     assert!(used.is_some());
 }
 

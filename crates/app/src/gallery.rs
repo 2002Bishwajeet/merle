@@ -1,5 +1,5 @@
 //! Every shared component in every state, for review in light and dark (#18). Debug and driver
-//! builds open it with `--gallery`; the driver with `open gallery`, and `hover archive` shows a
+//! builds open it with `--gallery`; the driver with `open gallery`, and `hover reply` shows a
 //! toolbar button's tooltip. The undo toast stays open at the bottom left, below the first
 //! two columns' content, so it covers nothing down to 900x700.
 
@@ -35,7 +35,7 @@ const KEY_CONTEXT: &str = "Gallery";
 /// What the gallery's menu offers.
 const MENU: [&str; 3] = ["One", "Two", "Three"];
 
-/// Binds the keys the gallery's toolbar buttons show in their tooltips.
+/// Binds the keys of the gallery's toolbar buttons.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("e", Archive, Some(KEY_CONTEXT)),
@@ -407,7 +407,7 @@ impl Gallery {
         let frame = || div().border_1().border_color(theme.border).rounded(theme.radius);
         v_flex()
             .gap(space.sm)
-            .child(frame().child(EmptyState::quiet(crate::reader::KEY_HINT)))
+            .child(frame().child(EmptyState::quiet(crate::reader::NO_SELECTION)))
             .child(frame().child(EmptyState::empty("No drafts")))
             .child(frame().child(EmptyState::error(
                 "Inbox didn't sync. Last synced at 09:41.",
