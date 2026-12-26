@@ -2,7 +2,7 @@
 
 The threat model and the requirements `merle serve` must meet before it can be reached from another machine (#378, epic #371). The decisions come from [ADR-0009](adr/0009-merle-server.md) (server, secrets, authentication) and [ADR-0008](adr/0008-agent-threat-model.md) (agents). This page turns them into numbered requirements. "Must" is a condition for exposure. Each requirement has an id, so an issue or a review can point at it.
 
-`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail. It listens on one port at most, the local MCP endpoint of #379 (`crates/mcp/src/http.rs`), and only once the owner has named the port and made a token. It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
+`merle-server serve` (`crates/server`, #375) syncs a profile and sends its mail. It listens on two ports at most, both on loopback: the local MCP endpoint of #379, once the owner has named its port and made a token, and the public one of #380, once the owner has named its port, its host name and the gateway and has a passkey, a link to add one or a grant (`crates/mcp/src/http.rs`). It opens up in three stages, and only the owner moves it to the next (owner, 25 Dec 2026):
 
 | Stage | Reachable from | Starts when |
 |---|---|---|
@@ -272,12 +272,14 @@ The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so ou
 |---|---|---|
 | The agents' attachment readers: PDF, DOCX and ODT, and the image decoders. An agent can point them at any attachment a stranger sent | #379 | `attachments` |
 | OpenPGP messages, signatures and keys, which `read_message` opens | #379 | `pgp` |
-| Authorization requests and client metadata documents | #380 | None yet |
+| Authorization requests and client metadata documents, and what a browser says of a passkey | #380 | `authorization` |
 | S/MIME messages and certificates. No agent tool opens them | #388 | None yet |
 | API bodies | #388, #389 | None yet |
 | The address the owner pastes to end a sign-in with Google | #381 | `oauth` |
 
 The two targets of #379 ran for 10 minutes each on 25 December 2026 without a crash (522 975 and 805 400 inputs, at most 527 MB). A decoder that panics refuses the attachment, so `attachments` finds hangs, runaway memory and aborts.
+
+`authorization` ran for 10 minutes on 26 December 2026 without a crash (6 617 082 inputs, at most 479 MB). It also checks that the answer goes to the address the client asked for, and nowhere else.
 
 No workflow runs the fuzzer yet. [HARNESS.md](HARNESS.md#fuzzing) says how to schedule it.
 
@@ -304,7 +306,6 @@ Fixed with the server (#375), each with a test:
 
 Left for the issues that need them:
 
-- Remote grants (#380) need the identity and the limits that local tokens have since #379 (AUTH-9, REQ-9).
 - `send_email` waits for the answer (AGENT-4). The server doesn't offer it until #664 lands (AGENT-3).
 
 No new problem found in the OAuth sign-in (PKCE S256, 128-bit `state`, exact redirect match, no redirects followed, 64 KiB answers) or in certificate checks.

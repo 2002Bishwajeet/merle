@@ -17,9 +17,11 @@ mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod passkeys;
 mod passphrase;
 mod places;
 mod pop3;
+mod remote;
 mod sealed;
 mod search;
 mod settings;
@@ -45,10 +47,10 @@ pub use agent_log::{
 };
 pub use categories::FormerCategory;
 pub use client_log::ClientAction;
-pub use config::ServerConfig;
+pub use config::{PublicEndpoint, ServerConfig};
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
-pub use grants::{Agent, AgentGrant, AuthRefused, GrantName, TokenKey};
+pub use grants::{Agent, AgentGrant, AuthRefused, GrantName, TokenKey, new_secret};
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, WithPasswords, account_credential, create_private, export_root_key,
@@ -62,8 +64,10 @@ pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
+pub use passkeys::Passkey;
 pub use passphrase::{AskPassphrase, Passphrase, RootKeyExport};
 pub use places::AttachmentPlace;
+pub use remote::{Agreement, CodeTrade, Tokens, Traded};
 #[cfg(any(test, feature = "testing"))]
 pub use sealed::give_root_key;
 use sealed::{KeyFile, ROOT_KEY, SEALED_ROOT_KEY};
@@ -197,6 +201,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0051_google_photo.sql"),
     include_str!("../migrations/0052_agent_agreement.sql"),
     include_str!("../migrations/0053_login_refused.sql"),
+    include_str!("../migrations/0054_remote_grants.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

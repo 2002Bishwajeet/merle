@@ -1,4 +1,4 @@
-//! Gives memory the app freed back to the system, which glibc and SQLite otherwise keep for later.
+//! Gives memory the app freed back to the system, which the allocator and SQLite otherwise keep for later.
 
 use std::time::Duration;
 
@@ -26,6 +26,47 @@ pub fn limit_kept_memory() {
     }
 }
 
+/// Turns transparent huge pages off for this process, on Linux. Where the system sets them to
+/// `always`, the kernel can make 2 MB resident around a few touched bytes, which added 40 to 50 MB to
+/// some runs (#787). Call beside [`limit_kept_memory`], before other threads start. Programs started
+/// later inherit it, unless [`give_huge_pages_back`] was asked for them.
+pub fn turn_off_huge_pages() -> std::io::Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    set_huge_pages_off(true)?;
+    Ok(())
+}
+
+/// Has the program `command` starts use huge pages as the system says, not as Merle does.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) fn give_huge_pages_back(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt as _;
+
+    #[allow(unsafe_code)]
+    // SAFETY: between fork and exec the closure makes one system call, which allocates nothing and
+    // takes no lock.
+    unsafe {
+        // A refusal means Merle couldn't turn them off either, so the program starts all the same.
+        command.pre_exec(|| {
+            let _ = set_huge_pages_off(false);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn set_huge_pages_off(off: bool) -> std::io::Result<()> {
+    let (off, unused): (libc::c_ulong, libc::c_ulong) = (off.into(), 0);
+    #[allow(unsafe_code)]
+    // SAFETY: `PR_SET_THP_DISABLE` takes a flag and three zeros, and changes only how the kernel
+    // backs this process's memory.
+    let done = unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, off, unused, unused, unused) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Has the kept mail give memory back once it is quiet, as when a window closed to the tray. With no
 /// window left, the program's own code is handed back then too.
 pub fn give_back_soon(cx: &mut App) {
@@ -38,8 +79,8 @@ pub fn give_back_soon(cx: &mut App) {
     }
 }
 
-/// Gives freed memory back to the system, where the allocator keeps it: glibc. It walks the whole
-/// heap, so call it off the UI thread.
+/// Gives freed memory back to the system, where the allocator keeps it: glibc and macOS. It walks
+/// the whole heap, so call it off the UI thread.
 pub(crate) fn give_back() {
     #[cfg(test)]
     GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -49,6 +90,19 @@ pub(crate) fn give_back() {
         // SAFETY: `malloc_trim` may be called at any time, from any thread; it touches free memory only.
         unsafe {
             libc::malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    {
+        // From <malloc/malloc.h>; the `libc` crate doesn't have it.
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: it may be called at any time, from any thread, and touches free memory only. No zone
+        // means all of them, and a goal of 0 as much as there is.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
         }
     }
 }
@@ -205,6 +259,62 @@ mod tests {
         });
         let kept = kept.join().unwrap();
         assert!(kept < 8 << 20, "{kept} bytes");
+    }
+
+    /// The `THP_enabled` line of a `/proc/<pid>/status`.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn huge_pages_line(status: &str) -> Option<&str> {
+        status.lines().find(|line| line.starts_with("THP_enabled:"))
+    }
+
+    /// Runs `test` of this module in a process of its own, where turning huge pages off reaches no
+    /// other test. Returns whether this is that process.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn in_own_process(test: &str) -> bool {
+        const CHILD: &str = "MERLE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("memory::tests::{test}"), "--exact"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{output:?}");
+        false
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn merle_runs_without_huge_pages() {
+        if !in_own_process("merle_runs_without_huge_pages") {
+            return;
+        }
+        turn_off_huge_pages().unwrap();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        assert_eq!(huge_pages_line(&status), Some("THP_enabled:\t0"));
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_started_program_has_huge_pages_again() {
+        if !in_own_process("a_started_program_has_huge_pages_again") {
+            return;
+        }
+        turn_off_huge_pages().unwrap();
+        let started = |give_back: bool| {
+            let mut command = std::process::Command::new("cat");
+            command.arg("/proc/self/status");
+            if give_back {
+                give_huge_pages_back(&mut command);
+            }
+            String::from_utf8(command.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(
+            [huge_pages_line(&started(false)), huge_pages_line(&started(true))],
+            [Some("THP_enabled:\t0"), Some("THP_enabled:\t1")]
+        );
     }
 
     #[gpui_kit::test]

@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::{
-    Account, AccountId, Address, Identities, Identity, LocalDraft, MailboxId, Protocol, SmtpServer, TlsMode,
+    Account, AccountId, Address, Envelope, Flags, Identities, Identity, LocalDraft, Mailbox, MailboxId,
+    MailboxRole, MessageSummary, Protocol, SmtpServer, TlsMode, Uid,
 };
 use mail_store::{DATABASE, Passwords, Store, StoredMessage, give_root_key, open_server_profile};
 use rustls::{ServerConnection, StreamOwned};
@@ -184,6 +185,40 @@ impl Ran {
         assert_eq!((self.code, &*self.printed), (Some(code), ""), "{}", self.log);
         self.log
     }
+}
+
+/// What `merle-server` does with the words of `line`, on the profile of `home`.
+pub fn asked(home: &Home, line: &str) -> Ran {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    run(&mut home.asked(&words), "")
+}
+
+/// Alice's account with two messages agents may see: one whose text is `line`, and one not downloaded yet.
+pub fn with_mail(home: &Home, line: &str) {
+    home.save(&alice(), "secret");
+    let mut store = home.store();
+    let inbox = Mailbox {
+        name: "INBOX".into(),
+        delimiter: Some('/'),
+        role: Some(MailboxRole::Inbox),
+        spare_role: None,
+        sync: None,
+    };
+    let inbox = store.save_mailbox(alice().id, &inbox).unwrap();
+    let message = |uid| MessageSummary {
+        uid: Uid::new(uid).unwrap(),
+        flags: Flags::default(),
+        envelope: Envelope {
+            subject: Some(line.to_owned()),
+            ..Envelope::default()
+        },
+        modseq: None,
+    };
+    let ids = store.add_messages(inbox, &[message(1), message(2)]).unwrap();
+    let raw = format!("From: bob@example.com\r\nSubject: {line}\r\n\r\n{line}\r\n");
+    store.save_body(ids[0], raw.as_bytes()).unwrap();
+    asked(home, "agents on").printed();
+    asked(home, &format!("agents show {}", alice().id.0)).printed();
 }
 
 /// Runs `command` with `input` piped in.

@@ -29,7 +29,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 
-use crate::components::{DraggedIn, TakesFiles, on_files};
+use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
 use crate::keys;
 use crate::labels;
 use crate::mail::{Mail, MailEvent};
@@ -1215,7 +1215,7 @@ impl Compose {
                     .small()
                     .icon(Icon::new(IconName::Close))
                     .accessibility_label("Close and keep the draft")
-                    .tooltip_with_action("Close and keep the draft", &Close, Some(KEY_CONTEXT))
+                    .hint(Hint::new("Close and keep the draft").key(&Close, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }
@@ -1269,7 +1269,7 @@ impl Compose {
                             .primary()
                             .icon(Icon::new(IconName::Send))
                             .label("Send")
-                            .tooltip_with_action("Send", &Send, Some(KEY_CONTEXT))
+                            .hint(Hint::new("Send").key(&Send, KEY_CONTEXT).beside_label(true), cx)
                             .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
                     )
                     .child(
@@ -1277,7 +1277,7 @@ impl Compose {
                             .primary()
                             .icon(Icon::new(IconName::ChevronUp))
                             .accessibility_label("Send later")
-                            .tooltip_with_action("Send later", &SendLater, Some(KEY_CONTEXT))
+                            .hint(Hint::new("Send later").key(&SendLater, KEY_CONTEXT), cx)
                             .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
                     ),
             )
@@ -1287,7 +1287,7 @@ impl Compose {
                     .small()
                     .icon(Icon::new(IconName::Paperclip))
                     .accessibility_label("Attach files")
-                    .tooltip_with_action("Attach files", &AttachFiles, Some(KEY_CONTEXT))
+                    .hint(Hint::new("Attach files").key(&AttachFiles, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
             )
             .child(
@@ -1297,7 +1297,7 @@ impl Compose {
                     "Formatting",
                     self.formatting,
                 )
-                .tooltip("Formatting")
+                .hint(Hint::new("Formatting"), cx)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.formatting = !this.formatting;
                     cx.notify();
@@ -1315,13 +1315,16 @@ impl Compose {
                     self.draft.encrypt,
                 )
                 .disabled(!encrypt_offered(&self.keys) && !self.draft.encrypt)
-                .tooltip_with_action(self.encrypt_tooltip(), &ToggleEncrypt, Some(KEY_CONTEXT))
+                .hint(
+                    Hint::new(self.encrypt_tooltip()).key(&ToggleEncrypt, KEY_CONTEXT),
+                    cx,
+                )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
             )
             .child(
                 toggle("compose-sign", IconName::ShieldCheck, "Sign", self.draft.sign)
                     .disabled(!self.keys.own && !self.draft.sign)
-                    .tooltip_with_action(self.sign_tooltip(), &ToggleSign, Some(KEY_CONTEXT))
+                    .hint(Hint::new(self.sign_tooltip()).key(&ToggleSign, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
             )
             .child(div().flex_1())
@@ -1331,7 +1334,7 @@ impl Compose {
                     .small()
                     .icon(Icon::new(IconName::Trash))
                     .accessibility_label("Discard draft")
-                    .tooltip_with_action("Discard draft", &Discard, Some(KEY_CONTEXT))
+                    .hint(Hint::new("Discard draft").key(&Discard, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
             )
     }
@@ -1399,8 +1402,14 @@ impl Compose {
                 )
                 .child(div().flex_1().min_w_0().child(field))
         };
-        let copy_toggle = |id: &'static str, label: &'static str, tooltip: &'static str, shown: bool| {
-            (!shown).then(|| Button::new(id).ghost().small().label(label).tooltip(tooltip))
+        let copy_toggle = |id: &'static str, label: &'static str, name: &'static str, shown: bool| {
+            (!shown).then(|| {
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .label(label)
+                    .accessibility_label(name)
+            })
         };
         let focused = |field: &Entity<RecipientInput>| field.read(cx).is_focused(window, cx);
         let to = row("To", focused(&self.to), self.to.clone().into_any_element())
@@ -1459,7 +1468,12 @@ impl Compose {
             .label(from.to_owned())
             .dropdown_caret(true)
             .accessibility_label(format!("From {from}"))
-            .tooltip_with_action("Send from another address", &ChooseFrom, Some(KEY_CONTEXT))
+            .hint(
+                Hint::new("Send from another address")
+                    .key(&ChooseFrom, KEY_CONTEXT)
+                    .beside_label(true),
+                cx,
+            )
             .dropdown_menu(move |menu, _, cx| {
                 let Some(compose) = this.upgrade() else {
                     return menu;
@@ -1521,7 +1535,7 @@ impl Compose {
                 .small()
                 .icon(Icon::new(icon))
                 .accessibility_label(label)
-                .tooltip_with_action(label, &*format_action(format), Some(BODY_CONTEXT))
+                .hint(Hint::new(label).key(&*format_action(format), BODY_CONTEXT), cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
         });
         Some(
@@ -1539,7 +1553,12 @@ impl Compose {
                         .label("Plain text")
                         .selected(plain)
                         .toggled(plain)
-                        .tooltip_with_action("Plain text", &TogglePlainText, Some(KEY_CONTEXT))
+                        .hint(
+                            Hint::new("Plain text")
+                                .key(&TogglePlainText, KEY_CONTEXT)
+                                .beside_label(true),
+                            cx,
+                        )
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_plain(window, cx))),
                 ),
         )

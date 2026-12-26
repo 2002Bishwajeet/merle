@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::SettingsScreen;
 use super::accounts::item;
 use super::controls::{Group, form_buttons, labelled, on_screen, rows};
-use crate::components::{error_line, muted_line};
+use crate::components::{Hint, Hinted as _, error_line, muted_line};
 use crate::mail::AccountState;
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -257,7 +257,7 @@ fn identity_row(
         .rounded(theme::accounts::small_radius())
         .icon(Icon::new(IconName::Ellipsis))
         .accessibility_label(format!("{email} actions"))
-        .tooltip("Identity actions")
+        .hint(Hint::new("Identity actions"), cx)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let (email, edited) = (identity.email.clone(), identity.clone());
             let item = |action: &str, icon, label, destroys| {

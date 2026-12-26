@@ -9,6 +9,8 @@ mod run;
 mod scope;
 mod server;
 mod shared;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use engine::Connect;
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -17,7 +19,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 #[cfg(feature = "fuzzing")]
 pub use attachment::read_any;
-pub use http::{HttpEndpoint, Times};
+#[cfg(feature = "fuzzing")]
+pub use http::authorize_any;
+pub use http::{Documents, HttpEndpoint, Times};
 pub use run::{KeyringConnect, run_default};
 pub use scope::{DEFAULT_SCOPE, ScopeError, check_scope};
 pub use server::MailServer;

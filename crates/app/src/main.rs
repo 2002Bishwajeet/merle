@@ -21,12 +21,16 @@ fn main() {
         app::update::set_certificate_paths();
     }
     app::memory::limit_kept_memory();
+    let huge_pages = app::memory::turn_off_huge_pages();
     #[allow(clippy::print_stdout)] // guard: `--version` answers on stdout
     if std::env::args_os().skip(1).eq(["--version"]) {
         println!("merle {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     app::diagnostics::start();
+    if let Err(error) = huge_pages {
+        log::debug!("transparent huge pages stay as the system has them: {error}");
+    }
     #[cfg(feature = "driver")]
     if std::env::var_os(app::driver::MODE_VARIABLE).is_some() {
         std::process::exit(app::driver::run());

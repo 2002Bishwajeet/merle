@@ -24,9 +24,21 @@ Why: the published crate starts Vulkan and OpenGL together and draws with one. S
 - `src/gpui_wgpu.rs`: the new modules. `// guard:` comments mark published lint exceptions for our gate.
 - `Cargo.toml`: test targets for `adapter_choice.rs` and `shared_context.rs`. The crate's own unit tests are off: they need fonts it doesn't ship.
 
+## gpui-pre-apple 0.3.16
+
+**Let go of the graphics buffers when a window closes** (#743).
+
+Why: the buffers that carry a frame's data to the GPU, 2 MB or more each, are in a pool that lives as long as the app. The published crate keeps them after the last window closed, so a Merle in the menu bar holds on to them. We drop them, also those a frame still uses at that moment, and the next window makes new ones.
+
+- `src/buffer_pool.rs` (new): the pool (moved out of `metal_renderer.rs`), what closing a window does to it, and the tests.
+- `src/metal_renderer.rs`: `destroy`, which a closing window calls, tells the pool. Each buffer knows whether it may come back.
+- `src/gpui_apple.rs`: the new module.
+- `build.rs`, `vendor/gpui/src/platform.rs` and `window.rs`: `// guard:` comments only, as above.
+- `Cargo.toml`: a test target for `buffer_pool.rs`. The rest of the crate is empty on Linux, where our tests run; the macOS job builds it.
+
 ## Moving to a new engine version
 
-A GPUI Kit upgrade that needs another version leaves the patch unused, and the gate fails (`scripts/harness/patches.sh`). The two copies take the same version, and gpui-pre-linux's change needs gpui-pre-wgpu's. For each `<crate>`:
+A GPUI Kit upgrade that needs another version leaves a patch unused, and the gate fails (`scripts/harness/patches.sh`). The copies take the same version, and gpui-pre-linux's change needs gpui-pre-wgpu's. Then, for each `<crate>`:
 
 1. Check whether the new release makes the change unnecessary. If so, delete the copy and its `[patch.crates-io]` line.
 2. Unpack the old and the new version's `.crate` files from crates.io into `old/` and `new/`, and save our change: `diff -ruN old/<crate>-<version> third_party/<crate> > ours.patch`. Both paths need two parts, for the `-p2` below.

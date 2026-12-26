@@ -1,15 +1,16 @@
-//! The endpoint where agents on this machine reach their mail (docs/SECURITY-SERVER.md). It has threads of its
-//! own, so that nothing a request does holds up the sync, and a crash in one request ends only that request.
+//! The endpoints where agents reach their mail (docs/SECURITY-SERVER.md). They have threads of their own, so that
+//! nothing a request does holds up the sync, and a crash in one request ends only that request.
 
+use std::fmt;
 use std::io;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use mail_mcp::{HttpEndpoint, KeyringConnect, MailServer};
-use mail_store::{Passwords, Store, account_credential};
+use mail_mcp::{Documents, HttpEndpoint, KeyringConnect, MailServer};
+use mail_store::{Passwords, PublicEndpoint, Store, TokenKey, account_credential};
 use rustls::ClientConfig;
 use tokio::sync::oneshot;
 
@@ -28,7 +29,87 @@ pub(crate) enum Failed {
     Port(NonZeroU16, io::Error),
 }
 
-/// The running endpoint. Dropping it closes it and waits until it has let go of its store: SQLCipher is torn
+/// Who an endpoint is for, and where it is.
+#[derive(Clone)]
+pub(crate) enum Place {
+    /// Agents on this machine.
+    Local(NonZeroU16),
+    /// Agents elsewhere, who come through a gateway.
+    Public(PublicEndpoint),
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Place::Local(port) => write!(f, "http://127.0.0.1:{port}/mcp"),
+            Place::Public(PublicEndpoint { port, host, .. }) => {
+                write!(f, "https://{host}/mcp, through the gateway to port {port}")
+            }
+        }
+    }
+}
+
+impl Place {
+    const fn port(&self) -> NonZeroU16 {
+        match self {
+            Place::Local(port) | Place::Public(PublicEndpoint { port, .. }) => *port,
+        }
+    }
+
+    /// Whether anyone could use an endpoint here (AUTH-1): with a token or, for agents elsewhere, once the owner
+    /// can sign in to give them one.
+    pub(crate) fn is_wanted(&self, store: &Store) -> mail_store::Result<bool> {
+        let now = SystemTime::now();
+        let is_local = matches!(self, Place::Local(_));
+        let grants = store.grants(now)?;
+        let is_granted = grants.iter().any(|grant| grant.client.is_none() == is_local);
+        Ok(is_granted || !is_local && (store.awaits_passkey(now)? || !store.passkeys()?.is_empty()))
+    }
+
+    async fn open(
+        &self,
+        server: MailServer<KeyringConnect>,
+        key: TokenKey,
+    ) -> io::Result<HttpEndpoint<KeyringConnect>> {
+        match self {
+            Place::Local(port) => HttpEndpoint::bind(server, key, *port).await,
+            Place::Public(public) => HttpEndpoint::bind_public(server, key, public, documents()).await,
+        }
+    }
+}
+
+/// How remote agents' own documents are read.
+#[cfg(not(feature = "testing"))]
+fn documents() -> Documents {
+    Documents::default()
+}
+
+/// As without the feature, or from this machine too when `MERLE_TEST_ANY_CERTIFICATE` is set.
+#[cfg(feature = "testing")]
+fn documents() -> Documents {
+    match std::env::var_os("MERLE_TEST_ANY_CERTIFICATE") {
+        Some(_) => Documents::from_this_machine_too(),
+        None => Documents::default(),
+    }
+}
+
+/// The mail in `store`, for every endpoint.
+pub(crate) fn mail_server(
+    store: Store,
+    passwords: Passwords,
+    tls: Arc<ClientConfig>,
+) -> MailServer<KeyringConnect> {
+    let connect = KeyringConnect::new(tls, move |account| {
+        #[cfg(feature = "testing")]
+        if std::env::var_os("MERLE_TEST_CRASH_CALL").is_some() {
+            panic!("crashed signing in to {account:?}");
+        }
+        account_credential(passwords.clone(), account, account.oauth.and_then(oauth::client))
+    });
+    MailServer::new(store, connect)
+}
+
+/// A running endpoint. Dropping it closes it and waits until it has let go of its store: SQLCipher is torn
 /// down when the program ends, and a thread that still uses it then crashes the program.
 pub(crate) struct Endpoint {
     stop: Option<oneshot::Sender<()>>,
@@ -39,20 +120,11 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     pub(crate) fn start(
-        store: Store,
-        passwords: Passwords,
-        tls: Arc<ClientConfig>,
-        port: NonZeroU16,
+        server: MailServer<KeyringConnect>,
+        key: TokenKey,
+        place: Place,
     ) -> Result<Endpoint, Failed> {
-        let key = passwords.token_key()?;
-        let connect = KeyringConnect::new(tls, move |account| {
-            #[cfg(feature = "testing")]
-            if std::env::var_os("MERLE_TEST_CRASH_CALL").is_some() {
-                panic!("crashed signing in to {account:?}");
-            }
-            account_credential(passwords.clone(), account, account.oauth.and_then(oauth::client))
-        });
-        let server = MailServer::new(store, connect);
+        let port = place.port();
         let failed = |error| Failed::Port(port, error);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(WORKERS)
@@ -68,7 +140,7 @@ impl Endpoint {
             .spawn(move || {
                 let _runs = runs;
                 runtime.block_on(async {
-                    let endpoint = match HttpEndpoint::bind(server, key, port).await {
+                    let endpoint = match place.open(server, key).await {
                         Ok(endpoint) => endpoint,
                         Err(error) => return drop(opened.send(Err(error))),
                     };
@@ -138,7 +210,10 @@ mod tests {
             let tls = imap::web_tls();
             let held = Arc::downgrade(&tls);
             let port = NonZeroU16::new(port).unwrap();
-            let endpoint = Endpoint::start(opened.store, passwords.unwrap(), tls, port).unwrap();
+            let passwords = passwords.unwrap();
+            let key = passwords.token_key().unwrap();
+            let server = mail_server(opened.store, passwords, tls);
+            let endpoint = Endpoint::start(server, key, Place::Local(port)).unwrap();
             let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port.get())).unwrap();
             drop(endpoint);
             assert_eq!(held.strong_count(), 0);

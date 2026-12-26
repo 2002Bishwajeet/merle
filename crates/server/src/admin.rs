@@ -20,7 +20,8 @@ use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
 use mail_smtp::is_loopback;
 use mail_store::{
-    ClientAction, OpenedProfile, PasswordError, Passwords, Store, TokenKey, profile_directory, to_journal,
+    AgentGrant, ClientAction, OpenedProfile, PasswordError, Passwords, PublicEndpoint, Store, TokenKey,
+    profile_directory, to_journal,
 };
 use zeroize::Zeroizing;
 
@@ -48,6 +49,12 @@ pub(crate) enum Command {
     ListTokens,
     /// One token, or all of them.
     RevokeTokens(Option<u64>),
+    AddPasskey,
+    ListPasskeys,
+    RemovePasskey(u64),
+    ListGrants,
+    /// One grant, or all of them.
+    RevokeGrants(Option<u64>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +119,14 @@ pub(crate) enum Failed {
     Scope(#[from] ScopeError),
     #[error("there is no token {0}")]
     NoToken(u64),
+    #[error("there is no grant {0}")]
+    NoGrant(u64),
+    #[error("there is no passkey {0}")]
+    NoPasskey(u64),
+    #[error(
+        "the server has no address that a passkey could be for: set public-host, public-port and gateway in merle.conf"
+    )]
+    NoAddress,
     #[error("agents can't see account {id}: open it to them first with `agents show {id}`", id = .0.0)]
     Closed(AccountId),
     #[error("it is done, but isn't in the client log: {0}")]
@@ -149,7 +164,8 @@ impl From<mail_store::Error> for Failed {
 pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Failed> {
     let create = matches!(command, Command::Add(..));
     let directory = profile.or_else(profile_directory);
-    let (OpenedProfile { mut store, .. }, passwords) = keys::open(directory, create)?;
+    let (directory, config) = keys::configured(directory)?;
+    let (OpenedProfile { mut store, .. }, passwords) = keys::open(Some(directory), create)?;
     match command {
         Command::Add(email, servers, with) => add(&mut store, &passwords?, &email, servers, with),
         Command::List => list(&store),
@@ -169,7 +185,15 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
             create_token(&mut store, &passwords?.token_key()?, &label, &scopes)
         }
         Command::ListTokens => list_tokens(&store),
-        Command::RevokeTokens(id) => revoke_tokens(&mut store, id),
+        Command::RevokeTokens(id) => revoke(&mut store, id, true),
+        Command::AddPasskey => {
+            let address = config.public.ok_or(Failed::NoAddress)?;
+            add_passkey(&mut store, &passwords?.token_key()?, &address)
+        }
+        Command::ListPasskeys => list_passkeys(&store),
+        Command::RemovePasskey(id) => remove_passkey(&mut store, id),
+        Command::ListGrants => list_grants(&store),
+        Command::RevokeGrants(id) => revoke(&mut store, id, false),
     }
 }
 
@@ -221,16 +245,19 @@ fn client_action(
     }
 }
 
-/// Logs what was done with token `id`, in the journal too (LOG-5).
-fn logged_token(store: &mut Store, id: u64, done: &str) -> Result<(), Failed> {
-    let said = format!("the token {id} was {done}");
-    log::info!("{said}");
-    to_journal(6, &said);
+/// Logs what was done with the grant `id` of `kind`, in the journal too (LOG-5).
+fn logged_grant(store: &mut Store, kind: &str, id: u64, done: &str) -> Result<(), Failed> {
+    say(&format!("the {kind} {id} was {done}"));
     let action = ClientAction {
         grant: Some(id),
-        ..client_action(&format!("token.{done}"), None, None, "ok")
+        ..client_action(&format!("{kind}.{done}"), None, None, "ok")
     };
     store.log_client_action(&action).map_err(Failed::Unlogged)
+}
+
+fn say(done: &str) {
+    log::info!("{done}");
+    to_journal(6, done);
 }
 
 fn create_token(store: &mut Store, key: &TokenKey, label: &str, scopes: &[String]) -> Result<(), Failed> {
@@ -243,39 +270,107 @@ fn create_token(store: &mut Store, key: &TokenKey, label: &str, scopes: &[String
     let (id, token) = store.create_local_token(label, &named, key, SystemTime::now())?;
     #[cfg(feature = "testing")]
     crate::crash_if_asked(&token);
-    let logged = logged_token(store, id, "created");
+    let logged = logged_grant(store, "token", id, "created");
     let line = Zeroizing::new(record(&["token", &id.to_string(), token.expose()]));
     let printed = print(&line);
     logged?;
     Ok(printed?)
 }
 
+/// The grants of local tokens, or else those of remote agents.
+fn grants(store: &Store, local: bool) -> Result<Vec<AgentGrant>, Failed> {
+    let mut grants = store.grants(SystemTime::now())?;
+    grants.retain(|grant| grant.client.is_none() == local);
+    Ok(grants)
+}
+
 fn list_tokens(store: &Store) -> Result<(), Failed> {
     let mut lines = String::new();
-    for grant in store.grants()? {
+    for grant in grants(store, true)? {
         lines += &record(&[
             &grant.id.to_string(),
             &grant.label,
             &grant.scopes.join(","),
             &utc(grant.created_at)?,
-            &grant.last_used_at.map_or_else(|| Ok("-".to_owned()), utc)?,
+            &utc_or_never(grant.last_used_at)?,
         ]);
     }
     Ok(print(&lines)?)
 }
 
-fn revoke_tokens(store: &mut Store, id: Option<u64>) -> Result<(), Failed> {
+fn list_grants(store: &Store) -> Result<(), Failed> {
+    let mut lines = String::new();
+    for grant in grants(store, false)? {
+        let accounts: Vec<String> = grant
+            .accounts
+            .iter()
+            .flatten()
+            .map(|account| account.0.to_string())
+            .collect();
+        lines += &record(&[
+            &grant.id.to_string(),
+            &grant.label,
+            &grant.scopes.join(","),
+            &accounts.join(","),
+            &grant.client.unwrap_or_default(),
+            &utc(grant.created_at)?,
+            &utc_or_never(grant.last_used_at)?,
+            &utc_or_never(grant.expires_at)?,
+        ]);
+    }
+    Ok(print(&lines)?)
+}
+
+/// Ends the grant `id`, or all of them, among the local tokens or among those of remote agents.
+fn revoke(store: &mut Store, id: Option<u64>, local: bool) -> Result<(), Failed> {
+    let there: Vec<u64> = grants(store, local)?.iter().map(|grant| grant.id).collect();
     let ids = match id {
-        Some(id) => vec![id],
-        None => store.grants()?.into_iter().map(|grant| grant.id).collect(),
+        Some(id) if there.contains(&id) => vec![id],
+        Some(id) if local => return Err(Failed::NoToken(id)),
+        Some(id) => return Err(Failed::NoGrant(id)),
+        None => there,
     };
     for id in ids {
-        if !store.revoke_grant(id, SystemTime::now())? {
-            return Err(Failed::NoToken(id));
-        }
-        logged_token(store, id, "revoked")?;
+        store.revoke_grant(id, SystemTime::now())?;
+        logged_grant(store, if local { "token" } else { "grant" }, id, "revoked")?;
     }
     Ok(())
+}
+
+/// Prints the address of the page that adds one passkey. Whoever opens it first can give agents access, so the
+/// code in it is after a `#`, which browsers send to no server.
+fn add_passkey(store: &mut Store, key: &TokenKey, address: &PublicEndpoint) -> Result<(), Failed> {
+    let code = store.new_passkey_code(key, SystemTime::now())?;
+    #[cfg(feature = "testing")]
+    crate::crash_if_asked(&code);
+    say("a link to add a passkey was made, for the next 10 minutes");
+    let logged = logged(store, "passkey.link", None, None);
+    let link = Zeroizing::new(format!("https://{}/passkey#{}", address.host, code.expose()));
+    let line = Zeroizing::new(record(&["passkey", &link]));
+    let printed = print(&line);
+    logged?;
+    Ok(printed?)
+}
+
+fn list_passkeys(store: &Store) -> Result<(), Failed> {
+    let mut lines = String::new();
+    for passkey in store.passkeys()? {
+        lines += &record(&[
+            &passkey.id.to_string(),
+            &utc(passkey.created_at)?,
+            &utc_or_never(passkey.last_used_at)?,
+        ]);
+    }
+    Ok(print(&lines)?)
+}
+
+fn remove_passkey(store: &mut Store, id: u64) -> Result<(), Failed> {
+    if !store.remove_passkey(id)? {
+        return Err(Failed::NoPasskey(id));
+    }
+    say(&format!("the passkey {id} was removed"));
+    let removed = client_action("passkey.remove", None, None, &format!("ok, passkey {id}"));
+    store.log_client_action(&removed).map_err(Failed::Unlogged)
 }
 
 fn add(
@@ -596,6 +691,10 @@ fn sync_status(store: &Store, account: &Account) -> Result<(&'static str, Option
     // The mailboxes of a POP3 account are only here, so none says when it was synced.
     let synced = synced_at.is_some() || !store.downloads(account.id)?.is_empty();
     Ok((if synced { "synced" } else { "waiting" }, synced_at))
+}
+
+fn utc_or_never(time: Option<SystemTime>) -> io::Result<String> {
+    time.map_or_else(|| Ok("-".to_owned()), utc)
 }
 
 fn utc(time: SystemTime) -> io::Result<String> {
