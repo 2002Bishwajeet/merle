@@ -121,7 +121,7 @@ echo "graphics driver files: ${files:-none}"
 # have memory when lavapipe is loaded, or a device of NVIDIA's own driver, which reports nothing.
 held=$(for p in $pids; do
   cat "$root/proc/$p/fdinfo/"* 2>/dev/null | grep '^drm-client-id:'
-  for f in "$root/proc/$p/fd/"*; do readlink "$f"; done | grep '^/dev/nvidia[0-9]'
+  readlink "$root/proc/$p/fd/"* | grep '^/dev/nvidia[0-9]'
 done)
 if [[ $held = */dev/nvidia* ]] || [[ $memory =~ \ [1-9] ]] || { [ -n "$held" ] && [[ $files != *libvulkan_lvp* ]]; }; then
   echo "software renderer: not in use"

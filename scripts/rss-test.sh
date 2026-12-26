@@ -125,12 +125,10 @@ check gpu "prints the split and each GPU client once" 0 \
   " gtt 2" \
   " all 32" \
   -- --gpu "$pid"
-threads
 check drivers "names the driver files and sees the GPU" 0 \
   "graphics driver files: libLLVM.so.20.1 libvulkan_lvp.so" \
   "software renderer: not in use" \
   -- --gpu "$pid"
-threads
 check swap "warns about swapped memory" 0 \
   "warning: 8 MB of the process is swapped out, so the other numbers are too low" \
   -- --gpu "$pid"
@@ -144,17 +142,14 @@ check wakeups "counts each thread's wake-ups over a minute" 0 \
 # Intel's drivers have no drm-memory-* lines.
 rm -rf "$proc/fdinfo"
 fdinfo 3 5 "drm-total-system0: 999999 KiB" "drm-resident-system0: 4096 KiB"
-threads
 check gpu "reads what is resident where a driver has no drm-memory lines" 0 " system0 4" " all 4" -- --gpu "$pid"
 # NVIDIA's own driver reports nothing, and opens device files of its own.
 rm -rf "$proc/fdinfo"
 mkdir -p "$proc/fd"
 ln -s /dev/nvidia0 "$proc/fd/3"
-threads
 check drivers "takes NVIDIA's device for a GPU" 0 "GPU memory: none reported by the driver" "software renderer: not in use" \
   -- --gpu "$pid"
 rm -rf "$proc/fd"
-threads
 check software "runs without a GPU and says so" 0 \
   "software renderer: in use (no GPU is held by the process)" \
   "GPU memory: none reported by the driver" \
