@@ -362,12 +362,12 @@ impl PastedSignIn {
     }
 }
 
-/// The seconds between two polls when the provider asks for fewer.
+/// The time between two polls when the provider asks for fewer.
 #[cfg(not(any(test, feature = "testing")))]
-const SHORTEST_PAUSE: u64 = 1;
+const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
 /// None, so that a sign-in under test needn't take a second.
 #[cfg(any(test, feature = "testing"))]
-const SHORTEST_PAUSE: u64 = 0;
+const SHORTEST_PAUSE: Duration = Duration::ZERO;
 
 /// A sign-in by a short code the owner types on another device (RFC 8628).
 pub struct DeviceSignIn {
@@ -403,7 +403,7 @@ impl DeviceSignIn {
             device_code: device_code.into(),
             user_code: user_code.to_owned(),
             verification_uri: verification_uri.to_owned(),
-            interval: Duration::from_secs(seconds("interval").unwrap_or(5).max(SHORTEST_PAUSE)),
+            interval: Duration::from_secs(seconds("interval").unwrap_or(5)).max(SHORTEST_PAUSE),
             expires_in: Duration::from_secs(expires_in),
             client,
         })
