@@ -12,7 +12,9 @@
 # tests; the fixture starts and seeds while the app builds. Renders with Mesa lavapipe
 # when it is installed, so local and CI numbers compare. The budget is about 15% over the baseline
 # in docs/spikes/gpui-kit.md, so it catches regressions; it is not the SPEC's 100 MB, which the app
-# doesn't meet yet (#107). Exits non-zero on any failure.
+# doesn't meet yet (#107). Then it closes that window and opens it again ten times (#737): each opening
+# must take under 0.5 s, and closing must unload the graphics driver and not grow the app's memory.
+# Exits non-zero on any failure.
 #   scripts/ui-check.sh
 #   EVIDENCE_DIR=evidence/13 RSS_BUDGET_MB=320 scripts/ui-check.sh
 set -uo pipefail
@@ -64,5 +66,14 @@ fi
 if ! RUST_MAIL_HOME=$profile "${xvfb[@]}" scripts/rss.sh "$budget" 10 "$bin"; then
   if [ "$cargo_profile" = release ]; then echo "FAIL idle RSS over budget"; fail=1
   else echo "WARN idle RSS over budget on the '$cargo_profile' profile; CI's release build decides"; fi
+fi
+reopen_budget_ms=500 growth_budget_kb=10240
+reopened=$(RUST_MAIL_HOME=$profile "${xvfb[@]}" "$bin" --reopen 10 | tee /dev/stderr)
+if ! jq -se --argjson ms $reopen_budget_ms --argjson growth $growth_budget_kb '
+  map(select(.ms)) as $reopened | map(select(.closed != null)) as $closed |
+  ($reopened | length == 10 and all(.ms <= $ms)) and
+  ($closed | length == 2 and all(.driver | not) and .[1].private_dirty_kb - .[0].private_dirty_kb <= $growth)
+' <<<"$reopened" >/dev/null; then
+  echo "FAIL reopening the window: over $reopen_budget_ms ms, a graphics driver still loaded with it closed, or memory grew by over $growth_budget_kb kB"; fail=1
 fi
 exit $fail

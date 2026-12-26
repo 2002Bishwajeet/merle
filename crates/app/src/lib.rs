@@ -39,6 +39,8 @@ pub mod profile;
 mod quiet;
 mod reader;
 mod recipients;
+#[cfg(feature = "driver")]
+pub mod reopen;
 pub mod settings;
 pub mod setup;
 pub mod smime;
