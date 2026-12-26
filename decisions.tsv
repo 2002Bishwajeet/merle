@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T14:49:06	start	new branch from origin/main	no earlier work	8dc3e216	ok
+2026-12-26T14:49:06	design	keep the Gravatar answer as the address asked and the picture found, not a flag	the circle is only true if it shows what Gravatar has, and a changed address makes an answer stale	crates/store/src/accounts.rs	planned
+2026-12-26T14:49:06	design	Name others see writes the default identity name and the old account name together	one field left; the sidebar and palette keep following a rename	crates/app/src/mail.rs rename_account	planned
