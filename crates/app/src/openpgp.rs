@@ -422,12 +422,7 @@ impl<'k> OwnKeys<'k, '_> {
         let signs = own_signing_key(self.keys, email, self.now);
         match (signs, own_encryption_key(self.keys, email, self.now)) {
             (Some(signer), Some(key)) => (self.in_use(key, signer == key), Some(key)),
-            (Some(key), None) => {
-                let state = self
-                    .stopped_encrypting(key, email)
-                    .map_or(KeyState::CannotEncrypt, KeyState::EncryptionExpired);
-                (state, Some(key))
-            }
+            (Some(key), None) => (self.only_signs(key, email), Some(key)),
             (None, Some(key)) => {
                 let state = key
                     .signs_until(self.now)
@@ -446,13 +441,19 @@ impl<'k> OwnKeys<'k, '_> {
         }
     }
 
-    /// How it stands with `key`, which [`Self::of`] gives for none of the accounts.
+    /// How it stands with `key`, which [`Self::of`] gives for none of the accounts. It may still sign their
+    /// mail, when another key encrypts it.
     pub fn spare(&self, key: &PublicKey) -> KeyState {
         let used = self.addresses.iter().find_map(|email| {
             let (state, theirs) = self.of(email, None);
             (theirs == Some(key)).then_some(state)
         });
-        match used {
+        let signs = || {
+            let signed = |email: &&String| own_signing_key(self.keys, email, self.now) == Some(key);
+            let email = self.addresses.iter().find(signed)?;
+            Some(self.only_signs(key, email))
+        };
+        match used.or_else(signs) {
             Some(state) => state,
             None if self.is_foreign(key) => KeyState::OtherAddress,
             None => KeyState::Replaced,
@@ -477,6 +478,12 @@ impl<'k> OwnKeys<'k, '_> {
                 .get(&key.fingerprint())
                 .map_or(KeyState::NotBackedUp, |at| KeyState::BackedUp(*at)),
         }
+    }
+
+    /// How it stands with `key`, which signs mail from `email` but can't encrypt it.
+    fn only_signs(&self, key: &PublicKey, email: &str) -> KeyState {
+        self.stopped_encrypting(key, email)
+            .map_or(KeyState::CannotEncrypt, KeyState::EncryptionExpired)
     }
 
     /// When `key` stopped encrypting for `email`, if extending it is all that takes to encrypt again.
@@ -1092,7 +1099,7 @@ mod tests {
 
     #[test]
     fn a_key_no_account_uses_is_in_use_elsewhere_replaced_or_for_another_address() {
-        use mail_pgp::testing::{TestKey, day};
+        use mail_pgp::testing::{Subkey, TestKey, day};
         let keys = [
             TestKey::new(&["ann@example.org"]).certify(1, Some(20)),
             TestKey::new(&["ann@example.org"]),
@@ -1110,6 +1117,24 @@ mod tests {
             [0, 2, 3].map(|key| own.spare(&keys[key])),
             [KeyState::Replaced, KeyState::NotBackedUp, KeyState::OtherAddress]
         );
+
+        let encrypts = TestKey::with_signing_subkey(&["ann@example.org"]).bind(Subkey::Signing, 1, Some(10));
+        let signer = || TestKey::new(&["ann@example.org"]);
+        for (signs, state) in [
+            (
+                signer().revoke_subkey(Subkey::Encryption, 1),
+                KeyState::CannotEncrypt,
+            ),
+            (
+                signer().bind(Subkey::Encryption, 1, Some(10)),
+                KeyState::EncryptionExpired(day(10)),
+            ),
+        ] {
+            let keys = [signs.public_key(), encrypts.public_key()];
+            let own = OwnKeys { keys: &keys, ..own };
+            assert_eq!(own.of("ann@example.org", None).1, Some(&keys[1]));
+            assert_eq!(own.spare(&keys[0]), state);
+        }
     }
 
     #[cfg(unix)]
