@@ -1,3 +1,5 @@
+mod common;
+
 use std::time::{Duration, SystemTime};
 
 use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader};
@@ -13,6 +15,8 @@ use gpui_kit::{
 };
 use mail_store::{Order, Store, ThreadRow};
 use tempfile::TempDir;
+
+use common::settle;
 
 /// Generated messages under the five newsletters.
 const GENERATED: usize = 20;
@@ -71,31 +75,6 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     cx.update_window(window, |_, window, cx| window.press(key, cx))
         .unwrap();
     cx.run_until_parked();
-}
-
-/// Draws frames until one leaves every element as the frame before drew it.
-fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    for _ in 0..4 {
-        cx.run_until_parked();
-        let still = cx
-            .update_window(window, |_, window, cx| {
-                let before = drawn(window);
-                window.render_frame(cx);
-                before == drawn(window)
-            })
-            .unwrap();
-        if still {
-            break;
-        }
-    }
-}
-
-/// Every element of the last frame, with its place and its state.
-fn drawn(window: &Window) -> Vec<String> {
-    let elements = gpui_kit::base::test_support::snapshots(window);
-    let mut drawn: Vec<String> = elements.iter().map(|element| format!("{element:?}")).collect();
-    drawn.sort_unstable();
-    drawn
 }
 
 fn selected_row(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<usize> {
