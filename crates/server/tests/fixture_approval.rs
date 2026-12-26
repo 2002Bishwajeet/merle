@@ -15,12 +15,15 @@ use fixture::{ALICE, BOB, Imap};
 use gateway::{Owner, gateway, link, wait_until_open};
 use serde_json::{Value, json};
 
-/// The subjects of the mail bob has at the fixture.
-fn received() -> String {
+/// Whether bob has mail with `subject` at the fixture.
+fn received(subject: &str) -> bool {
     let mut imap = Imap::login(&BOB);
     imap.run("SELECT INBOX", None).unwrap();
-    let fetched = imap.run("FETCH 1:* BODY[HEADER.FIELDS (SUBJECT)]", None).unwrap();
-    format!("{:?}", fetched.untagged)
+    let found = imap.run(&format!("SEARCH SUBJECT \"{subject}\""), None).unwrap();
+    found.untagged.iter().any(|answer| {
+        let ids = answer.line.trim_start_matches("* SEARCH").trim();
+        answer.line.starts_with("* SEARCH") && !ids.is_empty()
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -68,12 +71,12 @@ async fn a_send_leaves_once_the_owner_approved_it_and_not_before() {
     home.send(7, &alice(), "From the owner");
     // The server looks for mail to send after anything the owner did.
     asked(&home, "agents on").printed();
-    let owners = || received().contains("From the owner");
+    let owners = || received("From the owner");
     wait_until("the owner's own mail", owners, || server.log());
-    assert!(!received().contains("From the agent"), "nobody approved it yet");
+    assert!(!received("From the agent"), "nobody approved it yet");
 
     owner.approves(&session, &mail).await;
-    let agents = || received().contains("From the agent");
+    let agents = || received("From the agent");
     wait_until("the approved mail", agents, || server.log());
     server.wait_for_log(&format!("send {send} of the grant 1: ok"));
     let status = mcp::call(&agent, "send_status", json!({ "send": send })).await;

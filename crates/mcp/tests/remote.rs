@@ -506,7 +506,7 @@ async fn the_metadata_leads_from_a_401_to_the_authorization_server() {
     let resource = site.send(&get(METADATA)).await.json();
     assert_eq!(resource["resource"], RESOURCE);
     assert_eq!(resource["authorization_servers"], json!([ORIGIN]));
-    assert_eq!(resource["scopes_supported"], json!(["read", "draft"]));
+    assert_eq!(resource["scopes_supported"], json!(["read", "draft", "send"]));
     let at_root = site.send(&get("/.well-known/oauth-protected-resource")).await;
     assert_eq!(at_root.json(), resource);
 
@@ -617,7 +617,7 @@ async fn an_authorization_request_needs_s256_and_this_resource() {
         (("response_type", "token"), "response_type=code"),
         (("client_id", "notes"), "id"),
         (("redirect_uri", "http://agent.example/callback"), "https"),
-        (("scope", "send"), "nothing"),
+        (("scope", "trash"), "nothing"),
     ] {
         let request = format!("/authorize?{}", asks(&[changed]));
         // Each comes from another address, as only ten a minute may come from one.

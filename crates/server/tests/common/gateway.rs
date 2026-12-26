@@ -185,8 +185,8 @@ impl Owner {
         let page = self.web.get(format!("{}/approve", self.origin));
         let page = page.send().await.unwrap().text().await.unwrap();
         let passkey = self.shows(&data(&page, "challenge"), &data(&page, "party"), false);
-        let signed_in = self.answered("/approve/sign-in", &json!({ "passkey": passkey }), None);
-        let answer = signed_in.await;
+        let shown = json!({ "passkey": passkey });
+        let answer = self.answered("/approve/sign-in", &shown, None).await;
         let cookie = answer.headers()["set-cookie"].to_str().unwrap();
         let value = cookie.strip_prefix(&format!("{COOKIE}=")).unwrap();
         let cookie = value.split(';').next().unwrap().to_owned();
