@@ -265,7 +265,6 @@ impl SettingsScreen {
                     .child(
                         small_button("copy-details", "Copy details for a report", cx)
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip("The version, system, channel and renderer")
                             .on_click(cx.listener(|this, _, window, cx| this.copy_details(window, cx))),
                     )
                     .children(copied.then(|| done("about-copied", "Copied", cx))),
