@@ -795,8 +795,9 @@ impl Mail {
         Some(backup.ok()??.at)
     }
 
-    /// Makes the user's key with `fingerprint` expire at `until`, or never. It signs itself again, so
-    /// off the UI thread on a store connection of its own.
+    /// Makes the user's key with `fingerprint` expire at `until`, or never. Mail that uses another key
+    /// goes on using that one. The key signs itself again, so off the UI thread on a store connection
+    /// of its own.
     pub fn set_key_expiry(
         &self,
         fingerprint: Fingerprint,
@@ -806,6 +807,12 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let own = openpgp::own_keys(&mut store).map_err(|error| error.to_string())?;
+            if !openpgp::mail_uses(&own, &fingerprint, SystemTime::now()) {
+                store
+                    .put_secret_key_last(&fingerprint.0)
+                    .map_err(|error| error.to_string())?;
+            }
             mail_pgp::set_expiry(&fingerprint, until, &mut Keys(&mut store))
                 .map(drop)
                 .map_err(|error| error.to_string())
@@ -5596,29 +5603,38 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     async fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended(cx: &mut TestAppContext) {
         use mail_pgp::testing::{Subkey, TestKey};
-        let (_directory, mail) = open(cx);
         let ada = Address {
             name: None,
             email: "ada@example.org".into(),
         };
-        let (old, new, extending) = mail.update(cx, |mail, cx| {
-            let old = TestKey::new(&[&ada.email])
-                .bind(Subkey::Encryption, 1, Some(10))
-                .save(&mut Keys(&mut mail.store))
-                .fingerprint();
-            let new = mail.generate_key(&ada).unwrap().fingerprint();
-            let extending = mail.set_key_expiry(old.clone(), None, cx);
-            (old, new, extending)
-        });
-        extending.await.unwrap();
-        let keys = mail.update(cx, |mail, _| mail.public_keys()).unwrap();
-        let now = SystemTime::now();
-        let used = [mail_pgp::own_signing_key, mail_pgp::own_encryption_key]
-            .map(|used| used(&keys, &ada.email, now).map(PublicKey::fingerprint));
-        let usable = keys
-            .iter()
-            .any(|key| key.fingerprint() == old && key.encrypts_for(&ada.email, now));
-        assert_eq!((used, usable), ([Some(new.clone()), Some(new)], true));
+        for generated in [true, false] {
+            let (_directory, mail) = open(cx);
+            let (old, new, extending) = mail.update(cx, |mail, cx| {
+                let old = TestKey::new(&[&ada.email])
+                    .bind(Subkey::Encryption, 1, Some(10))
+                    .save(&mut Keys(&mut mail.store))
+                    .fingerprint();
+                let new = match generated {
+                    true => mail.generate_key(&ada).unwrap(),
+                    false => TestKey::new(&[&ada.email]).save(&mut Keys(&mut mail.store)),
+                };
+                let extending = mail.set_key_expiry(old.clone(), None, cx);
+                (old, new.fingerprint(), extending)
+            });
+            extending.await.unwrap();
+            let keys = mail.update(cx, |mail, _| mail.public_keys()).unwrap();
+            let now = SystemTime::now();
+            let used = [mail_pgp::own_signing_key, mail_pgp::own_encryption_key]
+                .map(|used| used(&keys, &ada.email, now).map(PublicKey::fingerprint));
+            let usable = keys
+                .iter()
+                .any(|key| key.fingerprint() == old && key.encrypts_for(&ada.email, now));
+            assert_eq!(
+                (used, usable),
+                ([Some(new.clone()), Some(new)], true),
+                "generated: {generated}"
+            );
+        }
     }
 
     #[gpui_kit::test]

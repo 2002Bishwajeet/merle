@@ -2162,7 +2162,7 @@ mod tests {
         assert_eq!(offered, (false, Some("Create my key".to_owned())));
         assert_eq!(
             (keys.len(), shown),
-            (3, keys.last().map(|key| key.fingerprint().0))
+            (3, keys.first().map(|key| key.fingerprint().0))
         );
     }
 

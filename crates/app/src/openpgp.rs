@@ -373,6 +373,16 @@ impl KeyState {
     }
 }
 
+/// Whether mail from an address of the key with `fingerprint`, one of the user's `own`, uses it at `now`.
+pub fn mail_uses(own: &[PublicKey], fingerprint: &Fingerprint, now: SystemTime) -> bool {
+    let Some(key) = own.iter().find(|key| key.fingerprint() == *fingerprint) else {
+        return false;
+    };
+    key.emails().iter().any(|email| {
+        own_signing_key(own, email, now) == Some(key) || own_encryption_key(own, email, now) == Some(key)
+    })
+}
+
 /// The user's keys, and what tells how each stands.
 pub struct OwnKeys<'k, 'a> {
     pub keys: &'k [PublicKey],
