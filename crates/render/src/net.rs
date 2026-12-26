@@ -1297,14 +1297,18 @@ mod tests {
             remote_resources: vec!["http://127.0.0.1:1/a.css".to_owned()],
             ..SanitizedHtml::default()
         };
+        let session = Session::default();
         let started = Instant::now();
-        let page = paint(&html, 100., Remote::Allowed, &Session::default());
+        let page = paint(&html, 100., Remote::Allowed, &session);
+        let layouts = session.layouts.load(Ordering::SeqCst);
         assert_eq!(
             (
                 page.failed_remote.unreachable,
-                started.elapsed() < REMOTE_TIMEOUT / 2
+                started.elapsed() < REMOTE_TIMEOUT / 2,
+                (2..=3).contains(&layouts)
             ),
-            (1, true)
+            (1, true, true),
+            "{layouts} layouts"
         );
     }
 
@@ -1329,10 +1333,15 @@ mod tests {
         });
         let opened = open(&remote_images(1, &url), &[], 100., 1., Remote::Allowed, &session);
         let took = closing.join().unwrap().elapsed();
+        let layouts = session.layouts.load(Ordering::SeqCst);
         assert_eq!(
-            (matches!(opened, Ok(None)), took < Duration::from_millis(50)),
-            (true, true),
-            "{took:?}"
+            (
+                matches!(opened, Ok(None)),
+                took < Duration::from_millis(50),
+                layouts
+            ),
+            (true, true, 1),
+            "{took:?}, {layouts} layouts"
         );
     }
 
