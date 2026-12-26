@@ -13,7 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use super::{AccountSetup, SetupStage, error_id, keychain, named, security};
+use super::{AccountSetup, SetupStage, asks_for, error_id, keychain, named, security};
 use crate::components::{
     Avatar, address_lines, choice, choices, error_line, labelled_field, muted_line, note_card, page_button,
     page_cancel, page_field, page_heading,
@@ -122,9 +122,9 @@ impl AccountSetup {
                 Some(provider) => div()
                     .text_role(TextRole::List)
                     .child(format!(
-                        "{}'s own page opens in your browser. Merle never sees your password and asks for \
-                         access to mail only.",
-                        provider.name()
+                        "{}'s own page opens in your browser. Merle never sees your password. {}",
+                        provider.name(),
+                        asks_for(provider)
                     ))
                     .into_any_element(),
                 None => self.password_question(!servers, window, cx),

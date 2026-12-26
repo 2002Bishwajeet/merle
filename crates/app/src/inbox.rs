@@ -527,6 +527,14 @@ impl Inbox {
                 cx.notify();
             }),
             theme::follow_system_appearance(window, cx),
+            cx.observe_window_activation(window, |inbox, window, cx| {
+                if window.is_window_active() {
+                    let now = SystemTime::now();
+                    inbox
+                        .mail
+                        .update(cx, |mail, cx| mail.refresh_google_photos(now, cx));
+                }
+            }),
         ];
         let mut inbox = Self {
             mail,
