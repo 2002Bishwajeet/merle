@@ -13,7 +13,48 @@
 # /proc/<pid>/status is an estimate that newer kernels let drift by tens of MB.
 #   scripts/rss.sh <pid> <budget-MB> <what is measured>
 #   scripts/rss.sh growth <file with the reading after a first sync> <the same after a restart> <allowed MB>
+#
+# With --idle it watches the process, without its children, for 60 seconds instead: the CPU time it used, how often its
+# threads woke (a thread wakes once for each time it waited) and the bytes it read and wrote outside sockets. It fails
+# when the CPU time, in % of one core, or the wake-ups a second are over their budget. A thread that ended meanwhile
+# counts in the CPU time only.
+#   scripts/rss.sh --idle <pid> [<CPU budget> <wake-ups budget> <what is measured>]
 set -uo pipefail
+if [ "$1" = --idle ]; then
+  pid=$2 seconds=${IDLE_SECONDS:-60}
+  snapshot() {
+    # The clock of another process (CPUCLOCK_SCHED), in ns. /proc/<pid>/stat counts in steps of 10 ms.
+    /usr/bin/python3 -c 'import sys, time; print("cpu:", time.clock_gettime_ns(~int(sys.argv[1]) << 3 | 2))' "$pid"
+    cat "/proc/$pid/io"
+    grep -shE '^(Name|Pid|voluntary_ctxt_switches):' "/proc/$pid"/task/*/status
+  } 2>/dev/null
+  before=$(snapshot)
+  sleep "$seconds"
+  after=$(snapshot)
+  [ -r "/proc/$pid/io" ] || { echo "idle: no process $pid to measure"; exit 2; }
+  awk -v seconds="$seconds" -v cpu_budget="${3:-}" -v wakes_budget="${4:-}" -v what="${5:+$5 }" '
+    NR == FNR { sign = -1 }
+    NR != FNR { sign = 1 }
+    $1 == "Name:" { name = $0; sub(/^Name:[ \t]*/, "", name) }
+    $1 == "Pid:" { id = $2; if (sign == 1) thread[id] = name " (" id ")"; next }
+    $1 == "voluntary_ctxt_switches:" { woken[id] += sign * $2; next }
+    { sum[$1] += sign * $2 }
+    function budget(limit, unit) { return limit == "" ? "" : " (budget " limit unit ")" }
+    END {
+      for (id in thread) wakes += woken[id]
+      cpu = sum["cpu:"] / seconds / 1e7
+      printf "idle %sfor %d s: %.3f%% of one core%s, %.2f wake-ups a second%s\n", what, seconds, cpu, budget(cpu_budget, "%"), wakes / seconds, budget(wakes_budget)
+      printf "  CPU time %.1f ms\n", sum["cpu:"] / 1e6
+      printf "  read %.0f bytes, %.0f of them from disk\n", sum["rchar:"], sum["read_bytes:"]
+      printf "  wrote %.0f bytes, %.0f of them to disk\n", sum["wchar:"], sum["write_bytes:"]
+      print "  wake-ups a second  thread"
+      fflush()
+      for (id in thread) printf "  %17.2f  %s\n", woken[id] / seconds, thread[id] | "sort -rn"
+      close("sort -rn")
+      exit (cpu_budget != "" && cpu > cpu_budget + 0) || (wakes_budget != "" && wakes / seconds > wakes_budget + 0)
+    }' <(echo "$before") <(echo "$after")
+  exit
+fi
 if [ "$1" = growth ]; then
   private() { awk '$1 == "total" { print $3 }' "$1"; }
   synced=$(private "$2") restarted=$(private "$3")

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs rss.sh against a made-up /proc and /sys.
-#   scripts/rss-test.sh [split|budget|growth]
+# Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
+#   scripts/rss-test.sh [split|budget|growth|idle]
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 fail=0 ran=0 only=${1:-}
 pid=99999999 # past the kernel's largest pid, so it has no children
 proc=$tmp/proc/$pid
@@ -33,6 +33,7 @@ mapping() {
 printf '\x00\x00\x40\x05\x00\x00\x00\x00\x00\x00\x20\x06\x00\x00\x00\x00' >"$tmp/renderer" # 84 MB of 98 MB
 
 # check <group> <name> <exit> <lines the output must hold, spaces squeezed...> -- <rss.sh arguments...>
+# With match=-E the lines are patterns.
 check() {
   local group=$1 name=$2 want=$3 words=(); shift 3
   while [ "$1" != -- ]; do words+=("$1"); shift; done; shift
@@ -42,7 +43,7 @@ check() {
   out=$(tr -s ' ' <<<"$out")
   [ "$code" = "$want" ] || { echo "FAIL $name: exit $code, want $want:"; sed 's/^/    /' <<<"$out"; fail=1; return; }
   for w in "${words[@]}"; do
-    grep -qxF -- "$w" <<<"$out" || { echo "FAIL $name: no line '$w' in:"; sed 's/^/    /' <<<"$out"; fail=1; return; }
+    grep -qx "${match:--F}" -- "$w" <<<"$out" || { echo "FAIL $name: no line '$w' in:"; sed 's/^/    /' <<<"$out"; fail=1; return; }
   done
   echo "ok $name"
 }
@@ -78,5 +79,36 @@ check growth "fails when a first sync leaves more, though less of it is written"
   -- growth "$tmp/synced-more" "$tmp/restarted" 25
 check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
   -- growth "$tmp/synced" /dev/null 25
+
+if [ -z "$only" ] || [ "$only" = idle ]; then
+  export IDLE_SECONDS=2
+  /usr/bin/python3 -c 'import time
+while True: time.sleep(0.02)' &
+  waking=$!
+  # Its CPU time goes to threads that have ended by the time anyone looks.
+  /usr/bin/python3 -c 'import threading, time
+def work():
+    end = time.monotonic() + 0.05
+    while time.monotonic() < end: pass
+while True:
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join()' &
+  busy=$!
+  match=-E check idle "prints CPU time, wake-ups and bytes at rest" 0 \
+    "idle for 2 s: [0-9.]+% of one core, [0-9.]+ wake-ups a second" \
+    " CPU time [0-9.]+ ms" \
+    " read [0-9]+ bytes, [0-9]+ of them from disk" \
+    " wrote [0-9]+ bytes, [0-9]+ of them to disk" \
+    " wake-ups a second thread" \
+    " [345][0-9]\.[0-9]+ python3 \($waking\)" \
+    -- --idle "$waking"
+  check idle "allows a program that stays under its budgets" 0 -- --idle "$waking" 100 75 "a program"
+  match=-E check idle "fails when a program wakes 50 times a second" 1 \
+    "idle a program for 2 s: [0-9.]+% of one core \(budget 100%\), [345][0-9]\.[0-9]+ wake-ups a second \(budget 2\)" \
+    -- --idle "$waking" 100 2 "a program"
+  check idle "fails when threads that have ended used the CPU" 1 -- --idle "$busy" 20 1000000 "a program"
+  check idle "fails when there is no process to watch" 2 "idle: no process 99999998 to measure" -- --idle 99999998
+fi
 [ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
 exit $fail
