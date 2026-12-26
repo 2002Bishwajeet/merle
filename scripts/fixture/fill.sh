@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Appends generated messages to bob's Inbox: fill.sh <count>. They are unread, in threads of up to eight, with the long
-# header lines and recipient lists of real mail; a first sync doesn't read their bodies, so those are short. seed.sh
-# removes them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server
+# Appends generated messages to bob's Inbox: fill.sh <count>. They are unread, in threads of twenty, with the long
+# header lines and recipient lists of a busy mailing list; a first sync doesn't read their bodies, so those are short.
+# seed.sh removes them again. They go 250 to a MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals, since the server
 # refuses thousands of APPENDs a minute, and one of over 50 MB.
 source "$(dirname "$0")/lib.sh"
 
@@ -19,11 +19,11 @@ messages() {
         "before the invoice goes out and nobody has booked rooms or answered the question about lunch yet", word, " ")
       printf "b APPEND INBOX"
       for (n = first; n <= last; n++) {
-        start = n - n % 8
+        start = n - n % 20
         subject = start
-        for (w = 0; w < 6 + start % 7; w++) subject = subject " " word[(start + w * 11) % words + 1]
+        for (w = 0; w < 8 + start / 20 % 12; w++) subject = subject " " word[(start + w * 11) % words + 1]
         cc = person(n + 3)
-        for (c = 1; c < n % 6; c++) cc = cc ",\r\n " person(n + c * 37)
+        for (c = 1; c < n % 15; c++) cc = cc ",\r\n " person(n + c * 37)
         message = "From: " person(n) "\r\nTo: Bob <bob@" domain ">\r\nCc: " cc "\r\n" \
           "Subject: " (n > start ? "Re: " : "") subject "\r\nMessage-ID: " id(n) "\r\n" \
           "Date: " strftime("%a, %d %b %Y %H:%M:%S +0000", now - (count - n) * 1800, 1) "\r\n"
