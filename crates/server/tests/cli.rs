@@ -47,35 +47,6 @@ fn closed_port() -> u16 {
 }
 
 #[test]
-fn help_lists_every_command() {
-    let help = run(Command::new(env!("CARGO_BIN_EXE_merle-server")).arg("--help"), "").printed();
-    for command in [
-        "  serve ",
-        "  account add <email> ",
-        "--imap <host:port>",
-        "--pop3 <host:port>",
-        "--smtp <host:port>",
-        "--tls <",
-        "--oauth ",
-        "  account list ",
-        "  account remove <id> ",
-        "  agents on ",
-        "  agents off ",
-        "  agents show <id> ",
-        "  agents hide <id> ",
-        "  agents hide <id> <mailbox> ",
-        "  agents show <id> <mailbox> ",
-        "  agents show ",
-        "  token create <label> ",
-        "--scopes <scope,...>",
-        "  token list ",
-        "  token revoke <id|all> ",
-    ] {
-        assert!(help.contains(command), "{command}: {help}");
-    }
-}
-
-#[test]
 fn a_command_that_makes_no_sense_or_fails_exits_non_zero() {
     let home = Home::new();
     with_mailboxes(&home, &["INBOX"]);

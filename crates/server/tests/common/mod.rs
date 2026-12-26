@@ -157,7 +157,8 @@ impl Home {
             .env_remove("RUST_LOG")
             .env_remove("RUST_MAIL_HOME")
             .env("CREDENTIALS_DIRECTORY", self.credentials())
-            .env("MERLE_TEST_ANY_CERTIFICATE", "1");
+            .env("MERLE_TEST_ANY_CERTIFICATE", "1")
+            .env("MERLE_TEST_LOOK", "100");
         command
     }
 

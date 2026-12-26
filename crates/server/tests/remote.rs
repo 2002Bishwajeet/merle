@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixDatagram;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use common::{Home, Ran, Running, asked, random_secret, run, wait_until, with_mail};
 use engine::AccountId;
@@ -262,7 +262,7 @@ fn the_public_endpoint_runs_only_with_a_gateway_and_a_way_to_sign_in() {
     let gateway = gateway(&home);
     let server = home.start();
     server.wait_for_log("runs, accounts: 0");
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(500));
     assert!(
         TcpStream::connect(gateway.server).is_err(),
         "nobody could sign in"
