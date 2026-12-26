@@ -6,6 +6,7 @@
 """
 import ctypes
 import sys
+import time
 
 WATCHER = "org.kde.StatusNotifierWatcher"
 
@@ -61,20 +62,27 @@ def close():
     x.XInternAtom.restype = window
     x.XQueryTree.argtypes = [pointer, window] + [pointer] * 4
     x.XSendEvent.argtypes = [pointer, window, number, ctypes.c_long, pointer]
-    x.XCloseDisplay.argtypes = [pointer]
     display = x.XOpenDisplay(None)
     if not display:
         sys.exit("desktop: no X display")
-    root, parent, windows, count = window(), window(), ctypes.POINTER(window)(), ctypes.c_uint()
-    found = [ctypes.byref(each) for each in (root, parent, windows, count)]
-    x.XQueryTree(display, x.XDefaultRootWindow(display), *found)
-    for each in windows[: count.value]:
+
+    def windows():
+        root, parent, found, count = window(), window(), ctypes.POINTER(window)(), ctypes.c_uint()
+        x.XQueryTree(display, x.XDefaultRootWindow(display), *map(ctypes.byref, (root, parent, found, count)))
+        return found[: count.value]
+
+    # The app has windows that are never shown, which stay.
+    asked = windows()
+    for each in asked:
         event = ClientMessage(type=33, window=each, format=32)
         event.message_type = x.XInternAtom(display, b"WM_PROTOCOLS", 0)
         event.data[0] = x.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
         x.XSendEvent(display, each, 0, 0, ctypes.byref(event))
-    x.XCloseDisplay(display)
-    print(f"desktop: asked {count.value} window(s) to close", flush=True)
+    for _ in range(100):
+        if len(windows()) < len(asked):
+            return
+        time.sleep(0.1)
+    sys.exit(f"desktop: none of {len(asked)} windows closed")
 
 
 {"tray": tray, "close": close}[sys.argv[1]]()
