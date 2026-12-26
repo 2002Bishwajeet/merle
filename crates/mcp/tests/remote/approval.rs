@@ -24,7 +24,7 @@ struct Session {
 fn email() -> Value {
     json!({
         "to": ["bob@example.com"], "cc": ["carol@example.com"], "bcc": ["dan@example.com"],
-        "subject": "Lunch", "html": "<p>At <b>noon</b>? <img src=\"cid:map\"><script>steal()</script></p>",
+        "subject": "Lunch", "html": "<p>At <b>noon</b>? <img src=\"cid:map\" alt=\"The way there\"><script>steal()</script></p>",
         "attachments": [
             { "filename": "menu.csv", "content_type": "text/csv", "data_base64": BASE64_STANDARD.encode("soup,4") },
             { "filename": "map.png", "content_type": "image/png", "data_base64": PIXEL, "content_id": "map" },
@@ -195,7 +195,7 @@ async fn the_page_shows_the_whole_message_and_who_asked() {
             "id": second, "digest": null, "changed": false, "agent": "My notes", "client": CLIENT, "source": CLOUD,
             "asked_at": null, "expires_at": null, "account": "ada1@example.com", "from": "ada1@example.com",
             "reply_to": null, "to": ["bob@example.com"], "cc": ["carol@example.com"], "bcc": ["dan@example.com"],
-            "subject": "Lunch", "sign": false, "encrypt": false,
+            "subject": "Lunch", "image_texts": ["The way there"], "sign": false, "encrypt": false,
             "files": [{ "name": "menu.csv", "type": "text/csv", "size": 6 }],
             "text": null, "has_html": true, "remote": 0,
         })
@@ -559,7 +559,7 @@ async fn the_agent_is_told_what_became_of_its_send() {
         .unwrap()
         .unwrap()
         .draft;
-    store.send_left(draft, true).unwrap();
+    store.send_left(draft).unwrap();
     store.expire_sends(SystemTime::now() + SEND_WAITS).unwrap();
     assert_eq!(site.state(approved), Sent);
     assert_eq!(status(&site, &token, approved).await["state"], "sent");
@@ -678,10 +678,16 @@ async fn a_queued_an_approved_and_a_rejected_send_are_logged() {
     let token = site.sender().await;
     let (approved, rejected) = (site.queue(&token).await, site.queue(&token).await);
     let session = site.sign_in_to_approve().await;
+    for part in ["mail", "file"] {
+        let path = format!("/approve/{part}?send={approved}&file=0");
+        assert_eq!(site.status(&reads(&session, &path)).await, 200, "{part}");
+    }
     let refused = site.approve_with(&session, approved, &json!(null)).await;
     assert_eq!(refused, 403);
     assert_eq!(site.approve(&session, approved).await, 200);
     assert_eq!(site.reject(&session, rejected).await, 200);
+    let sign_out = in_session(&session, "/approve/sign-out", &json!({}));
+    assert_eq!(site.status(&sign_out).await, 200);
     let store = site.store();
     let grant = store.grants(SystemTime::now()).unwrap()[0].id;
     let queued: Vec<_> = store
@@ -692,7 +698,7 @@ async fn a_queued_an_approved_and_a_rejected_send_are_logged() {
         .collect();
     let call = |send| ("send_email".to_owned(), "ok".to_owned(), Some(send));
     assert_eq!(queued, [call(rejected), call(approved)]);
-    let actions = store.client_log(3).unwrap().into_iter();
+    let actions = store.client_log(8).unwrap().into_iter();
     let actions: Vec<_> = actions
         .map(
             |ClientAction {
@@ -703,7 +709,8 @@ async fn a_queued_an_approved_and_a_rejected_send_are_logged() {
                  source,
                  ..
              }| {
-                assert_eq!((account, &*source), (Some(AccountId(1)), HOME), "{action}");
+                let its = grant.map(|_| AccountId(1));
+                assert_eq!((account, &*source), (its, HOME), "{action}");
                 (action, grant, outcome)
             },
         )
@@ -711,12 +718,18 @@ async fn a_queued_an_approved_and_a_rejected_send_are_logged() {
     let named = |action: &str, outcome: &str, send| {
         (action.to_owned(), Some(grant), format!("{outcome}, send {send}"))
     };
+    let of_the_session = |action: &str| (action.to_owned(), None, "ok, passkey 1".to_owned());
     assert_eq!(
         actions,
         [
+            of_the_session("sign_out"),
             named("send.reject", "ok", rejected),
             named("send.approve", "ok, passkey 1", approved),
+            named("send.read", "ok", approved),
             named("send.approve", "refused", approved),
+            named("send.read", "ok, file 0", approved),
+            named("send.read", "ok", approved),
+            of_the_session("sign_in"),
         ]
     );
 }

@@ -224,16 +224,10 @@ impl Store {
         })
     }
 
-    /// Keeps that the approved send of `draft`, if a server was asked for it, left, or may have left where the mail
-    /// server didn't confirm it.
-    pub fn send_left(&mut self, draft: u64, confirmed: bool) -> Result<()> {
-        let state = if confirmed { "sent" } else { "unconfirmed" };
-        self.conn.execute(
-            "UPDATE agent_sends SET state = ?2
-             WHERE draft = ?1 AND state = 'approved' AND digest IS NOT NULL",
-            params![draft, state],
-        )?;
-        Ok(())
+    /// Keeps that the approved send of `draft`, if a server was asked for it, left. One that may have left goes
+    /// [`Store::back_in_drafts`].
+    pub fn send_left(&mut self, draft: u64) -> Result<()> {
+        left(&self.conn, draft, "sent")
     }
 
     /// The send whose message is `draft`, if a server was asked for it.
@@ -241,6 +235,15 @@ impl Store {
         let sql = format!("SELECT {COLUMNS} FROM {TABLES} WHERE s.draft = ?1");
         Ok(self.conn.query_row(&sql, [draft], queued).optional()?)
     }
+}
+
+/// Puts the approved send of `draft`, if a server was asked for it, in `state`.
+pub(crate) fn left(conn: &Connection, draft: u64, state: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE agent_sends SET state = ?2 WHERE draft = ?1 AND state = 'approved' AND digest IS NOT NULL",
+        params![draft, state],
+    )?;
+    Ok(())
 }
 
 fn drop_message(conn: &Connection, send: u64) -> Result<()> {

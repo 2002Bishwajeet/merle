@@ -207,7 +207,7 @@ impl Authorization {
                 "/authorize" => self.authorize(query, source),
                 approval::PAGE => self.approval_page(source),
                 "/approve.js" => Ok(sent("text/javascript", include_str!("pages/approve.js"))),
-                approval::MAIL | approval::FILE => self.show_part(path, query, &parts.headers, admit),
+                approval::MAIL | approval::FILE => self.show_part(path, query, &parts.headers, source, admit),
                 "/passkey" => Ok(sent(HTML, PASSKEY)),
                 "/page.css" => Ok(sent("text/css", include_str!("pages/page.css"))),
                 "/page.js" => Ok(sent("text/javascript", include_str!("pages/page.js"))),

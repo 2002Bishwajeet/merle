@@ -481,8 +481,8 @@ own sends. If its app can open links for you (MCP's URL elicitation), it is offe
 from `merle.conf` and never from a request.
 
 **What you see.** Open the page and sign in with your passkey. It shows one email at a time, the oldest first: the
-account it leaves from, every recipient with Bcc, the subject, the email as it goes out and its plain text, the
-attachments, which agent asked, from which address, and when. Pictures from the web are left out. Reject it, or approve
+account it leaves from, every recipient with Bcc, the subject, the `alt` text of each picture, the email as it goes
+out and its plain text, the attachments, which agent asked, from which address, and when. Pictures from the web are left out. Reject it, or approve
 it with your passkey once more. That signature is for this one email as you read it: if anything in it changes, it
 isn't sent. Signing in lasts 10 minutes. An approved email leaves within 10 seconds or so, and has no undo.
 
@@ -490,4 +490,5 @@ isn't sent. Signing in lasts 10 minutes. An approved email leaves within 10 seco
 wait at a time. It may ask for 10 an hour and 50 a day. All agents together may do twice that.
 
 The log of agents' calls has each email that was asked for. Approvals, rejections, expiries and sends are in the log of
-your own actions and in the journal, with ids only.
+your own actions and in the journal, with ids only. The log also has each time the page showed an email or gave out a
+file of it, and each sign-out.

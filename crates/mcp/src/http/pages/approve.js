@@ -22,6 +22,8 @@ const facts = (mail) => [
   ["To", mail.to],
   ["Cc", mail.cc],
   ["Bcc", mail.bcc],
+  // What a reader that doesn't load the pictures shows in their place.
+  ["Image text", mail.image_texts],
   ["OpenPGP", [[mail.sign && "signed", mail.encrypt && "encrypted"].filter(Boolean).join(" and ")].filter(Boolean)],
 ];
 
@@ -88,11 +90,6 @@ async function next(send) {
   }
 }
 
-async function decided(outcome) {
-  const { waiting } = await post("/approve/waiting");
-  done(outcome, waiting.length);
-}
-
 at("use-passkey").addEventListener("click", () =>
   run(async () => {
     ({ token } = await ask("/approve/sign-in", { passkey: await passkeyFor(main.dataset) }));
@@ -105,15 +102,15 @@ at("approve").addEventListener("click", () =>
   run(async () => {
     const { id: send, digest } = mail;
     const passkey = await passkeyFor(await post("/approve/challenge", { send, digest }));
-    await post("/approve/decide", { send, approve: true, passkey });
-    await decided("Approved, and on its way");
+    const { waiting } = await post("/approve/decide", { send, approve: true, passkey });
+    done("Approved, and on its way", waiting.length);
   }),
 );
 
 at("reject").addEventListener("click", () =>
   run(async () => {
-    await post("/approve/decide", { send: mail.id, approve: false });
-    await decided("Rejected. It won't be sent");
+    const { waiting } = await post("/approve/decide", { send: mail.id, approve: false });
+    done("Rejected. It won't be sent", waiting.length);
   }),
 );
 

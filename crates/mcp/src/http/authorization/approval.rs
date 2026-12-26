@@ -12,7 +12,7 @@ use hyper::header::{
     CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
 };
 use hyper::{Method, StatusCode};
-use mail_mime::{Draft, build_message, display_address, parse, part_content, sanitize_html};
+use mail_mime::{Draft, build_message, display_address, image_texts, parse, part_content, sanitize_html};
 use mail_service::approval;
 use mail_store::{AgentSendState, QueuedSend, SendDigest, Store, new_secret};
 use ring::digest::{Context, SHA256};
@@ -104,6 +104,7 @@ impl Authorization {
         path: &str,
         query: &str,
         headers: &HeaderMap,
+        source: &str,
         admit: impl FnOnce(),
     ) -> Outcome {
         self.owner(headers)?;
@@ -113,20 +114,22 @@ impl Authorization {
             fields.find_map(|(field, value)| (field == name).then(|| value.parse::<u64>().ok())?)
         };
         let nothing = || says(StatusCode::NOT_FOUND, "There is nothing here.");
-        let store = self.store.lock();
+        let mut store = self.store.lock();
         let send = number("send").map(|id| waiting(&store, id));
-        let Some(Waiting { built, .. }) = send.transpose()?.flatten() else {
+        let Some(Waiting { send, built, .. }) = send.transpose()?.flatten() else {
             return Ok(nothing());
         };
         if path == MAIL {
+            log_read(&mut store, &send, "ok", source)?;
             let html = said(built).html.unwrap_or_default();
             return Ok(under(MAIL_POLICY, sent(HTML, html)));
         }
         let mut files = built.attachments.into_iter();
         let index = number("file").and_then(|index| usize::try_from(index).ok());
-        let Some(file) = index.and_then(|index| files.nth(index)) else {
+        let Some((index, file)) = index.and_then(|index| Some((index, files.nth(index)?))) else {
             return Ok(nothing());
         };
+        log_read(&mut store, &send, &format!("ok, file {index}"), source)?;
         let mut answer = sent("application/octet-stream", file.data);
         let name = form_urlencoded::byte_serialize(file.name.as_bytes())
             .collect::<String>()
@@ -160,11 +163,14 @@ impl Authorization {
         }
         admit();
         match path {
-            "/approve/waiting" => self.show_waiting(body),
+            "/approve/waiting" => self.show_waiting(body, source),
             "/approve/challenge" => self.challenge_for(body, source),
             "/approve/decide" => self.answer_send(body, source),
             _ => {
-                lock(&self.approvals.sessions).take(session, Instant::now());
+                let ended = lock(&self.approvals.sessions).take(session, Instant::now());
+                if let Some(passkey) = ended {
+                    self.log("sign_out", None, &format!("ok, passkey {passkey}"), source);
+                }
                 Ok(with_session("", Duration::ZERO, json(StatusCode::OK, &json!({}))))
             }
         }
@@ -209,13 +215,13 @@ impl Authorization {
     }
 
     /// The send the page asks for, or else the oldest that waits, and how many do.
-    fn show_waiting(&self, body: &[u8]) -> Outcome {
+    fn show_waiting(&self, body: &[u8], source: &str) -> Outcome {
         #[derive(Deserialize)]
         struct Asked {
             send: Option<u64>,
         }
         let asked: Asked = from_page(body)?;
-        let (store, now) = (self.store.lock(), SystemTime::now());
+        let (mut store, now) = (self.store.lock(), SystemTime::now());
         let ids = store.waiting_sends(now)?;
         let id = asked.send.filter(|id| ids.contains(id));
         let shown = id.or_else(|| ids.first().copied());
@@ -224,6 +230,9 @@ impl Authorization {
             _ => None,
         };
         let shown = shown.map(|id| waiting(&store, id)).transpose()?.flatten();
+        if let Some(waiting) = &shown {
+            log_read(&mut store, &waiting.send, "ok", source)?;
+        }
         let shown = shown.map(|waiting| described(&store, waiting));
         Ok(json(
             StatusCode::OK,
@@ -282,7 +291,7 @@ impl Authorization {
             }
             log::info!("the owner rejected send {id} of the grant {}", send.grant.id);
             self.log_action(&send.client_action("send.reject", "ok", source));
-            return Ok(json(StatusCode::OK, &json!({})));
+            return self.still_waiting(now);
         }
         let shown = decision.passkey.as_ref();
         let Some((passkey, digest)) = shown.map(|shown| self.approves(id, shown)).transpose()?.flatten()
@@ -309,7 +318,13 @@ impl Authorization {
         );
         let outcome = format!("ok, passkey {passkey}");
         self.log_action(&send.client_action("send.approve", &outcome, source));
-        Ok(json(StatusCode::OK, &json!({})))
+        self.still_waiting(now)
+    }
+
+    /// The sends that wait once one was decided, with nothing of what they say.
+    fn still_waiting(&self, now: SystemTime) -> Outcome {
+        let waiting = self.store.lock().waiting_sends(now)?;
+        Ok(json(StatusCode::OK, &json!({ "waiting": waiting })))
     }
 
     /// The passkey that signed a challenge made for `send`, and the digest that challenge was made from.
@@ -323,6 +338,11 @@ impl Authorization {
         };
         Ok(self.passkey_of(&answer)?.map(|passkey| (passkey, digest)))
     }
+}
+
+/// Logs that `source` reads `send`. What isn't logged isn't shown (LOG-2 and LOG-6).
+fn log_read(store: &mut Store, send: &QueuedSend, outcome: &str, source: &str) -> mail_store::Result<()> {
+    store.log_client_action(&send.client_action("send.read", outcome, source))
 }
 
 fn under(policy: &'static str, mut answer: Answer) -> Answer {
@@ -458,6 +478,7 @@ fn described(store: &Store, waiting: Waiting) -> mail_store::Result<Value> {
         "cc": people(&built.cc),
         "bcc": people(&draft.bcc),
         "subject": built.subject,
+        "image_texts": image_texts(&built.written_html),
         "sign": draft.sign,
         "encrypt": draft.encrypt,
         "files": files.collect::<Vec<_>>(),

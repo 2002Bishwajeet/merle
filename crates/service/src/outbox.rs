@@ -306,7 +306,9 @@ impl Sender {
                 }
                 Sending::Sent => {
                     self.counted(store, &draft, message);
-                    left(store, draft.id, true);
+                    if let Err(error) = store.send_left(draft.id) {
+                        log::warn!("the agent isn't told that draft {} left: {error}", draft.id);
+                    }
                     if let Err(error) = store.remove_draft(draft.id) {
                         log::warn!("sent draft {} stays in the store: {error}", draft.id);
                     }
@@ -367,10 +369,7 @@ impl Sender {
 /// Puts `draft` back among the drafts being written, as not sent because of `problem`. An
 /// agent's send of it is given back to the agents' limits.
 pub(crate) fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> Sending {
-    if let Err(error) = store.give_back_agent_send(draft.id) {
-        log::warn!("agent send of draft {} stays counted: {error}", draft.id);
-    }
-    let subject = back_in_drafts(store, draft);
+    let subject = back_in_drafts(store, draft, false);
     Sending::Failed(format!(
         "Couldn't send {subject}: {problem}. It's in your drafts."
     ))
@@ -379,8 +378,7 @@ pub(crate) fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> S
 /// Puts `draft` back among the drafts being written, as possibly sent: the SMTP server had the
 /// whole message when the connection or its answer was lost, so it isn't sent again by itself.
 fn maybe_sent(store: &mut Store, draft: LocalDraft) -> Sending {
-    left(store, draft.id, false);
-    let subject = back_in_drafts(store, draft);
+    let subject = back_in_drafts(store, draft, true);
     let mut letters = subject.chars();
     let subject: String = letters
         .next()
@@ -393,17 +391,9 @@ fn maybe_sent(store: &mut Store, draft: LocalDraft) -> Sending {
     ))
 }
 
-/// Keeps for the agent that asked a server for the send of `draft` that it left, or may have.
-fn left(store: &mut Store, draft: u64, confirmed: bool) {
-    if let Err(error) = store.send_left(draft, confirmed) {
-        log::warn!("the agent isn't told that draft {draft} left: {error}");
-    }
-}
-
-/// Puts `draft` back among the drafts being written, and names it.
-fn back_in_drafts(store: &mut Store, mut draft: LocalDraft) -> String {
-    draft.sending = false;
-    if let Err(error) = store.put_draft(&draft) {
+/// Puts `draft` back among the drafts being written, as not sent or as possibly sent, and names it.
+fn back_in_drafts(store: &mut Store, mut draft: LocalDraft, maybe_sent: bool) -> String {
+    if let Err(error) = store.back_in_drafts(&mut draft, maybe_sent) {
         log::warn!("draft {} stays handed over: {error}", draft.id);
     }
     match draft.subject.trim() {

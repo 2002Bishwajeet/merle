@@ -217,6 +217,24 @@ fn a_send_changed_after_its_approval_is_refused() {
     }
 }
 
+#[test]
+fn a_changed_send_that_can_not_go_back_in_the_drafts_is_still_refused() {
+    let (directory, mut store, submission, send) = approved();
+    let queued = |store: &Store| store.queued_send(send, SystemTime::now()).unwrap().unwrap();
+    let mut draft = store.draft(queued(&store).draft).unwrap().unwrap();
+    draft.text.push('!');
+    store.put_draft(&draft).unwrap();
+    store.hand_over(draft.id, None).unwrap();
+    draft.account = engine::AccountId(99);
+    not_sent(&mut store, draft, "it isn't what was approved");
+    assert_eq!(queued(&store).state, mail_store::AgentSendState::Approved);
+
+    let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    assert!(given.is_empty());
+    assert!(matches!(&*outcomes, [Sending::Failed(_)]), "{outcomes:?}");
+    assert_eq!(queued(&store).state, mail_store::AgentSendState::Returned);
+}
+
 /// Whether the draft is still in the store and handed over, and who is suggested.
 fn afterwards(store: &Store) -> (Option<bool>, Vec<String>) {
     let draft = store.draft(41).unwrap().map(|draft| draft.sending);

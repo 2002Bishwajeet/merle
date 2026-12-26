@@ -105,7 +105,7 @@ fn a_send_is_approved_once() {
     assert_eq!(store.may_leave(draft).unwrap(), Leave::Approved(DIGEST));
     assert_eq!(store.take_drafts_due(ADA, at(1)).unwrap().len(), 1);
 
-    store.send_left(draft, true).unwrap();
+    store.send_left(draft).unwrap();
     assert_eq!(state(&store, id, at(1)), AgentSendState::Sent);
     assert_eq!(store.may_leave(draft).unwrap(), Leave::Refused);
 }

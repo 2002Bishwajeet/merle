@@ -304,12 +304,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Gives the approved send of `draft` back to the agents' send limits, as it was taken back
-    /// or not sent.
-    pub fn give_back_agent_send(&mut self, draft: u64) -> Result<()> {
-        give_back(&self.conn, draft)
-    }
-
     /// The oldest send waiting for the user, with its message.
     pub fn pending_agent_send(&self) -> Result<Option<(AgentSend, LocalDraft)>> {
         let pending = self
@@ -373,6 +367,7 @@ pub(crate) fn state_named(name: &str) -> AgentSendState {
     known.map_or(AgentSendState::Rejected, |(state, _)| *state)
 }
 
+/// Gives the approved send of `draft` back to the agents' send limits, as it was taken back or not sent.
 pub(crate) fn give_back(conn: &rusqlite::Connection, draft: u64) -> Result<()> {
     conn.execute(
         "UPDATE agent_sends SET state = 'returned' WHERE draft = ?1 AND state = 'approved'",
