@@ -161,6 +161,40 @@ impl TestKey {
         self
     }
 
+    /// Signed on day `on`: every user ID, by `other`, as someone who vouches for the key does.
+    #[must_use]
+    pub fn certified_by(self, other: &TestKey, on: u32) -> TestKey {
+        let named = other.0.primary_key.fingerprint();
+        self.signed_by(other, &named, on)
+    }
+
+    /// As [`TestKey::certified_by`], with signatures that claim to be the key's own.
+    #[must_use]
+    pub fn forged_by(self, other: &TestKey, on: u32) -> TestKey {
+        let named = self.0.primary_key.fingerprint();
+        self.signed_by(other, &named, on)
+    }
+
+    fn signed_by(mut self, signer: &TestKey, named: &pgp::types::Fingerprint, on: u32) -> TestKey {
+        let primary = &self.0.primary_key;
+        for user in &mut self.0.details.users {
+            let mut config = signer.config(SignatureType::CertGeneric, on, Vec::new());
+            config.hashed_subpackets[1] =
+                Subpacket::regular(SubpacketData::IssuerFingerprint(named.clone())).expect("a subpacket");
+            let signature = config
+                .sign_certification_third_party(
+                    &signer.0.primary_key,
+                    &Password::empty(),
+                    primary.public_key(),
+                    user.id.tag(),
+                    &user.id,
+                )
+                .expect("a certification by another key");
+            user.signatures.push(signature);
+        }
+        self
+    }
+
     fn certify_with(mut self, on: u32, says: &[SubpacketData]) -> TestKey {
         for index in 0..self.0.details.users.len() {
             self.sign_user(index, SignatureType::CertPositive, on, says.to_vec());

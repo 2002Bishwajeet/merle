@@ -65,8 +65,7 @@ impl PublicKey {
     /// Parses one armored public key, as exported by GnuPG or [`PublicKey::to_armored`].
     pub fn from_armored(armored: &str) -> Result<PublicKey> {
         let (key, _) = SignedPublicKey::from_reader_single(armored.as_bytes())?;
-        key.verify_bindings()?;
-        Ok(PublicKey(key))
+        PublicKey::checked(key)
     }
 
     pub fn to_armored(&self) -> Result<String> {
@@ -75,7 +74,12 @@ impl PublicKey {
 
     /// Parses one binary public key, as [`PublicKey::to_bytes`] writes it.
     pub fn from_bytes(bytes: &[u8]) -> Result<PublicKey> {
-        let key = SignedPublicKey::from_bytes(bytes)?;
+        PublicKey::checked(SignedPublicKey::from_bytes(bytes)?)
+    }
+
+    /// `key` without what others certified, if its own signatures check out.
+    pub(crate) fn checked(mut key: SignedPublicKey) -> Result<PublicKey> {
+        drop_foreign_certifications(&key.primary_key, &mut key.details);
         key.verify_bindings()?;
         Ok(PublicKey(key))
     }
@@ -197,6 +201,7 @@ pub fn import_secret_key(
     store: &mut dyn SecretKeyStore,
 ) -> Result<PublicKey> {
     let (mut key, _) = SignedSecretKey::from_reader_single(armored.as_bytes())?;
+    drop_foreign_certifications(&key.primary_key, &mut key.details);
     key.verify_bindings()?;
     let passphrase = Password::from(passphrase);
     key.primary_key.remove_password(&passphrase)?;
@@ -204,6 +209,29 @@ pub fn import_secret_key(
         subkey.key.remove_password(&passphrase)?;
     }
     save(&key, store)
+}
+
+/// Removes the certifications that name an issuer other than `primary`, and the user IDs and
+/// photos left without any: nothing here checks or trusts what another key vouches for. One that
+/// names no issuer, or `primary`, stays, to be verified as the key's own.
+fn drop_foreign_certifications(primary: &impl KeyDetails, details: &mut SignedKeyDetails) {
+    let (id, fingerprint) = (primary.legacy_key_id(), primary.fingerprint());
+    let own = |sig: &Signature| {
+        let (ids, fingerprints) = (sig.issuer_key_id(), sig.issuer_fingerprint());
+        (ids.is_empty() && fingerprints.is_empty())
+            || ids.contains(&&id)
+            || fingerprints.contains(&&fingerprint)
+    };
+    for user in &mut details.users {
+        user.signatures.retain(own);
+    }
+    details.users.retain(|user| !user.signatures.is_empty());
+    for photo in &mut details.user_attributes {
+        photo.signatures.retain(own);
+    }
+    details
+        .user_attributes
+        .retain(|photo| !photo.signatures.is_empty());
 }
 
 fn save(key: &SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
