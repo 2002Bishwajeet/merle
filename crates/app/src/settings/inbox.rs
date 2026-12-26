@@ -1,7 +1,7 @@
 //! Settings › Inbox: the categories of Inbox mail, whether pictures load, how junk is told from good
 //! mail, and what waits before it is downloaded.
 
-use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
+use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol, Settings};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -147,11 +147,13 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) {
         let name = input.read(cx).value().to_string();
-        let saved = self.save(
-            category_name_id(category),
-            |settings| settings.categories.rename(category, &name),
-            cx,
-        );
+        let id = category_name_id(category);
+        let mut refused = Ok(());
+        let rename = |settings: &mut Settings| refused = settings.categories.rename(category, &name);
+        let saved = self.save(id.clone(), rename, cx);
+        if let (true, Err(refused)) = (saved, refused) {
+            self.report(id, Err(refused.to_string()), cx);
+        }
         if !saved {
             let settings = self.mail.read(cx).settings();
             let kept = settings.categories.name(category).to_owned();
@@ -288,6 +290,7 @@ fn takes(category: Category) -> &'static str {
         Category::Promotions => "Offers and newsletters",
         Category::Social => "Mail from social networks",
         Category::Forums => "Mailing lists you can answer",
+        Category::Own(_) => "What its rules say",
     }
 }
 

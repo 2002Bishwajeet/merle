@@ -27,6 +27,7 @@ mod search;
 mod sends;
 mod settings;
 mod snooze;
+mod tabs;
 mod thread;
 mod writer;
 
@@ -99,6 +100,8 @@ pub enum Error {
     Irreversible,
     #[error("this profile is open in {holder} (pid {pid}). Stop it or use another profile.")]
     InUse { holder: Holder, pid: u32 },
+    #[error(transparent)]
+    Tab(#[from] engine::TabRefused),
     #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("no password saved for account {0}")]
@@ -205,6 +208,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0053_login_refused.sql"),
     include_str!("../migrations/0054_remote_grants.sql"),
     include_str!("../migrations/0055_server_sends.sql"),
+    include_str!("../migrations/0056_own_tabs.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
