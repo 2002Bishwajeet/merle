@@ -14,6 +14,12 @@ Why: the published crate starts Vulkan and OpenGL together and draws with one. S
 - `src/gpui_wgpu.rs`: the new module. `// guard:` comments mark published lint exceptions for our gate.
 - `Cargo.toml`: a test target for `adapter_choice.rs`. The crate's own unit tests are off: they need fonts it doesn't ship.
 
+**Give the memory of large textures back** (#717).
+
+Why: textures share blocks of memory, and the published crate's setting lets those grow to 64 MB. A block stays until the last texture in it goes, so the prints of the first launch left 12 MB behind for as long as Merle ran. With blocks of 4 MB, the smallest wgpu takes, a larger texture gets memory of its own, which goes back to the system with it.
+
+- `src/wgpu_context.rs`: `MEMORY_BLOCK`, in the memory hints of the device. `scripts/ui/memory.sh` checks it.
+
 ## Moving to a new engine version
 
 A GPUI Kit upgrade that needs another version leaves the patch unused, and the gate fails (`scripts/harness/patches.sh`). Then:

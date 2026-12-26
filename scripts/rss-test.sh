@@ -65,9 +65,18 @@ check budget "fails over the budget" 1 \
   "memory after a restart: 164 MB PSS, 138 MB private (budget 163 MB PSS)" -- "$pid" 163 "after a restart"
 check budget "fails when the process is gone" 2 \
   "memory: no process 99999998 to measure after a restart" -- 99999998 500 "after a restart"
-check growth "allows a first sync to leave 25 MB" 0 \
-  "memory: a first sync left 25 MB of written private memory more than a restart holds (at most 25 MB allowed)" -- growth 125 100 25
-check growth "fails when a first sync leaves more" 1 \
-  "memory: a first sync left 26 MB of written private memory more than a restart holds (at most 25 MB allowed)" -- growth 126 100 25
+# reading <file> <MB PSS, private, written and RSS>: the line of a reading that has its totals.
+reading() { printf '  %-40s %5d %8d %8d %5d\n' total "${@:2}" >"$tmp/$1"; }
+reading restarted 188 187 66 194
+reading synced 213 212 87 219
+reading synced-more 214 213 87 220
+check growth "allows a first sync to leave 25 MB of private memory" 0 \
+  "memory: a first sync left 25 MB of private memory more than a restart holds (at most 25 MB allowed)" \
+  -- growth "$tmp/synced" "$tmp/restarted" 25
+check growth "fails when a first sync leaves more, though less of it is written" 1 \
+  "memory: a first sync left 26 MB of private memory more than a restart holds (at most 25 MB allowed)" \
+  -- growth "$tmp/synced-more" "$tmp/restarted" 25
+check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
+  -- growth "$tmp/synced" /dev/null 25
 [ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
 exit $fail

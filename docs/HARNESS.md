@@ -63,7 +63,7 @@ On Linux, a Merle that closed to the tray tells the kernel it doesn't need the p
 | the same process, its window closed to the tray | what has to go with the window |
 | after a restart, with the same mail | what a start loads and an open window keeps |
 
-The check also fails when the first sync leaves over 25 MB more written private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back. It compares the written part because the rest is code read from disk, which the kernel drops by itself.
+The check also fails when the first sync leaves over 25 MB more private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back.
 
 CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle.
 
