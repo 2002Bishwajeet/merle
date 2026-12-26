@@ -45,18 +45,17 @@ fn ask(store: &mut Store, at: SystemTime) -> Result<u64, SendRefused> {
 }
 
 #[test]
-fn agent_log_shows_the_newest_calls_first() {
+fn agent_log_shows_the_newest_calls_first_up_to_the_limit() {
     let mut fixture = open();
-    fixture.store.log_agent_call(&call("search")).unwrap();
-    fixture.store.log_agent_call(&call("read_message")).unwrap();
-    let log: Vec<String> = fixture
-        .store
-        .agent_log(10)
-        .unwrap()
-        .into_iter()
-        .map(|call| call.tool)
-        .collect();
-    assert_eq!(log, ["read_message", "search"]);
+    for tool in ["search", "read_message", "create_draft"] {
+        fixture.store.log_agent_call(&call(tool)).unwrap();
+    }
+    let log = |limit| -> Vec<String> {
+        let calls = fixture.store.agent_log(limit).unwrap();
+        calls.into_iter().map(|call| call.tool).collect()
+    };
+    assert_eq!(log(10), ["create_draft", "read_message", "search"]);
+    assert_eq!(log(2), ["create_draft", "read_message"]);
 }
 
 #[test]
@@ -107,15 +106,6 @@ fn calls_older_than_a_year_are_forgotten_and_newer_ones_kept() {
         .map(|call| call.tool)
         .collect();
     assert_eq!((forgotten, kept), (1, vec!["search".to_owned()]));
-}
-
-#[test]
-fn agent_log_returns_at_most_the_limit() {
-    let mut fixture = open();
-    for _ in 0..3 {
-        fixture.store.log_agent_call(&call("search")).unwrap();
-    }
-    assert_eq!(fixture.store.agent_log(2).unwrap().len(), 2);
 }
 
 #[test]
@@ -301,8 +291,10 @@ fn an_agent_send_waits_until_the_user_decides() {
     let store = &mut fixture.store;
     let id = ask(store, SystemTime::now()).unwrap();
     let (pending, waiting) = store.pending_agent_send().unwrap().unwrap();
+    assert_eq!(store.pending_agent_send_id().unwrap(), Some(id));
     let decided = store.decide_agent_send(id, true).unwrap();
     let again = store.decide_agent_send(id, false).unwrap();
+    assert_eq!(store.pending_agent_send_id().unwrap(), None);
     assert_eq!(
         (
             pending.id,
@@ -416,18 +408,6 @@ fn a_failed_send_is_given_back() {
     assert_eq!(
         (state, ask(&mut fixture.store, now).is_ok()),
         (AgentSendState::Returned, true)
-    );
-}
-
-#[test]
-fn only_a_send_waiting_for_the_user_has_a_pending_id() {
-    let mut fixture = open();
-    let id = ask(&mut fixture.store, SystemTime::now()).unwrap();
-    let waiting = fixture.store.pending_agent_send_id().unwrap();
-    fixture.store.decide_agent_send(id, true).unwrap();
-    assert_eq!(
-        (waiting, fixture.store.pending_agent_send_id().unwrap()),
-        (Some(id), None)
     );
 }
 

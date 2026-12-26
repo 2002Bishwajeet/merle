@@ -132,6 +132,8 @@ async fn every_new_message_gets_one_category_of_the_fixed_list() {
         server.deliver("INBOX", mail).unwrap();
     }
     sync(&server, &mut fixture.store).await;
+    let newest = messages(&fixture.store).last().unwrap().id;
+    assert_eq!(fixture.store.filed_under(newest).unwrap(), None, "before filing");
     file(&server, &mut fixture.store).await;
     let inbox = [mailbox(&fixture.store, "INBOX").0];
     let listed = |category| fixture.store.threads_filed(&inbox, &[category]).unwrap().len();
@@ -155,19 +157,6 @@ async fn every_new_message_gets_one_category_of_the_fixed_list() {
             vec![Uid::new(4).unwrap()],
         )
     );
-}
-
-#[tokio::test]
-async fn a_message_is_filed_under_no_category_until_it_is_filed() {
-    let (server, mut fixture) = synced().await;
-    let mail = raw("a", "news@shop.example", CAMPAIGN, "Sale");
-    server.deliver("INBOX", &mail).unwrap();
-    sync(&server, &mut fixture.store).await;
-    let message = messages(&fixture.store)[1].id;
-    let before = fixture.store.filed_under(message).unwrap();
-    file(&server, &mut fixture.store).await;
-    let after = fixture.store.filed_under(message).unwrap();
-    assert_eq!((before, after), (None, Some(Category::Promotions)));
 }
 
 #[tokio::test]
