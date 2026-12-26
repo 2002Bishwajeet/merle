@@ -2347,4 +2347,39 @@ mod tests {
             }))
         );
     }
+
+    #[gpui_kit::test]
+    async fn a_failure_of_the_outgoing_server_shows_under_its_fields_and_opens_them(cx: &mut TestAppContext) {
+        let (refuses, _) = crate::fake_smtp::serve("535 5.7.8 not for sending");
+        let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
+        let mail = cx.update(|cx| setup.read(cx).mail.clone());
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("grace@example.com", "secret"));
+        });
+        go_to_sign_in(cx, window, &setup, "grace@example.com");
+        type_in(cx, window, &setup, |setup| &setup.password, "secret");
+        type_in(cx, window, &setup, |setup| &setup.smtp_port, &refuses.to_string());
+        let before = cx.update(|cx| setup.read(cx).servers_shown());
+        submit(cx, window, &setup);
+        wait_for_check(cx, &setup);
+        let under = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let field = window.find("setup-smtp-username").bounds();
+                window.find("setup-error-smtp-username").bounds().origin.y >= field.bottom()
+            })
+            .unwrap();
+        let message = cx.update(|cx| setup.read(cx).error().map(|error| error.message.clone()));
+        assert_eq!(
+            (before, under, message.as_deref()),
+            (
+                false,
+                true,
+                Some(
+                    "smtp.office365.com refused the login for sending mail. Check the SMTP username, and \
+                     that the app password may send mail."
+                )
+            )
+        );
+    }
 }
