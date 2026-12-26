@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use engine::{AccountId, AgentAccess, AgentTool, Agents, Mailbox, ToolAccess, is_valid_email};
+use engine::{AccountId, AgentAccess, AgentTool, Mailbox, ToolAccess, is_valid_email};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Table, TableCell, TableHead, TableRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -148,18 +148,18 @@ impl SettingsScreen {
         if accounts.is_empty() {
             return group.child(muted_line("No accounts yet.", cx));
         }
-        let head = |(at, (key, name)): (usize, (&str, &'static str))| {
-            TableHead::new(SharedString::from(format!("agents-column-{key}")), at + 1)
+        let head = |column: usize, key: &str, name: &'static str| {
+            TableHead::new(SharedString::from(format!("agents-column-{key}")), column)
                 .aria_label(name)
                 .child(muted_line(name, cx))
         };
-        let columns = h_flex().children(
-            COLUMNS
-                .into_iter()
-                .enumerate()
-                .zip(theme::agents_columns())
-                .map(|((at, column), width)| head((at + 1, column)).w(width).flex().justify_center()),
-        );
+        let columns =
+            h_flex().children(
+                COLUMNS.into_iter().enumerate().zip(theme::agents_columns()).map(
+                    |((at, (key, name)), width)| head(at + 2, key, name).w(width).flex().justify_center(),
+                ),
+            );
+        let above_chevrons = div().w(TextRole::List.size());
         let heads = TableRow::new("agents-columns", 1)
             .flex()
             .w_full()
@@ -167,10 +167,9 @@ impl SettingsScreen {
             .pb(space.sm)
             .border_b_1()
             .border_color(theme.border)
-            .child(head((0, ("account", "Accounts"))).flex_1())
+            .child(head(1, "account", "Accounts").flex_1())
             .child(columns)
-            // Over the rows' chevrons.
-            .child(div().w(TextRole::List.size()));
+            .child(above_chevrons);
         let listed = accounts.iter().map(|state| self.agents_account(state, cx));
         group.child(
             Table::new("agents-accounts")
@@ -203,7 +202,7 @@ impl SettingsScreen {
         let shown: Vec<String> = folders
             .iter()
             .filter(|folder| agents::hidden_at_first(folder))
-            .filter(|folder| shows(agents, id, folder))
+            .filter(|folder| agents.shows_mailbox(id, &folder.name, folder.purpose()))
             .map(folder_label)
             .collect();
         let allowed = [
@@ -460,7 +459,7 @@ impl SettingsScreen {
         let agents = &self.mail.read(cx).settings().agents;
         let control = SharedString::from(format!("agents-folders-{}", id.0));
         let folder_boxes = folders.iter().map(|folder| {
-            let shown = shows(agents, id, folder);
+            let shown = agents.shows_mailbox(id, &folder.name, folder.purpose());
             let (name, control) = (folder.name.clone(), control.clone());
             let checkbox = Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
                 .label(folder_label(folder))
@@ -474,7 +473,6 @@ impl SettingsScreen {
                 }));
             let warning = (shown && agents::hidden_at_first(folder)).then(|| {
                 muted_line(HOSTILE, cx)
-                    // Under the label, past the box.
                     .pl(space.xl)
                     .id(SharedString::from(format!(
                         "agents-hostile-{}-{}",
@@ -761,15 +759,6 @@ fn checkboxes(
                         .map(|checkbox| div().w_1_3().pr(space.sm).child(checkbox)),
                 ),
         )
-}
-
-/// Whether agents see `folder` while they are on.
-fn shows(agents: &Agents, account: AccountId, folder: &Mailbox) -> bool {
-    let kept = agents
-        .mailboxes
-        .iter()
-        .find(|kept| kept.account == account && kept.mailbox == folder.name);
-    kept.map_or(!agents::hidden_at_first(folder), |kept| kept.visible)
 }
 
 /// The control that sets how far agents may go with `account`.

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use engine::{
     AccountId, Address, AgentAccess, AgentTool, Agents, Identities, InlineImage, LocalDraft, MailKey,
-    Mailbox, MailboxId, MailboxRole, MessageId, Uid, holds_junk, is_format_char,
+    Mailbox, MailboxId, MessageId, Uid, is_format_char,
 };
 use gpui_kit::RenderImage;
 use mail_mime::{Draft, build_message, display_address, image_texts, shown_images};
@@ -178,8 +178,7 @@ pub(crate) fn widening(agents: &Agents, from: AgentAccess, to: AgentAccess) -> S
 
 /// Whether agents see `mailbox` only once the user shows it to them.
 pub(crate) fn hidden_at_first(mailbox: &Mailbox) -> bool {
-    let purpose = mailbox.purpose();
-    purpose == Some(MailboxRole::Trash) || holds_junk(&mailbox.name, purpose)
+    !Agents::default().shows_mailbox(AccountId(0), &mailbox.name, mailbox.purpose())
 }
 
 /// What Settings calls `mailbox`.
@@ -586,6 +585,8 @@ pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) ->
 
 #[cfg(test)]
 mod tests {
+    use engine::MailboxRole;
+
     use super::*;
 
     const ADA: AccountId = AccountId(1);
