@@ -406,7 +406,7 @@ impl SettingsScreen {
 
     fn key_form(&self, form: &KeyForm, cx: &Context<Self>) -> Div {
         let working = self.key_work.is_some();
-        let busy = |words: &'static str| working.then_some(words);
+        let while_working = |words: &'static str| working.then_some(words);
         let secret = |id: &'static str, input: &Entity<InputState>| {
             div().id(id).test_support().w_full().child(
                 Input::new(input)
@@ -414,10 +414,10 @@ impl SettingsScreen {
                     .min_h(theme::form_control_height()),
             )
         };
-        let buttons = match &form.asks {
-            Asks::BackUp { .. } => (("export", "Save\u{2026}"), busy("Saving\u{2026}")),
-            Asks::Import { .. } => (("import", "Import"), busy("Importing\u{2026}")),
-            Asks::Expiry { .. } => (("expiry", "Set expiry"), busy("Setting\u{2026}")),
+        let (named, busy) = match &form.asks {
+            Asks::BackUp { .. } => (("export", "Save\u{2026}"), while_working("Saving\u{2026}")),
+            Asks::Import { .. } => (("import", "Import"), while_working("Importing\u{2026}")),
+            Asks::Expiry { .. } => (("expiry", "Set expiry"), while_working("Setting\u{2026}")),
         };
         let asked = v_flex().w_full().gap(cx.theme().spacing_tokens().lg);
         let asked = match &form.asks {
@@ -508,7 +508,6 @@ impl SettingsScreen {
                     ))
             }
         };
-        let (named, busy) = buttons;
         asked.child(form_buttons(
             named,
             busy,
@@ -1040,7 +1039,7 @@ fn key_menu(own: &OwnRow, key: &PublicKey, cx: &Context<SettingsScreen>) -> impl
     let this = cx.weak_entity();
     let (id, called, key) = (own.id.clone(), own.called.clone(), key.clone());
     let owner = own.owner.as_ref().map(|owner| owner.email.clone());
-    let lasts = own.state != KeyState::Revoked;
+    let can_expire = own.state != KeyState::Revoked;
     Button::new(SharedString::from(format!("key-menu-{called}")))
         .ghost()
         .size(theme::control_height())
@@ -1060,7 +1059,7 @@ fn key_menu(own: &OwnRow, key: &PublicKey, cx: &Context<SettingsScreen>) -> impl
                     },
                 )),
             )
-            .when(lasts, |menu| {
+            .when(can_expire, |menu| {
                 menu.item(
                     named("expiry", IconName::CalendarClock, "Set an expiry\u{2026}").on_click(on_screen(
                         &this,
