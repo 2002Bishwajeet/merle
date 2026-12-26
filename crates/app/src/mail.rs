@@ -40,6 +40,10 @@ use crate::photo::{self, Photo};
 use crate::profile::{Passwords, Profile};
 use crate::smime;
 
+mod google_photo;
+
+use google_photo::Ask;
+
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
 const OPENED_AGAIN: Duration = Duration::from_secs(5);
@@ -152,6 +156,9 @@ pub struct AccountState {
     /// When its sync first failed after it last worked, in this run or an earlier one.
     pub failing_since: Option<SystemTime>,
     pub photo: Option<Photo>,
+    pub(crate) photo_from_google: bool,
+    /// The user went to Google to change the photo there and hasn't come back yet.
+    photo_changing: bool,
     worker: Option<Worker>,
     /// Waiting for the keyring to give the password that starts its stopped sync again.
     restarting: bool,
@@ -528,6 +535,7 @@ impl Mail {
                 _syncing: syncing,
             };
             mail.load_accounts();
+            mail.refresh_google_photos(SystemTime::now(), cx);
             if let Err(error) = mail.store.forget_trashed_drafts() {
                 log::warn!("drafts moved to Trash weren't removed: {error}");
             }
@@ -924,6 +932,7 @@ impl Mail {
             let id = account.id;
             let password = self.profile.passwords.get(&account.host, &account.username);
             let photo = self.store.account_photo(id).ok().flatten();
+            let photo = photo.and_then(|png| Photo::decode(&png));
             self.accounts.push(AccountState {
                 account,
                 status: Status::NoPassword,
@@ -933,7 +942,9 @@ impl Mail {
                 checking: false,
                 synced_at: None,
                 failing_since: self.store.failing_since(id).ok().flatten(),
-                photo: photo.and_then(|png| Photo::decode(&png)),
+                photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
+                photo_changing: false,
+                photo,
                 worker: None,
                 restarting: false,
                 opened: HashMap::new(),
@@ -1937,7 +1948,7 @@ impl Mail {
             let message = format!("This account is already here over {there}. Remove it first to use {new}.");
             return Task::ready(Err(message.into()));
         }
-        self.check_and_save(account, new.password.into(), smtp_anyway, None, cx)
+        self.check_and_save(account, new.password.into(), smtp_anyway, None, true, cx)
     }
 
     /// Checks and saves `account` with what the user changed. An empty password keeps the saved
@@ -1963,6 +1974,7 @@ impl Mail {
             return Task::ready(Err(String::from("The account was removed.").into()));
         };
         let smtp = smtp_server(&edited);
+        let signed_in = !edited.password.is_empty();
         let password = match edited.password.is_empty() {
             true if previous.oauth != edited.oauth => Ok(None),
             true => self.profile.passwords.get(&previous.host, &previous.username),
@@ -1997,15 +2009,18 @@ impl Mail {
             identities,
             oauth: edited.oauth,
         };
-        self.check_and_save(account, password, smtp_anyway, Some(previous), cx)
+        self.check_and_save(account, password, smtp_anyway, Some(previous), signed_in, cx)
     }
 
+    /// Saves `account` once its servers take `password`. After a new sign-in (`signed_in`), Google is
+    /// asked for its photo and name.
     fn check_and_save(
         &mut self,
         account: Account,
         password: Secret,
         smtp_anyway: bool,
         previous: Option<Account>,
+        signed_in: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
         let credential = match self.credential(&account, password) {
@@ -2043,9 +2058,14 @@ impl Mail {
             if moved && let Some(worker) = this.update(cx, |mail, _| mail.stop(account.id)).map_err(closed)? {
                 worker.stop().await;
             }
-            this.update(cx, |mail, cx| mail.save_account(account, password, cx))
-                .map_err(closed)?
-                .map_err(AccountError::from)
+            this.update(cx, |mail, cx| {
+                let account = mail.save_account(account, password, cx)?;
+                if signed_in {
+                    mail.ask_google(account, Ask::SignedIn, cx);
+                }
+                Ok(())
+            })
+            .map_err(closed)?
         })
     }
 
@@ -2193,9 +2213,11 @@ impl Mail {
     }
 
     fn show_photo(&mut self, account: AccountId, photo: Option<Photo>, cx: &mut Context<Self>) {
+        let from_google = photo.is_some() && !self.photo_is_chosen(account);
         let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) else {
             return;
         };
+        state.photo_from_google = from_google;
         if let Some(old) = std::mem::replace(&mut state.photo, photo) {
             old.drop_images(cx);
         }
@@ -2340,7 +2362,7 @@ impl Mail {
         mut account: Account,
         password: Secret,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<AccountId, String> {
         let existing = self
             .accounts
             .iter()
@@ -2379,6 +2401,7 @@ impl Mail {
         self.store
             .save_account(&account)
             .map_err(|error| error.to_string())?;
+        let id = account.id;
         let index = match existing {
             Some(index) => {
                 self.set_failing_since(account.id, None);
@@ -2405,6 +2428,8 @@ impl Mail {
                     synced_at: None,
                     failing_since: None,
                     photo: None,
+                    photo_from_google: false,
+                    photo_changing: false,
                     worker: None,
                     restarting: false,
                     opened: HashMap::new(),
@@ -2415,7 +2440,7 @@ impl Mail {
         self.start(index, password);
         cx.emit(MailEvent::Changed);
         cx.notify();
-        Ok(())
+        Ok(id)
     }
 
     pub(crate) fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
@@ -2781,6 +2806,11 @@ fn protocol_name(account: &Account) -> &'static str {
 }
 
 /// Where `new` submits mail: the server in the form, else one named like the incoming server.
+/// The address the browser sign-in is asked for: `username` when it is one, else `email`.
+pub(crate) fn login_hint<'a>(username: &'a str, email: &'a str) -> &'a str {
+    if username.contains('@') { username } else { email }
+}
+
 fn smtp_server(new: &NewAccount) -> SmtpServer {
     new.smtp
         .clone()

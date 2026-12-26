@@ -33,6 +33,7 @@
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
+//! google etching      have the last account signed in with Google, with that picture as its photo (or `none`)
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -273,6 +274,7 @@ enum Command {
     Status(Status),
     FailingFor(Duration),
     Photo(&'static [u8]),
+    Google(Option<&'static [u8]>),
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
@@ -419,6 +421,11 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "text" => b"Not a picture.",
             _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
+        "google" => Command::Google(match argument {
+            "etching" => Some(Print::PontAuChange.jpeg(false)),
+            "none" => None,
+            _ => return Err(format!("google: expected etching or none, got {argument:?}")),
+        }),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
             "failed" => Waiting::Failed,
@@ -484,6 +491,7 @@ fn demo_client() -> Client {
         client_id: "demo".into(),
         client_secret: None,
         scope: String::new(),
+        profile_scope: None,
         extra: Vec::new(),
         redirect_host: "127.0.0.1".into(),
     }
@@ -755,6 +763,18 @@ impl Driver {
                 let file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
                 std::fs::write(file.path(), bytes).map_err(|error| error.to_string())?;
                 self.on_window(|window, cx| drop_file(window, "photo-circle", file.path().to_owned(), cx))?;
+                Ok(String::new())
+            }
+            Command::Google(picture) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("google: seed a demo account first")?;
+                        mail.show_google_account(account, picture, cx)
+                    })
+                })?;
+                self.cx.run_until_parked();
                 Ok(String::new())
             }
             Command::Body(waiting) => {
@@ -1101,6 +1121,18 @@ mod tests {
             Ok(Some(Command::Photo(Print::PontAuChange.jpeg(false))))
         );
         for refused in ["failing-for yesterday", "photo", "photo /home/ada.png"] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn google_takes_a_built_in_picture_or_none() {
+        assert_eq!(
+            parse("google etching"),
+            Ok(Some(Command::Google(Some(Print::PontAuChange.jpeg(false)))))
+        );
+        assert_eq!(parse("google none"), Ok(Some(Command::Google(None))));
+        for refused in ["google", "google ada@gmail.com"] {
             assert!(parse(refused).is_err(), "{refused}");
         }
     }
