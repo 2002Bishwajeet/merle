@@ -885,6 +885,30 @@ pub fn key_waves() -> (Rems, Rems, Rems) {
     (rems(56. / REM_SIZE), rems(324. / REM_SIZE), rems(92. / REM_SIZE))
 }
 
+/// The least height of an account's row in Settings › Agents, and its avatar.
+pub fn agents_row_height() -> Rems {
+    rems(60. / REM_SIZE)
+}
+
+pub fn agents_avatar() -> Rems {
+    rems(32. / REM_SIZE)
+}
+
+/// How far what an open row holds stands in, under the account's name.
+pub fn agents_indent() -> Rems {
+    rems(44. / REM_SIZE)
+}
+
+/// A person agents may write to.
+pub fn agents_chip_height() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// The columns of that table: Read, Draft, Ask to send and Change.
+pub fn agents_columns() -> [Rems; 4] {
+    [56., 56., 88., 64.].map(|width| rems(width / REM_SIZE))
+}
+
 /// The height of the picture on a settings tile.
 pub fn settings_tile_height() -> Rems {
     rems(104. / REM_SIZE)

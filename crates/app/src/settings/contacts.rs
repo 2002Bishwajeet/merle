@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use super::SettingsScreen;
 use super::controls::{Group, labelled, mono, segment, spaced};
+use crate::components::{Hint, Hinted as _};
 use crate::openpgp::{ContactKey, origin_label};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -162,7 +163,7 @@ fn contact_list(
                             .small()
                             .icon(Icon::new(IconName::Copy))
                             .accessibility_label("Copy public key")
-                            .tooltip("Copy public key")
+                            .hint(Hint::new("Copy public key"), cx)
                             .on_click(move |_, _, cx| {
                                 this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
                             }),

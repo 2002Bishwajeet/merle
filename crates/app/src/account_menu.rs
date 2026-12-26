@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::account_trouble::Trouble;
-use crate::components::{Avatar, address_line, address_lines};
+use crate::components::{Avatar, Hint, Hinted as _, address_line, address_lines};
 use crate::inbox::{AddAccount, Inbox};
 use crate::mail::AccountState;
 use crate::photo::Photo;
@@ -160,7 +160,7 @@ pub(crate) fn account_button(
                 .size(theme::accounts::button_size())
                 .p_0()
                 .rounded(theme.radius_full())
-                .tooltip(tooltip)
+                .hint(Hint::new(tooltip), cx)
                 .child(
                     div()
                         .relative()
@@ -186,7 +186,9 @@ pub(crate) fn account_button(
                         }),
                 )
         }
-        None => button.icon(Icon::new(IconName::CircleUser)).tooltip("Accounts"),
+        None => button
+            .icon(Icon::new(IconName::CircleUser))
+            .hint(Hint::new("Accounts"), cx),
     };
     button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
         let show = |card: &Card| {

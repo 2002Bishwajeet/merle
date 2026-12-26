@@ -565,18 +565,20 @@ impl Agents {
         self.allows(account, AgentAccess::Read)
     }
 
-    /// Junk and Trash are hidden unless the user shows them: junk is where injected
-    /// instructions hide.
     pub fn sees_mailbox(&self, account: AccountId, mailbox: &str, role: Option<MailboxRole>) -> bool {
-        self.sees_account(account)
-            && self
-                .mailboxes
-                .iter()
-                .find(|access| access.account == account && access.mailbox == mailbox)
-                .map_or(
-                    role != Some(MailboxRole::Trash) && !holds_junk(mailbox, role),
-                    |access| access.visible,
-                )
+        self.sees_account(account) && self.shows_mailbox(account, mailbox, role)
+    }
+
+    /// Whether `mailbox` is among those agents see once they see its account. Junk and Trash are
+    /// hidden unless the user shows them: junk is where injected instructions hide.
+    pub fn shows_mailbox(&self, account: AccountId, mailbox: &str, role: Option<MailboxRole>) -> bool {
+        self.mailboxes
+            .iter()
+            .find(|access| access.account == account && access.mailbox == mailbox)
+            .map_or(
+                role != Some(MailboxRole::Trash) && !holds_junk(mailbox, role),
+                |access| access.visible,
+            )
     }
 
     pub fn decrypts(&self, account: AccountId) -> bool {

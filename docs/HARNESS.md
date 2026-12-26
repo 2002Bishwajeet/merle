@@ -4,7 +4,7 @@
 
 `scripts/gate.sh` is the definition of done. It runs:
 - migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `ergane ci-gate` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
-- patched copies (`scripts/harness/patches.sh`): Cargo uses every crate in `third_party/`, so an upgrade can't drop our fix;
+- patched copies (`scripts/harness/patches.sh`): Cargo uses every crate in `third_party/`, and no published version of one next to it, so an upgrade can't drop our fix. `scripts/harness/patches-test.sh` checks it against made-up lockfiles;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo nextest run`, with the tests of the patched copies when everything is checked;

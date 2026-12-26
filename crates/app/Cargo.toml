@@ -120,6 +120,10 @@ tempfile = "3"
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["io-util", "rt"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Empty off a Mac. Cargo can test our copy in third_party/ on Linux only when something here depends on it.
+gpui-pre-apple = "0.3"
+
 [lints]
 workspace = true
 
