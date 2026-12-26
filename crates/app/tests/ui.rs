@@ -2774,7 +2774,7 @@ async fn settings_offers_a_new_key_to_an_address_whose_key_cannot_sign(cx: &mut 
         let accounts = store.accounts().unwrap();
         owner.clone_from(&accounts[0].identities.default_identity().email);
         TestKey::with_signing_subkey(&[&owner])
-            .bind(Subkey::Signing, 1, Some(10))
+            .revoke_subkey(Subkey::Signing, 1)
             .save(&mut app::openpgp::Keys(store));
     })
     .await;
