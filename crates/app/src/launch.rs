@@ -57,7 +57,6 @@ fn xdg_open(
                 false
             }
         };
-        // Nobody listens for how a file's program ended.
         let _ = done.send_blocking(succeeded);
     });
     opened
@@ -65,15 +64,7 @@ fn xdg_open(
 
 /// A link clicked in the simplified text, opened on the clicks GPUI Kit opens one on by itself.
 pub(crate) fn link(url: &str, event: &gpui_kit::ClickEvent, cx: &App) {
-    let opens = match event {
-        gpui_kit::ClickEvent::Mouse(click) => matches!(
-            click.up.button,
-            gpui_kit::MouseButton::Left | gpui_kit::MouseButton::Middle
-        ),
-        gpui_kit::ClickEvent::Keyboard(_) => true,
-        gpui_kit::ClickEvent::Touch(click) => !click.long_press,
-    };
-    if opens {
+    if event.standard_click() || event.is_middle_click() {
         self::url(url, cx);
     }
 }
