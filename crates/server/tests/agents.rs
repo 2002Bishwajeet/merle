@@ -179,12 +179,12 @@ fn a_token_is_created_listed_and_revoked_from_the_command_line() {
 }
 
 #[test]
-fn a_token_cannot_be_given_the_send_scope() {
+fn a_token_gets_only_known_scopes_and_send_only_with_a_page_to_approve_on() {
     let home = Home::new();
     drop(home.store());
     for (scopes, why) in [
-        ("send", "send"),
-        ("read,send_email", "send"),
+        ("send", "public-host"),
+        ("read,send_email", "send_email"),
         ("everything", "everything"),
         ("read,", "scope"),
         ("Read", "Read"),

@@ -14,7 +14,7 @@ use engine::{
     SmtpServer, TlsMode,
 };
 use jiff::Timestamp;
-use mail_mcp::{ScopeError, check_scope};
+use mail_mcp::{SEND_SCOPE, ScopeError, check_scope};
 use mail_service::autoconfig::HttpNet;
 use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
@@ -44,6 +44,11 @@ pub(crate) enum Command {
     /// Opens an account to agents, to read, or closes it; or shows or hides one of its mailboxes.
     ShowAgents(AccountId, Option<String>, bool),
     ListAgents,
+    /// How far agents may go with an account, by the word for it.
+    AllowAgents(AccountId, AgentAccess),
+    /// Lets agents write to an address, or not any more.
+    AllowRecipient(String, bool),
+    ListRecipients,
     /// A label and scopes.
     CreateToken(String, Vec<String>),
     ListTokens,
@@ -127,6 +132,10 @@ pub(crate) enum Failed {
         "the server has no address that a passkey could be for: set public-host, public-port and gateway in merle.conf"
     )]
     NoAddress,
+    #[error(
+        "an agent can only ask to send where you can approve it: set public-host, public-port and gateway in merle.conf"
+    )]
+    NoApprovalPage,
     #[error("agents can't see account {id}: open it to them first with `agents show {id}`", id = .0.0)]
     Closed(AccountId),
     #[error("it is done, but isn't in the client log: {0}")]
@@ -181,7 +190,35 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
         }
         Command::ShowAgents(id, mailbox, visible) => show_agents(&mut store, id, mailbox.as_deref(), visible),
         Command::ListAgents => list_agents(&store),
+        Command::AllowAgents(id, access) => {
+            stored(&store, id)?;
+            store.change_settings(|settings| settings.agents.set_access(id, access))?;
+            say(&format!("agents may {} with account {}", access.key(), id.0));
+            let allowed = client_action("agents.allow", Some(id), None, &format!("ok, {}", access.key()));
+            store.log_client_action(&allowed).map_err(Failed::Unlogged)
+        }
+        Command::AllowRecipient(email, allowed) => {
+            store.change_settings(|settings| settings.agents.allow_recipient(&email, allowed))?;
+            let action = if allowed {
+                "agents.recipient_add"
+            } else {
+                "agents.recipient_remove"
+            };
+            logged(&mut store, action, None, None)
+        }
+        Command::ListRecipients => {
+            let recipients = store.settings()?.agents.recipients;
+            Ok(print(
+                &recipients
+                    .iter()
+                    .map(|email| record(&[email]))
+                    .collect::<String>(),
+            )?)
+        }
         Command::CreateToken(label, scopes) => {
+            if scopes.iter().any(|scope| scope == SEND_SCOPE) && config.public.is_none() {
+                return Err(Failed::NoApprovalPage);
+            }
             create_token(&mut store, &passwords?.token_key()?, &label, &scopes)
         }
         Command::ListTokens => list_tokens(&store),

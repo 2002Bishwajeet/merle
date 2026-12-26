@@ -3,216 +3,25 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "common/gateway.rs"]
+mod gateway;
 #[path = "../../mcp/tests/common/mod.rs"]
 mod mcp;
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::net::UnixDatagram;
 use std::process::Command;
-use std::sync::Arc;
 use std::time::SystemTime;
 
-use common::{Home, Ran, Running, asked, random_secret, run, wait_until, with_mail};
-use engine::AccountId;
-use mail_mcp::testing::{Asked, Passkey};
-use mail_store::{Agreement, ClientAction};
+use common::{Home, Running, alice, asked, person, random_secret, run, with_mail};
+use engine::{AccountId, LocalDraft};
+use gateway::{Owner, gateway, link, wait_until_open, web};
+use mail_store::{Agreement, AskedBy, ClientAction, SEND_WAITS};
 use rmcp::ServiceExt as _;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::auth::{AuthClient, AuthorizationRequest, OAuthState};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rustls::{ServerConnection, StreamOwned};
 use serde_json::{Value, json};
-
-/// The one header a gateway has to add, and what it says of the test itself.
-const FORWARDED: &str = "X-Forwarded-For: 127.0.0.1\r\n";
-
-/// A gateway with a certificate, whose own page is the document an agent describes itself with.
-struct Gateway {
-    /// Its name, with its port.
-    host: String,
-    server: SocketAddr,
-}
-
-impl Gateway {
-    fn origin(&self) -> String {
-        format!("https://{}", self.host)
-    }
-
-    fn client(&self) -> String {
-        format!("https://{}/agent.json", self.host)
-    }
-
-    /// The lines that let the server be reached through it.
-    fn settings(&self) -> String {
-        let (host, port) = (&self.host, self.server.port());
-        format!("public-host = {host}\npublic-port = {port}\ngateway = 127.0.0.1\n")
-    }
-}
-
-/// Starts a gateway in front of the server of `home`, and says so to the server.
-fn gateway(home: &Home) -> Gateway {
-    let identity = mail_smime::testing::self_signed("gateway@rust-mail.test");
-    let certificate = identity.certificate().to_der().unwrap();
-    let tls = fixture::server_tls_config(certificate, identity.key_der().to_vec());
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let server = free.local_addr().unwrap();
-    let gateway = Gateway {
-        host: format!("localhost:{port}"),
-        server,
-    };
-    let document = json!({
-        "client_id": gateway.client(),
-        "client_name": "Test agent",
-        "redirect_uris": ["http://localhost/callback"],
-    })
-    .to_string();
-    std::thread::spawn(move || {
-        for client in listener.incoming() {
-            let connection = ServerConnection::new(Arc::clone(&tls)).unwrap();
-            let (stream, document) = (StreamOwned::new(connection, client.unwrap()), document.clone());
-            std::thread::spawn(move || pass_on(BufReader::new(stream), server, &document));
-        }
-    });
-    drop(home.store());
-    std::fs::write(home.profile.join("merle.conf"), gateway.settings()).unwrap();
-    gateway
-}
-
-/// Hands one request to the `server` and its answer back.
-fn pass_on(
-    mut client: BufReader<StreamOwned<ServerConnection, TcpStream>>,
-    server: SocketAddr,
-    document: &str,
-) -> std::io::Result<()> {
-    let (mut head, mut length) = (String::new(), 0);
-    loop {
-        let start = head.len();
-        client.read_line(&mut head)?;
-        let line = head[start..].to_ascii_lowercase();
-        if let Some(value) = line.strip_prefix("content-length:") {
-            length = value.trim().parse().map_err(std::io::Error::other)?;
-        }
-        if line.trim().is_empty() {
-            head.truncate(start);
-            break;
-        }
-    }
-    let mut body = vec![0; length];
-    client.read_exact(&mut body)?;
-    let answer = if head.starts_with("GET /agent.json ") {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{document}",
-            document.len()
-        )
-        .into_bytes()
-    } else {
-        let mut server = TcpStream::connect(server)?;
-        server.write_all(format!("{head}{FORWARDED}\r\n").as_bytes())?;
-        server.write_all(&body)?;
-        let mut answer = Vec::new();
-        server.read_to_end(&mut answer)?;
-        answer
-    };
-    client.get_mut().write_all(&answer)?;
-    client.get_mut().conn.send_close_notify();
-    client.get_mut().flush()
-}
-
-/// The browser of the owner, who has a passkey.
-struct Owner {
-    web: reqwest::Client,
-    origin: String,
-    passkey: Passkey,
-}
-
-fn web() -> reqwest::Client {
-    fixture::give_reqwest_tls();
-    let web = reqwest::Client::builder().tls_danger_accept_invalid_certs(true);
-    web.redirect(reqwest::redirect::Policy::none()).build().unwrap()
-}
-
-impl Owner {
-    /// Adds a passkey with the `link` that the command line printed.
-    async fn with(link: &str) -> Owner {
-        let (page, code) = link.split_once('#').unwrap();
-        let mut owner = Owner {
-            web: web(),
-            origin: page.strip_suffix("/passkey").unwrap().to_owned(),
-            passkey: Passkey::generate(),
-        };
-        assert!(owner.web.get(page).send().await.unwrap().status().is_success());
-        let started = owner.posts("/passkey/start", &json!({ "code": code })).await;
-        let shown = owner.shows(&started["challenge"], &started["party"], true);
-        owner
-            .posts("/passkey/finish", &json!({ "code": code, "passkey": shown }))
-            .await;
-        owner
-    }
-
-    fn shows(&mut self, challenge: &Value, party: &Value, new: bool) -> Value {
-        let (challenge, party) = (challenge.as_str().unwrap(), party.as_str().unwrap());
-        if new {
-            self.passkey.add(&Asked::to_add(&self.origin, party, challenge))
-        } else {
-            self.passkey
-                .sign_in(&Asked::to_sign_in(&self.origin, party, challenge))
-        }
-    }
-
-    async fn posts(&self, path: &str, body: &Value) -> Value {
-        let request = self
-            .web
-            .post(format!("{}{path}", self.origin))
-            .header("origin", &self.origin);
-        let answer = request.json(body).send().await.unwrap();
-        let (status, said) = (answer.status(), answer.text().await.unwrap());
-        assert!(status.is_success(), "{path}: {status} {said}");
-        serde_json::from_str(&said).unwrap()
-    }
-
-    /// Opens the `page` an agent sent the browser to, and allows it to read and draft. Where the browser goes then,
-    /// and the ticket of the consent.
-    async fn allows(&mut self, page: &str) -> (String, String) {
-        let shown = self.web.get(page).send().await.unwrap().text().await.unwrap();
-        let data = |name: &str| {
-            let (_, rest) = shown.split_once(&format!("data-{name}=\"")).unwrap();
-            json!(rest.split('"').next().unwrap())
-        };
-        let passkey = self.shows(&data("challenge"), &data("party"), false);
-        let request = page.split_once('?').unwrap().1;
-        let asked = self
-            .posts(
-                "/authorize/sign-in",
-                &json!({ "request": request, "passkey": passkey }),
-            )
-            .await;
-        assert_eq!(
-            (&asked["client"], &asked["is_local"]),
-            (&json!("Test agent"), &json!(true))
-        );
-        let ticket = asked["ticket"].as_str().unwrap().to_owned();
-        let decision = json!({
-            "ticket": ticket, "allow": true, "label": "Notes", "scopes": asked["scopes"], "accounts": [1],
-        });
-        let decided = self.posts("/authorize/decide", &decision).await;
-        (decided["location"].as_str().unwrap().to_owned(), ticket)
-    }
-}
-
-/// The link that `passkey add` printed.
-fn link(ran: Ran) -> String {
-    let printed = ran.printed();
-    let link = printed.trim_end().strip_prefix("passkey\t").unwrap();
-    link.to_owned()
-}
-
-fn wait_until_open(server: &Running, gateway: &Gateway) {
-    let answers = || TcpStream::connect(gateway.server).is_ok();
-    wait_until("open endpoint", answers, || server.log());
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_client_signs_in_through_a_gateway_and_calls_a_tool() {
@@ -282,6 +91,45 @@ fn the_public_endpoint_runs_only_with_a_gateway_and_a_way_to_sign_in() {
     }
     std::fs::write(home.profile.join("merle.conf"), "").unwrap();
     assert!(asked(&home, "passkey add").failed(1).contains("merle.conf"));
+}
+
+#[test]
+fn an_expired_send_is_logged_and_told_to_the_journal() {
+    let home = Home::new();
+    with_mail(&home, "Lunch at noon");
+    let (mut store, passwords) = home.open();
+    let key = passwords.token_key().unwrap();
+    let then = SystemTime::now() - SEND_WAITS;
+    let (grant, _) = store.create_local_token("notes", &["send"], &key, then).unwrap();
+    let mut draft = LocalDraft {
+        to: vec![person("grace@example.org")],
+        subject: "Lunch".into(),
+        ..LocalDraft::new(0, alice().id, person("ada@example.org"))
+    };
+    let by = AskedBy {
+        grant,
+        client: "test",
+        source: "192.0.2.1",
+    };
+    let send = store.queue_send(&mut draft, by, &[1; 32], then).unwrap().unwrap();
+    let server = home.start();
+    // What the unit writes to standard error is the journal.
+    server.wait_for_log(&format!("send {send} of the grant {grant} expired unanswered"));
+    server.stop("TERM").cleanly();
+    let logged = store.client_log(1).unwrap().remove(0);
+    let ClientAction {
+        action,
+        account,
+        outcome,
+        source,
+        ..
+    } = &logged;
+    assert_eq!(
+        (&**action, *account, logged.grant),
+        ("send.expire", Some(alice().id), Some(grant))
+    );
+    assert_eq!((&**outcome, &**source), (&*format!("ok, send {send}"), "server"));
+    assert!(store.draft(draft.id).unwrap().is_none());
 }
 
 #[test]
@@ -474,6 +322,8 @@ async fn no_secret_of_a_grant_is_in_the_log_at_trace_level() {
         );
     }
 
+    let session = owner.signs_in_to_approve().await;
+
     let log = server.stop("TERM").cleanly();
     for marker in ["the owner signed in with passkey 1", "is revoked, as a code"] {
         assert!(log.contains(marker), "no {marker:?} in {log}");
@@ -497,6 +347,8 @@ async fn no_secret_of_a_grant_is_in_the_log_at_trace_level() {
             ("access token", &access),
             ("first refresh token", &refresh),
             ("refresh token", &secret(&second, "refresh_token")),
+            ("session", &session.cookie),
+            ("token of the session", &session.token),
             ("mail", &line),
             ("address", fixture::ALICE.email),
         ] {

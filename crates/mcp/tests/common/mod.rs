@@ -95,7 +95,8 @@ pub async fn call<H: ClientHandler>(
         .unwrap()
 }
 
-/// Whether agents can't send here, as over HTTP until #664, whatever the user allows, so a test about sending has nothing to test.
+/// Whether agents can't send here, whatever the user allows, as over HTTP with no page to approve on. The sends of
+/// remote/approval.rs have one.
 pub fn sending_is_off() -> bool {
     over_http()
 }
