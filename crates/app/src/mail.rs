@@ -49,6 +49,9 @@ const QUIT_SEND: Duration = Duration::from_secs(30);
 const SNIPPETS_PER_BATCH: usize = 50;
 /// How often the store is checked for what agents did over MCP, which runs in its own process.
 const AGENT_CHECK: Duration = Duration::from_secs(1);
+/// The time between two [`MailEvent::Changed`] for what sync and filing report, each of which lists
+/// the mail shown again.
+pub(crate) const REPORTS_APART: Duration = Duration::from_millis(400);
 
 /// A page of a server search, with the search to go on with, or `None` if the mail runtime
 /// stopped before it answered.
@@ -435,6 +438,10 @@ pub struct Mail {
     #[cfg(test)]
     pub(crate) fake_imap: Option<engine::testing::FakeServer>,
     _listening: Task<()>,
+    /// Runs for [`REPORTS_APART`] after a report was announced.
+    announced_report: Option<Task<()>>,
+    /// Whether more was reported meanwhile.
+    owes_report: bool,
     _quitting: Subscription,
     /// Wakes the snoozed mail next due.
     waking: Option<Task<()>>,
@@ -503,6 +510,8 @@ impl Mail {
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
                 waking: None,
                 giving_back: None,
+                announced_report: None,
+                owes_report: false,
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: None,
@@ -879,12 +888,14 @@ impl Mail {
         Some(unread)
     }
 
-    /// Whether a sync, a body download, a send or an account's removal is under way.
+    /// Whether a sync, a body download, a send or an account's removal is under way, or something
+    /// reported isn't announced yet.
     pub fn busy(&self) -> bool {
         self.accounts.iter().any(|state| state.status == Status::Syncing)
             || self.fetches.values().any(|fetch| matches!(fetch, Fetch::Pending))
             || !self.sending.is_empty()
             || !self.removing.is_empty()
+            || self.owes_report
     }
 
     /// Picks up accounts saved in the store since it was opened.
@@ -2396,11 +2407,12 @@ impl Mail {
 
     pub(crate) fn receive(&mut self, reports: Vec<Report>, cx: &mut Context<Self>) {
         let mut changed = false;
+        let mut reported = false;
         let mut in_step = false;
         for report in reports {
             match report {
                 Report::Sync(account, event) => {
-                    changed = true;
+                    reported = true;
                     let mut progress = None;
                     let status = Status::after(&event, self.is_pop3(account));
                     match event {
@@ -2457,12 +2469,12 @@ impl Mail {
                     }
                 }
                 Report::Checking(account) => {
-                    changed = true;
+                    reported = true;
                     self.set_status(account, Status::Syncing);
                     self.show_checking(account);
                 }
                 Report::Stopped(account, status) => {
-                    changed = true;
+                    reported = true;
                     self.set_status(account, status);
                 }
                 Report::Body(account, message, result) => {
@@ -2481,7 +2493,8 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
-                Report::Filtered | Report::Delivering => changed = true,
+                Report::Filtered => reported = true,
+                Report::Delivering => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;
                     for (draft, outcome) in outcomes {
@@ -2492,11 +2505,32 @@ impl Mail {
         }
         if changed {
             cx.emit(MailEvent::Changed);
+        } else if reported {
+            self.announce_report(cx);
         }
         if in_step || self.giving_back.is_some() {
             self.give_memory_back_soon(cx);
         }
         cx.notify();
+    }
+
+    /// Says that the mail changed, now or [`REPORTS_APART`] after it was last said here.
+    fn announce_report(&mut self, cx: &mut Context<Self>) {
+        if self.announced_report.is_some() {
+            self.owes_report = true;
+            return;
+        }
+        cx.emit(MailEvent::Changed);
+        self.announced_report = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REPORTS_APART).await;
+            this.update(cx, |mail, cx| {
+                mail.announced_report = None;
+                if std::mem::take(&mut mail.owes_report) {
+                    mail.announce_report(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// `reported` as part of its mailbox's [`Mail::history`]: all of it once none is left, until the
