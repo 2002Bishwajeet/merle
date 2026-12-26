@@ -4,8 +4,6 @@ use std::time::Duration;
 
 use gpui_kit::App;
 
-use crate::Mail;
-
 /// How long the mail stays quiet before memory is given back. By then the account's idle jobs have
 /// closed their store connections, so the pages those cached go too.
 pub(crate) const QUIET: Duration = mail_service::IDLE_STORE.saturating_add(Duration::from_secs(2));
@@ -28,10 +26,15 @@ pub fn limit_kept_memory() {
     }
 }
 
-/// Has the kept mail give memory back once it is quiet, as when its window closed to the tray.
+/// Has the kept mail give memory back once it is quiet, as when a window closed to the tray. With no
+/// window left, the program's own code is handed back then too.
 pub fn give_back_soon(cx: &mut App) {
     if let Some(mail) = crate::kept_mail(cx).cloned() {
-        mail.update(cx, Mail::give_memory_back_soon);
+        let closed = cx.windows().is_empty();
+        mail.update(cx, |mail, cx| {
+            mail.code_unused |= closed;
+            mail.give_memory_back_soon(cx);
+        });
     }
 }
 
@@ -50,8 +53,107 @@ pub(crate) fn give_back() {
     }
 }
 
+/// Drops the pages of the program's own file that are still as the disk has them, on Linux: after a
+/// start most of its code is resident and a Merle in the tray runs little of it. Linux reads a page
+/// again when it is needed. Call it off the UI thread. Returns the bytes named to the kernel.
+pub(crate) fn give_code_back() -> usize {
+    #[cfg(test)]
+    CODE_GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[allow(unused_mut)] // guard: only Linux adds to it
+    let mut dropped = 0;
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let ours = give_code_back as *const () as usize;
+        let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
+            return 0;
+        };
+        for range in unchanged_code(&smaps, ours) {
+            #[allow(unsafe_code)]
+            // SAFETY: `range` is a private mapping of the program's own file that nothing may write
+            // and nothing wrote, so the pages read again from disk hold the same bytes. It stays
+            // mapped while the program runs.
+            let done = unsafe {
+                libc::madvise(
+                    std::ptr::without_provenance_mut(range.start),
+                    range.len(),
+                    libc::MADV_DONTNEED,
+                )
+            };
+            if done == 0 {
+                dropped += range.len();
+            }
+        }
+    }
+    dropped
+}
+
+/// The mappings in `smaps` (`/proc/self/smaps`) of the file that holds the address `ours`, which are
+/// readable, private and not writable, and no page of which was ever written. The loader writes the
+/// relocations into pages it then makes read-only: they are anonymous, or in swap, and dropping them
+/// would lose what it wrote.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
+fn unchanged_code(smaps: &str, ours: usize) -> Vec<std::ops::Range<usize>> {
+    struct Mapping<'a> {
+        range: std::ops::Range<usize>,
+        permissions: &'a str,
+        file: (&'a str, &'a str),
+        written: bool,
+    }
+    let mut mappings: Vec<Mapping> = Vec::new();
+    for line in smaps.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(first) = fields.next() else {
+            continue;
+        };
+        // A field of the mapping above, as `Anonymous:  4 kB`.
+        if let Some(name) = first.strip_suffix(':') {
+            if matches!(name, "Anonymous" | "Swap")
+                && fields.next() != Some("0")
+                && let Some(mapping) = mappings.last_mut()
+            {
+                mapping.written = true;
+            }
+            continue;
+        }
+        let range = first.split_once('-').and_then(|(start, end)| {
+            let at = |hex| usize::from_str_radix(hex, 16).ok();
+            Some(at(start)?..at(end)?)
+        });
+        let permissions = fields.next();
+        let (device, inode) = (fields.nth(1), fields.next());
+        if let (Some(range), Some(permissions), Some(device), Some(inode)) =
+            (range, permissions, device, inode)
+        {
+            mappings.push(Mapping {
+                range,
+                permissions,
+                file: (device, inode),
+                written: false,
+            });
+        }
+    }
+    let Some(file) = mappings
+        .iter()
+        .find(|mapping| mapping.range.contains(&ours))
+        .map(|mapping| mapping.file)
+        .filter(|&(_, inode)| inode != "0")
+    else {
+        return Vec::new();
+    };
+    mappings
+        .into_iter()
+        .filter(|mapping| {
+            let permissions = mapping.permissions.as_bytes();
+            mapping.file == file && !mapping.written && matches!(permissions, [b'r', b'-', _, b'p'])
+        })
+        .map(|mapping| mapping.range)
+        .collect()
+}
+
 #[cfg(test)]
 static GIVEN_BACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static CODE_GIVEN_BACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How often this process gave memory back.
 #[cfg(test)]
@@ -65,7 +167,7 @@ mod tests {
     use gpui_kit::{Entity, TestAppContext};
 
     use super::*;
-    use crate::Profile;
+    use crate::{Mail, Profile};
 
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>, AccountId) {
         let directory = tempfile::tempdir().unwrap();
@@ -143,6 +245,98 @@ mod tests {
             [halfway, busy, quiet, given_back_after(cx, 10 * QUIET)],
             [0, 0, 1, 1]
         );
+    }
+
+    fn code_given_back() -> usize {
+        CODE_GIVEN_BACK.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A profile whose mail is kept, with no window, as in the tray.
+    fn in_tray(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>, AccountId) {
+        let (directory, mail, account) = open(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            crate::keep_mail(mail.clone(), cx);
+        });
+        (directory, mail, account)
+    }
+
+    #[gpui_kit::test]
+    fn code_is_handed_back_once_for_each_closing(cx: &mut TestAppContext) {
+        let (_directory, mail, account) = in_tray(cx);
+        cx.update(give_back_soon);
+        let after = |cx: &mut TestAppContext| {
+            given_back_after(cx, QUIET);
+            code_given_back()
+        };
+        let closed = after(cx);
+        mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
+        let synced = after(cx);
+        cx.update(give_back_soon);
+        let closed_again = after(cx);
+        assert_eq!([closed, synced, closed_again], [1, 1, 2]);
+    }
+
+    #[gpui_kit::test]
+    fn code_is_kept_while_a_window_is_open_or_on_its_way(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account) = in_tray(cx);
+        cx.update(|cx| {
+            give_back_soon(cx);
+            cx.set_global(crate::MainWindow::Opening(None));
+        });
+        given_back_after(cx, QUIET);
+        let coming = code_given_back();
+        cx.update(|cx| {
+            cx.remove_global::<crate::MainWindow>();
+            give_back_soon(cx);
+            crate::open_inbox(None, cx);
+        });
+        cx.run_until_parked();
+        given_back_after(cx, QUIET);
+        let open = code_given_back();
+        cx.update(give_back_soon);
+        given_back_after(cx, QUIET);
+        assert_eq!([coming, open, code_given_back()], [0, 0, 0]);
+    }
+
+    #[test]
+    fn only_the_programs_unchanged_read_only_mappings_are_picked() {
+        let mapping = |range: &str, permissions: &str, inode: u32, anonymous: u32, swap: u32| {
+            format!(
+                "{range} {permissions} 00000000 08:02 {inode} /usr/bin/merle (deleted)\n\
+                 Size:  4 kB\nAnonymous:  {anonymous} kB\nSwap:  {swap} kB\nVmFlags: rd mr\n"
+            )
+        };
+        let smaps = [
+            mapping("1000-2000", "r--p", 7, 0, 0),
+            mapping("2000-5000", "r-xp", 7, 0, 0),
+            // Relocated when the program was loaded, then made read-only; in memory or in swap.
+            mapping("5000-6000", "r--p", 7, 4, 0),
+            mapping("6000-7000", "r--p", 7, 0, 4),
+            mapping("7000-8000", "rw-p", 7, 0, 0),
+            mapping("8000-9000", "r--s", 7, 0, 0),
+            mapping("9000-a000", "---p", 7, 0, 0),
+            mapping("a000-b000", "r-xp", 8, 0, 0),
+            mapping("b000-c000", "r--p", 0, 0, 0),
+        ]
+        .concat();
+        assert_eq!(
+            unchanged_code(&smaps, 0x2004),
+            vec![0x1000..0x2000, 0x2000..0x5000]
+        );
+        assert!(unchanged_code(&smaps, 0xb004).is_empty(), "no file");
+        assert!(unchanged_code(&smaps, 0xf000).is_empty(), "no mapping");
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_programs_own_code_is_handed_back_and_read_again() {
+        // A table of pointers: relocated at load, so dropping its pages would break it.
+        static NAMES: [&str; 2] = ["code", "data"];
+        let dropped = give_code_back();
+        assert!(dropped > 0);
+        assert_eq!(std::hint::black_box(&NAMES).join(" "), "code data");
     }
 
     #[gpui_kit::test]

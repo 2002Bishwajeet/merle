@@ -275,6 +275,7 @@ The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so ou
 | Authorization requests and client metadata documents, and what a browser says of a passkey | #380 | `authorization` |
 | S/MIME messages and certificates. No agent tool opens them | #388 | None yet |
 | API bodies | #388, #389 | None yet |
+| The address the owner pastes to end a sign-in with Google | #381 | `oauth` |
 
 The two targets of #379 ran for 10 minutes each on 25 December 2026 without a crash (522 975 and 805 400 inputs, at most 527 MB). A decoder that panics refuses the attachment, so `attachments` finds hangs, runaway memory and aborts.
 
@@ -390,7 +391,7 @@ An issue isn't done until its tests cover its row. Each of these issues links he
 | #376 | AUTH-13 (from the CLI: root or the server's own user), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
 | #379 | AUTH-1, AUTH-2, AUTH-8 and AUTH-9 for local tokens, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, REQ-16 for local tokens, from the CLI, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-3, AGENT-6, AGENT-7, LOG-1 to LOG-6, FUZZ-1, and the ignored advisories checked again |
 | #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-16 for grants, REQ-18 for its own pages, REQ-14, REQ-15 and REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-1, SEC-2, SEC-7, AGENT-2, AGENT-3, AGENT-4 if a grant can carry `send` by then, LOG-1, LOG-2, LOG-4, LOG-5, FUZZ-1 |
-| #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-7, LOG-2, LOG-5. The sign-in opens no port |
+| #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-5, SEC-7, LOG-2, LOG-5, FUZZ-1. The sign-in opens no port |
 | #382 | NET-2 to NET-6, BOX-3 on the installed unit, and the whole checklist above |
 | #384 | AUTH-9, AUTH-12, AUTH-13, REQ-9, AGENT-3 to AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
 | #388 | AUTH-1, AUTH-10 to AUTH-13, REQ-1 to REQ-8, REQ-10, REQ-11, REQ-13 to REQ-18, NET-1, NET-4, NET-5, SEC-2, SEC-7, LOG-2 to LOG-6, FUZZ-1 |

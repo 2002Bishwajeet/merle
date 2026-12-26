@@ -1174,6 +1174,7 @@ pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
     crate::oauth::Client {
         authorize_url: "https://login.invalid/authorize".into(),
         token_url: endpoint.url.clone(),
+        device_url: Some(endpoint.url.clone()),
         client_id: "test-client".into(),
         client_secret: None,
         scope: "mail".into(),
@@ -1183,11 +1184,9 @@ pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
     }
 }
 
-/// Comes back from the browser to the sign-in that opened `url`, as the provider's redirect
-/// with `answer` (such as `code=c0de`) and the sign-in's state; the page shown.
-pub fn redirect_back(url: &str, answer: &str) -> String {
-    use std::io::{Read as _, Write as _};
-
+/// The address a browser that opened the sign-in's `url` ends on: the provider's redirect with
+/// `answer` (such as `code=c0de`) and the sign-in's state.
+pub fn redirect_of(url: &str, answer: &str) -> String {
     let query = url.split_once('?').map_or("", |(_, query)| query);
     let param = |name: &str| {
         query
@@ -1196,17 +1195,22 @@ pub fn redirect_back(url: &str, answer: &str) -> String {
             .map(crate::oauth::url_decode)
             .expect("the sign-in URL carries it")
     };
-    let redirect = param("redirect_uri");
-    let port: u16 = redirect
-        .rsplit(':')
-        .next()
-        .and_then(|port| port.trim_end_matches('/').parse().ok())
+    format!("{}?state={}&{answer}", param("redirect_uri"), param("state"))
+}
+
+/// Comes back from the browser to the sign-in that opened `url`, as [`redirect_of`] says; the page
+/// shown.
+pub fn redirect_back(url: &str, answer: &str) -> String {
+    use std::io::{Read as _, Write as _};
+
+    let address = redirect_of(url, answer);
+    let (port, path) = address
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split_once('/'))
         .expect("a loopback redirect names its port");
+    let port: u16 = port.parse().expect("a port is a number");
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the sign-in is listening");
-    let request = format!(
-        "GET /?state={}&{answer} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
-        param("state")
-    );
+    let request = format!("GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     stream
         .write_all(request.as_bytes())
         .expect("the sign-in takes the redirect");

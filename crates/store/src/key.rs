@@ -4,7 +4,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use engine::oauth::{Client, Grant, RefreshKeeper};
-use engine::{Credential, Provider, Secret};
+use engine::{Credential, Secret};
 use keyring_core::CredentialStore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -484,13 +484,9 @@ fn entry(
 }
 
 /// How `account` signs in, from the secret saved in `passwords` at sign-in: its password, or the
-/// refresh token of its OAuth grant, with this build's client.
-pub fn account_credential(passwords: Passwords, account: &engine::Account) -> Result<Credential> {
-    credential_in(passwords, account, account.oauth.and_then(Provider::client))
-}
-
-/// A refresh token the provider rotates replaces the one in `passwords`.
-pub(crate) fn credential_in(
+/// refresh token of its OAuth grant with `client`, which this build may not have. A refresh token
+/// the provider rotates replaces the one in `passwords`.
+pub fn account_credential(
     passwords: Passwords,
     account: &engine::Account,
     client: Option<Client>,
@@ -579,6 +575,8 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use engine::Provider;
+
     use super::*;
 
     #[cfg(windows)]
@@ -645,7 +643,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_account_whose_keyring_has_no_password_is_told_there_is_no_such_secret() {
-        let error = credential_in(Passwords::in_memory(), &account(7), None).unwrap_err();
+        let error = account_credential(Passwords::in_memory(), &account(7), None).unwrap_err();
         assert_eq!(error, Error::NoSuchSecret(7));
     }
 
@@ -670,7 +668,7 @@ pub(crate) mod tests {
     fn an_account_signs_in_with_the_password_the_app_saved() {
         let passwords = Passwords::in_memory();
         passwords.set("imap.example.com", "ada", "hunter2").unwrap();
-        let credential = credential_in(passwords, &account(1), None).unwrap();
+        let credential = account_credential(passwords, &account(1), None).unwrap();
         assert_eq!(credential.secret().expose(), "hunter2");
     }
 
@@ -682,7 +680,7 @@ pub(crate) mod tests {
         let failed = passwords.get("imap.example.com", "ada");
         assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
         passwords.fail_next("imap.example.com", "ada");
-        let refused = credential_in(passwords, &account(1), None).unwrap_err();
+        let refused = account_credential(passwords, &account(1), None).unwrap_err();
         assert!(
             matches!(refused, Error::Password(PasswordError::Read(_))),
             "{refused:?}"
@@ -782,7 +780,7 @@ pub(crate) mod tests {
         let mut account = account(1);
         account.oauth = Some(Provider::Google);
         let client = engine::testing::test_client(&endpoint);
-        let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap()
+        let Credential::OAuth(grant) = account_credential(passwords.clone(), &account, Some(client)).unwrap()
         else {
             panic!("an OAuth account signs in with a grant");
         };
@@ -805,7 +803,7 @@ pub(crate) mod tests {
         let mut account = account(1);
         account.oauth = Some(Provider::Microsoft);
         assert!(matches!(
-            credential_in(passwords, &account, None),
+            account_credential(passwords, &account, None),
             Err(Error::Key(_))
         ));
     }

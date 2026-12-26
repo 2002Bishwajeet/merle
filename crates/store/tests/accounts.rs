@@ -39,6 +39,22 @@ fn an_account_keeps_its_photo_and_start_of_trouble_when_it_is_saved_again() {
 }
 
 #[test]
+fn a_refused_sign_in_is_forgotten_once_the_account_works() {
+    let mut store = open().store;
+    let since = |seconds| Some(UNIX_EPOCH + Duration::from_secs(seconds));
+    let mut refused = vec![store.login_refused(ACCOUNT).unwrap()];
+    store.set_failing_since(ACCOUNT, since(1)).unwrap();
+    store.set_login_refused(ACCOUNT).unwrap();
+    for failing in [since(2), None, since(3)] {
+        store.save_account(&account(1)).unwrap();
+        refused.push(store.login_refused(ACCOUNT).unwrap());
+        store.set_failing_since(ACCOUNT, failing).unwrap();
+    }
+    refused.push(store.login_refused(ACCOUNT).unwrap());
+    assert_eq!(refused, [false, true, true, false, false]);
+}
+
+#[test]
 fn a_removed_account_leaves_no_photo_to_the_next_with_its_number() {
     let mut store = open().store;
     store.set_account_photo(ACCOUNT, Some(b"png")).unwrap();

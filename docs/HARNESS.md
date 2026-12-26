@@ -36,6 +36,7 @@ It writes its result to `.harness/gate.json`.
 - `authorization`: what an agent's client and a browser hand the sign-in of `merle-server`: an authorization request with the client's document, a token request, and a passkey's answer;
 - `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
 - `mime`: a raw message through `crates/mime`'s parser and decoders;
+- `oauth`: the address pasted to end a sign-in on a server;
 - `pgp`: a raw message through `crates/pgp`, as a protected message and as each form of key;
 - `sanitize`: HTML through the sanitiser. Its output, parsed again, must hold no script, event handler or fetchable URL.
 
@@ -49,6 +50,8 @@ UI changes are verified headlessly:
 - GPUI test contexts for interaction;
 - the app's driver under `xvfb-run` for scripted flows that end in screenshots (`scripts/ui-check.sh`, `scripts/ui/*.txt`);
 - `scripts/rss.sh` for memory.
+
+On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (`Private_Dirty` in `/proc/<pid>/smaps_rollup`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
 
