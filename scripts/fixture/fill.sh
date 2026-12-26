@@ -30,11 +30,23 @@ messages() {
       printf "\r\n"
     }'
 }
-# openssl fails when the server hangs up after LOGOUT, so only the answer counts.
-answer=$({
-  printf 'a LOGIN bob@%s bob-fixture-pw\r\n' "$DOMAIN"
-  LC_ALL=C messages "$1"
-  printf 'c LOGOUT\r\n'
-} | openssl s_client -quiet -connect "127.0.0.1:$IMAPS_PORT" 2>/dev/null) || true
-grep -q '^b OK' <<<"$answer" || { echo "fixture: bob's Inbox refused the $1 messages: $answer" >&2; exit 1; }
+# The server takes only small literals before it has answered the login.
+coproc server { exec openssl s_client -quiet -connect "127.0.0.1:$IMAPS_PORT" 2>/dev/null; }
+exec {from}<&"${server[0]}" {to}>&"${server[1]}"
+# Waits for the answer to the command tagged $1, and fails unless it is OK.
+answered() {
+  local line
+  while IFS= read -r line <&"$from"; do
+    [[ $line = "$1 "* ]] || continue
+    [[ $line = "$1 OK"* ]] && return
+    break
+  done
+  echo "fixture: bob's Inbox took none of the messages: ${line:-the server hung up}" >&2
+  return 1
+}
+printf 'a LOGIN bob@%s bob-fixture-pw\r\n' "$DOMAIN" >&"$to"
+answered a
+LC_ALL=C messages "$1" >&"$to"
+answered b
+kill "$server_PID"
 echo "fixture: appended $1 messages to bob@$DOMAIN"

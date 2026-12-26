@@ -53,7 +53,7 @@ if [ $fixture != 0 ]; then
   for flow in "$PWD"/scripts/ui/fixture/first-launch/*.txt; do play "$flow"; done
   for flow in "$PWD"/scripts/ui/fixture/*.txt; do RUST_MAIL_HOME=$profile play "$flow"; done
   started=$SECONDS
-  if ! dbus-run-session -- "${xvfb[@]}" scripts/ui/memory.sh "$bin"; then
+  if ! dbus-run-session -- "${xvfb[@]}" scripts/ui/memory.sh "$bin" 9>&-; then
     if [ "$cargo_profile" = release ]; then echo "FAIL memory"; fail=1
     else echo "WARN memory, on the '$cargo_profile' profile; CI's release build decides"; fi
   fi

@@ -7,8 +7,9 @@
 #   Merle's own binary    the program's file, whatever it is called
 #   graphics driver code  the driver's libraries, which depend on the machine and not on the app
 #   everything else       other libraries and files, stacks, buffers shared with the display
-# Huge pages are a part of the rows above. Whether the system hands them out changes every number, so its setting is
-# printed too. Reads smaps: VmRSS in /proc/<pid>/status is an estimate that newer kernels let drift by tens of MB.
+# Huge pages are a part of the rows; whether the system hands them out changes every number, so its setting is printed
+# too. Memory moved to swap is in none of the rows, so a reading with much of it says little. Reads smaps: VmRSS in
+# /proc/<pid>/status is an estimate that newer kernels let drift by tens of MB.
 #   scripts/rss.sh <pid> <budget-MB> <what is measured>
 #   scripts/rss.sh growth <private MB after a first sync> <private MB after a restart> <allowed MB>
 set -uo pipefail
@@ -38,7 +39,8 @@ split_kb() {
     $1 == "Rss:" { print row, "rss", $2 }
     $1 == "Private_Clean:" || $1 == "Private_Dirty:" { print row, "private", $2 }
     $1 == "Private_Dirty:" { print row, "written", $2 }
-    $1 == "AnonHugePages:" { print row, "huge", $2 }' "$root/proc/$1/smaps"
+    $1 == "AnonHugePages:" { print row, "huge", $2 }
+    $1 == "SwapPss:" { print row, "swap", $2 }' "$root/proc/$1/smaps"
 }
 [ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure $what"; exit 2; }
 for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
@@ -59,6 +61,7 @@ for p in "$pid" $(pgrep -P "$pid"); do split_kb "$p" 2>/dev/null; done |
       line("everything else", "other")
       printf "  %-40s %5d %8d %8d %5d\n", "total", mb(all["pss"]), mb(all["private"]), mb(all["written"]), mb(all["rss"])
       printf "  %-40s %5d\n", "in huge pages, of the total", mb(all["huge"])
+      printf "  %-40s %5d\n", "moved to swap, not in the total", mb(all["swap"])
       printf "  transparent huge pages on this system: %s\n", thp == "" ? "none" : thp
       exit mb(all["pss"]) > budget
     }'

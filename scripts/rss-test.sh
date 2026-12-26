@@ -16,7 +16,8 @@ ln -s "/opt/my apps/merle" "$proc/exe"
 mapping() {
   echo "7f0000000000-7f0010000000 $1 00:00 0                  $2"
   printf '%s: %d kB\n' Rss $(($3 * 1024)) Pss $(($4 * 1024)) Pss_Dirty 999999 Shared_Clean 999999 \
-    Private_Clean $(($5 * 1024)) Private_Dirty $(($6 * 1024)) AnonHugePages $(($7 * 1024))
+    Private_Clean $(($5 * 1024)) Private_Dirty $(($6 * 1024)) AnonHugePages $(($7 * 1024)) \
+    Swap 999999 SwapPss 1024
   echo "VmFlags: rd wr mr"
 }
 {
@@ -56,6 +57,7 @@ RENDERER_HEAP=$tmp/renderer check split "splits memory by who holds it" 0 \
   " everything else 4 4 4 6" \
   " total 164 138 105 196" \
   " in huge pages, of the total 10" \
+  " moved to swap, not in the total 8" \
   " transparent huge pages on this system: always [madvise] never" \
   -- "$pid" 164 "after a restart"
 check budget "fails over the budget" 1 \

@@ -21,6 +21,7 @@ echo "account bob" | GPUI_KIT_DRIVER=stdin "$app" >"$work/app.log" 2>&1 || stop 
 for _ in $(seq 50); do grep -q ready "$work/tray.log" && break; sleep 0.1; done
 
 launch() {
+  rm -f "$RENDERER_HEAP"
   LD_PRELOAD=$work/renderer-heap.so "$app" >"$work/app.log" 2>&1 & pid=$!
 }
 # Waits until the app has used almost no CPU for 10 seconds, longer than the quiet it waits for before it gives memory
