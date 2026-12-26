@@ -339,6 +339,8 @@ pub enum KeyState {
     /// In use, but for 30 days at most.
     Expires(SystemTime),
     Expired(SystemTime),
+    /// It still signs, but what it encrypts with expired then.
+    EncryptionExpired(SystemTime),
     CannotEncrypt,
     CannotSign,
     Revoked,
@@ -367,7 +369,7 @@ impl KeyState {
             | Self::Revoked
             | Self::OtherAddress => Some(KeyStep::Create),
             Self::NotBackedUp => Some(KeyStep::BackUp),
-            Self::Expires(_) | Self::Expired(_) => Some(KeyStep::Extend),
+            Self::Expires(_) | Self::Expired(_) | Self::EncryptionExpired(_) => Some(KeyStep::Extend),
             Self::BackedUp(_) | Self::Certificate(Certified::SignsAndEncrypts) | Self::Replaced => None,
         }
     }
@@ -400,7 +402,12 @@ impl<'k> OwnKeys<'k, '_> {
         let signs = own_signing_key(self.keys, email, self.now);
         match (signs, own_encryption_key(self.keys, email, self.now)) {
             (Some(_), Some(key)) => (self.in_use(key), Some(key)),
-            (Some(key), None) => (KeyState::CannotEncrypt, Some(key)),
+            (Some(key), None) => {
+                let state = self
+                    .stopped_encrypting(key, email)
+                    .map_or(KeyState::CannotEncrypt, KeyState::EncryptionExpired);
+                (state, Some(key))
+            }
             (None, Some(key)) => (KeyState::CannotSign, Some(key)),
             (None, None) => match (self.lapsed(email), certificate) {
                 (Some((state, key)), _) => (state, Some(key)),
@@ -431,7 +438,7 @@ impl<'k> OwnKeys<'k, '_> {
     }
 
     fn in_use(&self, key: &PublicKey) -> KeyState {
-        match key.expires(self.now) {
+        match key.encrypts_until(self.now) {
             Some(at) if at <= self.now + EXPIRES_SOON => KeyState::Expires(at),
             _ => self
                 .backups
@@ -440,15 +447,24 @@ impl<'k> OwnKeys<'k, '_> {
         }
     }
 
+    /// When `key` stopped encrypting for `email`, if extending it is all that takes to encrypt again.
+    fn stopped_encrypting(&self, key: &PublicKey, email: &str) -> Option<SystemTime> {
+        match key.check_encrypts_for(email, self.now) {
+            Err(Unusable::Expired | Unusable::NoEncryptionSubkey) => {
+                key.encrypts_until(self.now).filter(|until| *until <= self.now)
+            }
+            _ => None,
+        }
+    }
+
     /// The key for `email` when none can be used now: the one that expired last, or else any.
     fn lapsed(&self, email: &str) -> Option<(KeyState, &'k PublicKey)> {
-        let expired = |key: &PublicKey| match key.check_encrypts_for(email, self.now) {
-            Err(Unusable::Expired) => key.expires(self.now),
-            _ => None,
-        };
         let theirs = self.keys.iter().filter(|key| key.has_email(email));
-        let key = theirs.max_by_key(|key| expired(key))?;
-        let state = match (expired(key), key.check_encrypts_for(email, self.now)) {
+        let key = theirs.max_by_key(|key| self.stopped_encrypting(key, email))?;
+        let state = match (
+            self.stopped_encrypting(key, email),
+            key.check_encrypts_for(email, self.now),
+        ) {
             (Some(at), _) => KeyState::Expired(at),
             (None, Err(Unusable::Revoked)) => KeyState::Revoked,
             _ => KeyState::CannotEncrypt,
@@ -911,7 +927,31 @@ mod tests {
                 Some(1),
             ),
             (
-                of(&[ann().bind(Subkey::Encryption, 1, Some(10))], false, None),
+                of(&[ann().bind(Subkey::Encryption, 1, Some(130))], true, None),
+                KeyState::Expires(day(130)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(&[ann().bind(Subkey::Encryption, 1, Some(10))], true, None),
+                KeyState::EncryptionExpired(day(10)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(
+                    &[TestKey::with_signing_subkey(&["ann@example.org"])
+                        .bind(Subkey::Encryption, 1, Some(10))
+                        .bind(Subkey::Signing, 1, Some(10))],
+                    true,
+                    None,
+                ),
+                KeyState::Expired(day(10)),
+                Some(KeyStep::Extend),
+                Some(0),
+            ),
+            (
+                of(&[ann().revoke_subkey(Subkey::Encryption, 1)], false, None),
                 KeyState::CannotEncrypt,
                 Some(KeyStep::Create),
                 Some(0),

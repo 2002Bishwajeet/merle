@@ -377,6 +377,35 @@ fn an_expiry_of_never_removes_the_date() {
 }
 
 #[test]
+fn a_key_encrypts_until_it_or_its_last_encryption_subkey_expires() {
+    let subkey = |days| ann().bind(Subkey::Encryption, 1, days);
+    let ends = [
+        ann(),
+        subkey(Some(10)),
+        subkey(Some(10)).certify(1, Some(5)),
+        subkey(Some(10)).certify(1, Some(30)),
+        subkey(Some(10)).renew_encryption_subkey(2),
+        subkey(Some(10)).revoke_subkey(Subkey::Encryption, 2),
+        TestKey::with_signing_subkey(&[ANN]).bind(Subkey::Signing, 1, Some(10)),
+    ]
+    .map(|key| key.public_key().encrypts_until(day(20)));
+    let until = in_two_years();
+    let (_, extended) = extended(&subkey(Some(10)), Some(until));
+    assert_eq!(
+        (
+            ends,
+            extended.encrypts_until(SystemTime::now()),
+            uses_now(&extended)
+        ),
+        (
+            [None, Some(day(10)), Some(day(5)), Some(day(10)), None, None, None],
+            Some(until),
+            (true, true)
+        )
+    );
+}
+
+#[test]
 fn an_expiry_set_twice_in_a_second_is_the_later_one() {
     let (mut store, key) = extended(&ann(), Some(in_two_years()));
     let key = set_expiry(&key.fingerprint(), None, &mut store).unwrap();

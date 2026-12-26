@@ -246,7 +246,7 @@ impl SettingsScreen {
             .get(&fingerprint)
             .map_or_else(|| "None yet".to_owned(), |at| dates::date(*at, now, &zone));
         let expires = key
-            .expires(now)
+            .encrypts_until(now)
             .map_or_else(|| "Never".to_owned(), |at| dates::full_date(at, &zone));
         let name = own.owner.as_ref().and_then(|owner| owner.name.clone());
         let email = key.emails().join(", ");
@@ -949,7 +949,7 @@ fn standing(state: KeyState) -> Standing {
         KeyState::NotBackedUp => "Not backed up".into(),
         KeyState::BackedUp(at) => format!("Backed up on {}", date(at)),
         KeyState::Expires(at) => format!("Expires on {}", date(at)),
-        KeyState::Expired(at) => format!("Expired on {}", date(at)),
+        KeyState::Expired(at) | KeyState::EncryptionExpired(at) => format!("Expired on {}", date(at)),
         KeyState::CannotEncrypt => "Can't encrypt".into(),
         KeyState::CannotSign => "Can't sign".into(),
         KeyState::Revoked => "Revoked".into(),
@@ -982,7 +982,7 @@ fn in_use(state: KeyState, cx: &App) -> (Option<IconName>, &'static str, Hsla) {
             return (None, "Not in use", theme.muted_foreground);
         }
         KeyState::Expired(_) => "Expired",
-        KeyState::CannotEncrypt => "Can't encrypt",
+        KeyState::EncryptionExpired(_) | KeyState::CannotEncrypt => "Can't encrypt",
         KeyState::CannotSign => "Can't sign",
         KeyState::Revoked => "Revoked",
     };
@@ -1029,6 +1029,9 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         }
         KeyState::Expired(_) => {
             "Nobody can encrypt to it any more, and your mail goes out unsigned. Extended, it works again."
+        }
+        KeyState::EncryptionExpired(_) => {
+            "Nobody can encrypt to it any more, though it still signs your mail. Extended, it works again."
         }
         KeyState::CannotEncrypt => {
             "People can't send you encrypted mail with this key. Create a new one, and this one stays to open old \

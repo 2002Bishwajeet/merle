@@ -320,7 +320,7 @@ fn keep_own_key(own: OwnKey, email: &str, store: &mut Store) -> Result<(), Strin
         OwnKey::NotBackedUp | OwnKey::BackedUp => key,
         OwnKey::Expires => key.certify(1, Some(today + 20)),
         OwnKey::Expired => key.certify(1, Some(today - 25)),
-        OwnKey::CannotEncrypt => key.bind(Subkey::Encryption, 1, Some(10)),
+        OwnKey::CannotEncrypt => key.revoke_subkey(Subkey::Encryption, 1),
         OwnKey::OtherAddress => TestKey::new(&["ada@example.net"]),
         OwnKey::Certificate => {
             let identity = Ca::new("Example CA").issue(email);

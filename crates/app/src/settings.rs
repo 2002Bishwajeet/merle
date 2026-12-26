@@ -1755,7 +1755,7 @@ mod tests {
     async fn an_account_whose_key_lapsed_says_whether_a_certificate_protects_its_mail(
         cx: &mut TestAppContext,
     ) {
-        use mail_pgp::testing::TestKey;
+        use mail_pgp::testing::{Subkey, TestKey};
         let mut advice = Vec::new();
         for (key, certificate) in [
             (TestKey::new(&[ADA]).certify(1, Some(10)), None),
@@ -1769,6 +1769,10 @@ mod tests {
             ),
             (TestKey::new(&[ADA]).revoke(1), Some(Ca::issue)),
             (TestKey::new(&[ADA]).revoke(1), Some(Ca::issue_for_signing)),
+            (
+                TestKey::new(&[ADA]).bind(Subkey::Encryption, 1, Some(10)),
+                Some(Ca::issue),
+            ),
         ] {
             let opened = open_settings(cx, |store| {
                 one_account(store);
@@ -1793,6 +1797,7 @@ mod tests {
                  with your S/MIME certificate.",
                 "A revoked key can't be used again. Until you create a new one, your mail is signed with your \
                  S/MIME certificate but can't be encrypted.",
+                "Nobody can encrypt to it any more, though it still signs your mail. Extended, it works again.",
             ]
         );
     }

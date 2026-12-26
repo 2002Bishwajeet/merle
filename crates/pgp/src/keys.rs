@@ -102,6 +102,19 @@ impl PublicKey {
         ends(self.0.primary_key.created_at(), lifetime)
     }
 
+    /// When mail can no longer be encrypted to the key: when it expires, or the last of its encryption
+    /// subkeys that aren't revoked does, whichever is first. Read at `at`; `None` for never.
+    pub fn encrypts_until(&self, at: SystemTime) -> Option<SystemTime> {
+        let subkeys = self.0.public_subkeys.iter().filter_map(|subkey| {
+            let binding = newest(&subkey.signatures, at)
+                .filter(|binding| !revoked(&subkey.signatures) && encrypts(&binding.key_flags()))?;
+            let lifetime = binding.key_expiration_time();
+            Some(lifetime.and_then(|lifetime| ends(subkey.key.created_at(), lifetime)))
+        });
+        let last = subkeys.max_by_key(|end| (end.is_none(), *end)).flatten();
+        self.expires(at).into_iter().chain(last).min()
+    }
+
     /// The lower-cased email addresses of the key's user IDs.
     pub fn emails(&self) -> Vec<String> {
         emails(&self.0.details)
@@ -462,12 +475,12 @@ fn email_of(user_id: &str) -> Option<String> {
 pub(crate) fn live_encryption_subkeys(key: &SignedPublicKey, at: SystemTime) -> Vec<&SignedPublicSubKey> {
     key.public_subkeys
         .iter()
-        .filter(|subkey| {
-            subkey_live(&subkey.key, &subkey.signatures, at, |flags| {
-                flags.encrypt_comms() || flags.encrypt_storage()
-            })
-        })
+        .filter(|subkey| subkey_live(&subkey.key, &subkey.signatures, at, encrypts))
         .collect()
+}
+
+fn encrypts(flags: &KeyFlags) -> bool {
+    flags.encrypt_comms() || flags.encrypt_storage()
 }
 
 /// What `key` signs with at `at`: its first signing subkey neither expired nor revoked, or else
