@@ -18,8 +18,15 @@ if [ "${1:-}" = --changed ]; then
     *) scope=(); for p in $affected; do scope+=(-p "$p"); done ;;
   esac
 fi
+# The patched copies in third_party/ aren't workspace members, so `--workspace` would leave their tests out.
+tests=("${scope[@]}")
+if [ "${scope[0]:-}" = --workspace ]; then
+  members=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]))') || exit 1
+  tests=(); for p in $members; do tests+=(-p "$p"); done
+  for d in third_party/*/; do [ -d "$d" ] && tests+=(-p "$(basename "$d")"); done
+fi
 # Red/green (the diff guard's redgreen.command) builds only these crates, on the branch and on the base commit.
-export GATE_SCOPE="${scope[*]}"
+export GATE_SCOPE="${tests[*]}"
 mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
@@ -42,20 +49,17 @@ check migrations-test scripts/harness/migrations-test.sh
 check manifest-test scripts/release/manifest-test.sh
 check alpha-channel-test scripts/release/alpha-channel-test.sh
 check channels-test scripts/release/channels-test.sh
+check patches scripts/harness/patches.sh
 check fmt cargo fmt --all -- --check
 if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   check clippy cargo clippy "${scope[@]}" --all-targets --locked -- -D warnings
   # Off CI, skip the GUI crates' tests: linking their debug test binaries swaps a 16 GB machine
   # until the OOM killer takes the desktop. The PR's CI runs them; clippy still checks them here.
-  tests=("${scope[@]}")
   if [ -z "${CI:-}" ]; then
     gui=(app mail-render)
-    if [ "${tests[0]}" = --workspace ]; then for g in "${gui[@]}"; do tests+=(--exclude "$g"); done
-    else
-      kept=(); for ((i = 0; i < ${#tests[@]}; i += 2)); do
-        [[ " ${gui[*]} " = *" ${tests[i+1]} "* ]] || kept+=(-p "${tests[i+1]}")
-      done; tests=("${kept[@]}")
-    fi
+    kept=(); for ((i = 0; i < ${#tests[@]}; i += 2)); do
+      [[ " ${gui[*]} " = *" ${tests[i+1]} "* ]] || kept+=(-p "${tests[i+1]}")
+    done; tests=("${kept[@]}")
   fi
   if [ ${#tests[@]} = 0 ]; then echo "SKIP test (GUI crates only; CI runs them)"
   else
