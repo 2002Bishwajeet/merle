@@ -993,6 +993,31 @@ fn sidebar_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Strin
 }
 
 #[gpui_kit::test]
+async fn a_narrow_window_has_a_rail_for_the_sidebar_and_icons_with_tooltips_over_the_reader(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let wide = bounds_of(cx, *window, "list-column").left();
+    resize(cx, *window, 1100., 800.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    let rail = bounds_of(cx, *window, "list-column").left();
+    assert_eq!((wide, rail), (px(232.), px(56.)));
+    let labels = sidebar_labels(cx, *window);
+    assert!(
+        !labels.is_empty() && labels.iter().all(|label| !label.is_empty()),
+        "{labels:?}"
+    );
+    let archive = cx
+        .update_window(*window, |_, window, _| window.find("archive"))
+        .unwrap();
+    assert_eq!(
+        (archive.bounds().size, archive.label(), archive.description()),
+        (size(px(32.), px(32.)), Some("Archive"), Some("Archive"))
+    );
+}
+
+#[gpui_kit::test]
 async fn the_sidebar_lists_the_folders_with_snoozed_and_scheduled_and_settings(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     let labels = sidebar_labels(cx, *window);
