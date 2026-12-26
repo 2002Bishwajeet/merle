@@ -175,6 +175,21 @@ impl TestKey {
         self.signed_by(other, &named, on)
     }
 
+    /// Signed on day `on`: the primary key itself, by `other`.
+    #[must_use]
+    pub fn signed_directly_by(mut self, other: &TestKey, on: u32) -> TestKey {
+        let signature = other
+            .config(SignatureType::Key, on, Vec::new())
+            .sign_key(
+                &other.0.primary_key,
+                &Password::empty(),
+                self.0.primary_key.public_key(),
+            )
+            .expect("a direct key signature by another key");
+        self.0.details.direct_signatures.push(signature);
+        self
+    }
+
     fn signed_by(mut self, signer: &TestKey, named: &pgp::types::Fingerprint, on: u32) -> TestKey {
         let primary = &self.0.primary_key;
         for user in &mut self.0.details.users {

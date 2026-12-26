@@ -211,13 +211,15 @@ pub fn import_secret_key(
     save(&key, store)
 }
 
-/// Removes the certifications that name an issuer other than `primary`, and the user IDs and
-/// photos left without any: nothing here checks or trusts what another key vouches for. One that
-/// names no issuer, or `primary`, stays, to be verified as the key's own.
+/// Removes the certifications and direct key signatures that name an issuer other than
+/// `primary`, and the user IDs and photos left without any: nothing here checks or trusts what
+/// another key vouches for. One that names no issuer, or `primary`, stays, to be verified as the
+/// key's own.
 fn drop_foreign_certifications(primary: &impl KeyDetails, details: &mut SignedKeyDetails) {
     let own = |sig: &Signature| {
         (sig.issuer_key_id().is_empty() && sig.issuer_fingerprint().is_empty()) || names_issuer(sig, primary)
     };
+    details.direct_signatures.retain(own);
     details.users.retain_mut(|user| {
         user.signatures.retain(own);
         !user.signatures.is_empty()

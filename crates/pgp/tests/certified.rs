@@ -76,3 +76,16 @@ fn a_forged_certification_in_the_keys_own_name_still_refuses_it() {
     assert!(matches!(read, Err(Error::Pgp(_))), "{read:?}");
     assert!(matches!(imported, Err(Error::Pgp(_))), "{imported:?}");
 }
+
+#[test]
+fn a_direct_key_signature_by_someone_else_is_dropped() {
+    let bare = TestKey::new(&[BOB]);
+    let signed = bare.clone().signed_directly_by(&dan(), 1);
+    let (mut stored, mut expected) = (MemoryStore::default(), MemoryStore::default());
+
+    let read = PublicKey::from_bytes(&signed.public_key().to_bytes().unwrap()).unwrap();
+    import_secret_key(&signed.to_armored(), "", &mut stored).unwrap();
+    bare.save(&mut expected);
+
+    assert_eq!((read, stored.0), (bare.public_key(), expected.0));
+}
