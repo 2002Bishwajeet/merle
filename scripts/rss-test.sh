@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys.
-#   scripts/rss-test.sh [split|budget|growth]
+#   scripts/rss-test.sh [split|budget|growth|gpu|drivers|swap|wakeups|software]
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
 tmp=$(mktemp -d)
@@ -78,5 +78,98 @@ check growth "fails when a first sync leaves more, though less of it is written"
   -- growth "$tmp/synced-more" "$tmp/restarted" 25
 check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
   -- growth "$tmp/synced" /dev/null 25
+# --gpu: the same process, with its open files and threads. Waiting the minute runs $RSS_SLEEP, which moves the made-up
+# threads on.
+export RSS_SLEEP=$tmp/minute
+# thread <tid> <name> <times it has gone to sleep>
+thread() {
+  mkdir -p "$proc/task/$1"
+  echo "$2" >"$proc/task/$1/comm"
+  printf 'Name:\t%s\nvoluntary_ctxt_switches:\t%s\nnonvoluntary_ctxt_switches:\t999\n' "$2" "$3" >"$proc/task/$1/status"
+}
+threads() { rm -rf "$proc/task"; thread 7 merle 100; thread 8 "tokio worker" 50; thread 9 short 1; }
+{
+  echo '#!/usr/bin/env bash'
+  declare -f thread
+  printf 'proc=%q\n' "$proc"
+  cat <<'MINUTE'
+[ "$1" = 60 ] || exit 1
+thread 7 merle 220
+thread 8 "tokio worker" 53
+rm -rf "$proc/task/9"
+thread 10 late 5
+MINUTE
+} >"$RSS_SLEEP"
+chmod +x "$RSS_SLEEP"
+# fdinfo <fd> <drm-client-id, or none for a file that isn't the GPU's> <lines...>
+fdinfo() {
+  mkdir -p "$proc/fdinfo"
+  {
+    printf 'pos:\t0\nflags:\t02\n'
+    [ -z "$2" ] || printf 'drm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t%s\n' "$2"
+    printf '%s\n' "${@:3}"
+  } >"$proc/fdinfo/$1"
+}
+
+threads
+fdinfo 1 ""
+fdinfo 3 5 "drm-memory-vram: 20480 KiB" "drm-memory-gtt: 2 MiB" "drm-resident-vram: 999999 KiB" "drm-total-vram: 999999 KiB"
+fdinfo 4 5 "drm-memory-vram: 20480 KiB" "drm-memory-gtt: 2 MiB"
+fdinfo 5 6 "drm-memory-vram: 10485760"
+check gpu "prints the split and each GPU client once" 0 \
+  "memory of process $pid: 164 MB PSS, 138 MB private" \
+  " total 164 138 105 196" \
+  " heap 100 100 100 100" \
+  "GPU memory, MB, not in the total above" \
+  " vram 30" \
+  " gtt 2" \
+  " all 32" \
+  -- --gpu "$pid"
+check drivers "names the driver files and sees the GPU" 0 \
+  "graphics driver files: libLLVM.so.20.1 libvulkan_lvp.so" \
+  "software renderer: not in use" \
+  -- --gpu "$pid"
+check swap "warns about swapped memory" 0 \
+  "warning: 8 MB of the process is swapped out, so the other numbers are too low" \
+  -- --gpu "$pid"
+threads
+check wakeups "counts each thread's wake-ups over a minute" 0 \
+  "wake-ups a second, over 60 seconds" \
+  " 2.00 merle (7)" \
+  " 0.05 tokio worker (8)" \
+  " 2 threads started or ended meanwhile and are not listed" \
+  -- --gpu "$pid"
+# A GPU client without memory counts only when lavapipe isn't loaded.
+rm -rf "$proc/fdinfo"
+fdinfo 3 5
+check drivers "doubts a client without memory when lavapipe is loaded" 0 \
+  "software renderer: in use (no GPU is held by the process)" -- --gpu "$pid"
+cp "$proc/smaps" "$tmp/smaps"
+sed -i 's/libvulkan_lvp/libvulkan_radeon/' "$proc/smaps"
+check drivers "takes a client without memory for a GPU without lavapipe" 0 "software renderer: not in use" -- --gpu "$pid"
+cp "$tmp/smaps" "$proc/smaps"
+# Intel's drivers have no drm-memory-* lines.
+rm -rf "$proc/fdinfo"
+fdinfo 3 5 "drm-total-system0: 999999 KiB" "drm-resident-system0: 4096 KiB"
+check gpu "reads what is resident where a driver has no drm-memory lines" 0 " system0 4" " all 4" -- --gpu "$pid"
+# NVIDIA's own driver reports nothing, and opens device files of its own.
+rm -rf "$proc/fdinfo"
+mkdir -p "$proc/fd"
+ln -s /dev/nvidia0 "$proc/fd/3"
+check drivers "takes NVIDIA's device for a GPU" 0 "GPU memory: none reported by the driver" \
+  "software renderer: not in use (NVIDIA's device alone says so, and lavapipe is loaded too)" -- --gpu "$pid"
+printf 'HOME=/root\0VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json\0' >"$proc/environ"
+check drivers "believes a process set to use only lavapipe over NVIDIA's device" 0 \
+  "software renderer: in use (the process is set to use only lavapipe)" -- --gpu "$pid"
+rm "$proc/environ"
+rm -rf "$proc/fd"
+check software "runs without a GPU and says so" 0 \
+  "software renderer: in use (no GPU is held by the process)" \
+  "GPU memory: none reported by the driver" \
+  " total 164 138 105 196" \
+  "wake-ups a second, over 60 seconds" \
+  -- --gpu "$pid"
+check software "fails when the process is gone" 2 "memory: no process 99999998 to measure" -- --gpu 99999998
+
 [ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
 exit $fail

@@ -66,11 +66,25 @@ On Linux, a Merle that closed to the tray tells the kernel it doesn't need the p
 
 The check also fails when the first sync leaves over 25 MB more private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back.
 
-CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle.
+CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle. A number to publish is taken as below.
 
 Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
+
+#### A public number
+
+`scripts/rss.sh --gpu <pid>` reads an installed Merle on a computer with a GPU. It prints the split above, the GPU memory, the graphics driver files, whether the software renderer is in use, and each thread's wake-ups a second over the following minute.
+
+1. Install a release build.
+2. Give it an account with 10,000 messages (the fixture's bob, after `scripts/fixture/seed.sh` and `scripts/fixture/fill.sh 10000`) and let the first sync end.
+3. Restart Merle, then leave it for five minutes of rest, with nobody using it.
+4. Run the script. Run it again from step 3 until there are five runs.
+5. Give the median and the range of the five: PSS, private memory and GPU memory.
+
+A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
+
+AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.
 
 ## Landing
 
