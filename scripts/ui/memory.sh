@@ -8,7 +8,7 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
-synced_budget=222 closed_budget=138 restart_budget=207
+synced_budget=222 closed_budget=108 restart_budget=207
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
 trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$work"' EXIT
