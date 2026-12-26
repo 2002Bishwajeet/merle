@@ -182,7 +182,7 @@ mod tests {
             |_, files, _| files.clear(),
             |draft, _, _| draft.inline[0].content_type = "image/gif".into(),
             |_, _, identities| {
-                let mut identity = identities.default_identity().clone();
+                let mut identity = identities.default_identity();
                 identity.signature = "Eve".into();
                 *identities = Identities::new(identity);
             },

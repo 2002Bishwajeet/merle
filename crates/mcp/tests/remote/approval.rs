@@ -440,9 +440,21 @@ async fn an_mcp_token_approves_nothing() {
     }
     let mail = format!("/approve/mail?send={send}");
     assert_eq!(site.status(&reads(&posing, &mail)).await, 401);
-    let tools = site.listed(&token).await;
-    assert!(tools.contains(&"send_email".to_owned()) && tools.contains(&"send_status".to_owned()));
-    assert!(!tools.iter().any(|tool| tool.contains("approve")), "{tools:?}");
+    let mut listed = site.listed(&token).await;
+    listed.sort();
+    let offered = [
+        "create_draft",
+        "discard_draft",
+        "list_mailboxes",
+        "read_attachment",
+        "read_message",
+        "read_thread",
+        "revise_draft",
+        "search",
+        "send_email",
+        "send_status",
+    ];
+    assert_eq!(listed, offered, "none of them approves");
     assert_eq!((site.state(send), site.leaving()), (Pending, 0));
 }
 

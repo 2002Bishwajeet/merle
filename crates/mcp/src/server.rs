@@ -573,7 +573,7 @@ impl<C: Connect> MailServer<C> {
     /// Takes calls only from agents with a grant, for what its scopes open. A send is queued for the owner.
     pub(crate) fn for_grants(mut self) -> Self {
         self.needs_grant = true;
-        self.tool_router = self.tool_router + Self::send_router();
+        self.tool_router += Self::send_router();
         self
     }
 
@@ -1652,7 +1652,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("merle", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions(self.needs_grant))
+            .with_instructions(instructions(self.needs_grant, self.approval_page.is_some()))
     }
 
     async fn list_tools(
@@ -1892,8 +1892,10 @@ fn access_off(access: AgentAccess) -> &'static str {
 }
 
 /// Ported from the owner's mcp-gateway mail server (`tools.ts`), without sending.
-fn instructions(is_server: bool) -> String {
-    let sending = if is_server {
+fn instructions(is_server: bool, has_page: bool) -> String {
+    let sending = if is_server && !has_page {
+        ""
+    } else if is_server {
         " In accounts where the user allows it, send_email queues an email for them to approve: they see the \
          whole message on Merle's own page and approve or reject it there, and send_status tells you what \
          became of it. No answer in this chat approves a send."

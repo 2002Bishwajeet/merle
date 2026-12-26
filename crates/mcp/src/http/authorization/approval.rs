@@ -295,10 +295,9 @@ impl Authorization {
         let approved = {
             let mut store = self.store.lock();
             match waiting(&store, id)? {
-                None => Err(DECIDED),
                 Some(still) if still.digest != digest => Err(CHANGED),
                 Some(_) if store.approve_send(id, &digest, now)? => Ok(()),
-                Some(_) => Err(DECIDED),
+                _ => Err(DECIDED),
             }
         };
         if let Err(why) = approved {
