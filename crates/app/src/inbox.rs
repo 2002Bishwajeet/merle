@@ -526,7 +526,14 @@ impl Inbox {
                 cx.notify();
             }),
             theme::follow_system_appearance(window, cx),
+            // So a send that waits for approval is there when the user looks.
+            cx.observe_window_activation(window, |inbox, window, cx| {
+                if window.is_window_active() {
+                    inbox.mail.read(cx).look_for_agents();
+                }
+            }),
         ];
+        mail.read(cx).look_for_agents();
         let mut inbox = Self {
             mail,
             mailboxes: Vec::new(),
