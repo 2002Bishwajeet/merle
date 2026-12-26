@@ -1,8 +1,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{AccountId, Action, Reverse, Undo};
-use rusqlite::{OptionalExtension, Row, Transaction, params};
+use rusqlite::{OptionalExtension, Row, ToSql, Transaction, params};
 
+use crate::grants::Agent;
 use crate::messages::unix_seconds;
 use crate::outbox::{columns, queue_in, queued, undo_in};
 use crate::{Error, Result, Store};
@@ -11,6 +12,8 @@ use crate::{Error, Result, Store};
 /// limits ([`crate::AGENT_SENDS_PER_HOUR`]).
 pub const AGENT_CHANGES_PER_MINUTE: usize = 20;
 pub const AGENT_CHANGES_PER_DAY: usize = 500;
+/// All of a server's grants together may do as much as this many of them (docs/SECURITY-SERVER.md, REQ-9).
+pub const GRANTS_COUNT_AS: usize = 2;
 const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -18,8 +21,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// the messages before and after it, for the action log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChange {
-    /// The MCP client, as it named itself when it connected.
-    pub client: String,
+    pub agent: Agent,
     pub tool: String,
     pub actions: Vec<(AccountId, Action)>,
     pub before: String,
@@ -69,18 +71,20 @@ impl Store {
         now: SystemTime,
     ) -> Result<std::result::Result<u64, ChangeRefused>> {
         let tx = self.write()?;
-        if let Some(refused) = over_limit(&tx, &change.client, now)? {
+        if let Some(refused) = over_limit(&tx, &change.agent, now)? {
             return Ok(Err(refused));
         }
         let id: u64 = tx.query_row(
-            "INSERT INTO agent_changes (at, client, tool, before, after) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO agent_changes (at, client, tool, before, after, grant_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              RETURNING id",
             params![
                 unix_seconds(now),
-                change.client,
+                change.agent.client,
                 change.tool,
                 change.before,
-                change.after
+                change.after,
+                change.agent.grant,
             ],
             |row| row.get(0),
         )?;
@@ -118,14 +122,15 @@ impl Store {
         Ok(Ok(id))
     }
 
-    /// Takes back change `id` that agent `client` made, as [`Store::undo`] takes back each of its
+    /// Takes back change `id` that `agent` made, as [`Store::undo`] takes back each of its
     /// actions, all in one transaction: either every action is taken back or none.
-    pub fn undo_agent_change(&mut self, id: u64, client: &str, now: SystemTime) -> Result<Undone> {
+    pub fn undo_agent_change(&mut self, id: u64, agent: &Agent, now: SystemTime) -> Result<Undone> {
         let tx = self.write()?;
+        let (theirs, who) = agent.rows();
         let undone_at: Option<Option<u64>> = tx
             .query_row(
-                "SELECT undone_at FROM agent_changes WHERE id = ?1 AND client = ?2",
-                params![id, client],
+                &format!("SELECT undone_at FROM agent_changes WHERE {theirs} AND id = ?2"),
+                params![who, id],
                 |row| row.get(0),
             )
             .optional()?;
@@ -169,14 +174,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Change `id`, if agent `client` made it.
-    pub fn agent_change(&self, id: u64, client: &str) -> Result<Option<LoggedChange>> {
+    /// Change `id`, if `agent` made it.
+    pub fn agent_change(&self, id: u64, agent: &Agent) -> Result<Option<LoggedChange>> {
+        let (theirs, who) = agent.rows();
         Ok(self
             .conn
             .query_row(
-                "SELECT id, at, client, tool, before, after, undone_at FROM agent_changes
-                 WHERE id = ?1 AND client = ?2",
-                params![id, client],
+                &format!(
+                    "SELECT id, at, client, tool, before, after, undone_at FROM agent_changes
+                     WHERE {theirs} AND id = ?2"
+                ),
+                params![who, id],
                 logged,
             )
             .optional()?)
@@ -197,15 +205,26 @@ fn logged(row: &Row) -> rusqlite::Result<LoggedChange> {
     })
 }
 
-/// Why `client` may make no change at `now`: the day's limit is checked first, as it lasts longer.
-fn over_limit(tx: &Transaction, client: &str, now: SystemTime) -> Result<Option<ChangeRefused>> {
-    let retry_at = |window: Duration, limit: usize| -> Result<Option<SystemTime>> {
+/// Why `agent` may make no change at `now`: the day's limit is checked first, as it lasts longer. All grants
+/// together may make as many as [`GRANTS_COUNT_AS`] of them.
+fn over_limit(tx: &Transaction, agent: &Agent, now: SystemTime) -> Result<Option<ChangeRefused>> {
+    let (theirs, who) = agent.rows();
+    let made = |rows: &str, who: &dyn ToSql, window: Duration, limit: usize| {
         let (count, oldest): (usize, Option<u64>) = tx.query_row(
-            "SELECT COUNT(*), MIN(at) FROM agent_changes WHERE client = ?1 AND at > ?2",
-            params![client, unix_seconds(now - window)],
+            &format!("SELECT COUNT(*), MIN(at) FROM agent_changes WHERE {rows} AND at > ?2"),
+            params![who, unix_seconds(now - window)],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        Ok((count >= limit).then(|| UNIX_EPOCH + Duration::from_secs(oldest.unwrap_or_default()) + window))
+        Ok::<_, Error>(
+            (count >= limit).then(|| UNIX_EPOCH + Duration::from_secs(oldest.unwrap_or_default()) + window),
+        )
+    };
+    let retry_at = |window: Duration, limit: usize| {
+        let own = made(theirs, who, window, limit)?;
+        if own.is_some() || agent.grant.is_none() {
+            return Ok(own);
+        }
+        made("grant_id > ?1", &0, window, GRANTS_COUNT_AS * limit)
     };
     if let Some(retry_at) = retry_at(DAY, AGENT_CHANGES_PER_DAY)? {
         return Ok(Some(ChangeRefused::DayLimit { retry_at }));

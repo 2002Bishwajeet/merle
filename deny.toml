@@ -6,13 +6,14 @@ yanked = "deny"
 # Unmaintained transitive crates (GPUI, zbus via keyring) are reported only for crates we depend on directly.
 unmaintained = "workspace"
 ignore = [
-    # rPGP 0.22 (the latest) pins these crates to lines without fixes (#10).
-    # Marvin attack: times RSA decryption over the network; we decrypt on the device, and use RSA
-    # only for imported keys (we generate Ed25519/Cv25519) and S/MIME certificates (#161), whose
+    # rPGP 0.22 pins these crates to lines without fixes (#10), and 0.23.1 has moved to fixed ones.
+    # Marvin attack: times RSA decryption over the network. Only merle-server decrypts for a caller, and
+    # there with Curve25519 keys alone (mail_pgp::curve25519_only, #379). The app decrypts on the device, and
+    # uses RSA only for imported keys (we generate Ed25519/Cv25519) and S/MIME certificates (#161), whose
     # CMS crates are on rsa 0.9.
-    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via rPGP and cms; no fix; local decryption only" },
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via rPGP 0.22 and cms, fixed in rPGP 0.23; the server decrypts for agents with Curve25519 keys only, the rest is local" },
     # Timing leaks in crypto-bigint 0.5, used for NIST and 448 curves of imported keys only.
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via rPGP; no fix on that line" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via rPGP 0.22, fixed in rPGP 0.23; not used where the server decrypts for agents" },
     # Only the AVX-512 backend, which needs nightly cfgs or AVX-512 target flags we don't set.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 via rPGP; AVX-512 backend unused" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; io-imap, imap-codec and the async-imap fallback all depend on it (docs/spikes/io-imap.md)" },

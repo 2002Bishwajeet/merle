@@ -1,10 +1,12 @@
 //! `merle-server`: Merle without a window, for a machine that is always on (ADR-0009). `serve` syncs
-//! every account of a profile and sends its mail until it is told to stop. It listens on no port. The
-//! other commands set up its accounts and what agents may see, also while it runs.
+//! every account of a profile and sends its mail until it is told to stop. The other commands set up its
+//! accounts and what agents may see and do, also while it runs. It listens on no port but the one its
+//! configuration opens on this machine for agents that have a token.
 
 mod admin;
 mod keys;
 mod logger;
+mod mcp;
 mod serve;
 
 use std::ffi::OsString;
@@ -12,6 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use engine::{AccountId, TlsMode};
+use mail_mcp::DEFAULT_SCOPE;
 
 use crate::admin::{Command, NewServers, Server};
 
@@ -37,6 +40,12 @@ Usage: merle-server <command> [--profile <dir>]
   agents show <id> <mailbox>         show it to them again
   agents show                        print what agents may do with each account (nothing, read, draft or
                                      send) and which mailboxes they may see
+  token create <label>               make a token for an agent on this machine, and print it this once
+      --scopes <scope,...>           what it is for: read (the default), draft, and each tool that changes
+                                     mail by its name: mark_read, mark_unread, flag, unflag, add_keyword,
+                                     remove_keyword, move, trash, undo_action
+  token list                         print each token's id, label, scopes, when it was made and last used
+  token revoke <id|all>              end a token, or all of them, and what their agents have open
   key export                         print the root key, sealed under a passphrase you choose
   key import <file>                  restore the root key from what `key export` printed
   key rotate                         put everything under a new root key, with the server stopped
@@ -51,6 +60,7 @@ with merle-ctl, as root: `merle-ctl account list`. On a server that a passphrase
 user instead. docs/SERVER.md says how to keep, restore and replace the root key.
 ";
 const MISUSED: u8 = 2;
+const LONGEST_LABEL: usize = 64;
 
 /// Does what the command line `arguments` ask, without the program's name.
 pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
@@ -122,12 +132,30 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
             let mailbox = Some(mailbox.to_owned());
             Asked::Admin(Command::ShowAgents(account(id)?, mailbox, shown == "show"))
         }
+        ["token", "create", label, ref scopes @ ..] => {
+            let scopes = match *scopes {
+                [] => vec![DEFAULT_SCOPE.to_owned()],
+                ["--scopes", scopes] => scopes.split(',').map(str::to_owned).collect(),
+                _ => return None,
+            };
+            Asked::Admin(Command::CreateToken(label_of(label)?, scopes))
+        }
+        ["token", "list"] => Asked::Admin(Command::ListTokens),
+        ["token", "revoke", "all"] => Asked::Admin(Command::RevokeTokens(None)),
+        ["token", "revoke", id] => Asked::Admin(Command::RevokeTokens(Some(id.parse().ok()?))),
         ["key", "export"] => Asked::Key(keys::Command::Export),
         ["key", "import", file] => Asked::Key(keys::Command::Import(file.into())),
         ["key", "rotate"] => Asked::Key(keys::Command::Rotate),
         _ => return None,
     };
     Some((asked, profile))
+}
+
+/// `label`, if it is one line that no option was forgotten before.
+fn label_of(label: &str) -> Option<String> {
+    let fits = (1..=LONGEST_LABEL).contains(&label.chars().count());
+    let plain = !label.starts_with('-') && !label.contains(char::is_control);
+    (fits && plain && !label.trim().is_empty()).then(|| label.to_owned())
 }
 
 fn account(id: &str) -> Option<AccountId> {
@@ -277,6 +305,13 @@ mod tests {
             "account add ada@example.org --password secret",
             "account remove ada@example.org",
             "agents hide",
+            "token create",
+            "token create --scopes read",
+            "token create notes read",
+            "token create notes --scopes",
+            "token create notes --address 0.0.0.0",
+            "token revoke",
+            "token revoke notes",
             "key",
             "key import",
             "key export backup.txt",

@@ -14,18 +14,21 @@ pub struct ClientAction {
     pub action: String,
     pub account: Option<AccountId>,
     pub mailbox: Option<MailboxId>,
+    pub grant: Option<u64>,
     /// `ok`, or the kind of failure. Never what a mail server said, which can repeat a password.
     pub outcome: String,
-    /// `cli` for the server's own command line.
+    /// `cli` for the server's own command line, or an address.
     pub source: String,
+    /// How many requests this stands for.
+    pub count: u64,
 }
 
 impl Store {
     pub fn log_client_action(&mut self, action: &ClientAction) -> Result<()> {
         let at = action.at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         self.conn.execute(
-            "INSERT INTO client_log (at, action, account_id, mailbox_id, outcome, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO client_log (at, action, account_id, mailbox_id, outcome, source, grant_id, count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 at,
                 action.action,
@@ -33,6 +36,8 @@ impl Store {
                 action.mailbox.map(|mailbox| mailbox.0),
                 action.outcome,
                 action.source,
+                action.grant,
+                action.count,
             ],
         )?;
         Ok(())
@@ -41,7 +46,7 @@ impl Store {
     /// The newest `limit` logged actions, newest first.
     pub fn client_log(&self, limit: usize) -> Result<Vec<ClientAction>> {
         let mut stmt = self.conn.prepare(
-            "SELECT at, action, account_id, mailbox_id, outcome, source FROM client_log
+            "SELECT at, action, account_id, mailbox_id, outcome, source, grant_id, count FROM client_log
              ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |row| {
@@ -52,6 +57,8 @@ impl Store {
                 mailbox: row.get::<_, Option<u64>>(3)?.map(MailboxId),
                 outcome: row.get(4)?,
                 source: row.get(5)?,
+                grant: row.get(6)?,
+                count: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
