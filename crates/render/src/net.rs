@@ -780,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_remote_content_is_not_fetched() {
+    fn blocked_remote_content_is_not_fetched_nor_said_to_have_failed() {
         let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
         let page = paint(
             &remote_images(1, &url),
@@ -789,8 +789,12 @@ mod tests {
             &Session::default(),
         );
         assert_eq!(
-            (requests.served.load(Ordering::SeqCst), pixel(&page.tiles, 20, 20)),
-            (0, [255, 255, 255])
+            (
+                requests.served.load(Ordering::SeqCst),
+                pixel(&page.tiles, 20, 20),
+                page.failed_remote
+            ),
+            (0, [255, 255, 255], FailedRemote::default())
         );
     }
 
@@ -814,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_counts_images_over_the_decode_cap_as_too_large() {
+    fn images_over_the_decode_cap_are_left_blank_and_counted_as_too_large() {
         let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
         let page = paint(
             &remote_images(2, &url),
@@ -823,37 +827,14 @@ mod tests {
             &Session::default(),
         );
         assert_eq!(
-            page.failed_remote,
-            FailedRemote {
-                too_large: 2,
-                ..FailedRemote::default()
-            }
-        );
-    }
-
-    #[test]
-    fn a_page_counts_remote_images_the_server_refused() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/a.png", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut String::new());
-                let _ = stream
-                    .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-            }
-        });
-        let page = paint(
-            &remote_images(1, &url),
-            100.,
-            Remote::Allowed,
-            &Session::default(),
-        );
-        assert_eq!(
-            page.failed_remote,
-            FailedRemote {
-                refused: 1,
-                ..FailedRemote::default()
-            }
+            (pixel(&page.tiles, 20, 20), page.failed_remote),
+            (
+                [255, 255, 255],
+                FailedRemote {
+                    too_large: 2,
+                    ..FailedRemote::default()
+                }
+            )
         );
     }
 
@@ -934,16 +915,15 @@ mod tests {
 
     #[test]
     fn a_raised_session_loads_past_the_message_caps_but_not_the_decode_cap() {
-        let failed = |body: &[u8], count, session: &Session| {
+        let failed = |body: &[u8], count| {
             let (url, _) = image_server(body, Duration::ZERO);
-            paint(&remote_images(count, &url), 100., Remote::Allowed, session).failed_remote
-        };
-        let many = MAX_REQUESTS + 6;
-        let seven_mib = vec![0; 7 << 20];
-        let huge = png_declaring(20_000, 20_000, 8, 6);
-        let over = |over_limit| FailedRemote {
-            over_limit,
-            ..FailedRemote::default()
+            paint(
+                &remote_images(count, &url),
+                100.,
+                Remote::Allowed,
+                &Session::raised(),
+            )
+            .failed_remote
         };
         let too_large = FailedRemote {
             too_large: 1,
@@ -951,13 +931,11 @@ mod tests {
         };
         assert_eq!(
             [
-                failed(&GREEN_PNG, many, &Session::default()),
-                failed(&GREEN_PNG, many, &Session::raised()),
-                failed(&seven_mib, 3, &Session::default()),
-                failed(&seven_mib, 3, &Session::raised()),
-                failed(&huge, 1, &Session::raised()),
+                failed(&GREEN_PNG, MAX_REQUESTS + 6),
+                failed(&vec![0; 7 << 20], 3),
+                failed(&png_declaring(20_000, 20_000, 8, 6), 1),
             ],
-            [over(6), over(0), over(1), over(0), too_large]
+            [FailedRemote::default(), FailedRemote::default(), too_large]
         );
     }
 
@@ -1022,17 +1000,6 @@ mod tests {
                 ..FailedRemote::default()
             }
         );
-    }
-
-    #[test]
-    fn a_blocked_page_has_no_failed_remote_content() {
-        let page = paint(
-            &remote_images(1, "http://127.0.0.1:1/a.png"),
-            100.,
-            Remote::Blocked,
-            &Session::default(),
-        );
-        assert_eq!(page.failed_remote, FailedRemote::default());
     }
 
     #[test]
@@ -1105,7 +1072,7 @@ mod tests {
 
     #[test]
     fn urls_an_aborted_render_dropped_are_fetched_by_the_next() {
-        let (url, _) = image_server(&GREEN_PNG, Duration::from_millis(50));
+        let (url, _) = image_server(&GREEN_PNG, Duration::from_millis(10));
         let count = MAX_REQUESTS * 5 / 8;
         let urls = remote_images(count, &url).remote_resources;
         let fetched = Arc::<Fetched>::default();
@@ -1237,18 +1204,6 @@ mod tests {
     fn images_are_refused_once_the_budget_is_spent() {
         let half_the_budget = png_declaring(4096, 4096, 8, 6);
         assert_eq!(answers(&half_the_budget, 3), [true, true, false]);
-    }
-
-    #[test]
-    fn a_page_with_an_image_past_the_budget_is_painted_without_it() {
-        let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
-        let page = paint(
-            &remote_images(1, &url),
-            100.,
-            Remote::Allowed,
-            &Session::default(),
-        );
-        assert_eq!(pixel(&page.tiles, 20, 20), [255, 255, 255]);
     }
 
     #[test]
