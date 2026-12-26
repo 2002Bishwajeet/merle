@@ -278,6 +278,8 @@ The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so ou
 
 The two targets of #379 ran for 10 minutes each on 25 December 2026 without a crash (522 975 and 805 400 inputs, at most 527 MB). A decoder that panics refuses the attachment, so `attachments` finds hangs, runaway memory and aborts.
 
+`authorization` ran for 10 minutes on 26 December 2026 without a crash (6 617 082 inputs, at most 479 MB). It also checks that the answer goes to the address the client asked for, and nowhere else.
+
 No workflow runs the fuzzer yet. [HARNESS.md](HARNESS.md#fuzzing) says how to schedule it.
 
 ## Review of the existing code

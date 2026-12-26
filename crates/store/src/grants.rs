@@ -168,7 +168,7 @@ impl Store {
     ) -> Result<u64> {
         self.conn.execute(
             "INSERT INTO agent_grants (label, scopes, token, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![label, scopes.join(" "), key.hash(token)?, unix_seconds(now),],
+            params![label, scopes.join(" "), key.hash(token)?, unix_seconds(now)],
         )?;
         Ok(self.conn.last_insert_rowid().cast_unsigned())
     }

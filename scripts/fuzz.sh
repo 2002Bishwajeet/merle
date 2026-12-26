@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fuzzes the parsers that read what a server or a sender wrote (fuzz/), each target for a while. A crash fails the run
+# Fuzzes the parsers that read what strangers wrote (fuzz/), each target for a while. A crash fails the run
 # and leaves its input in fuzz/artifacts/<target>/.
 #   scripts/fuzz.sh [seconds] [target…]    60 seconds of every target by default
 # Needs `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. What a run learns
@@ -8,17 +8,18 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 seconds=${1:-60}
 targets=("${@:2}")
-[ ${#targets[@]} = 0 ] && targets=(attachments imap mime pgp sanitize)
+[ ${#targets[@]} = 0 ] && targets=(attachments authorization imap mime pgp sanitize)
 messages=(scripts/fixture/corpus crates/mime/tests/corpus)
 for target in "${targets[@]}"; do
   case $target in
     attachments) max_len=8192 seeds=(fuzz/seeds/attachments) ;;
+    authorization) max_len=2048 seeds=(fuzz/seeds/authorization) ;;
     imap) max_len=4096 seeds=(fuzz/seeds/imap) ;;
     mime) max_len=4096 seeds=("${messages[@]}") ;;
     pgp) max_len=8192 seeds=(crates/pgp/tests/fixtures) ;;
     # Enough to nest past the sanitiser's limit; more only makes slow inputs.
     sanitize) max_len=2048 seeds=(fuzz/seeds/sanitize "${messages[@]}") ;;
-    *) echo "fuzz: no target $target (attachments, imap, mime, pgp, sanitize)" >&2; exit 2 ;;
+    *) echo "fuzz: no target $target (attachments, authorization, imap, mime, pgp, sanitize)" >&2; exit 2 ;;
   esac
   mkdir -p "fuzz/corpus/$target"
   echo "== $target: ${seconds}s"

@@ -159,7 +159,7 @@ impl<C: Connect> HttpEndpoint<C> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let server = server.for_grants();
         let sessions = Arc::new(Sessions::new(times.session_idle));
-        let server_places = server.large_requests();
+        let large_bodies = server.large_requests();
         let config = StreamableHttpServerConfig::default()
             .enforce_origin_validation()
             .with_sse_keep_alive(Some(times.stream_comment))
@@ -180,7 +180,7 @@ impl<C: Connect> HttpEndpoint<C> {
             mcp: StreamableHttpService::new(move || Ok(server.clone()), Arc::clone(&sessions), config),
             sessions,
             places: Mutex::default(),
-            large_bodies: server_places,
+            large_bodies,
             refused: Mutex::default(),
             public,
             nameless_gateway: AtomicBool::new(false),

@@ -2731,6 +2731,7 @@ version = "0.2.0-alpha.4"
 dependencies = [
  "base64 0.22.1",
  "engine",
+ "form_urlencoded",
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
@@ -2746,6 +2747,7 @@ dependencies = [
  "mail-service",
  "mail-store",
  "quick-xml",
+ "ring",
  "rmcp",
  "rustls",
  "schemars",
@@ -2755,6 +2757,8 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "unicode-properties",
+ "ureq",
+ "zeroize",
  "zip",
 ]
 
