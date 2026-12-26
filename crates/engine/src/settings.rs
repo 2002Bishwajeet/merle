@@ -296,6 +296,9 @@ pub struct Settings {
     pub quiet_to: u16,
     /// Quiet all day on Saturday and Sunday.
     pub quiet_weekends: bool,
+    /// Load remote content in every message by itself, instead of asking for each. Only the app's reader
+    /// follows it.
+    pub load_pictures: bool,
     pub sender_photos: SenderPhotos,
     /// Ask a company's own domain for its logo.
     pub company_logos: bool,
@@ -349,6 +352,7 @@ impl Default for Settings {
             quiet_from: 22 * 60,
             quiet_to: 8 * 60,
             quiet_weekends: false,
+            load_pictures: false,
             sender_photos: SenderPhotos::default(),
             company_logos: false,
             junk: Junk::default(),
@@ -481,6 +485,8 @@ pub struct Agents {
     pub executable_attachments: bool,
     /// The accounts above [`AgentAccess::Nothing`], where every other one is.
     pub accounts: Vec<AccountAccess>,
+    /// Accounts the user has given a level above Nothing, who are not asked about again.
+    pub agreed_accounts: Vec<AccountId>,
     /// Accounts whose encrypted mail agents may read decrypted.
     pub decrypt_accounts: Vec<AccountId>,
     /// Mailboxes shown or hidden against their default.
@@ -551,6 +557,7 @@ impl Agents {
         self.accounts.retain(|given| given.account != account);
         if access > AgentAccess::Nothing {
             self.accounts.push(AccountAccess { account, access });
+            set_member(&mut self.agreed_accounts, account, true);
         }
     }
 
@@ -618,6 +625,7 @@ impl Agents {
     /// Drops what was set for `account`, as when it is removed.
     pub fn forget(&mut self, account: AccountId) {
         self.accounts.retain(|given| given.account != account);
+        self.agreed_accounts.retain(|&agreed| agreed != account);
         self.decrypt_accounts.retain(|&allowed| allowed != account);
         self.mailboxes.retain(|access| access.account != account);
         self.tools.retain(|access| access.account != account);
@@ -636,6 +644,22 @@ mod tests {
     use super::*;
 
     const ADA: AccountId = AccountId(1);
+
+    #[test]
+    fn turning_agents_on_shows_only_the_accounts_already_agreed_to() {
+        let grace = AccountId(2);
+        let mut agents = Agents::default();
+        agents.set_access(ADA, AgentAccess::Read);
+        agents.enabled = true;
+        let on = (agents.sees_account(ADA), agents.sees_account(grace));
+        agents.set_access(ADA, AgentAccess::Nothing);
+        let kept = agents.agreed_accounts.clone();
+        agents.forget(ADA);
+        assert_eq!(
+            (on, kept, agents.agreed_accounts),
+            ((true, false), vec![ADA], vec![])
+        );
+    }
 
     /// Agents on, with Ada's account and account 2 open to read.
     fn enabled() -> Agents {
@@ -870,14 +894,17 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_an_account_drops_its_choices() {
+    fn forgetting_an_account_drops_its_choices_and_its_agreement() {
         let mut agents = enabled();
         agents.allow_decryption(ADA, true);
         agents.show_mailbox(ADA, "Spam", true);
         agents.allow_tool(ADA, AgentTool::Trash, true);
         agents.forget(ADA);
-        let mut others = enabled();
-        others.set_access(ADA, AgentAccess::Nothing);
+        let mut others = Agents {
+            enabled: true,
+            ..Agents::default()
+        };
+        others.set_access(AccountId(2), AgentAccess::Read);
         assert_eq!(agents, others);
     }
 

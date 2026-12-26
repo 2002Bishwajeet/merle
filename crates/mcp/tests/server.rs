@@ -483,6 +483,40 @@ async fn read_message_returns_the_plain_text_body() {
 }
 
 #[tokio::test]
+async fn agents_reading_mail_load_no_pictures_even_when_the_app_always_does() {
+    let setup = setup();
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    host.set_nonblocking(true).unwrap();
+    let picture = format!("http://{}/a.png", host.local_addr().unwrap());
+    let id = setup.add(&[message(4, "Weekly digest", "d1@example.com", None)])[0];
+    let raw = format!(
+        "From: bob@example.com\r\nTo: ada@example.com\r\nSubject: Weekly digest\r\n\
+         Message-ID: <d1@example.com>\r\nContent-Type: text/html\r\n\r\n\
+         <p>Hello</p><img src=\"{picture}\" width=\"40\" height=\"40\">\r\n"
+    );
+    let mut store = setup.store();
+    store.save_body(id, raw.as_bytes()).unwrap();
+    store
+        .change_settings(|settings| settings.load_pictures = true)
+        .unwrap();
+    let client = connect(setup.server()).await;
+    let read = call(&client, "read_message", json!({"id": id.0})).await;
+    let thread = call(&client, "read_thread", json!({"id": id.0})).await;
+    let reply = json!({
+        "to": ["bob@example.com"],
+        "subject": "Re: Weekly digest",
+        "body": "Thanks",
+        "format": "markdown",
+        "in_reply_to": id.0,
+    });
+    let reply = call(&client, "create_draft", reply).await;
+    assert!(body(&read).contains("Hello"));
+    assert!(!failed(&thread) && !failed(&reply), "{}", text(&reply));
+    let asked = host.accept().map(|_| ()).map_err(|error| error.kind());
+    assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
+}
+
+#[tokio::test]
 async fn unknown_message_is_a_tool_error() {
     let setup = setup();
     let client = connect(setup.server()).await;

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.2.0-alpha.4"
@@ -11,6 +12,10 @@ publish = false
 # Shared dev-dependencies only: each crate still lists its own runtime dependencies.
 [workspace.dependencies]
 proptest = "1"
+
+# Our patched copies of published crates: third_party/README.md says why and how to upgrade them.
+[patch.crates-io]
+gpui-pre-wgpu = { path = "third_party/gpui-pre-wgpu" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

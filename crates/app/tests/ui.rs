@@ -8,7 +8,7 @@ use engine::{
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta,
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta, SharedString,
     TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use mail_store::{Order, Store, ThreadRow};
@@ -2615,7 +2615,7 @@ async fn moving_past_a_message_leaves_it_unread_and_the_one_stopped_on_is_marked
     assert_eq!(read, [true, false, false]);
 }
 
-fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click(id, cx);
@@ -3598,10 +3598,11 @@ async fn the_body_starts_under_the_subject_at_most_640_px_wide_over_the_reply_bu
 #[gpui_kit::test]
 async fn the_note_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    let [bar, load, always, views] = [
+    let [bar, load, always, setting, views] = [
         "note-bar",
         "toggle-remote-content",
         "always-load-remote-content",
+        "pictures-setting",
         "body-view",
     ]
     .map(|id| bounds_of(cx, *window, id));
@@ -3617,12 +3618,13 @@ async fn the_note_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
     );
     assert!(
         load.right() < always.left()
-            && always.right() <= views.left()
+            && always.right() <= setting.left()
+            && setting.right() <= views.left()
             && views.right() <= bar.right()
-            && [always, views]
+            && [always, setting, views]
                 .iter()
                 .all(|part| (part.center().y - bar.center().y).abs() < px(1.)),
-        "one line: load {load:?}, always {always:?}, views {views:?} in {bar:?}"
+        "one line: load {load:?}, always {always:?}, setting {setting:?}, views {views:?} in {bar:?}"
     );
 }
 
@@ -3831,6 +3833,148 @@ async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut Tes
             (kept, px(f32::from(u16::try_from(kept).unwrap())))
         );
     }
+}
+
+/// The demo inbox with `accounts` accounts, on Settings, Agents. Accounts exist before `agents` runs.
+async fn on_the_agents_page(
+    cx: &mut TestAppContext,
+    accounts: usize,
+    agents: impl FnOnce(&mut engine::Settings, &[engine::AccountId]),
+) -> (Opened, Vec<engine::AccountId>) {
+    let mut added = Vec::new();
+    let opened = open_with(cx, |store| {
+        added.extend((0..accounts).map(|_| app::demo::seed(store, 0).unwrap()));
+        store
+            .change_settings(|settings| agents(settings, &added))
+            .unwrap();
+    })
+    .await;
+    press(cx, opened.window, "ctrl-,");
+    click_area(cx, opened.window, "Agents");
+    (opened, added)
+}
+
+/// What the account's level menu says, and whether agents see it in the store.
+fn shared(cx: &mut TestAppContext, opened: &Opened, id: engine::AccountId) -> (String, bool) {
+    let element = ElementId::Name(format!("agents-access-{}", id.0).into());
+    let level = find_in(cx, opened.window, element).and_then(|menu| menu.label().map(str::to_owned));
+    let saved = cx.update(|cx| {
+        let mail = opened.inbox.read(cx).mail().read(cx);
+        mail.store().settings().unwrap().agents.sees_account(id)
+    });
+    (level.unwrap_or_default(), saved)
+}
+
+fn choose_level(cx: &mut TestAppContext, window: AnyWindowHandle, id: engine::AccountId, level: &str) {
+    let menu = format!("agents-access-{}", id.0);
+    click(cx, window, SharedString::from(menu.clone()));
+    click(cx, window, SharedString::from(format!("{menu}-{level}")));
+    settle(cx, window);
+}
+
+fn level(name: &str) -> String {
+    format!("What agents may do: {name}")
+}
+
+#[gpui_kit::test]
+async fn agents_settings_say_where_what_an_agent_reads_goes(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 1, |_, _| {}).await;
+    let goes = find_in(cx, opened.window, "agents-where-mail-goes");
+    assert_eq!(
+        goes.as_ref().and_then(|line| line.label()),
+        Some(
+            "What an agent reads goes to the company that runs it, under that company's terms. \
+             An agent that runs on your own computer keeps it there."
+        )
+    );
+    let account = find_in(cx, opened.window, ("agents-changes", ids[0].0)).unwrap();
+    assert!(goes.unwrap().bounds().bottom() <= account.bounds().top());
+}
+
+#[gpui_kit::test]
+async fn letting_agents_see_an_account_asks_once_and_cancel_leaves_it_off(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 1, |settings, _| settings.agents.enabled = true).await;
+    let (window, id) = (opened.window, ids[0]);
+
+    choose_level(cx, window, id, "read");
+    let (title, ok) = dialog(cx, window);
+    let what = find_in(cx, window, "agents-ask-what").and_then(|what| what.label().map(str::to_owned));
+    click(cx, window, "cancel");
+    let cancelled = shared(cx, &opened, id);
+    choose_level(cx, window, id, "read");
+    let asked_again = dialog(cx, window).0.is_some();
+    click(cx, window, "ok");
+    let agreed = shared(cx, &opened, id);
+    choose_level(cx, window, id, "nothing");
+    choose_level(cx, window, id, "read");
+    let again = (dialog(cx, window).0, shared(cx, &opened, id));
+
+    let label = cx.update(|cx| opened.inbox.read(cx).mail().read(cx).accounts()[0].label());
+    assert_eq!(
+        (title, ok.as_deref()),
+        (
+            Some(format!("Let agents see \u{201c}{label}\u{201d}?")),
+            Some("Let agents see it")
+        )
+    );
+    assert_eq!(
+        what.as_deref(),
+        Some(
+            "Agents will be able to search and read its mail in every folder except Junk and Trash. \
+             Encrypted mail stays encrypted to them. What an agent reads goes to the company that runs \
+             it, under that company's terms. An agent that runs on your own computer keeps it there."
+        )
+    );
+    assert_eq!(
+        (cancelled, asked_again, agreed, again),
+        (
+            (level("Nothing"), false),
+            true,
+            (level("Read only"), true),
+            (None, (level("Read only"), true))
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn turning_agents_on_opens_nothing_and_only_a_new_account_is_asked_about(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 2, |settings, ids| {
+        settings.agents.set_access(ids[0], engine::AgentAccess::Read);
+    })
+    .await;
+    let window = opened.window;
+    // Tall enough for both accounts' menus to be on screen.
+    cx.simulate_window_resize(window, size(px(1280.), px(3000.)));
+    click(cx, window, "agents-enabled");
+    let on = dialog(cx, window).0;
+    let seen: Vec<_> = ids.iter().map(|&id| shared(cx, &opened, id)).collect();
+    choose_level(cx, window, ids[0], "draft");
+    let agreed = dialog(cx, window).0;
+    choose_level(cx, window, ids[1], "read");
+    let new = dialog(cx, window).0.is_some();
+    assert_eq!(
+        (on, seen, agreed, new, shared(cx, &opened, ids[1])),
+        (
+            None,
+            vec![(level("Read only"), true), (level("Nothing"), false)],
+            None,
+            true,
+            (level("Nothing"), false)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn the_encrypted_mail_switch_says_the_text_goes_to_the_same_company(cx: &mut TestAppContext) {
+    let (opened, ids) = on_the_agents_page(cx, 1, |_, _| {}).await;
+    let note = find_in(cx, opened.window, ("agents-decrypt-note", ids[0].0));
+    assert_eq!(
+        note.and_then(|note| note.label().map(str::to_owned)).as_deref(),
+        Some(
+            "Agents see it decrypted, and that text goes to the same company. \
+             Off, they see only that it is encrypted."
+        )
+    );
 }
 
 #[gpui_kit::test]

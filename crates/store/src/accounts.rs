@@ -1,11 +1,16 @@
-//! What the app keeps about an account beside its servers: its photo, and since when it fails.
+//! What the app keeps about an account beside its servers: its photo and where that comes from,
+//! and since when it fails.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::AccountId;
 use rusqlite::{OptionalExtension as _, params};
 
+use crate::messages::unix_seconds;
 use crate::{Result, Store};
+
+/// How long after Google was asked for a photo it is asked again.
+const ASK_GOOGLE_EVERY: u64 = 24 * 60 * 60;
 
 impl Store {
     /// The PNG `account` is drawn with, if it has one.
@@ -19,11 +24,60 @@ impl Store {
         Ok(photo.flatten())
     }
 
-    /// Keeps `png` as `account`'s photo, or none. It goes with the account.
+    /// Keeps `png` as the photo the user chose for `account`, or the choice to have none. It goes with
+    /// the account.
     pub fn set_account_photo(&mut self, account: AccountId, png: Option<&[u8]>) -> Result<()> {
         self.conn.execute(
-            "UPDATE accounts SET photo = ?2 WHERE id = ?1",
+            "UPDATE accounts SET photo = ?2, photo_chosen = TRUE WHERE id = ?1",
             params![account.0, png],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps `png`, from Google, as `account`'s photo, unless the user chose one or none and doesn't want
+    /// it `instead`. Whether it was kept.
+    pub fn set_google_photo(&mut self, account: AccountId, png: &[u8], instead: bool) -> Result<bool> {
+        let kept = self.conn.execute(
+            "UPDATE accounts SET photo = ?2, photo_chosen = FALSE WHERE id = ?1 AND (?3 OR NOT photo_chosen)",
+            params![account.0, png, instead],
+        )?;
+        Ok(kept == 1)
+    }
+
+    /// Whether the user chose `account`'s photo, or chose to have none.
+    pub fn photo_is_chosen(&self, account: AccountId) -> Result<bool> {
+        self.photo_flag("photo_chosen", account)
+    }
+
+    /// Whether Google gave Merle the permission to ask for `account`'s photo, as far as is known.
+    pub fn may_ask_google(&self, account: AccountId) -> Result<bool> {
+        self.photo_flag("google_asked_at IS NOT NULL", account)
+    }
+
+    /// Whether Google may be asked again for `account`'s photo: it was a day ago, and the user chose none.
+    pub fn google_photo_is_due(&self, account: AccountId, now: SystemTime) -> Result<bool> {
+        let before = unix_seconds(now).saturating_sub(ASK_GOOGLE_EVERY);
+        self.photo_flag(
+            &format!("NOT photo_chosen AND coalesce(google_asked_at <= {before}, FALSE)"),
+            account,
+        )
+    }
+
+    /// Whether `condition` holds for `account`; not for one that was removed.
+    fn photo_flag(&self, condition: &str, account: AccountId) -> Result<bool> {
+        let sql = format!("SELECT {condition} FROM accounts WHERE id = ?1");
+        let holds = self
+            .conn
+            .query_row(&sql, [account.0], |row| row.get(0))
+            .optional()?;
+        Ok(holds.unwrap_or(false))
+    }
+
+    /// Records when Google was asked for `account`'s photo, or `None` when it refuses the permission.
+    pub fn set_google_asked(&mut self, account: AccountId, at: Option<SystemTime>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET google_asked_at = ?2 WHERE id = ?1",
+            params![account.0, at.map(unix_seconds)],
         )?;
         Ok(())
     }
@@ -48,5 +102,30 @@ impl Store {
             params![account.0, seconds],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KeySource as _, TestKey, tests as store};
+
+    #[test]
+    fn a_photo_from_before_googles_counts_as_chosen() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.db");
+        let old = store::old_profile(&path, store::migrations_before("photo_chosen"));
+        for (id, photo) in [(1, Some(b"png")), (2, None)] {
+            old.execute(
+                "INSERT INTO accounts (id, host, port, tls, username, photo) \
+                 VALUES (?1, 'imap.example.org', 993, 'implicit', ?1, ?2)",
+                params![id, photo],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        let chosen = [1, 2].map(|id| store.photo_is_chosen(AccountId(id)).unwrap());
+        assert_eq!(chosen, [true, false]);
     }
 }
