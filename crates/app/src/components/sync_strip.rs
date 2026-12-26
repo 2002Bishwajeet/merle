@@ -1,7 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
@@ -10,6 +9,7 @@ use gpui_kit::{
 
 use engine::Protocol;
 
+use super::Hint;
 use crate::mail::{AccountState, Status, SyncProgress};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -72,7 +72,7 @@ impl RenderOnce for SyncStrip {
             .id("sync-strip")
             .test_support()
             .aria_label(self.sentence.clone())
-            .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+            .tooltip(Hint::new(detail).view())
             .flex_shrink_0()
             .h(height)
             .mx(space.sm)

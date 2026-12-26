@@ -6,13 +6,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use super::{Hint, Hinted as _};
 use crate::theme;
 
-/// A quiet 32 px toolbar command. Clicking it dispatches `action`, and its tooltip shows the
-/// label with the key bound to that action in `key_context` (docs/DESIGN.md, "Keyboard
-/// everything"), and while it is disabled, why. The tooltip draws in the window's overlay,
-/// outside the focused element's key context, so the context has to be named here for the key to
-/// show. The tooltip opens below the button, away from the window edge a toolbar sits against.
+/// A quiet 32 px toolbar command. Clicking it dispatches `action`, which has its key in
+/// `key_context`. The icon alone has a tooltip with the label, and while the button is disabled it
+/// says why. The tooltip opens below the button, away from the window edge a toolbar sits against.
 #[derive(IntoElement)]
 pub struct ToolbarButton {
     id: ElementId,
@@ -55,18 +54,18 @@ impl ToolbarButton {
         self
     }
 
-    /// The tooltip's text, before the key: the label, and why the button is disabled.
-    fn tooltip(&self) -> SharedString {
-        match &self.disabled_because {
-            Some(reason) => format!("{} · {reason}", self.label).into(),
-            None => self.label.clone(),
-        }
+    fn hint(&self) -> Hint {
+        let hint = match &self.disabled_because {
+            Some(reason) => Hint::new(format!("{} · {reason}", self.label)),
+            None => Hint::new(self.label.clone()).beside_label(!self.icon_only),
+        };
+        hint.key(self.action.as_ref(), self.key_context.clone())
     }
 }
 
 impl RenderOnce for ToolbarButton {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let tooltip = self.tooltip();
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hint = self.hint();
         let action = self.action;
         Button::new(self.id)
             .ghost()
@@ -76,7 +75,7 @@ impl RenderOnce for ToolbarButton {
                 false => button.label(self.label.clone()).h(theme::control_height()),
             })
             .accessibility_label(self.label)
-            .tooltip_with_action(tooltip, action.as_ref(), Some(&self.key_context))
+            .hint(hint, cx)
             .tooltip_placement(Placement::Bottom)
             .disabled(self.disabled_because.is_some())
             .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))

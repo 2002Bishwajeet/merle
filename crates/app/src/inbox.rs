@@ -14,7 +14,7 @@ use engine::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
-use gpui_kit::base::{HandleEdge, ResizeHandleState, resize_handle};
+use gpui_kit::base::{HandleEdge, ResizeHandleState, TestTextExt as _, resize_handle};
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
@@ -28,7 +28,6 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex,
     v_flex,
@@ -50,8 +49,8 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, FetchBar, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
-    mark, status_toast, toast_text, undo_toast, with_offer, wordmark,
+    Avatar, Count, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip, ToolbarButton,
+    dismiss_undo_toast, mark, status_toast, toast_text, undo_toast, with_offer, wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
@@ -3991,14 +3990,14 @@ impl Inbox {
                                 .aria_label(status.clone())
                                 .text_color(cx.theme().muted_foreground)
                                 .child(Icon::new(glyph).small())
-                                .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
+                                .tooltip(Hint::new(status).view())
                         });
                         let new_folder = Button::new(new_folder.clone())
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Plus))
                             .accessibility_label("New folder")
-                            .tooltip("New folder")
+                            .hint(Hint::new("New folder"), cx)
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |inbox, cx| inbox.new_folder_in(account, window, cx))
                                     .ok();
@@ -4049,18 +4048,26 @@ impl Inbox {
                         .gap(theme.spacing_tokens().sm)
                         .child(icon)
                         .child(div().flex_1().text_role(TextRole::Label).child("Compose"))
-                        .child(
-                            div()
-                                .text_role(TextRole::Meta)
-                                .text_color(theme.muted_foreground)
-                                .child("C"),
-                        ),
+                        .when(settings::show_keys(cx), |row| {
+                            row.child(
+                                div()
+                                    .text_role(TextRole::Meta)
+                                    .text_color(theme.muted_foreground)
+                                    .child("C")
+                                    .test_text("C"),
+                            )
+                        }),
                 ),
             })
             .h(theme::form_control_height())
             .px(theme.spacing_tokens().sm - theme::hairline())
             .accessibility_label("Compose")
-            .tooltip_with_action("Compose", &NewMessage, Some(WINDOW_KEY_CONTEXT))
+            .hint(
+                Hint::new("Compose")
+                    .key(&NewMessage, WINDOW_KEY_CONTEXT)
+                    .beside_label(!compact),
+                cx,
+            )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewMessage), cx));
         let groups = list(folders.clone(), move |ix, window, cx| {
             let group = groups[ix].clone().collapsed(compact);
@@ -4117,7 +4124,12 @@ impl Inbox {
             .when(!compact, |button| button.label("Back to mail").w_full())
             .h(theme::form_control_height())
             .accessibility_label("Back to mail")
-            .tooltip_with_action("Back to mail", &CloseSettings, Some(settings::KEY_CONTEXT))
+            .hint(
+                Hint::new("Back to mail")
+                    .key(&CloseSettings, settings::KEY_CONTEXT)
+                    .beside_label(!compact),
+                cx,
+            )
             .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)));
         Sidebar::new("settings-areas")
             .w(theme::sidebar_width())
@@ -4234,7 +4246,7 @@ impl Inbox {
             .size(theme::control_height())
             .icon(Icon::new(IconName::Ellipsis))
             .accessibility_label("List options")
-            .tooltip("List options")
+            .hint(Hint::new("List options"), cx)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let menu = [
                     (Density::Comfortable, "Comfortable rows"),
@@ -4287,7 +4299,10 @@ impl Inbox {
                 .size(theme::control_height())
                 .icon(Icon::new(IconName::Close))
                 .accessibility_label("Clear selection")
-                .tooltip_with_action("Clear selection", &FocusMessageList, Some(WINDOW_KEY_CONTEXT))
+                .hint(
+                    Hint::new("Clear selection").key(&FocusMessageList, WINDOW_KEY_CONTEXT),
+                    cx,
+                )
                 .on_click(cx.listener(|this, _, window, cx| this.clear_checked(window, cx)));
             buttons.into_iter().chain([clear.into_any_element()]).collect()
         } else {
@@ -4595,7 +4610,7 @@ impl Inbox {
     /// it is only here, and its text, to edit or delete unless it is on its way.
     fn render_draft(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((draft, state)) = self.selected_draft(cx) else {
-            return EmptyState::quiet(reader::KEY_HINT).into_any_element();
+            return EmptyState::quiet(reader::NO_SELECTION).into_any_element();
         };
         let ((id, edit_id, delete_id), edit, note) = match state {
             DraftState::Goes(departure) => (
@@ -4659,7 +4674,12 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::SquarePen))
                             .label(edit)
-                            .tooltip_with_action(edit, &EditDraft, Some(WINDOW_KEY_CONTEXT))
+                            .hint(
+                                Hint::new(edit)
+                                    .key(&EditDraft, WINDOW_KEY_CONTEXT)
+                                    .beside_label(true),
+                                cx,
+                            )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.edit_selected_draft(window, cx)),
                             ),
@@ -4670,7 +4690,12 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::Trash))
                             .label("Delete")
-                            .tooltip_with_action("Delete", &Delete, Some(WINDOW_KEY_CONTEXT))
+                            .hint(
+                                Hint::new("Delete")
+                                    .key(&Delete, WINDOW_KEY_CONTEXT)
+                                    .beside_label(true),
+                                cx,
+                            )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.delete_selected_draft(window, cx)),
                             ),
@@ -4823,10 +4848,16 @@ impl Inbox {
                             .disabled(!approvable)
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
-                            .tooltip_with_action(
-                                "Approve and send",
-                                &ApproveAgentSend,
-                                Some(WINDOW_KEY_CONTEXT),
+                            .hint(
+                                Hint::new(match approvable {
+                                    true => "Approve and send",
+                                    false => self
+                                        .unread_because(cx)
+                                        .unwrap_or("The email is still being read."),
+                                })
+                                .key(&ApproveAgentSend, WINDOW_KEY_CONTEXT)
+                                .beside_label(approvable),
+                                cx,
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.approve_agent_send(&ApproveAgentSend, window, cx);
@@ -4838,7 +4869,12 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::Close))
                             .label("Reject")
-                            .tooltip_with_action("Reject", &RejectAgentSend, Some(WINDOW_KEY_CONTEXT))
+                            .hint(
+                                Hint::new("Reject")
+                                    .key(&RejectAgentSend, WINDOW_KEY_CONTEXT)
+                                    .beside_label(true),
+                                cx,
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.reject_agent_send(&RejectAgentSend, window, cx);
                             })),
@@ -4993,19 +5029,26 @@ impl Inbox {
                 })
     }
 
+    /// Why the waiting send can't be approved yet, while its text wasn't all on screen.
+    fn unread_because(&self, cx: &App) -> Option<&'static str> {
+        if self.agent_body_seen(cx) {
+            return None;
+        }
+        Some(match self.agent_preview.as_ref() {
+            Some(preview) if preview.reader.read(cx).notice().is_some() => {
+                "The email is still being rendered."
+            }
+            preview => preview
+                .and_then(|preview| preview.cut_off(cx))
+                .unwrap_or("Scroll to the end of the email before approving it."),
+        })
+    }
+
     fn approve_agent_send(&mut self, _: &ApproveAgentSend, window: &mut Window, cx: &mut Context<Self>) {
         let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
-        if !self.agent_body_seen(cx) {
-            let why = match self.agent_preview.as_ref() {
-                Some(preview) if preview.reader.read(cx).notice().is_some() => {
-                    "The email is still being rendered."
-                }
-                preview => preview
-                    .and_then(|preview| preview.cut_off(cx))
-                    .unwrap_or("Scroll to the end of the email before approving it."),
-            };
+        if let Some(why) = self.unread_because(cx) {
             window.push_notification(why, cx);
             return;
         }
@@ -5077,9 +5120,10 @@ impl Inbox {
                             .small()
                             .text_color(theme.muted_foreground),
                     )
-                    .when(!typing && self.search.read(cx).value().is_empty(), |input| {
-                        input.suffix(Kbd::label("/"))
-                    })
+                    .when(
+                        settings::show_keys(cx) && !typing && self.search.read(cx).value().is_empty(),
+                        |input| input.suffix(Kbd::label("/")),
+                    )
                     .cleanable(true)
                     .aria_label("Search mail"),
             );
@@ -5282,7 +5326,7 @@ impl Inbox {
             .size(theme::control_height())
             .icon(Icon::new(IconName::Close))
             .accessibility_label("Remove from the selection")
-            .tooltip("Remove from the selection")
+            .hint(Hint::new("Remove from the selection"), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_checked(at, cx)));
         Some(
             h_flex()

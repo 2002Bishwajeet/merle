@@ -17,6 +17,7 @@ use image::imageops::FilterType;
 use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::assets::Etching;
+use crate::components::{Hint, Hinted as _};
 use crate::inbox::{SearchOnServer, WINDOW_KEY_CONTEXT};
 use crate::theme::{self, QuietLayout, StyledText as _, TextRole};
 
@@ -83,13 +84,13 @@ impl Quiet {
     fn line(&self) -> Option<&'static str> {
         match self {
             Self::Inbox { kept } => kept.then_some("What you kept is in Archive."),
-            Self::Snoozed => Some("Press B on a letter and pick when it comes back."),
+            Self::Snoozed => Some("Snooze a letter and it waits here until its time."),
             Self::Scheduled => {
                 Some("Mail sent later or while offline waits here.\nMerle has to be open to send it.")
             }
             Self::Sent => Some("A copy of every letter you send is kept here."),
             Self::Drafts => Some("Close a letter before sending it and it waits here."),
-            Self::Archive => Some("Press E on a letter to keep it here."),
+            Self::Archive => Some("Archive a letter to keep it here."),
             Self::Junk => Some("Mail that looks like junk lands here\nfor you to check."),
             Self::Trash => Some("Deleted mail lands here.\nYou can still move it back."),
             Self::Own(_) | Self::Category(_) => None,
@@ -358,10 +359,11 @@ impl RenderOnce for NoMatch {
             .outline()
             .h(theme::control_height())
             .label("Search on server")
-            .tooltip_with_action(
-                self.asked.unwrap_or("Search on server"),
-                &SearchOnServer,
-                Some(WINDOW_KEY_CONTEXT),
+            .hint(
+                Hint::new(self.asked.unwrap_or("Search on server"))
+                    .key(&SearchOnServer, WINDOW_KEY_CONTEXT)
+                    .beside_label(self.asked.is_none()),
+                cx,
             )
             .disabled(self.asked.is_some())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(SearchOnServer), cx));
@@ -404,6 +406,17 @@ mod tests {
         let outbox = Quiet::mailbox("Outbox", None, false);
         assert_eq!(outbox.headline(), "Nothing in Outbox.");
         assert_eq!((outbox.line(), outbox.etching()), (None, None));
+    }
+
+    #[test]
+    fn empty_pages_name_the_action_and_not_its_key() {
+        assert_eq!(
+            [Quiet::Snoozed.line(), Quiet::Archive.line()],
+            [
+                Some("Snooze a letter and it waits here until its time."),
+                Some("Archive a letter to keep it here.")
+            ]
+        );
     }
 
     #[test]

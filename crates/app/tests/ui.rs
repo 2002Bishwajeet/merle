@@ -5,11 +5,14 @@ use engine::{
     AccountId, Address, Density, Envelope, FlagUpdate, Flags, Identity, MailKey, MailboxId, MailboxRole,
     MessageId, MessageSummary, Query, Uid,
 };
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::base::test_support::texts;
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta, SharedString,
-    TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Background, Bounds, ElementId, Entity, Keystroke, Modifiers, Role,
+    ScaledPixels, ScrollDelta, SharedString, TestAppContext, Window, WindowBounds, WindowOptions, point, px,
+    size,
 };
 use mail_store::{Order, Store, ThreadRow};
 use tempfile::TempDir;
@@ -756,13 +759,13 @@ async fn pressing_e_moves_the_selected_thread_to_the_archive(cx: &mut TestAppCon
     );
 }
 
-/// Whether `label` is on screen, and whether the reader shows its key hint.
+/// Whether `label` is on screen, and whether the reader asks to choose a message.
 fn shown_with_hint(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> (bool, bool) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         (
             window.try_find_by_label(label).is_some(),
-            window.try_find_by_label(app::KEY_HINT).is_some(),
+            window.try_find_by_label(app::NO_SELECTION).is_some(),
         )
     })
     .unwrap()
@@ -3449,21 +3452,9 @@ async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mu
     let buttons = toolbar_buttons(cx, *window);
     let toolbar = bounds_of(cx, *window, "reader-toolbar");
     let header = bounds_of(cx, *window, "reader-header");
-    let tooltips: Vec<_> = buttons
-        .iter()
-        .map(|button| button.description().map(str::to_owned))
-        .collect();
-    assert_eq!(
-        tooltips[..5],
-        ["Archive", "Delete", "Junk", "Snooze", "Move"].map(|label| Some(label.to_owned()))
-    );
-    assert!(
-        tooltips[5]
-            .as_deref()
-            .is_some_and(|label| label.starts_with("Mark ")),
-        "{:?}",
-        tooltips[5]
-    );
+    let names: Vec<_> = buttons.iter().filter_map(ElementSnapshot::label).collect();
+    assert_eq!(names[..5], ["Archive", "Delete", "Junk", "Snooze", "Move"]);
+    assert!(names[5].starts_with("Mark "), "{names:?}");
     let bounds: Vec<_> = buttons.iter().map(ElementSnapshot::bounds).collect();
     assert!(
         bounds
@@ -3485,21 +3476,271 @@ async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mu
     );
 }
 
-#[gpui_kit::test]
-async fn below_1200_px_the_reader_toolbar_collapses_to_icons_with_their_tooltips(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_inbox(cx).await;
-    cx.simulate_window_resize(*window, size(px(1100.), px(800.)));
-    settle(cx, *window);
-    let buttons = toolbar_buttons(cx, *window);
+fn check_toolbar_icons(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    let buttons = toolbar_buttons(cx, window);
     let sizes: Vec<_> = buttons.iter().map(|button| button.bounds().size).collect();
     assert!(
         sizes.iter().all(|button| *button == size(px(32.), px(32.))),
         "icons alone: {sizes:?}"
     );
-    assert_eq!(
-        (buttons[0].label(), buttons[0].description()),
-        (Some("Archive"), Some("Archive"))
+    let names: Vec<_> = buttons.iter().map(ElementSnapshot::label).collect();
+    let tooltips: Vec<_> = buttons.iter().map(ElementSnapshot::description).collect();
+    assert_eq!(names, tooltips);
+    assert_eq!(names[0], Some("Archive"));
+    assert!(names.iter().all(Option::is_some), "{names:?}");
+}
+
+#[gpui_kit::test]
+async fn below_1200_px_every_button_of_the_reader_toolbar_is_an_icon_with_its_name_and_a_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 1100., 800.);
+    check_toolbar_icons(cx, *window);
+}
+
+/// One pane has room for the icons alone beside the count of checked rows.
+#[gpui_kit::test]
+async fn at_900_px_every_toolbar_button_is_an_icon_with_its_name_and_a_tooltip(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    press(cx, *window, "x");
+    settle(cx, *window);
+    check_toolbar_icons(cx, *window);
+}
+
+/// Turns `Show keys on buttons` on or off, as another window of the app would.
+fn show_keys(cx: &mut TestAppContext, opened: &Opened, on: bool) {
+    cx.update(|cx| {
+        let mail = opened.inbox.read(cx).mail().clone();
+        mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.show_keys = on, cx)
+        })
+    })
+    .unwrap();
+    settle(cx, opened.window);
+}
+
+/// The key `chord` as the app shows it, with Cmd in place of Ctrl on macOS.
+fn key(chord: &'static str) -> String {
+    let mut stroke = Keystroke::parse(chord).unwrap();
+    if cfg!(target_os = "macos") {
+        let modifiers = &mut stroke.modifiers;
+        std::mem::swap(&mut modifiers.control, &mut modifiers.platform);
+    }
+    Kbd::format(&stroke)
+}
+
+/// The small texts drawn inside the element `id`, such as a key.
+fn texts_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        texts(window)
+            .into_iter()
+            .filter(|text| text.path().contains(&ElementId::from(id)))
+            .map(|text| text.text().to_owned())
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The boxes in the popovers' colour, a second after the pointer last moved.
+fn popovers(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds<ScaledPixels>> {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        let popover = Background::from(cx.theme().popover);
+        let quads = window.painted_quads().into_iter();
+        quads
+            .filter(|quad| quad.background == popover)
+            .map(|quad| quad.bounds)
+            .collect()
+    })
+    .unwrap()
+}
+
+/// What resting the pointer on `id` shows: the tooltip's text, and how many characters its key has.
+/// Tests can't read the key, but their text system draws every character 0.6 em wide, so the
+/// tooltip's width counts them.
+fn tooltip(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<(String, usize)> {
+    pointer(
+        cx,
+        window,
+        gpui_kit::MouseMoveEvent {
+            position: point(px(1.), px(1.)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        },
     );
+    let before = popovers(cx, window);
+    cx.update_window(window, |_, window, cx| window.hover(id, cx))
+        .unwrap();
+    let mut added = popovers(cx, window);
+    added.retain(|bounds| !before.contains(bounds));
+    added.dedup();
+    let described = cx
+        .update_window(window, |_, window, _| {
+            let text = window.find(id).description().map(str::to_owned);
+            text.map(|text| (text, window.scale_factor()))
+        })
+        .unwrap();
+    let (tip, (text, scale)) = match (&added[..], described) {
+        ([], None) => return None,
+        ([tip], Some(described)) => (tip, described),
+        (added, described) => panic!("{id}: {described:?} drawn at {added:?}"),
+    };
+    let (text_character, key_character, edges, gap) = (0.6 * 14., 0.6 * 12., 2. * 9., 12.);
+    let mut left = tip.size.width.as_f32() / scale - edges;
+    left -= text.chars().map(|_| text_character).sum::<f32>();
+    let key = (1..=30_u8)
+        .take_while(|&count| left - gap > (f32::from(count) - 0.5) * key_character)
+        .count();
+    Some((text, key))
+}
+
+/// The buttons `(id, name, key, labelled)` as their tooltips are without keys, and with them.
+fn check_tooltips(
+    cx: &mut TestAppContext,
+    opened: &Opened,
+    buttons: &[(&'static str, &str, Option<&'static str>, bool)],
+) {
+    for on in [false, true] {
+        show_keys(cx, opened, on);
+        let shown: Vec<_> = buttons
+            .iter()
+            .map(|&(id, ..)| (id, tooltip(cx, opened.window, id)))
+            .collect();
+        let expected: Vec<_> = buttons
+            .iter()
+            .map(|&(id, name, chord, labelled)| {
+                let keys = chord.filter(|_| on).map(|chord| key(chord).chars().count());
+                let tooltip = (!labelled || keys.is_some()).then(|| (name.to_owned(), keys.unwrap_or(0)));
+                (id, tooltip)
+            })
+            .collect();
+        assert_eq!(shown, expected, "keys shown: {on}");
+    }
+}
+
+#[gpui_kit::test]
+async fn tooltips_buttons_and_the_search_field_show_keys_only_with_the_setting_on(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    let window = opened.window;
+    check_tooltips(
+        cx,
+        opened,
+        &[
+            ("archive", "Archive", Some("e"), true),
+            ("delete", "Delete", Some("#"), true),
+            ("junk", "Junk", Some("!"), false),
+            ("snooze", "Snooze", Some("b"), true),
+            ("move", "Move", Some("v"), true),
+            ("list-options", "List options", None, false),
+            ("sidebar-compose", "Compose", Some("c"), true),
+            ("reply", "Reply", Some("r"), true),
+            ("reply-all", "Reply all", Some("a"), true),
+            ("forward", "Forward", Some("f"), true),
+        ],
+    );
+    let faces = [false, true].map(|on| {
+        show_keys(cx, opened, on);
+        [("sidebar-compose", "C"), ("search", "/")]
+            .map(|(id, key)| texts_in(cx, window, id).contains(&key.to_owned()))
+    });
+    assert_eq!(
+        faces,
+        [[false, false], [true, true]],
+        "Compose and the search field"
+    );
+    press(cx, window, "c");
+    settle(cx, window);
+    check_tooltips(
+        cx,
+        opened,
+        &[
+            ("compose-close", "Close and keep the draft", Some("escape"), false),
+            ("compose-send", "Send", Some("ctrl-enter"), true),
+            (
+                "compose-send-later",
+                "Send later",
+                Some("ctrl-shift-enter"),
+                false,
+            ),
+            ("compose-attach", "Attach files", Some("ctrl-shift-a"), false),
+            ("compose-formatting", "Formatting", None, false),
+            ("compose-discard", "Discard draft", Some("ctrl-shift-d"), false),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+async fn the_undo_toast_shows_its_key_only_with_the_setting_on(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    press(cx, opened.window, "e");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, opened.window);
+    let undo = match cfg!(target_os = "macos") {
+        true => "\u{2318}Z",
+        false => "Ctrl Z",
+    };
+    let shown = [false, true].map(|on| {
+        show_keys(cx, opened, on);
+        assert!(is_shown(cx, opened.window, "undo"));
+        texts_in(cx, opened.window, "undo").contains(&undo.to_owned())
+    });
+    assert_eq!(shown, [false, true]);
+}
+
+#[gpui_kit::test]
+async fn show_keys_on_buttons_changes_the_open_window_at_once(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let state = |cx: &mut TestAppContext| {
+        let kept = cx.update(|cx| {
+            let store = inbox.read(cx).mail().read(cx).store();
+            store.settings().unwrap().show_keys
+        });
+        (kept, texts_in(cx, *window, "search").contains(&"/".to_owned()))
+    };
+    let before = state(cx);
+    click(cx, *window, "show-keys");
+    let on = state(cx);
+    click(cx, *window, "show-keys");
+    assert_eq!(
+        [before, on, state(cx)],
+        [(false, false), (true, true), (false, false)]
+    );
+}
+
+#[gpui_kit::test]
+async fn the_palette_and_the_menus_show_keys_either_way(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    let window = opened.window;
+    // Overlays leave at once, so none is in the way of the next click.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let check_mail = key("ctrl-shift-n");
+    let shown = |cx: &mut TestAppContext| {
+        settle(cx, window);
+        cx.update_window(window, |_, window, _| {
+            texts(window).iter().any(|text| text.text() == check_mail)
+        })
+        .unwrap()
+    };
+    for on in [false, true] {
+        show_keys(cx, opened, on);
+        let closed = shown(cx);
+        press(cx, window, PALETTE_KEY);
+        type_in_focus(cx, window, "Check for new mail");
+        let palette = shown(cx);
+        // The first Escape clears what was typed, the second closes the palette.
+        press(cx, window, "escape");
+        press(cx, window, "escape");
+        click(cx, window, "list-options");
+        let menu = shown(cx);
+        press(cx, window, "escape");
+        assert_eq!((closed, palette, menu), (false, true, true), "keys shown: {on}");
+    }
 }
 
 #[gpui_kit::test]
