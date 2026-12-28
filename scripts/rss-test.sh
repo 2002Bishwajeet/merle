@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
-#   scripts/rss-test.sh [split|budget|growth|gpu|drivers|swap|wakeups|software|idle]
+#   scripts/rss-test.sh [split|budget|growth|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused]
+# The mac-* tests run rss-mac.sh against made-up macOS tools.
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
 tmp=$(mktemp -d)
@@ -190,6 +191,102 @@ check software "runs without a GPU and says so" 0 \
   " wake-ups a second thread" \
   -- --gpu "$pid"
 check software "fails when the process is gone" 2 "memory: no process 99999998 to measure" -- --gpu 99999998
+
+# rss-mac.sh, with macOS's tools made up: their output is in the layout footprint(1), ps(1) and top(1) print. Waiting
+# the minute marks the clock, and ps and top then answer with their later numbers. An empty file "refused-<tool>" makes
+# that tool fail, naming a path the way the real ones may.
+mac=$tmp/mac
+mkdir -p "$mac"
+cat >"$mac/footprint.out" <<'OUT'
+======================================================================
+merle [4242]: 64-bit    Footprint: 39 MB (16384 bytes per page)
+======================================================================
+
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+  12 MB        0 B          0 B          9    IOAccelerator (graphics)
+  8192 KB      0 B          0 B          4    IOSurface
+  2048 KB      0 B          0 B          2    Owned physical footprint (unmapped) (graphics)
+  9216 KB      0 B       128 KB          7    MALLOC_SMALL
+  3 MB         0 B          0 B          1    MALLOC_LARGE
+  512 KB       0 B          0 B          5    MALLOC metadata
+  1024 KB  40 MB            0 B        310    __TEXT
+  2048 KB      0 B          0 B          1    /Users/someone/Library/mail.db
+    ---        ---          ---        ---    ---
+  39 MB     40 MB       128 KB        339    TOTAL
+
+Auxiliary data:
+    phys_footprint: 39 MB
+    phys_footprint_peak: 1 GB
+OUT
+stub() { { echo '#!/bin/sh'; cat; } >"$mac/$1"; chmod +x "$mac/$1"; }
+refusable() { printf '[ ! -e %q ] || { echo "%s: /Users/someone/merle: not permitted" >&2; exit 1; }\n' "$mac/refused-$1" "$1"; }
+{ refusable footprint; printf '[ "$*" = "-p 4242" ] && cat %q\n' "$mac/footprint.out"; } | stub footprint
+{
+  printf '[ "$2" = 4242 ] || exit 1\n[ "$4" = pid= ] && { echo " 4242"; exit; }\n'
+  refusable ps
+  printf 'if [ -e %q ]; then echo "  1:02.30"; else echo "  0:59.90"; fi\n' "$mac/later"
+} | stub ps
+{
+  refusable top
+  printf '[ "$*" = "-l 1 -c e -pid 4242 -stats pid,idlew" ] || exit 1\n'
+  printf 'printf "Processes: 500 total\\nLoad Avg: 1.00\\n\\nPID    IDLEW\\n"\n'
+  printf 'if [ -e %q ]; then echo "4242   1620+"; else echo "4242   1500"; fi\n' "$mac/later"
+} | stub top
+echo 'echo "Apple M3 Pro"' | stub sysctl
+echo 'echo 15.5' | stub sw_vers
+printf '[ "$1" = 60 ] && : >%q\n' "$mac/later" | stub minute
+
+linux_rss=$rss linux_path=$PATH rss=${rss%/*}/rss-mac.sh PATH=$mac:$PATH
+export RSS_SLEEP=$mac/minute
+mac_check() { rm -f "$mac/later"; check "$@"; }
+mac_check mac-reading "prints footprint, graphics, heap, CPU time and wake-ups" 0 \
+  "chip: Apple M3 Pro" \
+  "macOS: 15.5" \
+  "footprint: 39.0 MB now, 1024.0 MB at its peak" \
+  " graphics (IOSurface, IOAccelerator) 22.0 MB" \
+  " heap (MALLOC) 12.5 MB" \
+  "CPU time over 60 s: 2400 ms (4.00% of one core)" \
+  "idle wake-ups over 60 s: 120 (2.00 a second)" \
+  -- 4242
+if [ -z "$only" ] || [ "$only" = mac-private ]; then
+  ran=1
+  for tool in '' footprint; do
+    rm -f "$mac/later" "$mac"/refused-*
+    [ -z "$tool" ] || : >"$mac/refused-$tool"
+    out=$("$rss" 4242 2>&1)
+    if grep -qE "/|someone|merle|$(uname -n)" <<<"$out"; then
+      echo "FAIL names something about the computer or its user:"; sed 's/^/    /' <<<"$out"; fail=1
+    else echo "ok names nothing about the computer or its user"; fi
+  done
+  rm -f "$mac"/refused-*
+fi
+: >"$mac/refused-footprint"
+mac_check mac-refused "says footprint can't read the process and prints the rest" 0 \
+  "chip: Apple M3 Pro" \
+  "footprint: can't read process 4242 (not allowed?)" \
+  "CPU time over 60 s: 2400 ms (4.00% of one core)" \
+  "idle wake-ups over 60 s: 120 (2.00 a second)" \
+  -- 4242
+rm "$mac/refused-footprint"
+: >"$mac/refused-top"
+mac_check mac-refused "says top can't read the process and prints the rest" 0 \
+  "footprint: 39.0 MB now, 1024.0 MB at its peak" \
+  "CPU time over 60 s: 2400 ms (4.00% of one core)" \
+  "idle wake-ups: top can't read process 4242 (not allowed?)" \
+  -- 4242
+rm "$mac/refused-top"
+: >"$mac/refused-ps"
+mac_check mac-refused "says ps can't read the process and prints the rest" 0 \
+  "footprint: 39.0 MB now, 1024.0 MB at its peak" \
+  "CPU time: ps can't read process 4242 (not allowed?)" \
+  "idle wake-ups over 60 s: 120 (2.00 a second)" \
+  -- 4242
+rm "$mac/refused-ps"
+mac_check mac-refused "fails when there is no process to measure" 2 "no process 99999998 to measure" -- 99999998
+mac_check mac-refused "takes only a process number" 2 "usage: rss-mac.sh PID" -- merle
+rss=$linux_rss PATH=$linux_path
+unset RSS_SLEEP
 
 if [ -z "$only" ] || [ "$only" = idle ]; then
   export IDLE_SECONDS=2 root=
