@@ -320,7 +320,9 @@ mod tests {
             return true;
         }
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command.args([&format!("memory::tests::{test}"), "--exact"]).env(CHILD, "1");
+        command
+            .args([&format!("memory::tests::{test}"), "--exact"])
+            .env(CHILD, "1");
         if let Some(path) = path {
             command.env("PATH", path);
         }
@@ -352,7 +354,10 @@ mod tests {
         let body = "#!/bin/sh\n/bin/cat /proc/self/status > \"$1.part\" && /bin/mv \"$1.part\" \"$1\"\n";
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !in_own_process("gpui_starts_a_program_with_huge_pages_again", Some(directory.path())) {
+        if !in_own_process(
+            "gpui_starts_a_program_with_huge_pages_again",
+            Some(directory.path()),
+        ) {
             return;
         }
         turn_off_huge_pages().unwrap();
