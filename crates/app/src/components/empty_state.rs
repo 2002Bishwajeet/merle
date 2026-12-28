@@ -73,7 +73,8 @@ impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        // Text straight in a row never wraps: it takes its whole width there.
+        // A row wraps a text only if it may shrink, and counts the lines in its own height only if
+        // its width is set: hence `min_w_0` here and `w_full` on the row and the block.
         let message = div().min_w_0().child(self.message.clone());
         let sentence = match self.variant {
             Variant::Quiet => h_flex()
@@ -95,11 +96,11 @@ impl RenderOnce for EmptyState {
             .id("empty-state")
             .test_support()
             .aria_label(self.message)
-            .max_w_full()
+            .w_full()
             .items_center()
             .text_center()
             .gap(space.xs)
-            .child(sentence.max_w_full())
+            .child(sentence.w_full().justify_center())
             .when_some(self.action, |block, (id, label, handler)| {
                 block.child(
                     Button::new(id)
