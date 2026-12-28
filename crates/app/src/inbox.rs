@@ -7080,30 +7080,12 @@ mod tests {
         let undone = demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
         assert_eq!((archived, undone), (listed - 1, listed));
 
-        let draft = lunch(&demo, cx);
-        let window_left = send(&demo, cx, &draft);
-        cx.executor().advance_clock(Duration::from_secs(6));
-        cx.run_until_parked();
-        assert_eq!((window_left, toasts(&demo, cx)), (Duration::from_secs(10), 1));
-        undo(&demo, cx);
-        let reopened = composed(&demo, cx);
-        assert_eq!(
-            (reopened.id, reopened.subject.as_str(), reopened.sending),
-            (draft.id, "Lunch on Friday", false)
-        );
-    }
-
-    fn lunch(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
-        demo.mail.update(cx, |mail, _| {
+        let draft = demo.mail.update(cx, |mail, _| {
             let account = mail.accounts()[0].account.clone();
             let mut draft = mail_mime::Draft::new(&account.identities.default_identity());
             draft.subject = "Lunch on Friday".into();
             compose::local_draft(mail.new_draft_id(), account.id, None, draft)
-        })
-    }
-
-    /// Sends `draft` as the compose pane does, and answers with its undo-send window.
-    fn send(demo: &Demo, cx: &mut TestAppContext, draft: &engine::LocalDraft) -> Duration {
+        });
         let window_left = demo
             .mail
             .update(cx, |mail, cx| mail.send(draft.clone(), cx))
@@ -7116,7 +7098,34 @@ mod tests {
             };
             inbox.on_sent(sent, window, cx);
         });
-        window_left
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        assert_eq!((window_left, toasts(&demo, cx)), (Duration::from_secs(10), 1));
+        undo(&demo, cx);
+        let reopened = composed(&demo, cx);
+        assert_eq!(
+            (reopened.id, reopened.subject.as_str(), reopened.sending),
+            (draft.id, "Lunch on Friday", false)
+        );
+    }
+
+    /// Sends a draft as the compose pane does.
+    fn send(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
+        let (draft, window_left) = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let draft = kept_draft(mail.new_draft_id(), account, "Lunch on Friday");
+            let window_left = mail.send(draft.clone(), cx).unwrap();
+            (draft, window_left)
+        });
+        demo.run(cx, &|inbox, window, cx| {
+            let sent = Sent {
+                draft: draft.id,
+                window: window_left,
+                scheduled: None,
+            };
+            inbox.on_sent(sent, window, cx);
+        });
+        draft
     }
 
     fn pass_seconds(cx: &mut TestAppContext, seconds: usize) {
@@ -7129,8 +7138,7 @@ mod tests {
     #[gpui_kit::test]
     async fn the_countdown_of_a_send_changes_in_the_toast_already_up(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
-        let draft = lunch(&demo, cx);
-        send(&demo, cx, &draft);
+        send(&demo, cx);
         let slide_in = |cx: &mut TestAppContext| {
             cx.executor().advance_clock(Duration::from_millis(450));
             cx.run_until_parked();
@@ -7174,8 +7182,7 @@ mod tests {
             (Sending::Failed("refused".into()), None),
         ];
         for (outcome, said) in outcomes {
-            let draft = lunch(&demo, cx);
-            send(&demo, cx, &draft);
+            let draft = send(&demo, cx);
             pass_seconds(cx, 9);
             let case = format!("{outcome:?}");
             demo.mail.update(cx, |mail, cx| {
@@ -8319,19 +8326,37 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_retry_a_busy_server_puts_off_brings_the_strip_and_its_button_back(cx: &mut TestAppContext) {
+        use engine::testing::FakeSession;
         let demo = Demo::open(cx, 3).await;
-        let (_, silent) = demo.sync_with_a_silent_server(cx);
-        let busy = || SyncEvent::Retrying {
-            after: Duration::from_secs(30 * 60),
-            error: Error::Busy {
+        let (account, silent) = demo.sync_with_a_silent_server(cx);
+        let (wake, wakes) = async_channel::unbounded();
+        let mail = demo.mail.clone();
+        let _watcher = cx.spawn(async move |mut cx| {
+            let directory = tempfile::tempdir().unwrap();
+            let profile = crate::Profile::scratch(directory.path());
+            let mut store = Store::open(&profile.database, &profile.key).unwrap();
+            let busy = Error::Busy {
                 reason: "NO [UNAVAILABLE] try later".into(),
                 wait: None,
-            },
-        };
-        label_after(&demo, cx, busy(), "sync-strip");
+            };
+            engine::watch_inbox(
+                || std::future::ready(Err::<FakeSession, _>(busy.clone())),
+                |_| std::future::pending::<()>(),
+                || async { wakes.recv().await.unwrap() },
+                &mut engine::Pacing::default(),
+                &mut store,
+                account,
+                |event| mail.update(&mut cx, |mail, cx| mail.report_sync(account, event, cx)),
+            )
+            .await
+        });
+        cx.run_until_parked();
         click(&demo, cx, "retry-sync");
         let trying = strip_and_button(demo.window, cx, "retry-sync");
-        label_after(&demo, cx, busy(), "sync-strip");
+        for asked in demo.mail.update(cx, |mail, _| mail.asked(account)) {
+            wake.try_send(asked).unwrap();
+        }
+        cx.run_until_parked();
         let put_off = strip_and_button(demo.window, cx, "retry-sync");
         drop(silent);
         let strip = |button| Some(labels("Offline. Your changes are kept.", button));
@@ -9193,7 +9218,18 @@ mod tests {
     async fn opening_a_message_from_drafts_in_its_undo_window_ends_the_countdown(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let draft = saved_draft(&demo, cx);
-        send(&demo, cx, &draft);
+        let window_left = demo
+            .mail
+            .update(cx, |mail, cx| mail.send(draft.clone(), cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| {
+            let sent = Sent {
+                draft: draft.id,
+                window: window_left,
+                scheduled: None,
+            };
+            inbox.on_sent(sent, window, cx);
+        });
         let editing = open_from_drafts(&demo, cx);
         let (undo, counting) = cx.update(|cx| {
             let inbox = demo.inbox.read(cx);
