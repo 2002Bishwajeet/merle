@@ -463,3 +463,34 @@ fn agent_change_limits_count_each_agent_apart() {
         )
     );
 }
+
+#[test]
+fn the_agent_log_is_read_a_page_at_a_time_from_the_newest() {
+    let mut fixture = open();
+    for tool in ["one", "two", "three", "four", "five"] {
+        fixture.store.log_agent_call(&call(tool)).unwrap();
+    }
+    let mut before = None;
+    let mut pages = Vec::new();
+    loop {
+        let page = fixture.store.agent_log_before(before, 2).unwrap();
+        let Some((oldest, _)) = page.last() else {
+            break;
+        };
+        before = Some(*oldest);
+        pages.push(page.into_iter().map(|(_, call)| call.tool).collect::<Vec<_>>());
+    }
+    assert_eq!(pages, [vec!["five", "four"], vec!["three", "two"], vec!["one"]]);
+}
+
+#[test]
+fn the_sends_waiting_in_the_app_are_counted() {
+    let mut fixture = open();
+    let none = fixture.store.agent_sends_waiting().unwrap();
+    ask(&mut fixture.store, SystemTime::now()).unwrap();
+    fixture
+        .store
+        .keep_waiting_send(&mut message("Dinner?"), "other")
+        .unwrap();
+    assert_eq!((none, fixture.store.agent_sends_waiting().unwrap()), (0, 2));
+}

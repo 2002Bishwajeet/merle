@@ -3,7 +3,8 @@
 # laid out as HTML by a reader of its own (#417). Reject it and
 # the reader comes back. The agent asks again; Approve stays off until the whole message has been
 # shown (ADR-0008), so scroll to its end, then approve it and the undo-send toast shows. Then
-# Settings, Agents lists every call agents made, each with its send. Light and dark at each step.
+# Settings, Agents shows what agents did lately, the whole log, what waits and how to connect one.
+# Light and dark at each step.
 seed 30
 wait-idle
 agent-send
@@ -38,11 +39,45 @@ click open-settings
 wait-idle
 click settings/Agents
 expect-label settings-title Agents
+# Off: what turning agents on brings, over an example of the approval card.
+expect-label agents-now Agents can't see your mail.
+expect agents-sample
+screenshot agents-off-dark.png
+appearance light
+screenshot agents-off-light.png
+# A message waiting is a strip under the card; Read it goes to the card, never to sending.
+agent-send
+wait-idle
+expect agents-waiting
+screenshot agents-waiting-light.png
+appearance dark
+screenshot agents-waiting-dark.png
+click agents-read-send
+wait-idle
+expect agent-send
+click reject-agent-send
+wait-idle
+wait 500
+click open-settings
+wait-idle
+click settings/Agents
 scroll agents-enabled 3000
 wait 400
 screenshot agents-04-activity-dark.png
 appearance light
 screenshot agents-04-activity-light.png
+click agents-log-all
+wait-idle
+scroll settings-view/Agents 3000
+wait 400
+click agents-connect
+wait 400
+scroll settings-view/Agents 3000
+wait 400
+expect agents-command
+screenshot agents-04-everything-light.png
+appearance dark
+screenshot agents-04-everything-dark.png
 # The page says what agents can do (#687), at 900x700 with one account, none and twelve, light and
 # dark. One account: two people to write to, then a higher level, which waits in the strip until
 # Allow, and asks as well the first time. Its folders, encrypted mail and changes open under it.
@@ -51,6 +86,21 @@ resize 900x700
 wait-idle
 key ctrl-,
 click settings/Agents
+agent-send
+wait-idle
+expect agents-waiting
+screenshot agents-off-900x700-light.png
+appearance dark
+screenshot agents-off-900x700-dark.png
+click agents-read-send
+wait-idle
+expect agent-send
+click reject-agent-send
+wait-idle
+wait 500
+key ctrl-,
+click settings/Agents
+appearance light
 click agents-enabled
 expect-label agents-now Agents can't see any of your accounts.
 scroll agents-now 600

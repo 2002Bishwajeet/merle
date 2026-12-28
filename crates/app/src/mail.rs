@@ -32,7 +32,7 @@ use mail_store::{AgentSend, FormerCategory, Holder, Key, Meeting, PasswordError,
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use crate::agents::{ApprovalFile, approval_files, carries_files};
+use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
@@ -1633,6 +1633,29 @@ impl Mail {
     /// Has the agent watcher check at once, rather than when it next would.
     pub(crate) fn look_for_agents(&self) {
         let _ = self.look_for_agents.try_send(());
+    }
+
+    /// What tells that the agents' activity log or the send that waits has changed.
+    pub(crate) fn agent_stamp(&self) -> (u64, Option<u64>) {
+        (
+            self.agent_log_end,
+            self.pending_send.as_ref().map(|(send, _)| send.id),
+        )
+    }
+
+    /// Reads [`activity`](crate::agents::activity) off the UI thread, on a store connection of its
+    /// own.
+    pub(crate) fn read_agent_activity(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+        cx: &App,
+    ) -> Task<Result<ActivityPage, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            Ok(activity(&store, before, limit))
+        })
     }
 
     /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.
