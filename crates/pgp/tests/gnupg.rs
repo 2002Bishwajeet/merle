@@ -624,6 +624,18 @@ fn imports_a_gpg_key_whose_secret_has_a_leading_zero() {
     assert_eq!(signature.status, SignatureStatus::Valid);
 }
 
+/// The same, on the signing subkey alone; the primary key only certifies, so the subkey signs.
+#[test]
+fn imports_a_gpg_key_whose_signing_subkey_has_a_leading_zero() {
+    let mut store = MemoryStore::default();
+    let armored = fixture("leading-zero-subkey.sec.asc");
+    let key = import_secret_key(&armored, "", &mut store).unwrap();
+    let message = draft(address("T", "sub@example.org"), address("Bob", "bob@example.org"));
+    let raw = protect(&message, Protection::Sign, &[], &store).unwrap();
+    let signature = open(&raw, &[key], &store).unwrap().signature.unwrap();
+    assert_eq!(signature.status, SignatureStatus::Valid);
+}
+
 #[test]
 fn import_still_refuses_a_wrong_checksum_on_such_a_key() {
     let good = fixture("leading-zero.sec.asc");
