@@ -1,0 +1,1171 @@
+//! Invitations to meetings: the `text/calendar` part of a message (iMIP, RFC 6047) as the reader shows it, and the
+//! answer to it (iTIP, RFC 5546). Recurrence rules are only put in words, never expanded.
+//!
+//! `Property::read`, `Property::moment` and `unescaped` are adapted from Overlook's
+//! `crates/overlook-core/src/ics.rs` (MIT), see THIRD_PARTY_NOTICES.md.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::str::FromStr;
+use std::time::SystemTime;
+
+use engine::{Address, Attendance, is_format_char, is_valid_email};
+use jiff::civil::{Date, DateTime, Weekday};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{Span, SpanRelativeTo, Timestamp};
+
+/// The most bytes read of a calendar part; a larger one is only an attachment.
+pub(crate) const MAX_CALENDAR_BYTES: usize = 1 << 20;
+/// The most characters shown of a title, a place or a name.
+const MAX_TEXT: usize = 500;
+/// The most bytes of an identifier: a longer one can't be answered under.
+const MAX_ID: usize = 1024;
+/// The longest line written, in bytes, without its line end (RFC 5545 §3.1).
+const MAX_LINE: usize = 75;
+
+/// A meeting someone invites the user to, changes or cancels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invitation {
+    /// Names the meeting in every message about it.
+    pub uid: String,
+    /// The one meeting of a series it is about, by when that was planned; `None` for all of them.
+    pub occurrence: Option<Moment>,
+    /// Counts the organiser's changes.
+    pub sequence: u32,
+    /// When it was written, which orders two with the same `sequence`.
+    pub stamp: Option<Timestamp>,
+    pub cancelled: bool,
+    pub title: Option<String>,
+    /// Only a cancellation may leave it out.
+    pub starts: Option<Moment>,
+    /// After its last moment: the day after the last of a meeting of whole days.
+    pub ends: Option<Moment>,
+    pub place: Option<String>,
+    pub organizer: Option<Address>,
+    /// The people invited, without rooms and equipment.
+    pub guests: Vec<Address>,
+    /// How it repeats, in words: "Every 2 weeks, until 3 March 2027".
+    pub repeats: Option<String>,
+    /// The part of the message it was read from, as [`crate::Attachment::part`] names it.
+    pub part: Vec<u32>,
+}
+
+/// When a meeting starts or ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Moment {
+    Day(Date),
+    At(Timestamp),
+    /// The time where the reader is, or in the `zone` named, which nobody here knows.
+    Local {
+        at: DateTime,
+        zone: Option<String>,
+    },
+}
+
+/// `2026-12-30`, `2026-12-30T13:00:00Z`, or `2026-12-30T13:00:00` with the zone after a space.
+impl fmt::Display for Moment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Moment::Day(day) => day.fmt(f),
+            Moment::At(at) => at.fmt(f),
+            Moment::Local { at, zone: None } => at.fmt(f),
+            Moment::Local { at, zone: Some(zone) } => write!(f, "{at} {zone}"),
+        }
+    }
+}
+
+/// Reads what [`Display`](fmt::Display) wrote.
+impl FromStr for Moment {
+    type Err = jiff::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if let Some((at, zone)) = text.split_once(' ') {
+            let zone = Some(zone.to_owned());
+            return Ok(Moment::Local {
+                at: at.parse()?,
+                zone,
+            });
+        }
+        if text.ends_with('Z') {
+            return Ok(Moment::At(text.parse()?));
+        }
+        match text.contains('T') {
+            true => Ok(Moment::Local {
+                at: text.parse()?,
+                zone: None,
+            }),
+            false => Ok(Moment::Day(text.parse()?)),
+        }
+    }
+}
+
+impl Invitation {
+    /// The invitation, change or cancellation in the calendar `text`, the `part` of a message, whose
+    /// Content-Type names `method`. `None` for any other calendar, and for one without what an answer and a
+    /// card need.
+    pub(crate) fn read(text: &str, method: Option<&str>, part: Vec<u32>) -> Option<Invitation> {
+        let text = text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
+        let Calendar {
+            method: own,
+            zones,
+            event,
+        } = Calendar::of(&text);
+        let cancelled = match own.or(method)? {
+            method if method.eq_ignore_ascii_case("REQUEST") => false,
+            method if method.eq_ignore_ascii_case("CANCEL") => true,
+            _ => return None,
+        };
+        let event = event?;
+        let moment = |property: &Property| property.moment(&zones);
+        let starts = event.starts.as_ref().and_then(moment);
+        if starts.is_none() && !cancelled {
+            return None;
+        }
+        let ends = match &event.ends {
+            Some(ends) => moment(ends),
+            None => starts
+                .as_ref()
+                .zip(event.lasts)
+                .and_then(|(starts, lasts)| starts.after(lasts)),
+        };
+        Some(Invitation {
+            uid: event
+                .uid
+                .filter(|uid| !uid.is_empty() && uid.len() <= MAX_ID && !uid.contains(char::is_control))?
+                .to_owned(),
+            occurrence: match &event.occurrence {
+                Some(occurrence) => Some(moment(occurrence)?),
+                None => None,
+            },
+            sequence: event.sequence.and_then(|n| n.parse().ok()).unwrap_or(0),
+            stamp: event
+                .stamp
+                .as_ref()
+                .and_then(moment)
+                .and_then(|stamp| match stamp {
+                    Moment::At(at) => Some(at),
+                    _ => None,
+                }),
+            cancelled,
+            title: event.title.and_then(shown),
+            ends,
+            place: event.place.and_then(shown),
+            organizer: event.organizer.as_ref().and_then(Property::person),
+            guests: event.guests,
+            repeats: match event.rule {
+                Some(rule) => Some(in_words(rule)),
+                None => event.repeats.then(|| "Repeats".to_owned()),
+            },
+            starts,
+            part,
+        })
+    }
+
+    /// The calendar that answers it for `guest` (RFC 5546 §3.2.3): only them, with their `answer`. `None`
+    /// without an organiser to tell.
+    pub fn reply(&self, guest: &Address, answer: Attendance, now: SystemTime) -> Option<String> {
+        let organizer = self.organizer.as_ref()?;
+        let answer = match answer {
+            Attendance::Accepted => "ACCEPTED",
+            Attendance::Tentative => "TENTATIVE",
+            Attendance::Declined => "DECLINED",
+        };
+        let now = Timestamp::try_from(now).unwrap_or(Timestamp::UNIX_EPOCH);
+        let mut lines = vec![
+            "BEGIN:VCALENDAR".to_owned(),
+            "PRODID:-//Merle//Merle//EN".to_owned(),
+            "VERSION:2.0".to_owned(),
+            "METHOD:REPLY".to_owned(),
+            "BEGIN:VEVENT".to_owned(),
+            format!("UID:{}", self.uid),
+            format!("DTSTAMP:{}", now.strftime("%Y%m%dT%H%M%SZ")),
+            format!("SEQUENCE:{}", self.sequence),
+            person_line("ORGANIZER", organizer, ""),
+            person_line("ATTENDEE", guest, &format!(";PARTSTAT={answer}")),
+        ];
+        lines.extend(self.starts.iter().map(|starts| moment_line("DTSTART", starts)));
+        lines.extend(self.ends.iter().map(|ends| moment_line("DTEND", ends)));
+        lines.extend(self.occurrence.iter().map(|at| moment_line("RECURRENCE-ID", at)));
+        lines.extend(
+            self.title
+                .iter()
+                .map(|title| format!("SUMMARY:{}", escaped(title))),
+        );
+        lines.extend(["END:VEVENT".to_owned(), "END:VCALENDAR".to_owned()]);
+        Some(lines.iter().map(|line| folded(line)).collect())
+    }
+}
+
+impl Moment {
+    fn after(&self, lasts: Span) -> Option<Moment> {
+        Some(match self {
+            Moment::Day(day) => Moment::Day(day.checked_add(lasts).ok()?),
+            Moment::At(at) => {
+                let lasts = lasts.to_duration(SpanRelativeTo::days_are_24_hours()).ok()?;
+                Moment::At(at.checked_add(lasts).ok()?)
+            }
+            Moment::Local { at, zone } => Moment::Local {
+                at: at.checked_add(lasts).ok()?,
+                zone: zone.clone(),
+            },
+        })
+    }
+}
+
+/// What of a calendar's text an invitation is read from.
+#[derive(Default)]
+struct Calendar<'t> {
+    method: Option<&'t str>,
+    zones: Vec<Zone<'t>>,
+    event: Option<Event<'t>>,
+}
+
+#[derive(Default)]
+struct Event<'t> {
+    uid: Option<&'t str>,
+    occurrence: Option<Property<'t>>,
+    sequence: Option<&'t str>,
+    stamp: Option<Property<'t>>,
+    title: Option<&'t str>,
+    starts: Option<Property<'t>>,
+    ends: Option<Property<'t>>,
+    lasts: Option<Span>,
+    place: Option<&'t str>,
+    organizer: Option<Property<'t>>,
+    guests: Vec<Address>,
+    rule: Option<&'t str>,
+    repeats: bool,
+}
+
+/// One line of a calendar: `name;params:value`.
+#[derive(Clone, Copy)]
+struct Property<'t> {
+    name: &'t str,
+    params: &'t str,
+    value: &'t str,
+}
+
+impl<'t> Property<'t> {
+    fn read(line: &'t str) -> Option<Property<'t>> {
+        let named = line.find([';', ':'])?;
+        let (name, rest) = line.split_at(named);
+        let mut quoted = false;
+        let value = rest.find(|c| {
+            quoted ^= c == '"';
+            c == ':' && !quoted
+        })?;
+        Some(Property {
+            name,
+            params: &rest[..value],
+            value: rest[value + 1..].trim(),
+        })
+    }
+
+    fn is(&self, name: &str) -> bool {
+        self.name.eq_ignore_ascii_case(name)
+    }
+
+    fn param(&self, name: &str) -> Option<&'t str> {
+        let mut quoted = false;
+        self.params
+            .split(|c| {
+                quoted ^= c == '"';
+                c == ';' && !quoted
+            })
+            .filter_map(|param| param.split_once('='))
+            .find(|(named, _)| named.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim_matches('"'))
+    }
+
+    /// When it says, in the zone it names, which one of `zones` may describe.
+    fn moment(&self, zones: &[Zone<'_>]) -> Option<Moment> {
+        if self
+            .param("VALUE")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("DATE"))
+            || self.value.len() == 8
+        {
+            return Some(Moment::Day(Date::strptime("%Y%m%d", self.value).ok()?));
+        }
+        if let Some(utc) = self.value.strip_suffix('Z') {
+            return Some(Moment::At(Offset::UTC.to_timestamp(civil(utc)?).ok()?));
+        }
+        let at = civil(self.value)?;
+        let zone = self
+            .param("TZID")
+            .filter(|zone| !zone.is_empty() && zone.len() <= MAX_ID && !zone.contains(char::is_control));
+        let known = zone.and_then(|id| match TimeZone::get(id) {
+            Ok(zone) => Some(at.to_zoned_datetime(zone).ok()?.timestamp()),
+            Err(_) => {
+                let zone = zones.iter().find(|zone| zone.id == Some(id))?;
+                zone.offset(at)?.to_timestamp(at).ok()
+            }
+        });
+        Some(match known {
+            Some(at) => Moment::At(at),
+            None => Moment::Local {
+                at,
+                zone: zone.and_then(shown),
+            },
+        })
+    }
+
+    /// The person a `mailto:` names.
+    fn person(&self) -> Option<Address> {
+        let mailto = self
+            .value
+            .get(..7)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"));
+        let email = match mailto {
+            true => self.value[7..].trim(),
+            false => self.param("EMAIL")?,
+        };
+        (is_valid_email(email) && email.len() <= MAX_ID && !email.contains(char::is_control)).then(|| {
+            Address {
+                name: self
+                    .param("CN")
+                    .and_then(shown)
+                    .filter(|name| !name.eq_ignore_ascii_case(email)),
+                email: email.to_owned(),
+            }
+        })
+    }
+}
+
+fn civil(text: &str) -> Option<DateTime> {
+    DateTime::strptime("%Y%m%dT%H%M%S", text).ok()
+}
+
+impl<'t> Calendar<'t> {
+    /// Reads the unfolded lines of `text`: the time zones, and the event of a whole series or else the first.
+    fn of(text: &'t str) -> Calendar<'t> {
+        let mut calendar = Calendar::default();
+        let mut open: Vec<&str> = Vec::new();
+        let mut event = Event::default();
+        let mut invited = HashSet::new();
+        for property in text.lines().filter_map(Property::read) {
+            let inside = open.last().copied().unwrap_or_default();
+            if property.is("BEGIN") {
+                match property.value {
+                    "VEVENT" => (event, invited) = Default::default(),
+                    "VTIMEZONE" => calendar.zones.push(Zone::default()),
+                    "STANDARD" | "DAYLIGHT" if inside == "VTIMEZONE" => {
+                        if let Some(zone) = calendar.zones.last_mut() {
+                            zone.observances.push(Observance::default());
+                        }
+                    }
+                    _ => {}
+                }
+                open.push(property.value);
+            } else if property.is("END") {
+                open.pop();
+                let first = calendar
+                    .event
+                    .as_ref()
+                    .is_none_or(|kept| kept.occurrence.is_some());
+                if inside == "VEVENT" && first && (calendar.event.is_none() || event.occurrence.is_none()) {
+                    calendar.event = Some(std::mem::take(&mut event));
+                }
+            } else {
+                match inside {
+                    "VCALENDAR" if property.is("METHOD") => calendar.method = Some(property.value),
+                    "VEVENT" => event.take(property, &mut invited),
+                    "VTIMEZONE" if property.is("TZID") => {
+                        if let Some(zone) = calendar.zones.last_mut() {
+                            zone.id = Some(property.value);
+                        }
+                    }
+                    "STANDARD" | "DAYLIGHT" => {
+                        if let Some(zone) = calendar.zones.last_mut() {
+                            zone.take(property);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        calendar
+    }
+}
+
+impl<'t> Event<'t> {
+    fn take(&mut self, property: Property<'t>, invited: &mut HashSet<String>) {
+        let value = property.value;
+        match property.name.to_ascii_uppercase().as_str() {
+            "UID" => self.uid = Some(value),
+            "RECURRENCE-ID" => self.occurrence = Some(property),
+            "SEQUENCE" => self.sequence = Some(value),
+            "DTSTAMP" => self.stamp = Some(property),
+            "SUMMARY" => self.title = Some(value),
+            "DTSTART" => self.starts = Some(property),
+            "DTEND" => self.ends = Some(property),
+            "DURATION" => self.lasts = value.parse().ok(),
+            "LOCATION" => self.place = Some(value),
+            "ORGANIZER" => self.organizer = Some(property),
+            "RRULE" => self.rule = Some(value),
+            "RDATE" => self.repeats = true,
+            "ATTENDEE" => {
+                let thing = property.param("CUTYPE").is_some_and(|kind| {
+                    kind.eq_ignore_ascii_case("ROOM") || kind.eq_ignore_ascii_case("RESOURCE")
+                });
+                let guest = property.person().filter(|_| !thing);
+                self.guests
+                    .extend(guest.filter(|guest| invited.insert(guest.email.to_lowercase())));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A time zone the calendar describes itself (RFC 5545 §3.6.5), as Outlook's are, which it names as Windows does.
+#[derive(Default)]
+struct Zone<'t> {
+    id: Option<&'t str>,
+    observances: Vec<Observance>,
+    /// It has a rule that isn't one of [`Yearly`]'s, so what time it is there isn't known.
+    unclear: bool,
+}
+
+/// Standard or summer time: when it began, or begins each year, and how far it is from UTC.
+#[derive(Default)]
+struct Observance {
+    began: Vec<DateTime>,
+    yearly: Option<Yearly>,
+    offset: Option<Offset>,
+}
+
+/// On the `nth` `weekday` of `month` each year, from the end when negative.
+struct Yearly {
+    month: i8,
+    nth: i8,
+    weekday: Weekday,
+    until: Option<DateTime>,
+}
+
+impl Zone<'_> {
+    fn take(&mut self, property: Property<'_>) {
+        let Some(observance) = self.observances.last_mut() else {
+            return;
+        };
+        if property.is("DTSTART") {
+            observance.began.splice(0..0, civil(property.value));
+        } else if property.is("RDATE") {
+            observance
+                .began
+                .extend(property.value.split(',').filter_map(civil));
+        } else if property.is("TZOFFSETTO") {
+            observance.offset = offset(property.value);
+        } else if property.is("RRULE") {
+            observance.yearly = Yearly::read(property.value);
+            self.unclear |= observance.yearly.is_none();
+        }
+    }
+
+    /// How far the zone is from UTC when its clocks show `at`.
+    fn offset(&self, at: DateTime) -> Option<Offset> {
+        if self.unclear {
+            return None;
+        }
+        let began = |observance: &Observance| Some((observance.began(at)?, observance.offset?));
+        let (_, offset) = self
+            .observances
+            .iter()
+            .filter_map(began)
+            .max_by_key(|(began, _)| *began)?;
+        Some(offset)
+    }
+}
+
+impl Observance {
+    /// When it last began by `at`.
+    fn began(&self, at: DateTime) -> Option<DateTime> {
+        let first = *self.began.first()?;
+        let dates = self.began.iter().copied().filter(|began| *began <= at).max()?;
+        let yearly = self.yearly.as_ref().and_then(|yearly| {
+            let by = yearly.until.map_or(at, |until| until.min(at));
+            [by.year(), by.year() - 1].into_iter().find_map(|year| {
+                let month = Date::new(year, yearly.month, 1).ok()?;
+                let day = month.nth_weekday_of_month(yearly.nth, yearly.weekday).ok()?;
+                Some(day.to_datetime(first.time())).filter(|began| *began <= by)
+            })
+        });
+        Some(yearly.map_or(dates, |yearly| yearly.max(dates)))
+    }
+}
+
+impl Yearly {
+    fn read(rule: &str) -> Option<Yearly> {
+        let rule = Rule::read(rule);
+        if !rule.every.eq_ignore_ascii_case("YEARLY") || rule.odd {
+            return None;
+        }
+        let [(nth, weekday)] = rule.days[..] else {
+            return None;
+        };
+        Some(Yearly {
+            month: rule.month?,
+            nth: nth.or(rule.nth)?,
+            weekday,
+            until: match rule.until {
+                Some(until) => Some(civil(until.trim_end_matches('Z'))?),
+                None => None,
+            },
+        })
+    }
+}
+
+/// `+0100` or `-023000`.
+fn offset(text: &str) -> Option<Offset> {
+    let (sign, digits) = match text.split_at_checked(1)? {
+        ("+", digits) => (1, digits),
+        ("-", digits) => (-1, digits),
+        _ => return None,
+    };
+    let part = |at: usize| {
+        digits
+            .get(at..at + 2)
+            .map_or(Some(0), |part| part.parse::<i32>().ok())
+    };
+    if digits.len() != 4 && digits.len() != 6 {
+        return None;
+    }
+    Offset::from_seconds(sign * (part(0)? * 3600 + part(2)? * 60 + part(4)?)).ok()
+}
+
+/// The parts of a recurrence rule (RFC 5545 §3.3.10) that words or a time zone need.
+#[derive(Default)]
+struct Rule<'t> {
+    every: &'t str,
+    interval: u32,
+    count: Option<u32>,
+    until: Option<&'t str>,
+    days: Vec<(Option<i8>, Weekday)>,
+    nth: Option<i8>,
+    month: Option<i8>,
+    /// It has a part that none of the others say.
+    odd: bool,
+}
+
+impl<'t> Rule<'t> {
+    fn read(text: &'t str) -> Rule<'t> {
+        let mut rule = Rule::default();
+        for (name, value) in text.split(';').filter_map(|part| part.split_once('=')) {
+            match name.to_ascii_uppercase().as_str() {
+                "FREQ" => rule.every = value,
+                "INTERVAL" => rule.interval = value.parse().unwrap_or(1),
+                "COUNT" => rule.count = value.parse().ok(),
+                "UNTIL" => rule.until = Some(value),
+                "BYDAY" => rule.days = value.split(',').take(7).filter_map(weekday).collect(),
+                "BYSETPOS" => rule.nth = value.parse().ok(),
+                "BYMONTH" => rule.month = value.parse().ok(),
+                "WKST" => {}
+                _ => rule.odd = true,
+            }
+        }
+        rule.interval = rule.interval.max(1);
+        rule
+    }
+}
+
+/// `TU`, or `-1SU` for the last Sunday.
+fn weekday(text: &str) -> Option<(Option<i8>, Weekday)> {
+    let (nth, day) = text.split_at_checked(text.len().checked_sub(2)?)?;
+    let day = match day.to_ascii_uppercase().as_str() {
+        "MO" => Weekday::Monday,
+        "TU" => Weekday::Tuesday,
+        "WE" => Weekday::Wednesday,
+        "TH" => Weekday::Thursday,
+        "FR" => Weekday::Friday,
+        "SA" => Weekday::Saturday,
+        "SU" => Weekday::Sunday,
+        _ => return None,
+    };
+    match nth {
+        "" => Some((None, day)),
+        nth => Some((Some(nth.parse().ok()?), day)),
+    }
+}
+
+/// How often `rule` has the meeting, as far as a sentence can say it. The day of a meeting once a week is left out:
+/// the date says it, where the reader is.
+fn in_words(rule: &str) -> String {
+    let rule = Rule::read(rule);
+    let unit = match rule.every.to_ascii_uppercase().as_str() {
+        "DAILY" if rule.days.is_empty() => "day",
+        "DAILY" if rule.interval > 1 => return "Repeats".to_owned(),
+        "DAILY" | "WEEKLY" => "week",
+        "MONTHLY" => "month",
+        "YEARLY" => "year",
+        _ => return "Repeats".to_owned(),
+    };
+    let every = match rule.interval {
+        1 => format!("Every {unit}"),
+        n => format!("Every {n} {unit}s"),
+    };
+    let days = match rule.days[..] {
+        [(nth, day)] if unit == "month" => nth
+            .or(rule.nth)
+            .and_then(ordinal)
+            .map(|nth| format!("{every} on the {nth} {}", day_name(day))),
+        [_, .., _] if unit == "week" => {
+            let working = |&(_, day): &(_, Weekday)| !matches!(day, Weekday::Saturday | Weekday::Sunday);
+            let names: Vec<_> = rule.days.iter().map(|&(_, day)| day_name(day)).collect();
+            match names.split_last() {
+                _ if names.len() == 5 && rule.interval == 1 && rule.days.iter().all(working) => {
+                    Some("Every weekday".to_owned())
+                }
+                Some((last, others)) => Some(format!("{every} on {} and {last}", others.join(", "))),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let until = rule
+        .until
+        .and_then(|until| Date::strptime("%Y%m%d", until.get(..8)?).ok());
+    let end = match (rule.count, until) {
+        (Some(1), _) => ", once".to_owned(),
+        (Some(count), _) => format!(", {count} times"),
+        (None, Some(until)) => until.strftime(", until %-d %B %Y").to_string(),
+        (None, None) => String::new(),
+    };
+    format!("{}{end}", days.unwrap_or(every))
+}
+
+fn ordinal(nth: i8) -> Option<&'static str> {
+    Some(match nth {
+        1 => "first",
+        2 => "second",
+        3 => "third",
+        4 => "fourth",
+        5 => "fifth",
+        -1 => "last",
+        _ => return None,
+    })
+}
+
+fn day_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
+    }
+}
+
+/// `text` as it is shown on one line, at most [`MAX_TEXT`] characters of it; `None` when nothing is left.
+fn shown(text: &str) -> Option<String> {
+    let text = &text[..text.floor_char_boundary(8 * MAX_TEXT)];
+    let text: String = unescaped(text).chars().filter(|&c| !is_format_char(c)).collect();
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let line: String = words.join(" ").chars().take(MAX_TEXT).collect();
+    (!line.is_empty()).then_some(line)
+}
+
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n' | 'N') => out.push('\n'),
+                Some(escaped) => out.push(escaped),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | ';' | ',') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn person_line(name: &str, person: &Address, params: &str) -> String {
+    let shown = person.name.as_deref().unwrap_or(&person.email);
+    let shown: String = shown.chars().filter(|&c| c != '"' && !c.is_control()).collect();
+    format!("{name}{params};CN=\"{shown}\":mailto:{}", person.email)
+}
+
+fn moment_line(name: &str, moment: &Moment) -> String {
+    match moment {
+        Moment::Day(day) => format!("{name};VALUE=DATE:{}", day.strftime("%Y%m%d")),
+        Moment::At(at) => format!("{name}:{}", at.strftime("%Y%m%dT%H%M%SZ")),
+        Moment::Local { at, zone } => {
+            let zone = zone
+                .as_ref()
+                .map_or_default(|zone| format!(";TZID=\"{}\"", zone.replace('"', "")));
+            format!("{name}{zone}:{}", at.strftime("%Y%m%dT%H%M%S"))
+        }
+    }
+}
+
+/// `line` with its line end, folded so that none is longer than [`MAX_LINE`] bytes.
+fn folded(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 2);
+    let mut rest = line;
+    let mut room = MAX_LINE;
+    while rest.len() > room {
+        let (head, tail) = rest.split_at(rest.floor_char_boundary(room));
+        out.push_str(head);
+        out.push_str("\r\n ");
+        rest = tail;
+        room = MAX_LINE - 1;
+    }
+    out.push_str(rest);
+    out.push_str("\r\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+    use crate::{decode_text, parse, part_content};
+
+    const GOOGLE: &[u8] = include_bytes!("../tests/corpus/34-invitation-google.eml");
+    const OUTLOOK: &[u8] = include_bytes!("../tests/corpus/35-invitation-outlook.eml");
+    const APPLE: &[u8] = include_bytes!("../tests/corpus/36-invitation-apple.eml");
+
+    fn at(text: &str) -> Option<Moment> {
+        text.parse().ok()
+    }
+
+    fn person(name: &str, email: &str) -> Address {
+        Address {
+            name: Some(name.into()),
+            email: email.into(),
+        }
+    }
+
+    /// An invitation with `lines` in its event beside a UID, and `zone` before it.
+    fn calendar(zone: &str, lines: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\nMETHOD:REQUEST\n{zone}BEGIN:VEVENT\nUID:tea@example.com\n{lines}\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+    }
+
+    fn read(calendar: &str) -> Option<Invitation> {
+        Invitation::read(calendar, None, vec![1])
+    }
+
+    fn event(lines: &str) -> Invitation {
+        read(&calendar("", lines)).unwrap()
+    }
+
+    #[test]
+    fn reads_what_google_outlook_and_apple_send() {
+        let read = [GOOGLE, OUTLOOK, APPLE].map(|raw| *parse(raw).invitation.unwrap());
+        assert_eq!(
+            read,
+            [
+                Invitation {
+                    uid: "7kukuqrfedlm2f9t0@google.com".into(),
+                    occurrence: None,
+                    sequence: 0,
+                    stamp: Some("2026-12-28T09:30:00Z".parse().unwrap()),
+                    cancelled: false,
+                    title: Some("Rehearsal for the spring concert".into()),
+                    starts: at("2027-01-12T14:00:00Z"),
+                    ends: at("2027-01-12T15:00:00Z"),
+                    place: Some("Studio 2, 14 Rue de la Lune, Paris".into()),
+                    organizer: Some(person("Marek Dvořák", "marek@choir.example")),
+                    guests: vec![
+                        person("Marek Dvořák", "marek@choir.example"),
+                        Address {
+                            name: None,
+                            email: "demo1@example.org".into()
+                        },
+                        person("Théo Laurent", "theo@choir.example"),
+                    ],
+                    repeats: None,
+                    part: vec![1, 3],
+                },
+                Invitation {
+                    uid: "040000008200E00074C5B7101A82E00800000000B0C1D2E3F4A5DB01000000000000000010000000A1B2C3D4E5F60718293A4B5C6D7E8F90".into(),
+                    occurrence: None,
+                    sequence: 0,
+                    stamp: Some("2026-12-28T10:15:00Z".parse().unwrap()),
+                    cancelled: false,
+                    title: Some("Compiler review".into()),
+                    starts: at("2027-03-29T12:00:00Z"),
+                    ends: at("2027-03-29T12:45:00Z"),
+                    place: Some("Microsoft Teams Meeting".into()),
+                    organizer: Some(person("Hopper, Grace", "grace@navy.example")),
+                    guests: vec![
+                        person("Lovelace, Ada", "demo1@example.org"),
+                        person("Alan Turing", "alan@navy.example"),
+                    ],
+                    repeats: Some("Every 2 weeks on Monday and Wednesday, until 29 June 2027".into()),
+                    part: vec![3],
+                },
+                Invitation {
+                    uid: "5D0C1E6B-7B52-4B0E-9E3A-2F1D8C6A4E77".into(),
+                    occurrence: None,
+                    sequence: 1,
+                    stamp: Some("2026-12-28T11:02:00Z".parse().unwrap()),
+                    cancelled: false,
+                    title: Some("Dinner at Katherine\u{2019}s".into()),
+                    starts: at("2027-01-15T23:30:00Z"),
+                    ends: at("2027-01-16T01:00:00Z"),
+                    place: Some("12 Orbit Lane Hampton VA United States".into()),
+                    organizer: Some(person("Katherine Johnson", "katherine@langley.example")),
+                    guests: vec![
+                        person("Katherine Johnson", "katherine@langley.example"),
+                        Address {
+                            name: None,
+                            email: "demo1@example.org".into()
+                        },
+                    ],
+                    repeats: None,
+                    part: vec![2, 2],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_that_is_only_a_calendar_is_an_invitation_too() {
+        let calendar = calendar("", "DTSTART:20270112T140000Z");
+        let raw = format!("Content-Type: text/calendar; method=REQUEST\n\n{calendar}");
+        let invitation = parse(raw.as_bytes()).invitation.unwrap();
+        assert_eq!(
+            (invitation.part.as_slice(), invitation.starts),
+            (&[1][..], at("2027-01-12T14:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn a_meeting_lasts_until_its_end_or_for_its_duration_or_whole_days() {
+        let days = |from: &str, to: &str| {
+            let day = |text: &str| Some(Moment::Day(text.parse().unwrap()));
+            (day(from), day(to))
+        };
+        for (lines, expected) in [
+            (
+                "DTSTART:20270112T140000Z\nDURATION:PT1H30M",
+                (at("2027-01-12T14:00:00Z"), at("2027-01-12T15:30:00Z")),
+            ),
+            (
+                "DTSTART:20270112T140000Z\nDURATION:P1D",
+                (at("2027-01-12T14:00:00Z"), at("2027-01-13T14:00:00Z")),
+            ),
+            (
+                "DTSTART;VALUE=DATE:20270112\nDTEND;VALUE=DATE:20270115",
+                days("2027-01-12", "2027-01-15"),
+            ),
+            (
+                "DTSTART;VALUE=DATE:20270112\nDURATION:P2D",
+                days("2027-01-12", "2027-01-14"),
+            ),
+            (
+                "DTSTART;TZID=\"Europe/Berlin\":20270712T140000",
+                (at("2027-07-12T12:00:00Z"), None),
+            ),
+        ] {
+            let event = event(lines);
+            assert_eq!((event.starts, event.ends), expected, "{lines}");
+        }
+    }
+
+    #[test]
+    fn a_zone_the_calendar_describes_has_its_own_summer_time() {
+        let zone = "BEGIN:VTIMEZONE\nTZID:Eastern Standard Time\n\
+             BEGIN:DAYLIGHT\nDTSTART:19870405T020000\nTZOFFSETTO:-0400\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=4;UNTIL=20060402T070000Z\nEND:DAYLIGHT\n\
+             BEGIN:STANDARD\nDTSTART:20071104T020000\nTZOFFSETTO:-0500\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11\nEND:STANDARD\n\
+             BEGIN:DAYLIGHT\nDTSTART:20070311T020000\nTZOFFSETTO:-0400\nRRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3\nEND:DAYLIGHT\n\
+             END:VTIMEZONE\n";
+        for (local, expected) in [
+            ("20270115T120000", "2027-01-15T17:00:00Z"),
+            ("20270314T010000", "2027-03-14T06:00:00Z"),
+            ("20270314T120000", "2027-03-14T16:00:00Z"),
+            ("20271201T120000", "2027-12-01T17:00:00Z"),
+        ] {
+            let starts = format!("DTSTART;TZID=Eastern Standard Time:{local}");
+            assert_eq!(
+                read(&calendar(zone, &starts)).unwrap().starts,
+                at(expected),
+                "{local}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_time_zone_keeps_the_time_as_written() {
+        let odd = "BEGIN:VTIMEZONE\nTZID:Odd\nBEGIN:STANDARD\nDTSTART:20000101T000000\nTZOFFSETTO:+0300\n\
+             RRULE:FREQ=YEARLY;BYMONTH=10;BYMONTHDAY=8,9,10;BYDAY=SU\nEND:STANDARD\nEND:VTIMEZONE\n";
+        for (zone, starts, named) in [
+            (
+                "",
+                "DTSTART;TZID=Mars Standard Time:20270112T140000",
+                Some("Mars Standard Time"),
+            ),
+            (
+                "",
+                "DTSTART;TZID=../../etc/passwd:20270112T140000",
+                Some("../../etc/passwd"),
+            ),
+            (odd, "DTSTART;TZID=Odd:20270112T140000", Some("Odd")),
+            ("", "DTSTART:20270112T140000", None),
+        ] {
+            let invitation = read(&calendar(zone, starts)).unwrap();
+            assert_eq!(
+                invitation.starts,
+                Some(Moment::Local {
+                    at: "2027-01-12T14:00:00".parse().unwrap(),
+                    zone: named.map(str::to_owned),
+                }),
+                "{starts}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeat_is_said_in_words() {
+        for (rule, words) in [
+            ("FREQ=DAILY", "Every day"),
+            ("FREQ=DAILY;COUNT=5", "Every day, 5 times"),
+            ("FREQ=WEEKLY;BYDAY=TU", "Every week"),
+            ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "Every weekday"),
+            (
+                "FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,WE,SA;UNTIL=20270303",
+                "Every 3 weeks on Monday, Wednesday and Saturday, until 3 March 2027",
+            ),
+            ("FREQ=DAILY;BYDAY=FR,TH,WE,TU,MO", "Every weekday"),
+            ("FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU", "Repeats"),
+            ("FREQ=MONTHLY;BYDAY=2TU", "Every month on the second Tuesday"),
+            (
+                "FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1",
+                "Every month on the last Friday",
+            ),
+            ("FREQ=MONTHLY;BYMONTHDAY=12", "Every month"),
+            ("FREQ=YEARLY", "Every year"),
+            ("FREQ=SECONDLY;INTERVAL=0", "Repeats"),
+            ("nonsense", "Repeats"),
+        ] {
+            let repeats = event(&format!("DTSTART:20270112T140000Z\nRRULE:{rule}")).repeats;
+            assert_eq!(repeats.as_deref(), Some(words), "{rule}");
+        }
+        assert_eq!(
+            (
+                event("DTSTART:20270112T140000Z\nRDATE:20270113T140000Z")
+                    .repeats
+                    .as_deref(),
+                event("DTSTART:20270112T140000Z").repeats,
+            ),
+            (Some("Repeats"), None)
+        );
+    }
+
+    #[test]
+    fn a_series_is_read_before_the_days_that_differ_in_it() {
+        let text = "BEGIN:VCALENDAR\nMETHOD:REQUEST\n\
+             BEGIN:VEVENT\nUID:a\nRECURRENCE-ID:20270119T140000Z\nDTSTART:20270119T160000Z\nEND:VEVENT\n\
+             BEGIN:VEVENT\nUID:a\nDTSTART:20270112T140000Z\nRRULE:FREQ=WEEKLY\n\
+             BEGIN:VALARM\nUID:b\nSUMMARY:Alarm\nEND:VALARM\nEND:VEVENT\n\
+             BEGIN:VEVENT\nUID:c\nDTSTART:20270212T140000Z\nEND:VEVENT\nEND:VCALENDAR";
+        let series = read(text).unwrap();
+        assert_eq!(
+            (
+                series.uid.as_str(),
+                series.occurrence,
+                series.starts,
+                series.title
+            ),
+            ("a", None, at("2027-01-12T14:00:00Z"), None)
+        );
+        let one_day = event("RECURRENCE-ID;TZID=Europe/Paris:20270119T150000\nDTSTART:20270119T160000Z");
+        assert_eq!(one_day.occurrence, at("2027-01-19T14:00:00Z"));
+    }
+
+    #[test]
+    fn only_requests_and_cancellations_are_invitations() {
+        let cancelled =
+            "BEGIN:VCALENDAR\nMETHOD:cancel\nBEGIN:VEVENT\nUID:a\nSEQUENCE:2\nEND:VEVENT\nEND:VCALENDAR";
+        let read = |method: &str, named| {
+            Invitation::read(&cancelled.replace("METHOD:cancel", method), named, vec![1])
+                .map(|invitation| (invitation.cancelled, invitation.sequence))
+        };
+        assert_eq!(
+            [
+                read("METHOD:cancel", None),
+                read("X-NONE:", Some("CANCEL")),
+                read("METHOD:REPLY", Some("REQUEST")),
+                read("METHOD:PUBLISH", None),
+                read("X-NONE:", None),
+            ],
+            [Some((true, 2)), Some((true, 2)), None, None, None]
+        );
+    }
+
+    #[test]
+    fn a_broken_or_huge_part_stays_an_attachment() {
+        let long = "x".repeat(MAX_CALENDAR_BYTES);
+        let nested = "BEGIN:VEVENT\n".repeat(50_000);
+        for (calendar, readable) in [
+            ("BEGIN:VCALENDAR\nMETHOD:REQUEST\nEND:VCALENDAR".to_owned(), false),
+            (
+                "BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:a\nDTSTART:2027".to_owned(),
+                false,
+            ),
+            (calendar("", "DTSTART:20271345T990000Z"), false),
+            (calendar("", "DTSTART:2027é112T140000Z"), false),
+            (calendar("", "DTSTART;VALUE=DATE:🎉🎉"), false),
+            (calendar("", "SUMMARY:No time"), false),
+            (calendar("", "DTSTART:20270112T140000Z\nUID:"), false),
+            (
+                calendar("", &format!("DTSTART:20270112T140000Z\nUID:{}", "u".repeat(2000))),
+                false,
+            ),
+            (
+                calendar("", &format!("DTSTART:20270112T140000Z\nSUMMARY:{long}")),
+                false,
+            ),
+            (calendar(&nested, "DTSTART:20270112T140000Z"), true),
+            (
+                calendar(
+                    "",
+                    &format!("DTSTART:20270112T140000Z\nSUMMARY:{}", &long[..900_000]),
+                ),
+                true,
+            ),
+            (
+                calendar(
+                    "",
+                    "DTSTART:20270112T140000Z\nRRULE:FREQ=SECONDLY;INTERVAL=4294967296;BYDAY=99999MO",
+                ),
+                true,
+            ),
+        ] {
+            let raw = format!(
+                "Subject: Tea\nContent-Type: multipart/mixed; boundary=b\n\n--b\n\nHello\n--b\n\
+                 Content-Type: text/calendar; method=REQUEST\n\n{calendar}\n--b--\n"
+            );
+            let message = parse(raw.as_bytes());
+            let start = &calendar[..calendar.floor_char_boundary(120)];
+            assert_eq!(
+                (
+                    message.invitation.is_some(),
+                    message.text.as_deref().map(str::trim),
+                    message.attachments.len()
+                ),
+                (readable, Some("Hello"), 1),
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_shown_is_one_short_line() {
+        let shown = event(&format!(
+            "DTSTART:20270112T140000Z\nSUMMARY:Tea\\n and\u{7}\u{202e} cake\\, {}\nLOCATION: \\n ",
+            "x".repeat(900)
+        ));
+        let title = shown.title.unwrap();
+        assert_eq!(
+            (
+                title.starts_with("Tea and cake, xxx"),
+                title.chars().count(),
+                shown.place
+            ),
+            (true, MAX_TEXT, None)
+        );
+    }
+
+    #[test]
+    fn a_reply_names_the_event_and_only_the_guest_who_answers() {
+        let outlook = *parse(OUTLOOK).invitation.unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_798_466_400);
+        let guest = person("Ada \"Countess\" Lovelace", "demo1@example.org");
+        assert_eq!(
+            outlook.reply(&guest, Attendance::Tentative, now).unwrap(),
+            "BEGIN:VCALENDAR\r\n\
+             PRODID:-//Merle//Merle//EN\r\n\
+             VERSION:2.0\r\n\
+             METHOD:REPLY\r\n\
+             BEGIN:VEVENT\r\n\
+             UID:040000008200E00074C5B7101A82E00800000000B0C1D2E3F4A5DB01000000000000000\r\n \
+             010000000A1B2C3D4E5F60718293A4B5C6D7E8F90\r\n\
+             DTSTAMP:20261228T140000Z\r\n\
+             SEQUENCE:0\r\n\
+             ORGANIZER;CN=\"Hopper, Grace\":mailto:grace@navy.example\r\n\
+             ATTENDEE;PARTSTAT=TENTATIVE;CN=\"Ada Countess Lovelace\":mailto:demo1@example\r\n \
+             .org\r\n\
+             DTSTART:20270329T120000Z\r\n\
+             DTEND:20270329T124500Z\r\n\
+             SUMMARY:Compiler review\r\n\
+             END:VEVENT\r\n\
+             END:VCALENDAR\r\n"
+        );
+    }
+
+    #[test]
+    fn a_reply_repeats_what_it_answers() {
+        let guest = person("Ada", "ada@example.org");
+        for lines in [
+            "SEQUENCE:7\nDTSTART;VALUE=DATE:20270112\nDTEND;VALUE=DATE:20270113\nSUMMARY:Tea\\, cake\\; más",
+            "SEQUENCE:7\nDTSTART;TZID=Mars Time:20270112T140000\nRECURRENCE-ID;TZID=Mars Time:20270112T130000",
+        ] {
+            let asked = event(&format!("{lines}\nORGANIZER;CN=Marek:mailto:marek@example.com"));
+            let reply = asked.reply(&guest, Attendance::Declined, UNIX_EPOCH).unwrap();
+            assert!(reply.lines().all(|line| line.len() <= MAX_LINE), "{reply}");
+            assert!(reply.contains("PARTSTAT=DECLINED"), "{reply}");
+            let read = read(&reply.replace("METHOD:REPLY", "METHOD:REQUEST")).unwrap();
+            assert_eq!(
+                read,
+                Invitation {
+                    stamp: Some(Timestamp::UNIX_EPOCH),
+                    guests: vec![guest.clone()],
+                    ..asked
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn without_an_organiser_there_is_nobody_to_answer() {
+        for organizer in ["", "ORGANIZER:invalid:nomail", "ORGANIZER:mailto:nobody"] {
+            let invitation = event(&format!("DTSTART:20270112T140000Z\n{organizer}"));
+            let reply = invitation.reply(
+                &person("Ada", "ada@example.org"),
+                Attendance::Accepted,
+                UNIX_EPOCH,
+            );
+            assert_eq!(reply, None, "{organizer}");
+        }
+    }
+
+    #[test]
+    fn a_moment_is_read_back_as_it_was_written() {
+        for text in [
+            "2027-01-12",
+            "2027-01-12T14:00:00Z",
+            "2027-01-12T14:00:00",
+            "2027-01-12T14:00:00 Mars Standard Time",
+        ] {
+            assert_eq!(text.parse::<Moment>().unwrap().to_string(), text);
+        }
+        assert!("tomorrow".parse::<Moment>().is_err());
+    }
+
+    #[test]
+    fn the_part_is_the_calendar_it_was_read_from() {
+        let invitation = parse(GOOGLE).invitation.unwrap();
+        let calendar = decode_text(None, &part_content(GOOGLE, &invitation.part).unwrap());
+        assert!(calendar.starts_with("BEGIN:VCALENDAR") && calendar.contains(&invitation.uid));
+    }
+}

@@ -10,6 +10,7 @@ mod error;
 mod identity;
 mod imap;
 mod junk;
+mod meeting;
 mod notifications;
 pub mod oauth;
 mod pacing;
@@ -48,6 +49,7 @@ pub use junk::{
     JUNK, JUNK_ABOVE, JunkStore, LEARN_FROM, Learned, NOT_JUNK, filter_junk, filter_stored_junk, holds_junk,
     junk_score, junk_tokens, server_verdict,
 };
+pub use meeting::Attendance;
 pub use notifications::{
     Alert, AlertId, AlertKind, FILING_WAIT, InboxChange, InboxChanges, MailKey, NewMail, Notifier,
     SUMMARY_OVER, is_automated,
