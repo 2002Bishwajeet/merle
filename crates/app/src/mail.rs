@@ -13,16 +13,16 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
-    Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Provider, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, UidValidity, Undo,
-    Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, AttachedFile, Attendance, Category, Credential, Error,
+    IconNumber, Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
+    Messages, Protocol, Provider, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode,
+    UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
 };
 use image::RgbaImage;
-use mail_mime::Attachment;
+use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, runtime, staged,
@@ -30,7 +30,7 @@ use mail_service::{
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
-use mail_store::{AgentSend, FormerCategory, Holder, Key, PasswordError, Store, SyncLock};
+use mail_store::{AgentSend, FormerCategory, Holder, Key, Meeting, PasswordError, Store, SyncLock};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -55,8 +55,8 @@ const SUGGESTIONS: usize = 8;
 const OPENED_AGAIN: Duration = Duration::from_secs(5);
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
-/// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
-const SNIPPETS_PER_BATCH: usize = 50;
+/// How many older bodies [`Mail::read_older_bodies`] parses between its writes to the store.
+const BODIES_PER_BATCH: usize = 50;
 /// How often the store is checked for what agents did over MCP, which runs in its own process:
 /// every [`AGENT_CHECK`] for [`AGENT_AWAKE`] after the last activity seen, else every
 /// [`AGENT_IDLE_CHECK`].
@@ -563,7 +563,7 @@ impl Mail {
             if let Err(error) = mail.store.forget_trashed_drafts() {
                 log::warn!("drafts moved to Trash weren't removed: {error}");
             }
-            mail.fill_owed_snippets(cx);
+            mail.read_older_bodies(cx);
             mail.save_owed_drafts(cx);
             mail.wake_snoozed(cx);
             mail.check_agents(cx);
@@ -1221,11 +1221,12 @@ impl Mail {
         })
     }
 
-    /// Fills, off the UI thread and on a connection of its own so the reader never waits for it,
-    /// the snippets of bodies stored before messages had one; then lists them. It pauses after
+    /// Reads, off the UI thread and on a connection of its own so the reader never waits for it, what bodies stored by
+    /// older versions still owe: the meetings they invite to, then their snippets. Then it shows them. It pauses after
     /// each batch to let the UI thread's writes in.
-    fn fill_owed_snippets(&self, cx: &mut Context<Self>) {
-        if !self.store.owes_snippets().unwrap_or(false) {
+    fn read_older_bodies(&self, cx: &mut Context<Self>) {
+        let owes = [self.store.owes_meetings(), self.store.owes_snippets()];
+        if !owes.into_iter().any(|owes| owes.unwrap_or(false)) {
             return;
         }
         let bodies = self.bodies.clone();
@@ -1235,25 +1236,28 @@ impl Mail {
             let mut store = match bodies.own_store() {
                 Ok(store) => store,
                 Err(error) => {
-                    log::warn!("snippets of older mail weren't filled: {error}");
+                    log::warn!("older mail wasn't read: {error}");
                     return filled;
                 }
             };
-            loop {
-                match store.fill_owed_snippets(SNIPPETS_PER_BATCH) {
-                    Ok(count) => {
-                        filled |= count > 0;
-                        if count < SNIPPETS_PER_BATCH {
-                            return filled;
+            for read in [Store::note_owed_meetings, Store::fill_owed_snippets] {
+                loop {
+                    match read(&mut store, BODIES_PER_BATCH) {
+                        Ok(count) => {
+                            filled |= count > 0;
+                            if count < BODIES_PER_BATCH {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!("older mail wasn't read: {error}");
+                            break;
                         }
                     }
-                    Err(error) => {
-                        log::warn!("snippets of older mail weren't filled: {error}");
-                        return filled;
-                    }
+                    timers.timer(BATCH_PAUSE).await;
                 }
-                timers.timer(BATCH_PAUSE).await;
             }
+            filled
         });
         cx.spawn(async move |this, cx| {
             if filling.await {
@@ -1672,6 +1676,47 @@ impl Mail {
     /// Holds mail sent from now on for `seconds` before it goes, 5 to 30.
     pub fn set_undo_send(&mut self, seconds: u32) -> Result<(), String> {
         self.store.set_undo_send_seconds(seconds).map_err(said)
+    }
+
+    /// What is known of the meeting that `invitation`, which message `id` holds, is to.
+    pub(crate) fn meeting(&self, id: MessageId, invitation: &Invitation) -> Meeting {
+        self.store
+            .meeting(id, invitation)
+            .inspect_err(|error| log::warn!("what became of a meeting can't be read: {error}"))
+            .unwrap_or_default()
+    }
+
+    /// Notes what `invitation` says of its meeting, as it was only read now that message `id` was opened.
+    pub(crate) fn note_meeting(&mut self, id: MessageId, invitation: &Invitation) {
+        if let Err(error) = self.store.note_meeting(id, invitation) {
+            log::warn!("a meeting wasn't noted: {error}");
+        }
+    }
+
+    /// Sends `draft` as [`Mail::send`] does, with `calendar`, which says the user's `answer` to the `invitation`
+    /// message `id` holds, and remembers it.
+    pub(crate) fn send_attendance(
+        &mut self,
+        mut draft: LocalDraft,
+        calendar: &NewAttachment,
+        (id, invitation): (MessageId, &Invitation),
+        answer: Attendance,
+        cx: &mut Context<Self>,
+    ) -> Result<Duration, String> {
+        let kept = self
+            .store
+            .keep_file(&calendar.content_type, calendar.data.as_slice())
+            .map_err(said)?;
+        draft.attachments = vec![AttachedFile {
+            path: String::new(),
+            name: calendar.name.clone(),
+            size: calendar.data.len() as u64,
+            kept: Some(kept),
+        }];
+        self.store
+            .answer_meeting(id, invitation, answer, draft.id)
+            .map_err(said)?;
+        self.send(draft, cx)
     }
 
     /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or
@@ -3645,7 +3690,7 @@ pub(crate) mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
         let mut store = Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
+        crate::demo::seed(&mut store, BODIES_PER_BATCH + 10).unwrap();
         store.forget_snippets().unwrap();
         drop(store);
         let snippets = |mail: &Mail| {

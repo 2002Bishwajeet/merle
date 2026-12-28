@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::messages::{add_own_message, copy_at, junk_due, non_zero, remove_copies, role_name, write_body};
 use crate::outbox::{add_draft_versions, draft_versions};
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, meetings};
 
 /// The mailboxes of a POP3 account (SPEC §3.2a). None is on a server, so each numbers its own
 /// messages, under this UIDVALIDITY.
@@ -236,6 +236,9 @@ fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Res
     };
     let id = add_own_message(tx, mailbox, &summary)?;
     write_body(tx, id, raw, &text, &parsed.attachments, sealed, true)?;
+    if let Some(invitation) = &parsed.invitation {
+        meetings::note(tx, id, invitation)?;
+    }
     Ok((uid, summary.envelope))
 }
 

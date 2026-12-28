@@ -6,6 +6,7 @@ mod clock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
+use gpui_kit::SharedString;
 use gpui_kit::component::time_field::HourCycle;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -55,7 +56,7 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 /// "18:00" or "6:00 PM".
-fn clock_time(time: Time) -> String {
+pub(crate) fn clock_time(time: Time) -> String {
     let minute = format!("{:02}", time.minute());
     if !TWELVE_HOURS.load(Ordering::Relaxed) {
         let hour = format!("{:02}", time.hour());
@@ -72,9 +73,14 @@ fn clock_time(time: Time) -> String {
     .into()
 }
 
+/// "Dec".
+pub(crate) fn short_month(date: Date) -> SharedString {
+    numbered("date.month_short", date.month())
+}
+
 /// "Dec 8", and with the year unless `this_year`.
 fn short_date(date: Date, this_year: bool) -> String {
-    let (day, month) = (date.day(), numbered("date.month_short", date.month()));
+    let (day, month) = (date.day(), short_month(date));
     match this_year {
         true => text!("date.short", day = day, month = month),
         false => text!("date.short_year", day = day, month = month, year = date.year()),

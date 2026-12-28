@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{AccountId, MailKey, MessageId};
+use engine::{AccountId, Attendance, MailKey, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::attachment::{
@@ -36,7 +36,7 @@ use gpui_kit::{
     Window, actions, canvas, div, fill, img, list, point, prelude::FluentBuilder as _, px, relative,
 };
 use image::RgbaImage;
-use mail_mime::SanitizedHtml;
+use mail_mime::{Invitation, SanitizedHtml};
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
 
 use crate::agents::seen_whole_body;
@@ -47,6 +47,7 @@ use crate::components::{
 use crate::inbox::WINDOW_KEY_CONTEXT;
 use crate::launch;
 use crate::mail::{Download, Transfer};
+use crate::meeting::{ANSWERS, Card};
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(
@@ -63,6 +64,12 @@ actions!(
         AlwaysLoadRemoteContent,
         /// Leaves the mailing list the message came from, once confirmed.
         Unsubscribe,
+        AcceptInvitation,
+        /// Answers the invitation with maybe.
+        MaybeInvitation,
+        DeclineInvitation,
+        /// Hands the meeting the message invites to to the system's calendar app.
+        OpenInCalendar,
         /// Copies the text selected in the message.
         CopySelection,
         /// Finds text in the message.
@@ -170,6 +177,7 @@ pub enum Body {
 pub struct Parsed {
     pub body: Body,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
+    pub invitation: Option<Arc<Invitation>>,
     /// Without previews.
     pub attachments: Attachments,
     /// `None` when the body couldn't be read.
@@ -181,6 +189,7 @@ impl From<Body> for Parsed {
         Parsed {
             body,
             unsubscribe: None,
+            invitation: None,
             attachments: Attachments::default(),
             trust: None,
         }
@@ -214,6 +223,7 @@ impl Body {
         Parsed {
             body,
             unsubscribe: message.unsubscribe,
+            invitation: message.invitation.map(Arc::from),
             attachments,
             trust: None,
         }
@@ -290,6 +300,8 @@ pub struct OpenMessage {
     /// It is in Drafts: it is edited, not answered.
     pub draft: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
+    /// The meeting it invites to, changes or cancels.
+    pub invitation: Option<Arc<Invitation>>,
     /// Read with the body, so empty until it is.
     pub attachments: Attachments,
     /// The messages of its thread in the mailbox, oldest first, when there are several; the
@@ -361,6 +373,8 @@ pub enum ReaderEvent {
         sender: SharedString,
         how: mail_mime::Unsubscribe,
     },
+    /// The user answered the invitation the shown message holds.
+    Answer(Attendance),
 }
 
 /// Writes an attachment of the shown message to a file. The window hands the reader one that asks
@@ -455,6 +469,8 @@ pub struct Reader {
     plain_text: Option<PlainText>,
     /// Whether the shown thread is flagged; `None` where a message can't be.
     flagged: Option<bool>,
+    /// What the card of the shown message's invitation says.
+    card: Option<Card>,
     /// Whether every message of a long thread is listed, rather than its first and last.
     unfolded: bool,
     older_scroll: ScrollHandle,
@@ -510,6 +526,7 @@ impl Reader {
             simplified_height: Rc::default(),
             plain_text: None,
             flagged: None,
+            card: None,
             unfolded: false,
             older_scroll: ScrollHandle::new(),
             newer_scroll: ScrollHandle::new(),
@@ -586,6 +603,7 @@ impl Reader {
             if current.body.waiting() {
                 current.body = message.body;
                 current.unsubscribe = message.unsubscribe;
+                current.invitation = message.invitation;
                 drop_previews(
                     std::mem::replace(&mut current.attachments, message.attachments),
                     cx,
@@ -618,6 +636,7 @@ impl Reader {
         self.drop_previews(cx);
         self.downloading.clear();
         self.message = Some(message);
+        self.card = None;
         self.quoted = false;
         self.load_all = false;
         self.restart_session();
@@ -641,6 +660,7 @@ impl Reader {
             Some(message) => {
                 message.body = parsed.body;
                 message.unsubscribe = parsed.unsubscribe;
+                message.invitation = parsed.invitation;
                 message.trust = parsed.trust;
                 if message.trust.as_ref().is_some_and(|trust| trust.encrypted) {
                     message.loads_remote_content = false;
@@ -703,6 +723,7 @@ impl Reader {
     pub fn clear(&mut self, placeholder: Placeholder, cx: &mut Context<Self>) {
         self.drop_previews(cx);
         self.message = None;
+        self.card = None;
         self.plain_text = None;
         self.load_all = false;
         self.restart_session();
@@ -831,6 +852,25 @@ impl Reader {
                 sender: message.sender.clone(),
                 how,
             });
+        }
+    }
+
+    /// The invitation the shown message holds, with the message and whether it was encrypted.
+    pub fn invitation(&self) -> Option<(MailKey, MessageId, Arc<Invitation>, bool)> {
+        let message = self.message.as_ref()?;
+        let invitation = message.invitation.clone()?;
+        Some((message.key, message.message, invitation, message.decrypted()))
+    }
+
+    pub fn card(&self) -> Option<&Card> {
+        self.card.as_ref()
+    }
+
+    /// Shows `card` over the body.
+    pub fn set_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        if self.card.as_ref() != Some(&card) {
+            self.card = Some(card);
+            cx.notify();
         }
     }
 
@@ -1608,10 +1648,25 @@ impl Reader {
         let Some(name) = self.file(index).filter(|file| file.opens()).map(File::name) else {
             return;
         };
+        self.open_as(index, &name, window, cx);
+    }
+
+    /// Opens the calendar of the shown invitation in the system's calendar app.
+    pub fn open_in_calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.card.as_ref().is_none_or(|card| !card.current) {
+            return;
+        }
+        let mut files = self.message.iter().flat_map(|message| &message.attachments.files);
+        if let Some(index) = files.position(|file| file.invitation) {
+            self.open_as(index, "invite.ics", window, cx);
+        }
+    }
+
+    fn open_as(&mut self, index: usize, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.downloading.contains_key(&index) {
             return;
         }
-        match self.stage(&name) {
+        match self.stage(name) {
             Ok(to) => self.download(index, to, true, window, cx),
             Err(error) => window.push_notification(format!("{name} can't be opened: {error}"), cx),
         }
@@ -1880,6 +1935,7 @@ impl Reader {
             .iter()
             .enumerate()
             .filter(|(_, file)| !(file.inline.is_some() && laid_out))
+            .filter(|(_, file)| !(file.invitation && self.card.is_some()))
             .collect();
         if files.is_empty() {
             return None;
@@ -2181,6 +2237,130 @@ impl Reader {
                             )
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
                     ),
+            ),
+        )
+    }
+
+    /// The card of the invitation the message holds (docs/DESIGN.md, "Invitation").
+    fn render_card(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let card = self.card.as_ref()?;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let fact = |fact: &SharedString| div().line_clamp(2).child(fact.clone());
+        let facts = [&card.when, &card.repeats, &card.place, &card.people];
+        let facts_and_notes: Vec<_> = facts.into_iter().flatten().chain(&card.notes).cloned().collect();
+        let leaf = card.leaf.as_ref().map(|(month, day)| {
+            v_flex()
+                .flex_shrink_0()
+                .w(theme::leaf_width())
+                .items_center()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .w_full()
+                        .rounded_t(theme.radius)
+                        .bg(theme.muted)
+                        .text_center()
+                        .text_role(TextRole::Meta)
+                        .text_color(theme.muted_foreground)
+                        .child(month.clone()),
+                )
+                .child(div().text_role(TextRole::Subject).child(day.clone()))
+        });
+        let facts = v_flex()
+            .flex_1()
+            .min_w_0()
+            .text_role(TextRole::Chrome)
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .text_role(TextRole::PaneTitle)
+                    .text_color(theme.foreground)
+                    .line_clamp(2)
+                    .child(card.title.clone()),
+            )
+            .children(card.when.as_ref().map(|when| {
+                fact(when)
+                    .text_role(TextRole::List)
+                    .when(card.cancelled, gpui_kit::Styled::line_through)
+                    .when(!card.cancelled, |when| when.text_color(theme.foreground))
+            }))
+            .children(
+                [&card.repeats, &card.place, &card.people]
+                    .into_iter()
+                    .flatten()
+                    .map(fact),
+            );
+        let notes = card.notes.iter().map(|note| {
+            let icon = match card.cancelled {
+                true => IconName::CircleX,
+                false => IconName::Info,
+            };
+            h_flex()
+                .items_start()
+                .gap(space.sm)
+                .text_role(TextRole::Chrome)
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(TextRole::Chrome.line_height())
+                        .child(Icon::new(icon).small()),
+                )
+                .child(fact(note).min_w_0())
+        });
+        let answers = card.answers.is_some().then_some(ANSWERS).into_iter().flatten();
+        let answers = answers.map(|(answer, label, _)| {
+            let given = card.answer == Some(answer);
+            Button::new(SharedString::from(format!("answer-{}", label.to_lowercase())))
+                .outline()
+                .h(theme::control_height())
+                .label(label)
+                .toggled(given)
+                .selected(given)
+                .when(given, |button| button.icon(Icon::new(IconName::Check)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Answer(answer))))
+        });
+        Some(
+            column().pb(space.lg).child(
+                v_flex()
+                    .id("invitation")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(format!("Invitation: {}", card.title))
+                    .aria_description(facts_and_notes.join(". "))
+                    .max_w(theme::reader_text_width())
+                    .p(space.lg)
+                    .gap(space.md)
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(h_flex().items_start().gap(space.lg).children(leaf).child(facts))
+                    .children(notes)
+                    .children(card.answers.as_ref().map(|to| {
+                        div()
+                            .id("answer-goes-to")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(to.clone())
+                            .text_role(TextRole::Chrome)
+                            .child(to.clone())
+                    }))
+                    .when(card.current, |rows| {
+                        let open = Button::new("open-in-calendar")
+                            .h(theme::control_height())
+                            .icon(Icon::new(IconName::CalendarPlus))
+                            .label("Open in calendar")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_in_calendar(window, cx);
+                            }));
+                        let open = match card.answers {
+                            Some(_) => open.ghost(),
+                            None => open.outline(),
+                        };
+                        rows.child(h_flex().flex_wrap().gap(space.sm).children(answers).child(open))
+                    }),
             ),
         )
     }
@@ -2603,6 +2783,7 @@ impl Render for Reader {
             .min_h_0()
             .child(self.render_header(&message, cx))
             .children(self.render_junk_bar(&message, cx))
+            .children(self.render_card(cx))
             .children(self.render_note_bar(&message, cx))
             .children(self.render_attachments(&message, cx))
             .children(self.render_find_bar(cx))
@@ -3094,6 +3275,7 @@ mod tests {
             junk: false,
             draft: false,
             unsubscribe: None,
+            invitation: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
             trust: None,
@@ -4027,6 +4209,46 @@ mod tests {
         let staged = opened.exists();
         cx.quit();
         assert_eq!((staged, opened.parent().unwrap().exists()), (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn open_in_calendar_hands_over_an_ics_file(cx: &mut TestAppContext) {
+        let (window, reader, asked) = photos(cx).await;
+        let Parsed {
+            body,
+            invitation,
+            attachments,
+            ..
+        } = Body::parse(crate::demo::INVITATION);
+        let part = invitation.as_ref().unwrap().part.clone();
+        reader.update(cx, |reader, cx| {
+            let invited = OpenMessage {
+                invitation,
+                attachments,
+                ..message(4, body)
+            };
+            reader.show(invited, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            found(cx, window, "open-attachment-1"),
+            "without a card it is a file"
+        );
+        reader.update(cx, |reader, cx| {
+            let card = Card {
+                current: true,
+                ..Card::default()
+            };
+            reader.set_card(card, cx);
+        });
+        cx.run_until_parked();
+        assert!(!found(cx, window, "open-attachment-0") && !found(cx, window, "open-attachment-1"));
+        click(cx, window, "open-in-calendar");
+        let opened = cx.opened_path().unwrap();
+        assert_eq!(
+            (opened.file_name(), asked.borrow()[0].attachment.part.clone()),
+            (Some(std::ffi::OsStr::new("invite.ics")), part)
+        );
     }
 
     /// The reader on `demo::PHOTOS` with a downloader that never finishes, and the transfers it

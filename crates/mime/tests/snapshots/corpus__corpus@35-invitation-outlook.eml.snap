@@ -1,0 +1,27 @@
+---
+source: crates/mime/tests/corpus.rs
+expression: render(&parse(&raw))
+input_file: crates/mime/tests/corpus/35-invitation-outlook.eml
+---
+from: Hopper, Grace <grace@navy.example>
+to: Lovelace, Ada <demo1@example.org>
+cc: Alan Turing <alan@navy.example>
+reply-to: 
+subject: Compiler review
+date: 1798452900
+message-id: AM6PR01MB4242@navy.example
+in-reply-to: -
+references: 
+pgp: None
+attachments:
+  - - | text/calendar | 1518 bytes | cid -
+invitation: 040000008200E00074C5B7101A82E00800000000B0C1D2E3F4A5DB01000000000000000010000000A1B2C3D4E5F60718293A4B5C6D7E8F90
+--- text ---
+Agenda to follow.
+
+--- sanitized html ---
+<p>Agenda to follow.</p>
+
+--- remote resources ---
+--- html as text ---
+Agenda to follow.

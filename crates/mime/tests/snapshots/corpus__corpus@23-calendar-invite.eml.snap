@@ -16,5 +16,6 @@ pgp: None
 attachments:
   - - | text/calendar | 181 bytes | cid -
   - invite.ics | application/ics | 30 bytes | cid -
+invitation: sprint-review-42@example.com
 --- text ---
 Sprint review, Monday 16 December 2024, 15:00-16:00 UTC.

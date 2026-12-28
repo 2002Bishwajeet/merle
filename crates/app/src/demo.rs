@@ -194,6 +194,60 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     Ok(id)
 }
 
+/// An invitation from Marek Dvořák, as Google sends one, to the first demo account.
+pub const INVITATION: &[u8] = include_bytes!("../../mime/tests/corpus/34-invitation-google.eml");
+
+/// A later mail about the meeting of [`INVITATION`]: another time, or that it is off.
+macro_rules! rehearsal {
+    ($subject:literal, $method:literal, $starts:literal, $ends:literal, $sequence:literal) => {
+        concat!(
+            "From: =?UTF-8?B?TWFyZWsgRHZvxZnDoWs=?= <marek@choir.example>\r\nTo: demo1@example.org\r\n",
+            "Subject: ",
+            $subject,
+            ": Rehearsal for the spring concert\r\nMessage-ID: <",
+            $sequence,
+            "@choir.example>\r\nMIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n",
+            "--b\r\nContent-Type: text/plain\r\n\r\n",
+            "The church has a funeral on Tuesday. See you soon.\r\n\r\nMarek\r\n",
+            "--b\r\nContent-Type: text/calendar; charset=utf-8; method=",
+            $method,
+            "\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n",
+            "UID:7kukuqrfedlm2f9t0@google.com\r\nSEQUENCE:",
+            $sequence,
+            "\r\nDTSTAMP:20261229T080000Z\r\nDTSTART:",
+            $starts,
+            "\r\nDTEND:",
+            $ends,
+            "\r\nSUMMARY:Rehearsal for the spring concert\r\n",
+            "LOCATION:Studio 2\\, 14 Rue de la Lune\\, Paris\r\n",
+            "ORGANIZER;CN=Marek Dvořák:mailto:marek@choir.example\r\n",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:marek@choir.example\r\n",
+            "ATTENDEE;RSVP=TRUE:mailto:demo1@example.org\r\nATTENDEE;RSVP=TRUE:mailto:theo@choir.example\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n--b--\r\n"
+        )
+        .as_bytes()
+    };
+}
+
+/// [`INVITATION`] moved to the next day.
+pub const INVITATION_UPDATE: &[u8] = rehearsal!(
+    "Updated invitation",
+    "REQUEST",
+    "20270113T170000Z",
+    "20270113T183000Z",
+    "1"
+);
+
+/// [`INVITATION`] taken back.
+pub const INVITATION_CANCELLED: &[u8] = rehearsal!(
+    "Cancelled event",
+    "CANCEL",
+    "20270113T170000Z",
+    "20270113T183000Z",
+    "2"
+);
+
 /// A message for [`announce`]: its header only, as sync lists one before downloading its body.
 pub const UNDOWNLOADED: &[u8] =
     b"From: Grace Hopper <grace@example.org>\r\nTo: demo@example.org\r\nSubject: Minutes from Thursday\r\n\r\n";

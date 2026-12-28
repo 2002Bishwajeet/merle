@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::outbox::{files_queued, queued_on};
 use crate::parts::section;
 use crate::places::encoding_name;
-use crate::{Error, Result, Store, contacts, pop3, thread};
+use crate::{Error, Result, Store, contacts, meetings, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
 /// `modseq` are that copy's.
@@ -541,19 +541,16 @@ impl Store {
     /// Stores the raw message compressed and indexes `text`, its readable body, as a message
     /// without attachments.
     pub fn set_body(&mut self, id: MessageId, raw: &[u8], text: &str) -> Result<()> {
-        self.write_body(id, raw, text, &[], false, true)
+        let tx = self.write()?;
+        write_body(&tx, id, raw, text, &[], false, true)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Whether bodies stored before messages had a snippet may still lack one, for
     /// [`Store::fill_owed_snippets`] to fill.
     pub fn owes_snippets(&self) -> Result<bool> {
-        Ok(self
-            .conn
-            .query_row("SELECT 1 FROM settings WHERE name = ?1", [SNIPPETS_OWED], |_| {
-                Ok(())
-            })
-            .optional()?
-            .is_some())
+        still_owed(&self.conn, SNIPPETS_OWED)
     }
 
     /// Fills the snippets of up to `limit` messages whose bodies were stored before messages had
@@ -571,15 +568,7 @@ impl Store {
         limit: usize,
         mut snippet_of: impl FnMut(&[u8]) -> String,
     ) -> Result<usize> {
-        let after: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM settings WHERE name = ?1",
-                [SNIPPETS_OWED],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {
+        let Some(after) = owed_after(&self.conn, SNIPPETS_OWED)? else {
             return Ok(0);
         };
         let ids: Vec<u64> = self
@@ -592,13 +581,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let mut snippets = Vec::with_capacity(ids.len());
         for &id in &ids {
-            let compressed: Option<Vec<u8>> = self
-                .conn
-                .prepare_cached("SELECT raw FROM bodies WHERE message_id = ?1")?
-                .query_row([id], |row| row.get(0))
-                .optional()?;
-            let raw = compressed.and_then(|raw| miniz_oxide::inflate::decompress_to_vec(&raw).ok());
-            if let Some(raw) = raw {
+            if let Some(raw) = stored_body(&self.conn, id)? {
                 snippets.push((id, snippet_of(&raw)));
             }
         }
@@ -613,17 +596,7 @@ impl Store {
                 write.execute(params![id, snippet])?;
             }
         }
-        match ids.last() {
-            Some(last) if ids.len() == limit => {
-                tx.execute(
-                    "UPDATE settings SET value = ?2 WHERE name = ?1",
-                    params![SNIPPETS_OWED, last.to_string()],
-                )?;
-            }
-            _ => {
-                tx.execute("DELETE FROM settings WHERE name = ?1", [SNIPPETS_OWED])?;
-            }
-        }
+        settle_owed(&tx, SNIPPETS_OWED, &ids, limit)?;
         tx.commit()?;
         Ok(ids.len())
     }
@@ -637,42 +610,31 @@ impl Store {
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
-        let parsed = mail_mime::parse(raw);
-        self.write_body(
-            id,
-            raw,
-            &parsed.agent_text().text,
-            &parsed.attachments,
-            parsed.is_encrypted(),
-            true,
-        )
+        self.save_parsed(id, raw, true)
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
     /// attachments, unless the raw message is stored already.
     pub fn save_text_parts(&mut self, id: MessageId, readable: &[u8]) -> Result<()> {
-        let parsed = mail_mime::parse(readable);
-        self.write_body(
-            id,
-            readable,
-            &parsed.agent_text().text,
-            &parsed.attachments,
-            parsed.is_encrypted(),
-            false,
-        )
+        self.save_parsed(id, readable, false)
     }
 
-    fn write_body(
-        &mut self,
-        id: MessageId,
-        body: &[u8],
-        text: &str,
-        attachments: &[Attachment],
-        sealed: bool,
-        complete: bool,
-    ) -> Result<()> {
+    fn save_parsed(&mut self, id: MessageId, body: &[u8], complete: bool) -> Result<()> {
+        let parsed = mail_mime::parse(body);
+        let text = parsed.agent_text().text;
         let tx = self.write()?;
-        write_body(&tx, id, body, text, attachments, sealed, complete)?;
+        write_body(
+            &tx,
+            id,
+            body,
+            &text,
+            &parsed.attachments,
+            parsed.is_encrypted(),
+            complete,
+        )?;
+        if let Some(invitation) = &parsed.invitation {
+            meetings::note(&tx, id, invitation)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1146,6 +1108,43 @@ pub(crate) fn mark_snippets_owed(conn: &Connection) -> Result<()> {
         [SNIPPETS_OWED],
     )?;
     Ok(())
+}
+
+/// Whether the work on older bodies that the `settings` row `owed` stands for isn't done.
+pub(crate) fn still_owed(conn: &Connection, owed: &str) -> Result<bool> {
+    let row = conn.query_row("SELECT 1 FROM settings WHERE name = ?1", [owed], |_| Ok(()));
+    Ok(row.optional()?.is_some())
+}
+
+/// The message after which the work `owed` goes on; `None` once it is done.
+pub(crate) fn owed_after(conn: &Connection, owed: &str) -> Result<Option<u64>> {
+    let after: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE name = ?1", [owed], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(after.and_then(|after| after.parse().ok()))
+}
+
+/// Has the work `owed` go on after the messages `ids`, or ends it when they are fewer than the `limit` asked for.
+pub(crate) fn settle_owed(tx: &Transaction, owed: &str, ids: &[u64], limit: usize) -> Result<()> {
+    match ids.last() {
+        Some(last) if ids.len() == limit => tx.execute(
+            "UPDATE settings SET value = ?2 WHERE name = ?1",
+            params![owed, last.to_string()],
+        )?,
+        _ => tx.execute("DELETE FROM settings WHERE name = ?1", [owed])?,
+    };
+    Ok(())
+}
+
+/// The body stored of message `id`; `None` too when it does not inflate.
+pub(crate) fn stored_body(conn: &Connection, id: u64) -> Result<Option<Vec<u8>>> {
+    let compressed: Option<Vec<u8>> = conn
+        .prepare_cached("SELECT raw FROM bodies WHERE message_id = ?1")?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    Ok(compressed.and_then(|raw| miniz_oxide::inflate::decompress_to_vec(&raw).ok()))
 }
 
 /// The start of `text` for the message list: its lines other than quoted ones and those that are

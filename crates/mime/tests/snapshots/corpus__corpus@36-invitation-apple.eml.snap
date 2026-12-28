@@ -1,0 +1,27 @@
+---
+source: crates/mime/tests/corpus.rs
+expression: render(&parse(&raw))
+input_file: crates/mime/tests/corpus/36-invitation-apple.eml
+---
+from: Katherine Johnson <katherine@langley.example>
+to: demo1@example.org
+cc: 
+reply-to: 
+subject: Dinner at Katherine’s
+date: 1798455720
+message-id: 9C1F7E0A-3B7D-4E0B-8B0E-54D3C2B1A0F9@langley.example
+in-reply-to: -
+references: 
+pgp: None
+attachments:
+  - iCal-20261228-120200.ics | text/calendar | 1157 bytes | cid -
+invitation: 5D0C1E6B-7B52-4B0E-9E3A-2F1D8C6A4E77
+--- text ---
+Katherine Johnson has invited you to an event.
+
+--- sanitized html ---
+<p>Katherine Johnson has invited you to an event.</p>
+
+--- remote resources ---
+--- html as text ---
+Katherine Johnson has invited you to an event.

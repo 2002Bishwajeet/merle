@@ -32,6 +32,7 @@ mod later;
 mod launch;
 pub mod mail;
 mod markup;
+mod meeting;
 pub mod memory;
 mod menu;
 pub mod onboarding;

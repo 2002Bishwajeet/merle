@@ -10,6 +10,9 @@
 //! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
+//! deliver invitation    put an invitation to a meeting atop the last demo Inbox, as Google sends it
+//! deliver invitation-update  put the same meeting at another time atop it
+//! deliver invitation-cancel  put that it is cancelled atop it
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
@@ -404,10 +407,13 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         "synced" => Command::Synced,
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
+            "invitation" => Command::Deliver(demo::INVITATION),
+            "invitation-update" => Command::Deliver(demo::INVITATION_UPDATE),
+            "invitation-cancel" => Command::Deliver(demo::INVITATION_CANCELLED),
             "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
             _ => {
                 return Err(format!(
-                    "deliver: expected photos or undownloaded, got {argument:?}"
+                    "deliver: expected photos, invitation, invitation-update, invitation-cancel or undownloaded, got {argument:?}"
                 ));
             }
         },

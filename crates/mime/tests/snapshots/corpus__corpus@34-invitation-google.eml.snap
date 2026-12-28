@@ -1,0 +1,32 @@
+---
+source: crates/mime/tests/corpus.rs
+expression: render(&parse(&raw))
+input_file: crates/mime/tests/corpus/34-invitation-google.eml
+---
+from: Marek Dvořák <marek@choir.example>
+to: demo1@example.org
+cc: 
+reply-to: Marek Dvořák <marek@choir.example>
+subject: Invitation: Rehearsal for the spring concert @ Tue 12 Jan 2027
+date: 1798450200
+message-id: calendar-6f0a1c@choir.example
+in-reply-to: -
+references: 
+pgp: None
+attachments:
+  - - | text/calendar | 1313 bytes | cid -
+  - invite.ics | application/ics | 1313 bytes | cid -
+invitation: 7kukuqrfedlm2f9t0@google.com
+--- text ---
+We run through both halves, then the encore.
+
+Bring a pencil.
+
+--- sanitized html ---
+<p>We run through both halves, then the encore.</p><p>Bring a pencil.</p>
+
+--- remote resources ---
+--- html as text ---
+We run through both halves, then the encore.
+
+Bring a pencil.
