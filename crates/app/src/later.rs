@@ -220,7 +220,7 @@ mod tests {
         let sunday = thursday(10, 0) + Duration::from_secs(3 * 24 * 3600);
         assert_eq!(
             shown(sunday, &TimeZone::UTC)[2],
-            ("Next week", "Dec 21, 2026, 08:00".into())
+            ("Next week", "2026-12-21T08:00:00".into())
         );
     }
 

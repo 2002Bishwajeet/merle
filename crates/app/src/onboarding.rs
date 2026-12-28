@@ -1169,8 +1169,7 @@ impl FirstSync {
         else {
             return (None, String::new());
         };
-        let counted = |progress: &SyncProgress| format!("{} · you can start reading now", progress.counts());
-        first_sync(state, counted, "Up to date")
+        first_sync(state, SyncProgress::first_line, "Up to date")
     }
 
     fn save(&self, change: impl FnOnce(&mut engine::Settings), cx: &mut Context<Self>) {

@@ -240,8 +240,11 @@ pub fn find_key(store: &mut Store, client: &dyn KeyClient, email: &str) -> Resul
         .map_err(said)?
         .filter(|had| had.acceptance == Acceptance::Undecided);
     Ok(match undecided {
+        Some(had) if had.origin == KeyOrigin::Imported => {
+            text!("keys.found_kept_imported", email = email, from = from)
+        }
         Some(had) => text!(
-            "keys.found_kept_other",
+            "keys.found_kept_online",
             email = email,
             from = from,
             had = origin_label(had.origin)

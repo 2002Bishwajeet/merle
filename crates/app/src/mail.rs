@@ -83,24 +83,64 @@ pub struct SyncProgress {
 impl SyncProgress {
     /// "Fetching Inbox · 3,120 of 5,040".
     pub fn line(&self) -> String {
-        text!("sync.fetching", counts = self.counts()).into()
+        text!(
+            "sync.fetching",
+            mailbox = self.mailbox_name(),
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
     }
 
     /// "3,120 of 5,040, you can start reading", over the mail that is already here.
     pub(crate) fn readable(&self) -> String {
-        text!("sync.readable", amount = self.amount()).into()
+        text!(
+            "sync.readable",
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
     }
 
     /// "2,000 of 5,040, getting Archive first", while the sync fetches `other`.
     pub(crate) fn waiting_for(&self, other: &str) -> String {
-        text!("sync.other_first", amount = self.amount(), other = other).into()
+        text!(
+            "sync.other_first",
+            done = format::number(self.done),
+            total = format::number(self.total),
+            other = other
+        )
+        .into()
+    }
+
+    /// "Inbox · 3,120 of 5,040", while the sync rests before the last of it.
+    pub fn counts(&self) -> String {
+        text!(
+            "sync.counts",
+            mailbox = self.mailbox_name(),
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
+    }
+
+    /// "Inbox · 3,120 of 5,040 · you can start reading now", as the first sync says it.
+    pub fn first_line(&self) -> String {
+        text!(
+            "sync.first",
+            mailbox = self.mailbox_name(),
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
     }
 
     /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
     pub fn arrived_line(&self) -> String {
-        text!(
+        plural!(
             "sync.arrived",
-            amount = self.amount(),
+            self.total,
+            done = format::number(self.done),
             mailbox = self.mailbox_name()
         )
         .into()
@@ -113,25 +153,6 @@ impl SyncProgress {
             total => self.done.min(total).saturating_mul(1000) / total,
         };
         f32::from(u16::try_from(permille).unwrap_or(1000)) / 10.
-    }
-
-    /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
-    pub fn counts(&self) -> String {
-        text!(
-            "sync.counts",
-            mailbox = self.mailbox_name(),
-            amount = self.amount()
-        )
-        .into()
-    }
-
-    fn amount(&self) -> String {
-        text!(
-            "sync.amount",
-            done = format::number(self.done),
-            total = format::number(self.total)
-        )
-        .into()
     }
 
     fn mailbox_name(&self) -> SharedString {
@@ -3107,6 +3128,7 @@ pub(crate) mod tests {
     use gpui_kit::{TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::texts::tests::{in_russian, in_the_test_language, is_put_together};
     use engine::StoreMode;
 
     thread_local! {
@@ -3143,6 +3165,43 @@ pub(crate) mod tests {
             attachments,
             ..LocalDraft::new(41, account, from)
         }
+    }
+
+    fn progress_of(done: usize, total: usize) -> SyncProgress {
+        SyncProgress {
+            mailbox: "Archive".into(),
+            done,
+            total,
+        }
+    }
+
+    #[test]
+    fn no_line_on_a_sync_is_put_together() {
+        in_the_test_language();
+        let progress = progress_of(20, 25);
+        for line in [
+            progress.line(),
+            progress.counts(),
+            progress.first_line(),
+            progress.readable(),
+            progress.waiting_for("Sent"),
+            progress.arrived_line(),
+        ] {
+            assert!(!is_put_together(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn how_much_mail_is_here_takes_the_form_of_the_total() {
+        in_russian();
+        assert_eq!(
+            [21, 22, 25].map(|total| progress_of(20, total).arrived_line()),
+            [
+                "20 из 21 письма уже в папке «Archive»",
+                "20 из 22 писем уже в папке «Archive»",
+                "20 из 25 писем уже в папке «Archive»",
+            ]
+        );
     }
 
     #[test]

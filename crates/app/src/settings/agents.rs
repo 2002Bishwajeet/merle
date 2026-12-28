@@ -22,6 +22,7 @@ use super::controls::{Choice, Group, Row, labelled, radios, reveal, rows};
 use crate::agents::{self, folder_label, in_a_row};
 use crate::components::{Avatar, muted_line};
 use crate::mail::AccountState;
+use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The control that keeps the addresses agents may write to.
@@ -590,7 +591,7 @@ impl SettingsScreen {
             true => text!("agents.would_see.decrypted"),
             false => text!("agents.would_see.encrypted"),
         };
-        format!("{sees} {encrypted} {}", text!("agents.where_mail_goes"))
+        paragraph(&[sees, encrypted, text!("agents.where_mail_goes")])
     }
 
     /// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.

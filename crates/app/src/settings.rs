@@ -1214,11 +1214,14 @@ mod tests {
         let english = ("Appearance".to_owned(), "Updates".to_owned(), None);
         assert_eq!(shown(&opened, cx), english);
 
-        opened.click("language", cx);
-        let offered = ["language-system", "language-en", "language-en-XA"]
-            .map(|id| opened.find(id, cx).unwrap().label().unwrap().to_owned());
-        assert_eq!(offered, ["System default", "English", texts::TEST_LANGUAGE.name]);
-        opened.click("language-en-XA", cx);
+        let mut picked = Vec::new();
+        for language in ["language-system", "language-en", "language-en-XA"] {
+            opened.click("language", cx);
+            opened.click(language, cx);
+            let said = opened.says("language", cx).unwrap();
+            picked.push(said.split_once(": ").unwrap().1.to_owned());
+        }
+        assert_eq!(picked, ["System default", "English", texts::TEST_LANGUAGE.name]);
         assert_eq!(
             shown(&opened, cx),
             (

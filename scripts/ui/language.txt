@@ -4,6 +4,12 @@
 # stay English until #831.
 seed 30
 wait-idle
+# A send turned down, so that the agents' activity has something to show.
+agent-send
+wait-idle
+click reject-agent-send
+wait-idle
+expect-gone agent-send
 language en-XA
 wait 500
 appearance light

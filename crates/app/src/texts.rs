@@ -214,6 +214,11 @@ pub(crate) fn form(key: &str, count: usize) -> String {
         .unwrap_or_else(|| format!("{key}.{english}"))
 }
 
+/// Whole sentences one after another, with what the language writes between two.
+pub(crate) fn paragraph(sentences: &[SharedString]) -> String {
+    sentences.join(&*text!("sentence.gap"))
+}
+
 /// One of the numbered texts under `key`, such as the name of a month.
 pub(crate) fn numbered(key: &str, number: i8) -> SharedString {
     text(&format!("{key}.{number}"))
@@ -318,6 +323,19 @@ pub(crate) mod tests {
             .unwrap_or(key)
     }
 
+    /// Whether what shows in the test language has a text inside another, or words outside every text.
+    pub(crate) fn is_put_together(shown: &str) -> bool {
+        let mut texts = 0;
+        shown.chars().any(|letter| {
+            match letter {
+                '[' => texts += 1,
+                ']' => texts -= 1,
+                _ => {}
+            }
+            texts > 1 || texts == 0 && letter.is_alphabetic()
+        })
+    }
+
     fn placeholders(text: &str) -> BTreeSet<&str> {
         text.split("%{")
             .skip(1)
@@ -335,7 +353,7 @@ pub(crate) mod tests {
         assert!(english.len() > 100, "{} English texts", english.len());
         for language in LANGUAGES.iter().chain([&RUSSIAN]) {
             for (key, text) in catalogue(language) {
-                assert!(!text.trim().is_empty(), "{} has nothing for {key}", language.tag);
+                assert!(!text.is_empty(), "{} has nothing for {key}", language.tag);
                 assert_eq!(
                     holds.get(stem(key)),
                     Some(&placeholders(text)),
@@ -471,6 +489,12 @@ pub(crate) mod tests {
         assert_eq!(long, "[Ûp ţöö ðååţéé, çhééçķééð %{when}]");
         assert!(long.chars().count() * 4 >= text.len() * 5);
         assert_eq!(lengthened(","), ",");
+    }
+
+    #[test]
+    fn a_text_in_another_or_words_beside_one_are_put_together() {
+        let shown = ["[Åļļ 5]", "[Öñéé.] [Ţŵöö.]", "[Öñéé [ţŵöö]]", "Sent [ţŵöö]"];
+        assert_eq!(shown.map(is_put_together), [false, false, true, true]);
     }
 
     #[test]

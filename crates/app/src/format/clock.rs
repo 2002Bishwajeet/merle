@@ -22,7 +22,25 @@ pub fn follow_system_clock(cx: &mut App) {
     let _ = cx;
 }
 
-/// What the locale of `LC_TIME` writes a time with: "%r" and "%I" have 12 hours.
+/// Whether the `format` a system writes times in counts 12 hours: one for strftime by `%r`, `%I` or `%l`, any
+/// other by an `h` or `K` that isn't text in quotes, as the one in "HH 'h' mm" is.
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos",
+    windows
+))]
+fn counts_twelve(format: &str) -> bool {
+    match format.contains('%') {
+        true => ["%r", "%I", "%l"].iter().any(|hours| format.contains(hours)),
+        false => format
+            .split('\'')
+            .step_by(2)
+            .any(|shown| shown.contains(['h', 'K'])),
+    }
+}
+
+/// What the locale of `LC_TIME` writes a time with.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn twelve_hours() -> bool {
     #[allow(unsafe_code)]
@@ -34,8 +52,7 @@ fn twelve_hours() -> bool {
             return false;
         }
         let format = libc::nl_langinfo_l(libc::T_FMT, locale);
-        let format = std::ffi::CStr::from_ptr(format).to_string_lossy();
-        let twelve = ["%r", "%I", "%l"].iter().any(|hours| format.contains(hours));
+        let twelve = counts_twelve(&std::ffi::CStr::from_ptr(format).to_string_lossy());
         libc::freelocale(locale);
         twelve
     }
@@ -59,7 +76,7 @@ async fn gnome_twelve_hours() -> zbus::Result<bool> {
     Ok(<&str>::try_from(&*format)? == "12h")
 }
 
-/// The template `j` stands for the hours the user sees; `a` in what it becomes is AM or PM.
+/// The template `j` stands for the hours the user sees.
 #[cfg(target_os = "macos")]
 fn twelve_hours() -> bool {
     use objc2_foundation::{NSDateFormatter, NSLocale, NSString};
@@ -67,7 +84,7 @@ fn twelve_hours() -> bool {
     let hours = NSString::from_str("j");
     let locale = NSLocale::currentLocale();
     NSDateFormatter::dateFormatFromTemplate_options_locale(&hours, 0, Some(&locale))
-        .is_some_and(|format| format.to_string().contains('a'))
+        .is_some_and(|format| counts_twelve(&format.to_string()))
 }
 
 /// The short time of Settings › Region, as in "h:mm tt".
@@ -76,10 +93,23 @@ fn twelve_hours() -> bool {
     windows_registry::CURRENT_USER
         .open(r"Control Panel\International")
         .and_then(|region| region.get_string("sShortTime"))
-        .is_ok_and(|format| format.contains('h'))
+        .is_ok_and(|format| counts_twelve(&format))
 }
 
 #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos", windows)))]
 fn twelve_hours() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_systems_format_says_whether_it_counts_twelve_hours() {
+        let twelve = ["%r", "%I:%M:%S %p", "%l:%M %P", "h:mm tt", "h a", "aK時"];
+        let more = ["%T", "%H:%M:%S", "HH:mm", "HH 'h' mm", "HH 'h'", "H 'Uhr'", ""];
+        assert_eq!(twelve.map(counts_twelve), [true; 6]);
+        assert_eq!(more.map(counts_twelve), [false; 7]);
+    }
 }

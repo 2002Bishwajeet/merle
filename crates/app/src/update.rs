@@ -431,7 +431,10 @@ fn reason(error: &Error) -> String {
         Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
             text!("update.not_signed").to_string()
         }
-        other => format!("{}.", other.to_string().trim_end_matches('.')),
+        other => {
+            let detail = other.to_string();
+            text!("update.other_failure", detail = detail.trim_end_matches('.')).into()
+        }
     }
 }
 
@@ -464,6 +467,7 @@ pub(crate) struct Report {
 
 pub(crate) fn report(state: Option<&State>, now: SystemTime, zone: &TimeZone) -> Report {
     let headline = headline(state);
+    let failed = |words| (words, Some(Offer::TryAgain));
     let (words, offer) = match state {
         None => (text!("update.never_checks"), None),
         Some(State::UpToDate(checked)) => (
@@ -474,8 +478,16 @@ pub(crate) fn report(state: Option<&State>, now: SystemTime, zone: &TimeZone) ->
             text!("update.out_package_manager", version = version),
             Some(Offer::CheckNow),
         ),
-        Some(State::Failed { reason, .. } | State::InstallFailed { reason, .. }) => {
-            (format!("{headline}. {reason}").into(), Some(Offer::TryAgain))
+        Some(State::Failed {
+            download: None,
+            reason,
+        }) => failed(text!("update.check_failed", why = reason)),
+        Some(State::Failed {
+            download: Some(version),
+            reason,
+        }) => failed(text!("update.download_failed", version = version, why = reason)),
+        Some(State::InstallFailed { version, reason }) => {
+            failed(text!("update.install_failed", version = version, why = reason))
         }
         Some(State::Ready(_) | State::Installing(_)) => (headline, Some(Offer::Restart)),
         Some(State::Idle | State::Checking | State::Downloading(_)) => (headline, Some(Offer::CheckNow)),
@@ -492,13 +504,12 @@ pub(crate) fn report(state: Option<&State>, now: SystemTime, zone: &TimeZone) ->
 
 /// The one toast an update gets, once it is ready or, for an install that can't replace itself,
 /// once it is out.
-fn toast_text(state: &State) -> Option<String> {
-    let follow_up = match state {
-        State::Ready(_) => text!("update.restart"),
-        State::Available(_) => text!("update.package_manager"),
-        _ => return None,
-    };
-    Some(format!("{} · {follow_up}", headline(Some(state))))
+fn toast_text(state: &State) -> Option<SharedString> {
+    match state {
+        State::Ready(ready) => Some(text!("update.ready_toast", version = ready.update.version)),
+        State::Available(version) => Some(text!("update.out_toast", version = version)),
+        _ => None,
+    }
 }
 
 /// What the checker is asked to do.
@@ -665,7 +676,7 @@ fn set_state(state: State, cx: &mut App) {
 struct UpdateToast;
 
 /// Shows `text` in the active window, or the first, at the bottom left like the undo toast.
-fn show_toast(text: String, cx: &mut App) {
+fn show_toast(text: SharedString, cx: &mut App) {
     let Some(window) = front_window(cx) else {
         return;
     };
@@ -707,7 +718,7 @@ fn tell(window: &mut Window, cx: &mut App) {
     let detail = match state {
         None => "Download new versions from Merle's page on GitHub.".to_owned(),
         Some(State::Ready(_)) => "Merle restarts to install it.".to_owned(),
-        Some(State::Available(_)) => format!("{}.", text!("update.package_manager")),
+        Some(State::Available(_)) => text!("update.use_package_manager").into(),
         Some(State::Failed { reason, .. }) => reason.clone(),
         Some(State::InstallFailed { reason, .. }) => {
             format!("{reason} Check for updates to download it again.")

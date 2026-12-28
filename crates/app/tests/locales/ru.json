@@ -62,5 +62,9 @@
   "number.decimal": ",",
   "number.group": " ",
   "size.kb": "%{size} КБ",
-  "size.mb": "%{size} МБ"
+  "size.mb": "%{size} МБ",
+  "sync.arrived.few": "%{done} из %{count} писем уже в папке «%{mailbox}»",
+  "sync.arrived.many": "%{done} из %{count} писем уже в папке «%{mailbox}»",
+  "sync.arrived.one": "%{done} из %{count} письма уже в папке «%{mailbox}»",
+  "sync.arrived.other": "%{done} из %{count} письма уже в папке «%{mailbox}»"
 }
