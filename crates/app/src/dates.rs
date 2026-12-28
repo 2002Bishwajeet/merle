@@ -68,6 +68,24 @@ pub(crate) fn day(date: Date, now: SystemTime, zone: &TimeZone) -> String {
     date.strftime(format).to_string()
 }
 
+/// A day in a sentence: "3 December", and with the year outside this one.
+pub(crate) fn date(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    let (Some(date), Some(now)) = (local(date, zone), local(now, zone)) else {
+        return String::new();
+    };
+    let format = if date.year() == now.year() {
+        "%-d %B"
+    } else {
+        "%-d %B %Y"
+    };
+    date.strftime(format).to_string()
+}
+
+/// "3 December 2026", whatever the year.
+pub(crate) fn full_date(date: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|date| date.strftime("%-d %B %Y").to_string())
+}
+
 /// When a message was sent, as the reader shows it: "Today, 18:00", "Tuesday 8 December, 18:00".
 pub(crate) fn sent(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
     local(date, zone).map_or_default(|local| {
@@ -157,6 +175,21 @@ mod tests {
                 "Yesterday",
                 "Tuesday 8 December",
                 "Wednesday 5 November 2025"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_date_has_its_year_only_outside_this_one() {
+        let zone = &TimeZone::UTC;
+        assert_eq!(
+            [7, 400].map(|days| {
+                let day = minutes_ago(days * 24 * 60);
+                (date(day, now(), zone), full_date(day, zone))
+            }),
+            [
+                ("3 December".to_owned(), "3 December 2026".to_owned()),
+                ("5 November 2025".to_owned(), "5 November 2025".to_owned())
             ]
         );
     }

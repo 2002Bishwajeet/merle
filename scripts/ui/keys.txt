@@ -1,0 +1,233 @@
+# Settings › Encryption: a row for each account, open on what its key needs first (#690). Each state
+# at both sizes in light, dark and dusk, then its forms and what they say. Which state an account is
+# in depends on today's date alone.
+appearance light
+seed 0
+seed 0
+own-key not-backed-up
+seed 0
+own-key backed-up
+seed 0
+own-key expires
+seed 0
+own-key expired
+seed 0
+own-key cant-encrypt
+seed 0
+own-key certificate
+resize 1280x800
+wait-idle
+click open-settings
+click settings/Encryption
+wait-idle
+hover key-row-demo1@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-no-key-light.png
+appearance dark
+screenshot keys-1280x800-no-key-dark.png
+appearance dusk
+screenshot keys-1280x800-no-key-dusk.png
+appearance light
+click key-row-demo2@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-not-backed-up-light.png
+appearance dark
+screenshot keys-1280x800-not-backed-up-dark.png
+appearance dusk
+screenshot keys-1280x800-not-backed-up-dusk.png
+appearance light
+click key-row-demo3@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-backed-up-light.png
+appearance dark
+screenshot keys-1280x800-backed-up-dark.png
+appearance dusk
+screenshot keys-1280x800-backed-up-dusk.png
+appearance light
+click key-row-demo4@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-expires-light.png
+appearance dark
+screenshot keys-1280x800-expires-dark.png
+appearance dusk
+screenshot keys-1280x800-expires-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo5@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-expired-light.png
+appearance dark
+screenshot keys-1280x800-expired-dark.png
+appearance dusk
+screenshot keys-1280x800-expired-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo6@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-cant-encrypt-light.png
+appearance dark
+screenshot keys-1280x800-cant-encrypt-dark.png
+appearance dusk
+screenshot keys-1280x800-cant-encrypt-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo7@example.org
+wait 300
+appearance light
+screenshot keys-1280x800-certificate-light.png
+appearance dark
+screenshot keys-1280x800-certificate-dark.png
+appearance dusk
+screenshot keys-1280x800-certificate-dusk.png
+appearance light
+resize 900x700
+wait-idle
+click open-settings
+click settings/Encryption
+wait-idle
+hover key-row-demo1@example.org
+wait 300
+appearance light
+screenshot keys-900x700-no-key-light.png
+appearance dark
+screenshot keys-900x700-no-key-dark.png
+appearance dusk
+screenshot keys-900x700-no-key-dusk.png
+appearance light
+click key-row-demo2@example.org
+wait 300
+appearance light
+screenshot keys-900x700-not-backed-up-light.png
+appearance dark
+screenshot keys-900x700-not-backed-up-dark.png
+appearance dusk
+screenshot keys-900x700-not-backed-up-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo3@example.org
+wait 300
+appearance light
+screenshot keys-900x700-backed-up-light.png
+appearance dark
+screenshot keys-900x700-backed-up-dark.png
+appearance dusk
+screenshot keys-900x700-backed-up-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo4@example.org
+wait 300
+appearance light
+screenshot keys-900x700-expires-light.png
+appearance dark
+screenshot keys-900x700-expires-dark.png
+appearance dusk
+screenshot keys-900x700-expires-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo5@example.org
+wait 300
+appearance light
+screenshot keys-900x700-expired-light.png
+appearance dark
+screenshot keys-900x700-expired-dark.png
+appearance dusk
+screenshot keys-900x700-expired-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo6@example.org
+wait 300
+appearance light
+screenshot keys-900x700-cant-encrypt-light.png
+appearance dark
+screenshot keys-900x700-cant-encrypt-dark.png
+appearance dusk
+screenshot keys-900x700-cant-encrypt-dusk.png
+appearance light
+scroll settings-view/Encryption 57
+click key-row-demo7@example.org
+wait 300
+appearance light
+screenshot keys-900x700-certificate-light.png
+appearance dark
+screenshot keys-900x700-certificate-dark.png
+appearance dusk
+screenshot keys-900x700-certificate-dusk.png
+appearance light
+# A key for an address without an account: an account that has none says whose key there is, and the key
+# has a row of its own.
+seed 0
+own-key other-address
+resize 900x700
+wait-idle
+click open-settings
+click settings/Encryption
+wait-idle
+appearance light
+screenshot keys-900x700-other-address-light.png
+appearance dark
+screenshot keys-900x700-other-address-dark.png
+appearance dusk
+screenshot keys-900x700-other-address-dusk.png
+appearance light
+resize 1280x800
+wait-idle
+click open-settings
+click settings/Encryption
+wait-idle
+appearance light
+screenshot keys-1280x800-other-address-light.png
+appearance dark
+screenshot keys-1280x800-other-address-dark.png
+appearance dusk
+screenshot keys-1280x800-other-address-dusk.png
+appearance light
+# What each action asks, and what it says when it fails.
+click bring-key-demo1@example.org
+wait 300
+type not a key
+click finish-import
+wait-idle
+expect keys-note
+screenshot keys-form-bring-light.png
+appearance dark
+screenshot keys-form-bring-dark.png
+click cancel-import
+appearance light
+click generate-key-demo1@example.org
+wait-idle
+expect key-card
+screenshot keys-created-light.png
+click export-key-demo1@example.org
+type correct horse
+key tab
+type correct house
+click finish-export
+wait-idle
+expect keys-note
+screenshot keys-form-backup-light.png
+appearance dusk
+screenshot keys-form-backup-dusk.png
+click cancel-export
+click key-menu-demo1@example.org
+wait 300
+screenshot keys-menu-dusk.png
+appearance light
+screenshot keys-menu-light.png
+click expiry-key-demo1@example.org
+wait 300
+screenshot keys-form-expiry-light.png
+appearance dark
+screenshot keys-form-expiry-dark.png
+key tab
+key tab
+key tab
+key enter
+wait-idle
+expect keys-note
+screenshot keys-expiry-set-dark.png
