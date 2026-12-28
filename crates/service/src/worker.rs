@@ -190,12 +190,10 @@ impl Login {
 async fn lock_maildrop(account: &Account) -> OwnedMutexGuard<()> {
     type Maildrops = BTreeMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
     static MAILDROPS: Mutex<Maildrops> = Mutex::new(BTreeMap::new());
-    // Keyed as `Account::same_login`: the port or TLS mode may change, the maildrop doesn't.
-    let maildrop = (account.host.to_ascii_lowercase(), account.username.clone());
     let lock = MAILDROPS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entry(maildrop)
+        .entry(account.login_key())
         .or_default()
         .clone();
     lock.lock_owned().await

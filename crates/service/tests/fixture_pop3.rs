@@ -240,12 +240,11 @@ fn a_sign_in_check_waits_for_the_session_that_holds_the_maildrop() {
             ALICE.password,
         );
         let mut session = polling.connect_pop3().await.unwrap();
-        // Another port, the same maildrop.
-        let edited = login(
+        let on_another_port = login(
             &pop3_account(fixture::POP3_PORT, TlsMode::StartTls),
             ALICE.password,
         );
-        let check = tokio::spawn(async move { edited.check().await });
+        let check = tokio::spawn(async move { on_another_port.check().await });
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(!check.is_finished(), "{:?}", check.await);
         session.quit().await.unwrap();
