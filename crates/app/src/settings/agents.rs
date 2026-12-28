@@ -13,12 +13,12 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
-    TestSupportExt as _, Window, canvas, div, point, prelude::FluentBuilder as _,
+    Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
-use super::controls::{Choice, Group, Row, labelled, radios, rows};
+use super::controls::{Choice, Group, Row, labelled, radios, reveal, rows};
 use crate::agents::{self, folder_label, in_a_row};
 use crate::components::{Avatar, muted_line};
 use crate::mail::AccountState;
@@ -56,7 +56,7 @@ impl SettingsScreen {
     pub(super) fn agents(&mut self, cx: &Context<Self>) -> Vec<Group> {
         let mail = self.mail.read(cx);
         for state in mail.accounts() {
-            self.menus
+            self.rows
                 .entry(state.account.id)
                 .or_insert_with(|| cx.focus_handle());
         }
@@ -256,7 +256,7 @@ impl SettingsScreen {
                     .ok();
                 },
             )
-            .focus(self.menus.get(&id))
+            .focus(self.rows.get(&id))
     }
 
     /// The levels of an open account, what a higher one picked would add, and what no level allows.
@@ -339,7 +339,7 @@ impl SettingsScreen {
     }
 
     fn focus_account(&self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.menus.get(&account) {
+        if let Some(row) = self.rows.get(&account) {
             row.focus(window, cx);
         }
     }
@@ -373,17 +373,6 @@ impl SettingsScreen {
         let adds = agents::widening(agents, agents.access(widening.account), widening.level);
         let adds = SharedString::from(adds);
         let label = state.label();
-        let (view, in_view) = (self.scroll.clone(), widening.in_view.clone());
-        let reveal = canvas(
-            move |strip, window, _| {
-                let below = strip.bottom() + space.lg - view.bounds().bottom();
-                if !in_view.replace(true) && below > Pixels::ZERO {
-                    view.set_offset(view.offset() - point(Pixels::ZERO, below));
-                    window.on_next_frame(|window, _| window.refresh());
-                }
-            },
-            |_, (), _, _| {},
-        );
         h_flex()
             .id("agents-widening")
             .role(Role::Status)
@@ -396,7 +385,7 @@ impl SettingsScreen {
             .rounded(theme::accounts::note_radius())
             .bg(theme::selected_fill(theme))
             .relative()
-            .child(reveal.absolute().inset_0())
+            .child(reveal(&self.scroll, &widening.in_view, Rems::default(), cx))
             .child(
                 Icon::new(IconName::Info)
                     .flex_shrink_0()

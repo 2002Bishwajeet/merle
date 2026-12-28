@@ -36,6 +36,7 @@
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
 //! google etching      have the last account signed in with Google, with that picture as its photo (or `none`)
+//! gravatar etching    have gravatar.com answer for the last account with that picture (or with `none`)
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -290,6 +291,7 @@ enum Command {
     FailingFor(Duration),
     Photo(&'static [u8]),
     Google(Option<&'static [u8]>),
+    Gravatar(Option<&'static [u8]>),
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
@@ -493,11 +495,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "text" => b"Not a picture.",
             _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
-        "google" => Command::Google(match argument {
-            "etching" => Some(Print::PontAuChange.jpeg(false)),
-            "none" => None,
-            _ => return Err(format!("google: expected etching or none, got {argument:?}")),
-        }),
+        "google" => Command::Google(etching_or_none(name, argument)?),
+        "gravatar" => Command::Gravatar(etching_or_none(name, argument)?),
         "own-key" => Command::OwnKey(match argument {
             "not-backed-up" => OwnKey::NotBackedUp,
             "backed-up" => OwnKey::BackedUp,
@@ -524,6 +523,15 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         _ => return Err(format!("unknown command {name:?}")),
     };
     Ok(Some(command))
+}
+
+/// The picture the `command` named stands for, or `None` for `none`.
+fn etching_or_none(command: &str, argument: &str) -> Result<Option<&'static [u8]>, String> {
+    match argument {
+        "etching" => Ok(Some(Print::PontAuChange.jpeg(false))),
+        "none" => Ok(None),
+        _ => Err(format!("{command}: expected etching or none, got {argument:?}")),
+    }
 }
 
 fn parse_size(value: &str) -> Option<(f32, f32)> {
@@ -953,6 +961,18 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
+            Command::Gravatar(picture) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("gravatar: seed a demo account first")?;
+                        mail.show_gravatar_answer(account, picture, cx)
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
             Command::Body(waiting) => {
                 let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
                 let body = match waiting {
@@ -1328,6 +1348,7 @@ mod tests {
             "expect-label undo",
             "failing-for yesterday",
             "google ada@gmail.com",
+            "gravatar ada@gmail.com",
             "hover",
             "label:Save",
             "notification-click latest",
@@ -1416,7 +1437,7 @@ mod tests {
             &mut driver,
             "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500\n\
              expect setup-email\nclick settings/Appearance\nexpect-gone setup-email\n\
-             click settings/Accounts\nclick account-menu-1\nclick remove-account-1\nwait 500",
+             click settings/Accounts\nclick account-1\nclick remove-account-1\nwait 500",
         );
         let cover = "is covered by the dialog \"Remove \u{201c}demo1@example.org\u{201d}?\"";
         assert_eq!(
@@ -1436,7 +1457,7 @@ mod tests {
         );
         play(
             &mut driver,
-            "click cancel\nwait 500\nclick settings/Appearance\nexpect-gone account-menu-1",
+            "click cancel\nwait 500\nclick settings/Appearance\nexpect-gone remove-account-1",
         );
     }
 

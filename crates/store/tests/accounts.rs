@@ -4,7 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use common::{Fixture, account, key, open};
 use engine::AccountId;
-use mail_store::Store;
+use mail_store::{GravatarAnswer, Store};
 
 const ACCOUNT: AccountId = AccountId(1);
 
@@ -35,6 +35,35 @@ fn an_account_keeps_its_photo_and_start_of_trouble_when_it_is_saved_again() {
     assert_eq!(
         (kept, cleared),
         ((Some(b"png".to_vec()), Some(since)), (None, None))
+    );
+}
+
+#[test]
+fn what_gravatar_answered_is_kept_when_the_account_is_saved_again_and_goes_with_it() {
+    let Fixture {
+        mut store,
+        path,
+        dir: _dir,
+        ..
+    } = open();
+    let answered = |png: Option<&[u8]>| GravatarAnswer {
+        address: "ada@example.org".into(),
+        png: png.map(<[u8]>::to_vec),
+    };
+    let mut kept = vec![store.gravatar_answer(ACCOUNT).unwrap()];
+    for png in [Some(&b"png"[..]), None] {
+        store.set_gravatar_answer(ACCOUNT, &answered(png)).unwrap();
+        store.save_account(&account(1)).unwrap();
+        drop(store);
+        store = Store::open(&path, &key()).unwrap();
+        kept.push(store.gravatar_answer(ACCOUNT).unwrap());
+    }
+    store.remove_account(ACCOUNT).unwrap();
+    store.save_account(&account(1)).unwrap();
+    kept.push(store.gravatar_answer(ACCOUNT).unwrap());
+    assert_eq!(
+        kept,
+        [None, Some(answered(Some(b"png"))), Some(answered(None)), None]
     );
 }
 

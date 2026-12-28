@@ -185,6 +185,7 @@ icon_assets!(
         Plug,
         Server,
         Pencil,
+        Camera,
         Save
     ]
 );

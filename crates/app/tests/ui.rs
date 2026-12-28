@@ -229,8 +229,8 @@ async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &
         })
         .unwrap()
     };
+    click(cx, *window, "account-1");
     let in_dialog = |cx: &mut TestAppContext, step: &dyn Fn(&mut TestAppContext)| {
-        click(cx, *window, "account-menu-1");
         click(cx, *window, "photo-account-1");
         step(cx);
         // A dialog that is closing keeps its buttons until its transition ends.
@@ -1696,7 +1696,7 @@ async fn an_account_being_checked_is_not_left_halfway(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    for item in ["account-menu-1", "edit-account-1", "setup-password"] {
+    for item in ["account-1", "edit-account-1", "setup-password"] {
         click(cx, *window, item);
     }
     type_text(cx, *window, "app-password");
@@ -2581,16 +2581,39 @@ fn dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> (Option<String>, 
 }
 
 #[gpui_kit::test]
-async fn an_accounts_menu_asks_before_removing_it_and_renames_it_until_escape(cx: &mut TestAppContext) {
+async fn an_empty_name_is_allowed_and_shows_the_address(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "account-menu-1");
+    click(cx, *window, "account-1");
+    let mut said = Vec::new();
+    for name in ["Bea Moreau", ""] {
+        click(cx, *window, "account-name");
+        press(cx, *window, "ctrl-a");
+        press(cx, *window, "backspace");
+        if !name.is_empty() {
+            type_text(cx, *window, name);
+        }
+        press(cx, *window, "enter");
+        let row = find_in(cx, *window, "account-1").expect("the account is listed");
+        let row = row.label().unwrap_or_default().to_owned();
+        let sender = cx.update(|cx| {
+            let state = &inbox.read(cx).mail().read(cx).accounts()[0];
+            state.account.identities.default_identity().name
+        });
+        said.push((row.split(", ").next().unwrap().to_owned(), sender));
+    }
+    let named = "Bea Moreau".to_owned();
+    let address = "demo1@example.org".to_owned();
+    assert_eq!(said, [(named.clone(), Some(named)), (address, None)]);
+}
+
+#[gpui_kit::test]
+async fn removing_an_account_asks_in_a_dialog_that_names_it(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "account-1");
     click(cx, *window, "remove-account-1");
     let asked = dialog(cx, *window);
-    click(cx, *window, "cancel");
-    // A dialog that is closing keeps its buttons until its transition ends.
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx, *window);
     let kept = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts().len());
     assert_eq!(
         (asked, kept),
@@ -2602,21 +2625,6 @@ async fn an_accounts_menu_asks_before_removing_it_and_renames_it_until_escape(cx
             1
         )
     );
-
-    let name = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
-    let field = |cx: &mut TestAppContext| is_shown(cx, *window, "account-name");
-    let mut steps = Vec::new();
-    for (typed, key) in [("Work", "enter"), ("Play", "escape")] {
-        click(cx, *window, "account-menu-1");
-        click(cx, *window, "rename-account-1");
-        press(cx, *window, "ctrl-a");
-        let asked = field(cx);
-        type_text(cx, *window, typed);
-        press(cx, *window, key);
-        steps.push((asked, field(cx), name(cx)));
-    }
-    let open = cx.update(|cx| inbox.read(cx).settings().is_some());
-    assert_eq!((steps, open), (vec![(true, false, "Work".to_owned()); 2], true));
 }
 
 fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {

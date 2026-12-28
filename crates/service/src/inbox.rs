@@ -94,8 +94,16 @@ pub(crate) async fn file_inbox(
 ) {
     let mut store = None;
     loop {
-        let filing =
-            async { file_due(account, login, opened(&mut store, database, key)?, wake, reports).await };
+        let filing = async {
+            file_due(
+                account,
+                || login.connect(),
+                opened(&mut store, database, key)?,
+                wake,
+                reports,
+            )
+            .await
+        };
         if let Err(error) = filing.await {
             log::warn!("mail wasn't filed under a category yet: {}", error.kind());
         }
@@ -103,9 +111,9 @@ pub(crate) async fn file_inbox(
     }
 }
 
-pub(crate) async fn file_due(
+pub(crate) async fn file_due<S: ImapSession, C: Future<Output = engine::Result<S>>>(
     account: AccountId,
-    login: &Login,
+    connect: impl Fn() -> C,
     store: &mut Store,
     wake: &Notify,
     reports: &UnboundedSender<Report>,
@@ -116,18 +124,19 @@ pub(crate) async fn file_due(
         if batch == Filed::default() {
             return Ok(());
         }
+        let mut filed = batch.filed;
         let mut fetched = Ok(());
         if !batch.lacking.is_empty() {
             let fetching = async {
                 let imap = match &mut session {
                     Some(imap) => imap,
-                    None => session.insert(login.connect().await?),
+                    None => session.insert(connect().await?),
                 };
-                file_lacking(imap, store, batch.lacking).await
+                file_lacking(imap, store, batch.lacking, &mut filed).await
             };
             fetched = answer_within(FILTER_TIMEOUT, fetching).await;
         }
-        if batch.filed > 0 || fetched.is_ok() {
+        if filed > 0 || fetched.is_ok() {
             if store.next_action(account)?.is_some() {
                 wake.notify_one();
             }

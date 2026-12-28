@@ -34,7 +34,7 @@ async fn file(imap: &mut Session, store: &mut Store) {
         if round.filed == 0 && round.lacking.is_empty() {
             return;
         }
-        file_lacking(imap, store, round.lacking).await.unwrap();
+        file_lacking(imap, store, round.lacking, &mut 0).await.unwrap();
     }
 }
 

@@ -3,7 +3,7 @@
 # which this app never reaches, can be tried again; then a picture (an etching from the first launch)
 # is dropped on the circle, moved and zoomed, and saved. The account then has its photo beside one
 # whose password was refused three days ago and one out of reach for 45 minutes, in Settings, its
-# row's menu and the account menu; the dialog opens with the photo and removes it. The menu of the
+# open row and the account menu; the dialog opens with the photo and removes it. The menu of the
 # account in trouble says what in two words, its tooltip since when. Light and dark.
 resize 1280x800
 seed 30
@@ -59,11 +59,12 @@ wait-idle
 screenshot account-photos-05-settings-light.png
 appearance dark
 screenshot account-photos-05-settings-dark.png
-click account-menu-1
+click account-1
 wait 300
-screenshot account-photos-06-row-menu-dark.png
+expect-label seen-by-gravatar See “A”
+screenshot account-photos-06-open-dark.png
 appearance light
-screenshot account-photos-06-row-menu-light.png
+screenshot account-photos-06-open-light.png
 click photo-account-1
 wait 500
 expect photo-remove
@@ -100,7 +101,7 @@ screenshot account-photos-10-trouble-menu-light.png
 key escape
 key ctrl-,
 wait-idle
-click account-menu-1
+click account-1
 click photo-account-1
 wait 500
 click photo-remove

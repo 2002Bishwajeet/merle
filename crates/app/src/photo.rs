@@ -13,8 +13,10 @@ use crate::attachments::render_image;
 use crate::thumbnail::thumbnail_within;
 
 pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
-/// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::page_avatars`]) at 2x.
-const SIDE: u32 = 128;
+/// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::settings_photo`]) at 2x.
+pub(crate) const SIDE: u32 = 176;
+/// The side of what is kept of a Gravatar, which is only drawn as a [`crate::theme::accounts::settings_avatar`].
+const GRAVATAR_SIDE: u32 = SIDE / 2;
 /// How far a picture can be zoomed in.
 pub(crate) const MAX_ZOOM: f32 = 4.;
 /// The short side a picture is placed at, so that zoomed all the way in the circle still holds [`SIDE`] pixels.
@@ -143,10 +145,20 @@ impl Picture {
             side,
         )
         .to_image();
-        match side > SIDE {
-            true => imageops::thumbnail(&square, SIDE, SIDE),
-            false => square,
-        }
+        at_most(square, SIDE)
+    }
+
+    /// Its middle, as the PNG to keep of a Gravatar.
+    pub(crate) fn gravatar_png(&self) -> Result<Vec<u8>, String> {
+        encode(&at_most(self.square(self.centred()), GRAVATAR_SIDE))
+    }
+}
+
+/// `square`, scaled down to `side` pixels when it is larger.
+fn at_most(square: RgbaImage, side: u32) -> RgbaImage {
+    match square.width() > side {
+        true => imageops::thumbnail(&square, side, side),
+        false => square,
     }
 }
 
@@ -288,11 +300,11 @@ mod tests {
     #[test]
     fn a_photo_is_the_middle_of_the_picture_at_the_size_kept() {
         for (format, picture) in [
-            (ImageFormat::Jpeg, wide(480, 160)),
-            (ImageFormat::WebP, wide(480, 160)),
-            (ImageFormat::Png, wide(480, 160)),
-            (ImageFormat::Png, wide(480, 160).rotate90()),
-            (ImageFormat::Png, wide(240, 160)),
+            (ImageFormat::Jpeg, wide(720, 240)),
+            (ImageFormat::WebP, wide(720, 240)),
+            (ImageFormat::Png, wide(720, 240)),
+            (ImageFormat::Png, wide(720, 240).rotate90()),
+            (ImageFormat::Png, wide(360, 240)),
         ] {
             let kept = read_bytes(&encoded(&picture, format)).unwrap();
             assert_eq!(
@@ -302,6 +314,12 @@ mod tests {
                 picture.width()
             );
         }
+    }
+
+    #[test]
+    fn a_photo_stays_sharp_in_settings_on_a_screen_at_twice_the_scale() {
+        let drawn_at_twice = crate::theme::accounts::settings_photo().0 * crate::theme::REM_SIZE * 2.;
+        assert!(f32::from(u16::try_from(SIDE).unwrap()) >= drawn_at_twice);
     }
 
     #[test]
@@ -341,8 +359,8 @@ mod tests {
     fn a_photo_is_drawn_from_the_smallest_copy_that_covers_it() {
         let photo = Photo::decode(&read_bytes(&encoded(&wide(900, 300), ImageFormat::Png)).unwrap()).unwrap();
         let widths =
-            [24, 32, 40, 64, 112, 400].map(|side: i32| i32::from(photo.covering(side.into()).size(0).width));
-        assert_eq!(widths, [32, 32, 64, 64, 128, 128]);
+            [24, 44, 45, 88, 112, 400].map(|side: i32| i32::from(photo.covering(side.into()).size(0).width));
+        assert_eq!(widths, [44, 44, 88, 88, 176, 176]);
     }
 
     #[test]
@@ -375,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_photo_is_the_part_of_the_picture_in_the_circle() {
-        let picture = open_bytes(&encoded(&wide(1800, 600), ImageFormat::Png)).unwrap();
+        let picture = open_bytes(&encoded(&wide(2160, 720), ImageFormat::Png)).unwrap();
         let middle = picture.centred();
         let colour = |placement: Placement| {
             let square = picture.square(placement);

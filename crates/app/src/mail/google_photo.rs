@@ -14,12 +14,12 @@ use crate::photo::{Photo, Picture, encode};
 /// Why Google is asked, which says what its answer may change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask {
-    /// The user just signed in: its name fills an empty one, and its photo shows unless the user chose
-    /// one or none.
+    /// The user just signed in: its photo shows unless the user chose one or none, and its first answer to
+    /// this fills an empty name.
     SignedIn,
     /// The photo from Google may have changed there.
     Again,
-    /// The user wants the photo from Google instead of what they chose.
+    /// The user wants the photo from Google instead of what they chose, and nothing else.
     Instead,
 }
 
@@ -172,16 +172,8 @@ impl Mail {
                 return !refused;
             }
         };
-        let unnamed = self.account(account).is_some_and(|account| {
-            let sender = account.identities.default_identity().name;
-            account.name.is_none() && sender.is_none_or(|name| name.is_empty())
-        });
-        if unnamed
-            && why != Ask::Again
-            && let Some(name) = name
-            && let Err(error) = self.rename_account(account, &name, cx)
-        {
-            log::warn!("the account's name from Google wasn't kept: {error}");
+        if why == Ask::SignedIn {
+            self.offer_name(account, name, cx);
         }
         if let Some((png, photo)) = photo {
             match self.store.set_google_photo(account, &png, why == Ask::Instead) {
@@ -191,6 +183,28 @@ impl Mail {
             }
         }
         true
+    }
+
+    /// Fills `account`'s empty name with the one Google has, the first time only: one that is empty after
+    /// that is so because the user emptied it.
+    fn offer_name(&mut self, account: AccountId, name: Option<String>, cx: &mut Context<Self>) {
+        if self.store.google_name_offered(account).unwrap_or(true) {
+            return;
+        }
+        let unnamed = self.account(account).is_some_and(|account| {
+            let sender = account.identities.default_identity().name;
+            account.name.is_none() && sender.is_none_or(|name| name.is_empty())
+        });
+        if unnamed
+            && let Some(name) = name
+            && let Err(error) = self.rename_account(account, &name, cx)
+        {
+            log::warn!("the account's name from Google wasn't kept: {error}");
+            return;
+        }
+        if let Err(error) = self.store.set_google_name_offered(account) {
+            log::warn!("that Google's name was offered can't be recorded: {error}");
+        }
     }
 
     /// The sign-in `account` syncs with, if it is with Google.
@@ -268,6 +282,7 @@ mod tests {
         ABOUT, Answer, MAIL_ONLY, MAIL_TOKEN, PERMITTED, PICTURE, PROFILE_TOKEN, Server,
     };
     use crate::mail::{MailEvent, NewAccount, Status};
+    use crate::photo::SIDE;
 
     const ADA: AccountId = AccountId(1);
 
@@ -355,7 +370,8 @@ mod tests {
                     let middle = photo.get_pixel(photo.width() / 2, photo.height() / 2);
                     (photo.width(), middle.0)
                 });
-                (state.account.name.clone().unwrap_or_default(), photo)
+                let sender = state.account.identities.default_identity().name;
+                (sender.unwrap_or_default(), photo)
             })
         }
     }
@@ -391,7 +407,7 @@ mod tests {
     async fn a_sign_in_with_google_asks_once_and_shows_the_photo_and_the_name(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, ada());
         opened.sign_in(cx, PERMITTED).await;
-        assert_eq!(opened.shown(cx), ("Ada Lovelace".to_owned(), Some((128, BLUE))));
+        assert_eq!(opened.shown(cx), ("Ada Lovelace".to_owned(), Some((SIDE, BLUE))));
         opened.come_back(cx, 0);
         assert_eq!(
             opened.google.asked(),
@@ -415,11 +431,36 @@ mod tests {
         };
         rename(cx, "Choir");
         opened.sign_in(cx, PERMITTED).await;
-        assert_eq!(opened.shown(cx), ("Choir".to_owned(), Some((128, BLUE))));
+        assert_eq!(opened.shown(cx), ("Choir".to_owned(), Some((SIDE, BLUE))));
         rename(cx, "");
         opened.come_back(cx, 25);
         assert_eq!(opened.google.paths().len(), 4);
         assert_eq!(opened.shown(cx).0, "");
+        opened.sign_in(cx, PERMITTED).await;
+        assert_eq!(opened.shown(cx).0, "", "a new sign-in");
+        choose(&opened, cx).await;
+        Mail::use_google_photo(opened.mail.downgrade(), ADA, &mut cx.to_async()).await;
+        assert_eq!(opened.shown(cx), (String::new(), Some((SIDE, BLUE))));
+        let sender = cx.update(|cx| {
+            let mail = opened.mail.read(cx);
+            mail.identities(ADA).unwrap().default_identity().name
+        });
+        assert_eq!(sender, None);
+    }
+
+    #[gpui_kit::test]
+    async fn googles_name_comes_with_the_first_sign_in_it_answers(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, vec![Answer::failure(ABOUT, 500)]);
+        opened.sign_in(cx, PERMITTED).await;
+        assert_eq!(opened.shown(cx), (String::new(), None));
+        let working = Server::start(ada());
+        opened.mail.update(cx, |mail, _| {
+            mail.profile.google = Google::via(&working.base);
+        });
+        Mail::use_google_photo(opened.mail.downgrade(), ADA, &mut cx.to_async()).await;
+        assert_eq!(opened.shown(cx), (String::new(), Some((SIDE, BLUE))));
+        opened.sign_in(cx, PERMITTED).await;
+        assert_eq!(opened.shown(cx).0, "Ada Lovelace");
     }
 
     #[gpui_kit::test]

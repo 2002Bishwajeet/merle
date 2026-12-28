@@ -16,8 +16,19 @@ pub(crate) enum Missing {
     None,
     /// The site couldn't be reached, took too long or failed.
     Unreachable,
-    /// The answer is over [`MAX_BYTES`].
-    TooLarge,
+    /// The answer is over [`MAX_BYTES`], or no picture Merle can open.
+    Unfit,
+}
+
+impl Missing {
+    /// Why there is no picture for `address`, in words.
+    pub(crate) fn reason(&self, address: &str) -> String {
+        match self {
+            Self::None => format!("There is no Gravatar for {address}."),
+            Self::Unreachable => "gravatar.com couldn't be reached.".into(),
+            Self::Unfit => "What gravatar.com sent isn't a picture Merle can open.".into(),
+        }
+    }
 }
 
 /// Asks gravatar.com over HTTPS, and no other host: it follows no redirects. It sends a code made
@@ -84,7 +95,7 @@ impl Gravatar {
                 .limit(MAX_BYTES)
                 .read_to_vec()
                 .map_err(|error| match error {
-                    ureq::Error::BodyExceedsLimit(_) => Missing::TooLarge,
+                    ureq::Error::BodyExceedsLimit(_) => Missing::Unfit,
                     _ => Missing::Unreachable,
                 }),
             404 => Err(Missing::None),
@@ -163,7 +174,7 @@ mod tests {
         let [largest, larger] = [limit, limit + 1].map(|length| served(200, vec![0; length]).1);
         assert_eq!(
             (largest.map(|body| body.len()), larger),
-            (Ok(limit), Err(Missing::TooLarge))
+            (Ok(limit), Err(Missing::Unfit))
         );
     }
 
