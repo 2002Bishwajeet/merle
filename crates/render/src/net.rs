@@ -483,8 +483,8 @@ impl NetProvider for RemoteNet {
 mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
-    use std::sync::Weak;
     use std::sync::TryLockError;
+    use std::sync::Weak;
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
