@@ -223,8 +223,8 @@ mod tests {
     use engine::{AccountId, SyncEvent};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-        point, px,
+        AppContext as _, Entity, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point,
     };
 
     use super::*;
@@ -443,7 +443,7 @@ mod tests {
         let opened = [after(cx, REST - second), after(cx, second)];
         let rested = after(cx, 10 * REST);
         assert_eq!([opened[0], opened[1], rested], [0, 1, 1]);
-        let pointer = point(px(1.), px(1.));
+        let pointer = Point::<Pixels>::default();
         let uses: [&dyn Fn(&mut VisualTestContext); 4] = [
             &|window| window.simulate_keystrokes("f12"),
             &|window| window.simulate_mouse_move(pointer, None, Modifiers::default()),
