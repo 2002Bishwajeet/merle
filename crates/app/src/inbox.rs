@@ -2330,7 +2330,6 @@ impl Inbox {
                 {
                     continue;
                 }
-                // Another toast took its place, and with it the Undo button.
                 let pushed = this.update_in(cx, |this, window, cx| {
                     this.counts_down(sent.draft)
                         .then(|| this.push_countdown(left, window, cx))
@@ -5421,7 +5420,7 @@ impl Render for Inbox {
         let tabs = matches!(self.listing, Listing::Place(_, Some(_)));
         let quiet_folder = self
             .quiet(cx)
-            .filter(|quiet| !covered && !tabs && !matches!(quiet, Quiet::Inbox { .. } | Quiet::Category(_)));
+            .filter(|quiet| !covered && !tabs && !matches!(quiet, Quiet::Inbox { .. }));
         let (frame, inset) = (theme.sidebar, theme.spacing_tokens().sm);
         let reading = self.reader.focus_handle(cx).contains_focused(window, cx);
         let keyboard = window.last_input_was_keyboard();

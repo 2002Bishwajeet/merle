@@ -226,10 +226,9 @@ async fn a_new_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
     }
 }
 
-/// An error over a pane of this width.
-struct Pane(Pixels, &'static str);
+struct ErrorPane(Pixels, &'static str);
 
-impl Render for Pane {
+impl Render for ErrorPane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w(self.0)
@@ -242,8 +241,11 @@ impl Render for Pane {
 async fn a_long_sentence_wraps_inside_a_narrow_pane(cx: &mut TestAppContext) {
     init(cx);
     let width = px(400.);
-    let opening = cx
-        .update(|cx| gpui_kit::open_window(options(), cx, move |_, cx| cx.new(|_| Pane(width, "Not here."))));
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(options(), cx, move |_, cx| {
+            cx.new(|_| ErrorPane(width, "Not here."))
+        })
+    });
     let (window, pane) = opening.await.expect("open the pane");
     let block = |cx: &mut TestAppContext| {
         render(cx, window);

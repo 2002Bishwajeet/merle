@@ -138,7 +138,6 @@ pub fn with_message(toast: Notification, message: Entity<ToastMessage>) -> Notif
     toast.content(move |_, _, _| message.clone().into_any_element())
 }
 
-/// The element `toast-message`, labelled with `message`.
 fn sentence(message: &SharedString) -> impl IntoElement + use<> {
     div()
         .id("toast-message")
