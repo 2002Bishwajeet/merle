@@ -31,8 +31,6 @@ fn invisible(c: char) -> bool {
     ) || matches!(c, '\u{034f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
 }
 
-pub(crate) use engine::one_line;
-
 struct Folded {
     c: char,
     start: usize,

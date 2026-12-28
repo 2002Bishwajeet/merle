@@ -1791,10 +1791,8 @@ impl Inbox {
                 SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
                 SettingsEvent::ReadAgentSend => {
-                    // The card takes the reader's place, so a message being written steps aside.
-                    this.compose_events.clear();
-                    this.close_compose(cx);
                     this.close_settings(window, cx);
+                    this.uncover_reader(window, cx);
                 }
             },
         ));

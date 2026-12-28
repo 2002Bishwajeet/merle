@@ -8,7 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
     Acceptance, Account, AccountId, Address, AgentAccess, AgentTool, Agents, Answer, AttachedFile, Connect,
-    InlineImage, LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char,
+    InlineImage, LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char, one_line,
 };
 use futures_util::FutureExt as _;
 use mail_mime::{
@@ -38,7 +38,7 @@ use tokio::sync::Semaphore;
 
 use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total, check_inline};
 use crate::attachment::{Content, FETCH_MAX, IMAGES_MAX, Kind, Refusal, TEXT_MAX_CHARS};
-use crate::fence::{FENCE, fenced, one_line};
+use crate::fence::{FENCE, fenced};
 use crate::scope;
 use crate::shared::Shared;
 

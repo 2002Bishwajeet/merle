@@ -1129,15 +1129,14 @@ mod tests {
         })
         .await;
         opened.show(Area::Agents, cx);
-        // The number of the call a line shows.
-        let number = |at: usize, cx: &mut TestAppContext| {
+        let call_number = |at: usize, cx: &mut TestAppContext| {
             let said = label(&opened, &format!("agent-call-{at}"), cx)?;
             let (_, number) = said.split_once(r#""n":"#)?;
             number.split('}').next()?.parse::<usize>().ok()
         };
         let shown = |cx: &mut TestAppContext| {
-            let last = (0..=60).take_while(|&at| number(at, cx).is_some()).count();
-            (number(0, cx), last)
+            let last = (0..=60).take_while(|&at| call_number(at, cx).is_some()).count();
+            (call_number(0, cx), last)
         };
         assert_eq!(shown(cx), (Some(4999), 3));
 
