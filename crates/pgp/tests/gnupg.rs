@@ -5,10 +5,13 @@ mod common;
 #[path = "common/photo.rs"]
 mod photo;
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::{MemoryStore, address, draft};
 use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
 use mail_pgp::{
@@ -604,4 +607,37 @@ fn we_read_the_photo_gpg_added_and_gpg_reads_no_expiry_once_we_remove_it_from_th
         (dated[0].is_empty(), gpg.expiries("alice@example.org")),
         (false, vec![String::new(), String::new()])
     );
+}
+
+/// A throwaway key `gpg` made whose Ed25519 secret number starts with a zero byte, which `gpg`
+/// writes out, and counts in its checksum (rpgp/rpgp#901).
+#[test]
+fn imports_a_gpg_key_whose_secret_has_a_leading_zero() {
+    let mut store = MemoryStore::default();
+    let key = import_secret_key(&fixture("leading-zero.sec.asc"), "", &mut store).unwrap();
+    let message = draft(address("T", "t267@example.org"), address("Bob", "bob@example.org"));
+    let raw = protect(&message, Protection::Sign, &[], &store).unwrap();
+    let signature = open(&raw, &[key], &store).unwrap().signature.unwrap();
+    assert_eq!(signature.status, SignatureStatus::Valid);
+}
+
+#[test]
+fn import_still_refuses_a_wrong_checksum_on_such_a_key() {
+    let good = fixture("leading-zero.sec.asc");
+    let mut binary = Vec::new();
+    pgp::armor::Dearmor::new(good.as_bytes())
+        .read_to_end(&mut binary)
+        .unwrap();
+    // The primary key's packet comes first, with a one-octet length; its checksum ends it.
+    let last = 1 + usize::from(binary[1]);
+    binary[last] ^= 1;
+    let bad = format!(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{}\n-----END PGP PRIVATE KEY BLOCK-----\n",
+        STANDARD.encode(binary)
+    );
+    let mut store = MemoryStore::default();
+    let refused = import_secret_key(&bad, "", &mut store).unwrap_err();
+    assert!(refused.to_string().contains("Invalid checksum"), "{refused}");
+    // The same key with its checksum left alone goes in.
+    import_secret_key(&good, "", &mut store).unwrap();
 }
