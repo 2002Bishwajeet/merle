@@ -1,4 +1,5 @@
-// Modified by Merle: the published unit tests are cut out (third_party/README.md).
+// Modified by Merle: the published unit tests are cut out, and a hidden window can let go of its graphics
+// (third_party/README.md, #843).
 
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
@@ -654,6 +655,21 @@ impl WaylandWindowState {
             || self.background_appearance != WindowBackgroundAppearance::Opaque
     }
 
+    fn release_if_hidden(&mut self, frame_loop: &Cell<FrameLoop>) {
+        if self.visibility != WindowVisibility::Hidden {
+            return;
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        renderer.release_graphics();
+        // The atlas is empty now, so the last scene can't be drawn again.
+        self.redraw_requested = true;
+        // The compositor's callback could come long after the window is back; the configure event
+        // that shows it asks for a frame itself.
+        frame_loop.set(FrameLoop::Parked);
+    }
+
     fn update_subpixel_layout(&mut self) {
         use wayland_client::protocol::wl_output::Subpixel;
         let is_bgr = self
@@ -858,6 +874,15 @@ impl WaylandWindow {
             frame_ping,
         });
 
+        let (state, frame_loop) = (Rc::downgrade(&this.0.state), Rc::downgrade(&this.0.frame_loop));
+        crate::linux::hidden::track(move || {
+            let (Some(state), Some(frame_loop)) = (state.upgrade(), frame_loop.upgrade()) else {
+                return false;
+            };
+            state.borrow_mut().release_if_hidden(&frame_loop);
+            true
+        });
+
         // Kick things off
         surface.commit();
 
@@ -917,6 +942,12 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
         state.resize_throttle = false;
+        if state.visibility == WindowVisibility::Hidden
+            && state.renderer.as_ref().is_some_and(WgpuRenderer::is_released)
+        {
+            self.frame_loop.set(FrameLoop::Parked);
+            return;
+        }
         // GPUI may throttle this tick without calling draw, so leave the request
         // latched until a draw actually reaches the renderer.
         let force_render = state.redraw_requested;
@@ -2024,24 +2055,31 @@ impl PlatformWindow for WaylandWindow {
             return;
         };
 
+        let raw_window = || RawWindow {
+            window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
+            display: state
+                .surface
+                .backend()
+                .upgrade()
+                .unwrap()
+                .display_ptr()
+                .cast::<std::ffi::c_void>(),
+        };
         if renderer.device_lost() {
-            let raw_window = RawWindow {
-                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
-                display: state
-                    .surface
-                    .backend()
-                    .upgrade()
-                    .unwrap()
-                    .display_ptr()
-                    .cast::<std::ffi::c_void>(),
-            };
-            match renderer.recover(&raw_window) {
+            match renderer.recover(&raw_window()) {
                 Ok(()) => {}
                 Err(err) => {
                     log::warn!("GPU recovery failed, will retry on next frame: {err}");
                 }
             }
 
+            state.redraw_requested = true;
+            return;
+        }
+        if renderer.is_released()
+            && let Err(error) = renderer.resume(&raw_window())
+        {
+            log::warn!("no surface for a window that is shown again, will retry: {error:#}");
             state.redraw_requested = true;
             return;
         }

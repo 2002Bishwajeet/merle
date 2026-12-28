@@ -1,8 +1,10 @@
+// Modified by Merle: the hidden module, whose renderer a window gets (third_party/README.md, #843).
 #![cfg(target_os = "windows")]
 
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+mod hidden;
 
 use std::sync::{
     Arc,
@@ -14,7 +16,7 @@ use anyhow::{Context, Result};
 use windows::Win32::Foundation::HWND;
 
 use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
-pub use directx_renderer::D3D11Renderer;
+pub use hidden::{D3D11Renderer, release_hidden_graphics};
 
 /// Text rendering preferences used by the D3D11 glyph shaders.
 #[derive(Clone, Copy)]
@@ -54,13 +56,14 @@ impl D3D11Session {
         hwnd: HWND,
         font_params: FontRenderingParams,
     ) -> Result<D3D11Renderer> {
-        D3D11Renderer::new(
+        directx_renderer::D3D11Renderer::new(
             hwnd,
             &self.devices,
             self.disable_direct_composition,
             font_params,
             self.invalidate_devices.clone(),
         )
+        .map(D3D11Renderer::new)
         .context("Creating DirectX renderer")
     }
 

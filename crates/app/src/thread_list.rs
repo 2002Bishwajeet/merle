@@ -416,6 +416,11 @@ impl ThreadList {
         }
     }
 
+    /// Lets go of the rows read from the store. The next draw reads those it shows again.
+    pub(crate) fn drop_pages(&mut self) {
+        self.pages = Vec::new();
+    }
+
     pub(crate) fn checked_count(&self) -> usize {
         self.checked.len()
     }

@@ -1,5 +1,6 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): adapt device queues and sRGB detection to wgpu 30.0.1.
-// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window.
+// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window, and let go
+// of a hidden window's graphics.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -19,6 +20,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
+
+/// What a hidden window keeps for its frames' data. The next frame grows it again.
+const RELEASED_INSTANCE_DATA: u64 = 64 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 
@@ -2040,6 +2044,11 @@ impl WgpuRendererCore {
             "instance data grown from {} to {capacity}",
             self.instance_data_capacity
         );
+        self.allocate_instance_data(capacity);
+        Ok(())
+    }
+
+    fn allocate_instance_data(&mut self, capacity: u64) {
         // Bind groups created earlier in the frame keep the previous buffer or
         // texture alive, so allocations written before the grow remain valid;
         // only subsequent writes land in the new allocation.
@@ -2061,7 +2070,18 @@ impl WgpuRendererCore {
                 }));
             self.instance_data_capacity = capacity;
         }
-        Ok(())
+    }
+
+    /// Drops what drawing filled: the atlas, the depth buffer and the instance data. The device and
+    /// the pipelines stay.
+    #[cfg(not(target_family = "wasm"))]
+    fn release_graphics(&mut self) {
+        self.atlas.clear();
+        self.resources.atlas_texture_bind_groups.clear();
+        self.depth_texture = None;
+        self.allocate_instance_data(RELEASED_INSTANCE_DATA.min(self.max_instance_data_size));
+        // Without a next frame, nothing else has the device destroy them.
+        self.atlas.schedule_reclaim_poll();
     }
 }
 
@@ -2143,6 +2163,45 @@ impl WgpuRenderer {
         Ok(())
     }
 
+    /// Gives back the surface's buffers and all that frames filled, for a window that isn't shown.
+    /// Before the next frame call [`resume`](Self::resume); that frame has to be rebuilt from
+    /// scratch, as the atlas is empty.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn release_graphics(&mut self) {
+        self.unconfigure_surface();
+        if let Some(core) = self.core_mut() {
+            core.release_graphics();
+        }
+    }
+
+    /// Whether [`release_graphics`](Self::release_graphics) gave the surface back.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn is_released(&self) -> bool {
+        matches!(self.state, RendererState::Unconfigured { .. })
+    }
+
+    /// Makes a new surface for one that was released.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn resume<W: HasWindowHandle>(&mut self, window: &W) -> anyhow::Result<()> {
+        let context = self.context.clone().context("no shared GPU context")?;
+        let context = context.borrow();
+        let instance = &context.as_ref().context("the GPU context is gone")?.instance;
+        let config = self.current_surface_config();
+        self.replace_surface(window, config, instance)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn current_surface_config(&self) -> WgpuSurfaceConfig {
+        WgpuSurfaceConfig {
+            size: gpui::Size {
+                width: gpui::DevicePixels(self.surface_config.width as i32),
+                height: gpui::DevicePixels(self.surface_config.height as i32),
+            },
+            transparent: self.surface_config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
+            preferred_present_mode: Some(self.surface_config.present_mode),
+        }
+    }
+
     pub fn destroy(&mut self) {
         // Release surface-bound GPU resources eagerly so the underlying native
         // window can be destroyed before the renderer itself is dropped.
@@ -2184,14 +2243,7 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        let config = WgpuSurfaceConfig {
-            size: gpui::Size {
-                width: gpui::DevicePixels(self.surface_config.width as i32),
-                height: gpui::DevicePixels(self.surface_config.height as i32),
-            },
-            transparent: self.surface_config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
-            preferred_present_mode: Some(self.surface_config.present_mode),
-        };
+        let config = self.current_surface_config();
 
         let surface = if needs_new_context {
             log::warn!("GPU device lost, recreating context...");

@@ -1,4 +1,5 @@
-#![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
+// Modified by Merle (see third_party/README.md): a `guard:` comment on the published lint exception.
+#![allow(clippy::disallowed_methods, reason = "build scripts are exempt")] // guard: as published
 
 use std::{
     env, fs,

@@ -1,5 +1,5 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
-// Modified by Merle (see third_party/README.md): the buffer_pool module.
+// Modified by Merle (see third_party/README.md): the buffer_pool and hidden modules.
 //! Shared Apple rendering, task dispatch, and system services for GPUI.
 //!
 //! This crate renders GPUI scenes directly with Metal on Apple platforms. It
@@ -9,6 +9,8 @@
 mod buffer_pool;
 mod dispatcher;
 pub mod display_link;
+#[cfg(target_os = "macos")]
+mod hidden;
 pub mod keychain;
 mod metal_atlas;
 pub mod metal_renderer;
@@ -22,6 +24,8 @@ mod text_system;
 use objc2::MainThreadMarker;
 
 pub use dispatcher::{AppleActivity, AppleDispatcher};
+#[cfg(target_os = "macos")]
+pub use hidden::release_hidden_graphics;
 #[cfg(feature = "font-kit")]
 pub use text_system::AppleTextSystem;
 

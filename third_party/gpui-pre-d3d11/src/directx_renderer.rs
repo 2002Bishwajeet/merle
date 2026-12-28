@@ -1,3 +1,5 @@
+// Modified by Merle: a minimised window can let go of its swap chain and atlas (third_party/README.md, #843).
+
 use std::{
     ops::Range,
     slice,
@@ -59,6 +61,7 @@ use windows::{
                 IDXGISwapChain1,
             },
         },
+        UI::WindowsAndMessaging::IsIconic,
     },
     core::{HSTRING, Interface},
 };
@@ -395,6 +398,43 @@ impl D3D11Renderer {
         Ok(())
     }
 
+    /// Drops the swap chain, its targets and the atlas if the window is minimised. The next frame
+    /// makes them again, and has to be rebuilt from scratch.
+    pub(crate) fn release_if_minimised(&mut self) -> Result<()> {
+        if self.resources.is_none() || !unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return Ok(());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        if let Some(composition) = &self.direct_composition {
+            composition.clear().context("Detaching the swap chain")?;
+        }
+        self.resources.take();
+        self.atlas.remove_where(&mut |_| true);
+        // Direct3D destroys what the context still names, or has queued, only after these.
+        unsafe {
+            devices.device_context.ClearState();
+            devices.device_context.Flush();
+        }
+        Ok(())
+    }
+
+    fn restore_resources(&mut self) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = DirectXResources::new(
+            devices,
+            self.width,
+            self.height,
+            self.hwnd,
+            self.direct_composition.is_none(),
+        )
+        .context("Creating DirectX resources")?;
+        if let Some(composition) = &self.direct_composition {
+            composition.set_swap_chain(&resources.swap_chain)?;
+        }
+        self.resources = Some(resources);
+        Ok(())
+    }
+
     /// Renders and presents a scene unless drawing is paused after device recovery.
     pub fn draw(
         &mut self,
@@ -405,6 +445,9 @@ impl D3D11Renderer {
             // skip drawing this frame, we just recovered from a device lost event
             // and so likely do not have the textures anymore that are required for drawing
             return Ok(());
+        }
+        if self.resources.is_none() {
+            self.restore_resources()?;
         }
         self.render(scene, background_appearance)?;
         self.present()
@@ -635,10 +678,14 @@ impl D3D11Renderer {
         self.width = width;
         self.height = height;
 
+        // A minimised window that let go of them makes them in its new size.
+        let Some(resources) = self.resources.as_mut() else {
+            return Ok(());
+        };
+
         // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
         unsafe { devices.device_context.OMSetRenderTargets(None, None) };
-        let resources = self.resources.as_mut().context("resources missing")?;
         resources.render_target.take();
         resources.render_target_view.take();
 
@@ -1090,6 +1137,14 @@ impl DirectComposition {
             comp_target,
             comp_visual,
         })
+    }
+
+    fn clear(&self) -> Result<()> {
+        unsafe {
+            self.comp_visual.SetContent(None::<&windows::core::IUnknown>)?;
+            self.comp_device.Commit()?;
+        }
+        Ok(())
     }
 
     pub fn set_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {
