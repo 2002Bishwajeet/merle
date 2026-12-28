@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
@@ -20,9 +21,59 @@ pub(crate) fn short(date: SystemTime, now: SystemTime, zone: &TimeZone) -> Strin
     date.strftime(format).to_string()
 }
 
-/// "Dec 8, 2025, 18:00".
-pub(crate) fn full(date: SystemTime, zone: &TimeZone) -> String {
-    local(date, zone).map_or_default(|date| date.strftime("%b %-d, %Y, %H:%M").to_string())
+/// When something in the past began, after "since": "18:00" today, "Wednesday" in the six days
+/// before, then as [`short`].
+pub(crate) fn began(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    match (local(date, zone), local(now, zone)) {
+        (Some(day), Some(today)) if (1..=6).contains(&(today.date() - day.date()).get_days()) => {
+            day.strftime("%A").to_string()
+        }
+        _ => short(date, now, zone),
+    }
+}
+
+/// The same as when it happened: "at 18:00", "on Wednesday", "on Dec 8".
+pub(crate) fn happened(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    let preposition = if same_day(date, now, zone) { "at" } else { "on" };
+    format!("{preposition} {}", began(date, now, zone))
+}
+
+/// [`happened`], with the day today too: "today at 18:00", "on Wednesday".
+pub(crate) fn checked(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    let today = if same_day(date, now, zone) { "today " } else { "" };
+    format!("{today}{}", happened(date, now, zone))
+}
+
+fn same_day(date: SystemTime, now: SystemTime, zone: &TimeZone) -> bool {
+    local(date, zone).map(|date| date.date()) == local(now, zone).map(|now| now.date())
+}
+
+/// "18:00", whatever the day.
+pub(crate) fn time(date: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|date| date.strftime("%H:%M").to_string())
+}
+
+/// A day as the list heads it: "Today", "Yesterday", "Tuesday 8 December", and with the year
+/// outside this one.
+pub(crate) fn day(date: Date, now: SystemTime, zone: &TimeZone) -> String {
+    let today = local(now, zone).map(|now| now.date());
+    let format = match today {
+        Some(today) if today == date => return "Today".to_owned(),
+        Some(today) if today.yesterday().is_ok_and(|yesterday| yesterday == date) => {
+            return "Yesterday".to_owned();
+        }
+        Some(today) if today.year() == date.year() => "%A %-d %B",
+        _ => "%A %-d %B %Y",
+    };
+    date.strftime(format).to_string()
+}
+
+/// When a message was sent, as the reader shows it: "Today, 18:00", "Tuesday 8 December, 18:00".
+pub(crate) fn sent(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|local| {
+        let (day, time) = (day(local.date(), now, zone), time(date, zone));
+        format!("{day}, {time}")
+    })
 }
 
 /// A time to come, as a snooze or a scheduled send shows it: "Today, 18:00", "Tomorrow, 08:00",
@@ -65,63 +116,75 @@ mod tests {
     }
 
     #[test]
-    fn today_shows_the_time() {
-        assert_eq!(short(minutes_ago(37), now(), &TimeZone::UTC), "17:23");
-    }
-
-    #[test]
-    fn earlier_this_year_shows_month_and_day() {
-        assert_eq!(short(minutes_ago(2 * 24 * 60), now(), &TimeZone::UTC), "Dec 8");
-    }
-
-    #[test]
-    fn earlier_years_show_the_year() {
+    fn a_past_start_is_a_time_today_a_day_within_the_week_and_a_date_before_it() {
+        let days = [0, 1, 6, 7, 400].map(|days| minutes_ago(days * 24 * 60 + 37));
+        let zone = &TimeZone::UTC;
         assert_eq!(
-            short(minutes_ago(400 * 24 * 60), now(), &TimeZone::UTC),
-            "Nov 5, 2025"
+            (
+                days.map(|date| began(date, now(), zone)),
+                days.map(|date| happened(date, now(), zone))
+            ),
+            (
+                ["17:23", "Wednesday", "Friday", "Dec 3", "Nov 5, 2025"].map(str::to_owned),
+                [
+                    "at 17:23",
+                    "on Wednesday",
+                    "on Friday",
+                    "on Dec 3",
+                    "on Nov 5, 2025"
+                ]
+                .map(str::to_owned)
+            )
         );
     }
 
     #[test]
-    fn today_is_the_local_day() {
+    fn a_check_says_today_or_the_day() {
+        let checks = [0, 1, 7].map(|days| checked(minutes_ago(days * 24 * 60 + 37), now(), &TimeZone::UTC));
+        assert_eq!(checks, ["today at 17:23", "on Wednesday", "on Dec 3"]);
+    }
+
+    #[test]
+    fn a_day_is_named_near_today_and_dated_before() {
+        let day_of = |days: u64| {
+            let date = local(minutes_ago(days * 24 * 60), &TimeZone::UTC).unwrap().date();
+            day(date, now(), &TimeZone::UTC)
+        };
+        assert_eq!(
+            [0, 1, 2, 400].map(day_of),
+            [
+                "Today",
+                "Yesterday",
+                "Tuesday 8 December",
+                "Wednesday 5 November 2025"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_date_is_the_time_of_the_local_today_and_has_the_year_of_earlier_ones() {
         let tokyo = TimeZone::fixed(Offset::constant(9));
-        assert_eq!(short(minutes_ago(10 * 60), now(), &tokyo), "Dec 10");
-    }
-
-    fn hours_on(hours: u64) -> SystemTime {
-        now() + Duration::from_secs(hours * 60 * 60)
-    }
-
-    #[test]
-    fn a_time_later_today_says_today() {
-        assert_eq!(when(hours_on(3), now(), &TimeZone::UTC), "Today, 21:00");
-    }
-
-    #[test]
-    fn a_time_tomorrow_says_tomorrow() {
-        assert_eq!(when(hours_on(14), now(), &TimeZone::UTC), "Tomorrow, 08:00");
+        for (minutes, zone, expected) in [
+            (37, &TimeZone::UTC, "17:23"),
+            (10 * 60, &tokyo, "Dec 10"),
+            (2 * 24 * 60, &TimeZone::UTC, "Dec 8"),
+            (400 * 24 * 60, &TimeZone::UTC, "Nov 5, 2025"),
+        ] {
+            assert_eq!(short(minutes_ago(minutes), now(), zone), expected);
+        }
     }
 
     #[test]
-    fn a_time_within_the_week_names_the_day() {
-        assert_eq!(when(hours_on(4 * 24), now(), &TimeZone::UTC), "Mon, 18:00");
-    }
-
-    #[test]
-    fn a_time_further_on_has_the_date() {
-        assert_eq!(when(hours_on(10 * 24), now(), &TimeZone::UTC), "Dec 20, 18:00");
-    }
-
-    #[test]
-    fn a_time_next_year_has_the_year() {
-        assert_eq!(
-            when(hours_on(30 * 24), now(), &TimeZone::UTC),
-            "Jan 9, 2027, 18:00"
-        );
-    }
-
-    #[test]
-    fn the_full_date_has_the_year_and_time() {
-        assert_eq!(full(now(), &TimeZone::UTC), "Dec 10, 2026, 18:00");
+    fn a_time_to_come_names_the_day_within_a_week_and_the_date_after_it() {
+        for (hours, expected) in [
+            (3, "Today, 21:00"),
+            (14, "Tomorrow, 08:00"),
+            (4 * 24, "Mon, 18:00"),
+            (10 * 24, "Dec 20, 18:00"),
+            (30 * 24, "Jan 9, 2027, 18:00"),
+        ] {
+            let time = now() + Duration::from_secs(hours * 60 * 60);
+            assert_eq!(when(time, now(), &TimeZone::UTC), expected);
+        }
     }
 }

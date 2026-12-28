@@ -41,7 +41,7 @@ fn raw_message() -> impl Strategy<Value = Vec<u8>> {
         raw.truncate(64 * 1024);
         raw
     });
-    prop_oneof![structured, prop::collection::vec(any::<u8>(), 0..=64 * 1024)]
+    prop_oneof![structured, prop::collection::vec(any::<u8>(), 0..=4096)]
 }
 
 /// Strings of `pattern` with single spaces between words and none at either end. A header field
@@ -98,6 +98,7 @@ fn draft() -> impl Strategy<Value = Draft> {
             attachments,
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
         })
 }

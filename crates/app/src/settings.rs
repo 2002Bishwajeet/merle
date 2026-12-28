@@ -1,40 +1,52 @@
-//! The settings screen (#26): accounts, appearance, notifications, encryption keys, what agents
-//! may do, and about. Every change applies at once and is kept in the store; the notification
-//! switches are the tray menu's, kept with the notification queue (#22).
+//! Settings (#26, #263): one view per area, shown in the sheet while the sidebar lists the
+//! areas. Each is one column of plain rows, but About (docs/DESIGN.md, "Settings"). Every control saves itself
+//! and says so. This file has the screen, the areas and saving; each area has a file of its own, and
+//! `controls` what they share.
+
+mod about;
+mod accounts;
+mod agents;
+mod appearance;
+mod compose;
+mod contacts;
+pub(crate) mod controls;
+mod encryption;
+mod identities;
+mod inbox;
+mod notifications;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
-use engine::{Accent, Acceptance, AccountId, Address, Appearance, Density, Settings, is_valid_email};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel,
-};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use engine::{AccountId, Appearance, Category, Density, Settings, UpdateChannel};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Axis, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
-    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, uniform_list,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div,
 };
-use mail_pgp::{Fingerprint, PublicKey};
+use mail_pgp::PublicKey;
 use mail_smime::Certificate;
 
-use crate::agents;
-use crate::attachments::download_dir;
-use crate::desktop;
+use crate::account_trouble::Fix;
 use crate::mail::Mail;
-use crate::openpgp::{ContactKey, origin_label};
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::openpgp::ContactKey;
+use crate::theme;
+
+pub(crate) use accounts::item;
+pub(crate) use controls::{fingerprint, segment};
+
+use controls::view_title;
 
 actions!(settings, [CloseSettings]);
 
-const KEY_CONTEXT: &str = "Settings";
+pub(crate) const KEY_CONTEXT: &str = "Settings";
+/// How long the "Saved" stamp stays after a control saves.
+const SAVED_FOR: Duration = Duration::from_secs(2);
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
@@ -58,9 +70,28 @@ pub fn appearance(cx: &App) -> Appearance {
         .map_or_else(Appearance::default, |current| current.0.appearance)
 }
 
+fn checks_updates(cx: &App) -> bool {
+    cx.try_global::<Current>().map_or_else(
+        || Settings::default().check_updates,
+        |current| current.0.check_updates,
+    )
+}
+
+/// The update channel the user chose, if they did.
+pub(crate) fn chosen_update_channel(cx: &App) -> Option<UpdateChannel> {
+    cx.try_global::<Current>()
+        .and_then(|current| current.0.update_channel)
+}
+
 pub fn density(cx: &App) -> Density {
     cx.try_global::<Current>()
         .map_or_else(Density::default, |current| current.0.density)
+}
+
+/// Whether buttons, tooltips, the search field and toasts name their keys (docs/DESIGN.md, "Keys").
+pub(crate) fn show_keys(cx: &App) -> bool {
+    cx.try_global::<Current>()
+        .is_some_and(|current| current.0.show_keys)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +99,63 @@ pub enum SettingsEvent {
     Close,
     AddAccount,
     EditAccount(AccountId),
+    /// Do what ends the account's trouble.
+    FixAccount(AccountId, Fix),
+    AccountRemoved,
+}
+
+/// A settings area: one view each, listed in the sidebar while Settings is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Area {
+    #[default]
+    Accounts,
+    Appearance,
+    Inbox,
+    Notifications,
+    Compose,
+    Encryption,
+    Agents,
+    About,
+}
+
+impl Area {
+    pub const ALL: [Self; 8] = [
+        Self::Accounts,
+        Self::Appearance,
+        Self::Inbox,
+        Self::Notifications,
+        Self::Compose,
+        Self::Encryption,
+        Self::Agents,
+        Self::About,
+    ];
+
+    /// The area's name, in the sidebar and as its view's title.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Accounts => "Accounts",
+            Self::Appearance => "Appearance",
+            Self::Inbox => "Inbox",
+            Self::Notifications => "Notifications",
+            Self::Compose => "Compose",
+            Self::Encryption => "Encryption",
+            Self::Agents => "Agents",
+            Self::About => "About",
+        }
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::Accounts => IconName::CircleUser,
+            Self::Appearance => IconName::Palette,
+            Self::Inbox => IconName::Inbox,
+            Self::Notifications => IconName::Bell,
+            Self::Compose => IconName::SquarePen,
+            Self::Encryption => IconName::Lock,
+            Self::Agents => IconName::Bot,
+            Self::About => IconName::Info,
+        }
+    }
 }
 
 enum Check {
@@ -76,47 +164,47 @@ enum Check {
     Failed(SharedString),
 }
 
-struct Import {
-    key: Entity<TextareaState>,
-    passphrase: Entity<InputState>,
-    importing: Option<Task<()>>,
-}
-
-/// A secret key being exported to a file, protected with a passphrase.
-struct Export {
-    fingerprint: Fingerprint,
-    email: String,
-    passphrase: Entity<InputState>,
-    exporting: Option<Task<()>>,
-}
-
-/// A PKCS#12 file being imported, with its password.
-struct Pkcs12Import {
-    path: PathBuf,
-    password: Entity<InputState>,
-    importing: Option<Task<()>>,
-}
-
 pub struct SettingsScreen {
     mail: Entity<Mail>,
     focus: FocusHandle,
+    area: Area,
+    scroll: ScrollHandle,
+    /// Clears the "Saved" stamp a while after the last control saved.
+    saved: Option<Task<()>>,
+    /// The control whose last change wasn't saved, and why.
+    failed: Option<(SharedString, SharedString)>,
+    /// The row that is open.
+    opened: Option<SharedString>,
     checks: HashMap<AccountId, Check>,
+    /// The focus of each account's `⋯` button, and of its row in Agents.
+    menus: HashMap<AccountId, FocusHandle>,
+    renaming: Option<accounts::Renaming>,
+    identity: Option<identities::IdentityForm>,
     keys: Vec<PublicKey>,
     /// The user's own S/MIME certificates.
     certificates: Vec<Certificate>,
     /// Correspondents' S/MIME certificates, by address.
     contact_certificates: Rc<[(String, Certificate)]>,
-    pkcs12: Option<Pkcs12Import>,
+    pkcs12: Option<encryption::Pkcs12Import>,
     contact_keys: Rc<[ContactKey]>,
     /// Contacts' keys and S/MIME certificates being read off the UI thread.
     loading_contacts: Option<Task<()>>,
     /// What the last key action did, and whether it failed.
     keys_note: Option<(SharedString, bool)>,
-    import: Option<Import>,
-    export: Option<Export>,
+    import: Option<encryption::Import>,
+    export: Option<encryption::Export>,
     /// The address whose key Find key looks up online.
     find: Entity<InputState>,
     finding: Option<Task<()>>,
+    /// The address to add to the agents' recipient allowlist.
+    allow: Entity<InputState>,
+    /// The higher level picked for the account that is open in Agents, waiting for `Allow`.
+    widening: Option<agents::Widening>,
+    /// Whether the account open in Agents shows its folders, encrypted mail and changes.
+    extras_open: bool,
+    category_names: Vec<(Category, Entity<InputState>)>,
+    /// What About shows, while it does.
+    about: Option<about::About>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -132,10 +220,39 @@ impl SettingsScreen {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let categories = mail.read(cx).settings().categories.clone();
+        let mut category_names = Vec::new();
+        for category in Category::BUILT_IN {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(category.label())
+                    .default_value(categories.name(category).to_owned())
+            });
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    if let InputEvent::Change = event {
+                        this.rename_category(category, input, window, cx);
+                    }
+                },
+            )
+            .detach();
+            category_names.push((category, input));
+        }
         let mut screen = Self {
             mail,
             focus,
+            area: Area::default(),
+            scroll: ScrollHandle::new(),
+            saved: None,
+            failed: None,
+            opened: None,
             checks: HashMap::new(),
+            menus: HashMap::new(),
+            renaming: None,
+            identity: None,
             keys: Vec::new(),
             certificates: Vec::new(),
             contact_certificates: Rc::from([]),
@@ -147,14 +264,87 @@ impl SettingsScreen {
             export: None,
             find,
             finding: None,
+            allow,
+            widening: None,
+            extras_open: false,
+            category_names,
+            about: None,
         };
         screen.reload_keys(cx);
         screen
     }
 
+    pub fn area(&self) -> Area {
+        self.area
+    }
+
+    /// Shows `area`'s view, with the focus in it so Esc returns to the mail.
+    pub fn show(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        self.area = area;
+        self.scroll = ScrollHandle::new();
+        self.saved = None;
+        self.failed = None;
+        self.opened = None;
+        self.widening = None;
+        self.extras_open = false;
+        self.renaming = None;
+        self.identity = None;
+        self.about = match area {
+            Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
+            _ => None,
+        };
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Applies `change` to the settings, keeps it in the store and stamps the view "Saved", or says
+    /// under the control `id` why it isn't. Whether it was saved.
+    pub(crate) fn save(
+        &mut self,
+        id: impl Into<SharedString>,
+        change: impl FnOnce(&mut Settings),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let saved = self.mail.update(cx, |mail, cx| mail.change_settings(change, cx));
+        self.report(id, saved, cx)
+    }
+
+    /// Stamps a change made with the control `id` "Saved", or says under it why it isn't.
+    fn report(
+        &mut self,
+        id: impl Into<SharedString>,
+        saved: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let done = saved.is_ok();
+        match saved {
+            Ok(()) => self.stamp(cx),
+            Err(error) => {
+                self.saved = None;
+                self.failed = Some((id.into(), format!("Not saved: {error}").into()));
+                cx.notify();
+            }
+        }
+        done
+    }
+
+    /// Shows the quiet "Saved" stamp for a while.
+    pub(crate) fn stamp(&mut self, cx: &mut Context<Self>) {
+        self.failed = None;
+        self.saved = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVED_FOR).await;
+            this.update(cx, |this, cx| {
+                this.saved = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     /// Whether a connection test, a key or certificate import or export, a key lookup, or reading
-    /// contacts' keys and certificates is under way.
-    pub fn checking(&self) -> bool {
+    /// contacts' keys and certificates is under way, or About's print isn't here yet.
+    pub fn checking(&self, cx: &App) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
             || self
                 .import
@@ -170,6 +360,7 @@ impl SettingsScreen {
                 .as_ref()
                 .is_some_and(|import| import.importing.is_some())
             || self.finding.is_some()
+            || self.about.as_ref().is_some_and(|about| about.loading(cx))
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -230,8 +421,8 @@ impl SettingsScreen {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Remove {label}?"))
-                .description("Its mail is deleted from this computer and its password from the keyring. Mail on the server stays.")
+                .title(format!("Remove \u{201c}{label}\u{201d}?"))
+                .description("Its mail is deleted from this computer and its password from the keychain. The mail on the server stays.")
                 .ok_text("Remove")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
@@ -243,1515 +434,952 @@ impl SettingsScreen {
         });
     }
 
-    /// Asks what to call `account` in a dialog, with `name` filled in, and renames it.
-    fn ask_name(
-        &mut self,
-        account: AccountId,
-        (name, email): (SharedString, SharedString),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(name).placeholder(email));
-        let (this, field) = (cx.entity().downgrade(), input.clone());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, input) = (this.clone(), field.clone());
-            alert
-                .title("Rename account")
-                .description(Input::new(&field).aria_label("Account name"))
-                .ok_text("Rename")
-                .cancel_text("Cancel")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let name = input.read(cx).value().to_string();
-                    let renamed = this.update(cx, |this, cx| {
-                        this.mail
-                            .update(cx, |mail, cx| mail.rename_account(account, &name, cx))
-                    });
-                    if let Ok(Err(problem)) = renamed {
-                        window.push_notification(problem, cx);
-                    }
-                    true
-                })
-        });
-        input.update(cx, |input, cx| input.focus(window, cx));
-    }
-
     fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {
         self.checks.remove(&account);
         self.mail
             .update(cx, |mail, cx| mail.remove_account(account, cx))
             .detach();
+        cx.emit(SettingsEvent::AccountRemoved);
         cx.notify();
     }
-
-    fn generate(&mut self, owner: &Address, cx: &mut Context<Self>) {
-        self.keys_note = Some(match self.mail.update(cx, |mail, _| mail.generate_key(owner)) {
-            Ok(_) => (format!("Generated a key for {}.", owner.email).into(), false),
-            Err(error) => (error.into(), true),
-        });
-        self.reload_keys(cx);
-        cx.notify();
-    }
-
-    fn copy(&mut self, armored: Result<String, String>, cx: &mut Context<Self>) {
-        self.keys_note = Some(match armored {
-            Ok(armored) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(armored));
-                ("Copied the public key.".into(), false)
-            }
-            Err(error) => (error.into(), true),
-        });
-        cx.notify();
-    }
-
-    /// Looks up online the key of the address typed in Find key.
-    fn find_key(&mut self, cx: &mut Context<Self>) {
-        if self.finding.is_some() {
-            return;
-        }
-        let email = self.find.read(cx).value().trim().to_owned();
-        if !is_valid_email(&email) {
-            self.keys_note = Some(("Type the email address to find a key for.".into(), true));
-            cx.notify();
-            return;
-        }
-        let finding = self.mail.read(cx).find_key(email, cx);
-        self.finding = Some(cx.spawn(async move |this, cx| {
-            let found = finding.await;
-            this.update(cx, |this, cx| {
-                this.keys_note = Some(match found {
-                    Ok(note) => (note.into(), false),
-                    Err(error) => (error.into(), true),
-                });
-                this.finding = None;
-                this.reload_keys(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
-        self.keys_note = None;
-        cx.notify();
-    }
-
-    fn set_acceptance(&mut self, email: &str, acceptance: Acceptance, cx: &mut Context<Self>) {
-        if let Err(error) = self
-            .mail
-            .update(cx, |mail, _| mail.set_acceptance(email, acceptance))
-        {
-            self.keys_note = Some((error.into(), true));
-        }
-        self.reload_keys(cx);
-        cx.notify();
-    }
-
-    fn copy_contact_key(&mut self, email: &str, cx: &mut Context<Self>) {
-        let armored = self.mail.read(cx).armored_contact_key(email);
-        self.copy(armored, cx);
-    }
-
-    fn start_export(&mut self, key: &PublicKey, window: &mut Window, cx: &mut Context<Self>) {
-        let passphrase = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Protects the exported key")
-        });
-        passphrase.update(cx, |passphrase, cx| passphrase.focus(window, cx));
-        self.export = Some(Export {
-            fingerprint: key.fingerprint(),
-            email: key.emails().first().cloned().unwrap_or_default(),
-            passphrase,
-            exporting: None,
-        });
-        self.keys_note = None;
-        cx.notify();
-    }
-
-    /// Asks where to save the secret key being exported, then writes it there protected with the
-    /// passphrase typed.
-    fn finish_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(export) = self.export.as_mut().filter(|export| export.exporting.is_none()) else {
-            return;
-        };
-        let passphrase = export.passphrase.read(cx).value().to_string();
-        if passphrase.is_empty() {
-            self.keys_note = Some(("Choose a passphrase to protect the exported key.".into(), true));
-            cx.notify();
-            return;
-        }
-        let name = format!("{}-secret-key.asc", export.email);
-        let chosen = cx.prompt_for_new_path(&download_dir(), Some(&name));
-        let fingerprint = export.fingerprint.clone();
-        export.exporting = Some(cx.spawn_in(window, async move |this, cx| {
-            let saved = match chosen.await {
-                Ok(Ok(Some(to))) => {
-                    let exporting = this.update(cx, |this, cx| {
-                        this.mail
-                            .read(cx)
-                            .export_secret_key(fingerprint, passphrase, to.clone(), cx)
-                    });
-                    let Ok(exporting) = exporting else {
-                        return;
-                    };
-                    Some(
-                        exporting
-                            .await
-                            .map(|()| format!("Saved the secret key to {}.", to.display()))
-                            .map_err(|error| format!("The key wasn't saved: {error}")),
-                    )
-                }
-                _ => None,
-            };
-            this.update_in(cx, |this, window, cx| {
-                match saved {
-                    Some(Ok(note)) => {
-                        this.keys_note = Some((note.into(), false));
-                        this.export = None;
-                        this.focus.focus(window, cx);
-                    }
-                    Some(Err(error)) => this.keys_note = Some((error.into(), true)),
-                    None => {}
-                }
-                if let Some(export) = &mut this.export {
-                    export.exporting = None;
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-        self.keys_note = None;
-        cx.notify();
-    }
-
-    fn start_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("-----BEGIN PGP PUBLIC KEY BLOCK----- or PRIVATE KEY BLOCK-----")
-        });
-        let passphrase = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Secret keys only; empty if it has none")
-        });
-        key.update(cx, |key, cx| key.focus(window, cx));
-        self.import = Some(Import {
-            key,
-            passphrase,
-            importing: None,
-        });
-        self.keys_note = None;
-        cx.notify();
-    }
-
-    fn finish_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(import) = self.import.as_mut().filter(|import| import.importing.is_none()) else {
-            return;
-        };
-        let armored = import.key.read(cx).value().to_string();
-        let passphrase = import.passphrase.read(cx).value().to_string();
-        let importing = self.mail.read(cx).import_key(armored, passphrase, cx);
-        import.importing = Some(cx.spawn_in(window, async move |this, cx| {
-            let imported = importing.await;
-            this.update_in(cx, |this, window, cx| {
-                match imported {
-                    Ok(note) => {
-                        this.keys_note = Some((note.into(), false));
-                        this.import = None;
-                        this.focus.focus(window, cx);
-                    }
-                    Err(error) => {
-                        this.keys_note = Some((error.into(), true));
-                        if let Some(import) = &mut this.import {
-                            import.importing = None;
-                        }
-                    }
-                }
-                this.reload_keys(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
-        self.keys_note = None;
-        cx.notify();
-    }
-
-    fn choose_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = picked
-                .await
-                .map(|picked| picked.map(|paths| paths?.into_iter().next()))
-            else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                let password = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .masked(true)
-                        .placeholder("Empty if it has none")
-                });
-                password.update(cx, |password, cx| password.focus(window, cx));
-                this.pkcs12 = Some(Pkcs12Import {
-                    path,
-                    password,
-                    importing: None,
-                });
-                this.keys_note = None;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn finish_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(import) = self.pkcs12.as_mut().filter(|import| import.importing.is_none()) else {
-            return;
-        };
-        let password = import.password.read(cx).value().to_string();
-        let importing = self
-            .mail
-            .read(cx)
-            .import_pkcs12(import.path.clone(), password, cx);
-        import.importing = Some(cx.spawn_in(window, async move |this, cx| {
-            let imported = importing.await;
-            this.update_in(cx, |this, window, cx| {
-                match imported {
-                    Ok(note) => {
-                        this.keys_note = Some((note.into(), false));
-                        this.pkcs12 = None;
-                        this.focus.focus(window, cx);
-                    }
-                    Err(error) => {
-                        this.keys_note = Some((error.into(), true));
-                        if let Some(import) = &mut this.pkcs12 {
-                            import.importing = None;
-                        }
-                    }
-                }
-                this.reload_keys(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
-        self.keys_note = None;
-        cx.notify();
-    }
-
-    /// Asks before removing one of the user's own certificates: its private key goes with it.
-    fn confirm_remove_certificate(&mut self, removed: Removed, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, removed) = (this.clone(), removed.clone());
-            alert
-                .title("Remove this certificate?")
-                .description("Its private key is deleted from this computer. Without another copy, mail encrypted to it can't be read again.")
-                .ok_text("Remove")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx)).ok();
-                    true
-                })
-        });
-    }
-
-    fn remove_certificate(&mut self, removed: &Removed, cx: &mut Context<Self>) {
-        let done = self.mail.update(cx, |mail, _| match removed {
-            Removed::Own(fingerprint) => mail.remove_smime_identity(fingerprint),
-            Removed::Contact(email) => mail.remove_smime_certificate(email),
-        });
-        self.keys_note = Some(match done {
-            Ok(()) => ("Removed the certificate.".into(), false),
-            Err(error) => (error.into(), true),
-        });
-        self.reload_keys(cx);
-        cx.notify();
-    }
-
-    /// The S/MIME groups of the Encryption page: the user's certificates and their import, and
-    /// correspondents' certificates.
-    fn smime_groups(&self, cx: &Context<Self>) -> (SettingGroup, SettingGroup) {
-        let this = cx.entity().downgrade();
-        let mut own = SettingGroup::new().title("S/MIME certificates").description(
-            "Your certificates' private keys stay in the encrypted mail store on this computer. \
-             With a certificate and no OpenPGP key for an address, Sign and Encrypt use S/MIME.",
-        );
-        for cert in &self.certificates {
-            own = own.item(certificate_item(
-                cert.emails().join(", "),
-                cert,
-                Removed::Own(cert.fingerprint()),
-                this.clone(),
-            ));
-        }
-        own = own.item(match &self.pkcs12 {
-            Some(import) => pkcs12_form(import, this.clone()),
-            None => {
-                let this = this.clone();
-                SettingItem::render(move |_, _, _| {
-                    let this = this.clone();
-                    h_flex().child(
-                        Button::new("import-pkcs12")
-                            .outline()
-                            .small()
-                            .label("Import certificate (.p12)…")
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| this.choose_pkcs12(window, cx)).ok();
-                            }),
-                    )
-                })
-            }
-        });
-        let contacts = SettingGroup::new()
-            .title("Contacts' certificates")
-            .description(
-                "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
-            )
-            .item(contact_certificate_list(
-                self.contact_certificates.clone(),
-                self.loading_contacts.is_some(),
-                this,
-            ));
-        (own, contacts)
-    }
-
-    fn accounts_page(&self, cx: &Context<Self>) -> SettingPage {
-        let this = cx.entity().downgrade();
-        let mail = self.mail.read(cx);
-        let groups = mail
-            .accounts()
-            .iter()
-            .map(|state| {
-                let id = state.account.id;
-                let label: SharedString = state.label().into();
-                let email: SharedString = state.email().into();
-                let name: SharedString = state.account.name.clone().unwrap_or_default().into();
-                let server: SharedString = format!(
-                    "{}:{} as {}",
-                    state.account.host, state.account.port, state.account.username
-                )
-                .into();
-                let status: SharedString = state
-                    .status_line()
-                    .unwrap_or_else(|| "Up to date.".to_owned())
-                    .into();
-                let check: Option<(SharedString, bool)> = match self.checks.get(&id) {
-                    Some(Check::Running) => Some(("Connecting…".into(), false)),
-                    Some(Check::Passed) => Some(("Connected. The server accepted the login.".into(), false)),
-                    Some(Check::Failed(error)) => Some((error.clone(), true)),
-                    None => None,
-                };
-                let testing = matches!(self.checks.get(&id), Some(Check::Running));
-                let this = this.clone();
-                SettingGroup::new()
-                    .title(label.clone())
-                    .item(SettingItem::render(move |_, _, cx| {
-                        let theme = cx.theme();
-                        let space = theme.spacing_tokens();
-                        let (on_test, on_edit, on_remove) = (this.clone(), this.clone(), this.clone());
-                        let on_rename = this.clone();
-                        let (label, named) = (label.clone(), (name.clone(), email.clone()));
-                        v_flex()
-                            .w_full()
-                            .gap(space.sm)
-                            .when(!name.is_empty(), |column| {
-                                column.child(div().text_role(TextRole::Chrome).child(email.clone()))
-                            })
-                            .child(div().text_role(TextRole::Chrome).child(server.clone()))
-                            .child(
-                                div()
-                                    .text_role(TextRole::Chrome)
-                                    .text_color(theme.muted_foreground)
-                                    .child(status.clone()),
-                            )
-                            .when_some(check.clone(), |column, (line, failed)| {
-                                column.child(
-                                    div()
-                                        .id(SharedString::from(format!("account-check-{}", id.0)))
-                                        .test_support()
-                                        .text_role(TextRole::Chrome)
-                                        .text_color(if failed {
-                                            theme.danger
-                                        } else {
-                                            theme.muted_foreground
-                                        })
-                                        .child(line),
-                                )
-                            })
-                            .child(
-                                h_flex()
-                                    .gap(space.sm)
-                                    .child(
-                                        Button::new(SharedString::from(format!("test-account-{}", id.0)))
-                                            .outline()
-                                            .small()
-                                            .label("Test connection")
-                                            .disabled(testing)
-                                            .on_click(move |_, _, cx| {
-                                                on_test.update(cx, |this, cx| this.check(id, cx)).ok();
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!("edit-account-{}", id.0)))
-                                            .outline()
-                                            .small()
-                                            .label("Edit")
-                                            .on_click(move |_, _, cx| {
-                                                on_edit
-                                                    .update(cx, |_, cx| {
-                                                        cx.emit(SettingsEvent::EditAccount(id));
-                                                    })
-                                                    .ok();
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!("rename-account-{}", id.0)))
-                                            .outline()
-                                            .small()
-                                            .label("Rename")
-                                            .on_click(move |_, window, cx| {
-                                                let named = named.clone();
-                                                on_rename
-                                                    .update(cx, |this, cx| {
-                                                        this.ask_name(id, named, window, cx);
-                                                    })
-                                                    .ok();
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!("remove-account-{}", id.0)))
-                                            .ghost()
-                                            .small()
-                                            .label("Remove")
-                                            .on_click(move |_, window, cx| {
-                                                let label = label.clone();
-                                                on_remove
-                                                    .update(cx, |this, cx| {
-                                                        this.confirm_remove(id, label, window, cx);
-                                                    })
-                                                    .ok();
-                                            }),
-                                    ),
-                            )
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let add = SettingGroup::new().item(SettingItem::render(move |_, _, _| {
-            let this = this.clone();
-            h_flex().child(
-                Button::new("settings-add-account")
-                    .outline()
-                    .small()
-                    .label("Add account")
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |_, cx| cx.emit(SettingsEvent::AddAccount)).ok();
-                    }),
-            )
-        }));
-        SettingPage::new("Accounts")
-            .description("The accounts Merle syncs. Passwords stay in the system keyring.")
-            .groups(groups)
-            .group(add)
-    }
-
-    fn appearance_page(&self) -> SettingPage {
-        let mail = self.mail.clone();
-        let item = |title: &str, description: &str, choices: Vec<Choice>| {
-            let mail = mail.clone();
-            SettingItem::new(
-                title.to_owned(),
-                SettingField::render(move |_, _, cx| choose(&mail, choices.clone(), cx)),
-            )
-            .description(description.to_owned())
-        };
-        let appearance = |value: Appearance, label: &'static str| Choice {
-            id: format!("appearance-{}", value.key()),
-            label,
-            chosen: Rc::new(move |settings| settings.appearance == value),
-            choose: Rc::new(move |settings| settings.appearance = value),
-        };
-        let density = |value: Density, label: &'static str| Choice {
-            id: format!("density-{}", value.key()),
-            label,
-            chosen: Rc::new(move |settings| settings.density == value),
-            choose: Rc::new(move |settings| settings.density = value),
-        };
-        let accent = |value: Accent, label: &'static str| Choice {
-            id: format!("accent-{}", value.key()),
-            label,
-            chosen: Rc::new(move |settings| settings.accent == value),
-            choose: Rc::new(move |settings| settings.accent = value),
-        };
-        SettingPage::new("Appearance").group(
-            SettingGroup::new()
-                .item(item(
-                    "Theme",
-                    "Light, dark, dusk with more separation between surfaces, or light or dark as the system has it.",
-                    vec![
-                        appearance(Appearance::System, "System"),
-                        appearance(Appearance::Light, "Light"),
-                        appearance(Appearance::Dark, "Dark"),
-                        appearance(Appearance::Dusk, "Dusk"),
-                    ],
-                ))
-                .item(item(
-                    "Density",
-                    "Comfortable shows the subject under the sender; compact fits more messages.",
-                    vec![
-                        density(Density::Comfortable, "Comfortable"),
-                        density(Density::Compact, "Compact"),
-                    ],
-                ))
-                .item(item(
-                    "Accent",
-                    "For the unread dot and the main button.",
-                    vec![
-                        accent(Accent::Blue, "Blue"),
-                        accent(Accent::Green, "Green"),
-                        accent(Accent::Orange, "Orange"),
-                    ],
-                )),
-        )
-    }
-
-    fn notifications_page(&self) -> SettingPage {
-        SettingPage::new("Notifications").group(
-            SettingGroup::new()
-                .item(
-                    SettingItem::new(
-                        "New mail",
-                        SettingField::render(|_, _, cx| {
-                            Switch::new("notify-new-mail")
-                                .checked(desktop::notifies(cx))
-                                .on_click(|on, _, cx| desktop::set_notifies(*on, cx))
-                        }),
-                    )
-                    .description("Show a notification when mail arrives in an Inbox."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Keep running in the tray",
-                        SettingField::render(|_, _, cx| {
-                            Switch::new("keep-running")
-                                .checked(desktop::wants_to_keep_running(cx))
-                                .on_click(|on, _, cx| desktop::set_keep_running(*on, cx))
-                        }),
-                    )
-                    .description("Closing the window leaves Merle syncing and notifying."),
-                ),
-        )
-    }
-
-    fn compose_page(&self) -> SettingPage {
-        let mail = self.mail.clone();
-        SettingPage::new("Compose").group(
-            SettingGroup::new().item(
-                SettingItem::new(
-                    "Plain text",
-                    SettingField::render(move |_, _, cx| {
-                        let mail = mail.clone();
-                        Switch::new("plain-text-default")
-                            .checked(mail.read(cx).settings().compose_plain)
-                            .on_click(move |on, _, cx| {
-                                change(&mail, cx, |settings| settings.compose_plain = *on);
-                            })
-                    }),
-                )
-                .description("Write new messages without formatting. Each message can still switch."),
-            ),
-        )
-    }
-
-    fn encryption_page(&self, cx: &Context<Self>) -> SettingPage {
-        let this = cx.entity().downgrade();
-        let owners: Vec<Address> = self
-            .mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|state| state.account.identities.default_identity().address())
-            .collect();
-        let mut keys = SettingGroup::new()
-            .title("Keys")
-            .description("Your secret keys stay in the encrypted mail store on this computer.");
-        for owner in &owners {
-            let key = self
-                .keys
-                .iter()
-                .find(|key| key.emails().contains(&owner.email.to_lowercase()));
-            keys = keys.item(key_item(
-                owner.email.clone(),
-                key.cloned(),
-                Some(owner.clone()),
-                this.clone(),
-            ));
-        }
-        for key in &self.keys {
-            let owned = owners
-                .iter()
-                .any(|owner| key.emails().contains(&owner.email.to_lowercase()));
-            if !owned {
-                let emails = key.emails().join(", ");
-                keys = keys.item(key_item(emails, Some(key.clone()), None, this.clone()));
-            }
-        }
-        if let Some(export) = &self.export {
-            keys = keys.item(export_form(export, this.clone()));
-        }
-        let contacts = SettingGroup::new()
-            .title("Contacts' keys")
-            .description("Used to encrypt to people and check their signatures. Imported here, collected from mail that offers one in its Autocrypt header, or found online. A key found online is used once you accept it; verify it when you have compared its fingerprint with its owner.")
-            .item(contact_list(
-                self.contact_keys.clone(),
-                self.loading_contacts.is_some(),
-                this.clone(),
-            ))
-            .item(find_form(&self.find, self.finding.is_some(), this.clone()));
-        let import = match &self.import {
-            Some(import) => import_form(import, this),
-            None => SettingItem::render(move |_, _, _| {
-                let this = this.clone();
-                h_flex().child(
-                    Button::new("import-key")
-                        .outline()
-                        .small()
-                        .label("Import key")
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.start_import(window, cx)).ok();
-                        }),
-                )
-            }),
-        };
-        keys = keys.item(import);
-        if let Some((note, failed)) = self.keys_note.clone() {
-            keys = keys.item(SettingItem::render(move |_, _, cx| {
-                let theme = cx.theme();
-                div()
-                    .id("keys-note")
-                    .test_support()
-                    .text_role(TextRole::Chrome)
-                    .text_color(if failed {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(note.clone())
-            }));
-        }
-        let mail = self.mail.clone();
-        let finds = mail.clone();
-        let (certificates, contact_certificates) = self.smime_groups(cx);
-        SettingPage::new("Encryption")
-            .group(keys)
-            .group(contacts)
-            .group(certificates)
-            .group(contact_certificates)
-            .group(
-                SettingGroup::new()
-                    .title("Sending")
-                    .item(
-                    SettingItem::new(
-                        "Encrypt automatically",
-                        SettingField::render(move |_, _, cx| {
-                            let mail = mail.clone();
-                            Switch::new("auto-encrypt")
-                                .checked(mail.read(cx).settings().auto_encrypt)
-                                .on_click(move |on, _, cx| {
-                                    change(&mail, cx, |settings| settings.auto_encrypt = *on);
-                                })
-                        }),
-                    )
-                    .description("Encrypt and sign a message when every recipient's key is known."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Find recipients' keys",
-                        SettingField::render(move |_, _, cx| {
-                            let mail = finds.clone();
-                            Switch::new("find-keys")
-                                .checked(mail.read(cx).settings().find_keys)
-                                .on_click(move |on, _, cx| {
-                                    change(&mail, cx, |settings| settings.find_keys = *on);
-                                })
-                        }),
-                    )
-                    .description("When you add a recipient without a key, look it up on their domain (Web Key Directory), then on keys.openpgp.org, at most once a day. Only that address is sent."),
-                ),
-            )
-    }
-
-    fn agents_page(&self, cx: &App) -> SettingPage {
-        let mail = self.mail.clone();
-        let switch = |id: String,
-                      on: fn(&Settings) -> bool,
-                      set: fn(&mut Settings, bool),
-                      enabled: fn(&Settings) -> bool| {
-            let mail = mail.clone();
-            SettingField::render(move |_, _, cx| {
-                let mail = mail.clone();
-                let settings = mail.read(cx).settings();
-                Switch::new(SharedString::from(id.clone()))
-                    .checked(on(settings))
-                    .disabled(!enabled(settings))
-                    .on_click(move |value, _, cx| change(&mail, cx, |settings| set(settings, *value)))
-            })
-        };
-        let access = SettingGroup::new()
-            .item(
-                SettingItem::new(
-                    "Let agents use Merle",
-                    switch(
-                        "agents-enabled".into(),
-                        |settings| settings.agents.enabled,
-                        |settings, on| settings.agents.enabled = on,
-                        |_| true,
-                    ),
-                )
-                .description(
-                    "Agents connect with merle-mcp and see only what you allow here. Every call is logged.",
-                ),
-            )
-            .item(
-                SettingItem::new(
-                    "Agents may ask to send mail",
-                    switch(
-                        "agents-send".into(),
-                        |settings| settings.agents.send_with_approval,
-                        |settings, on| settings.agents.send_with_approval = on,
-                        |settings| settings.agents.enabled,
-                    ),
-                )
-                .description("You approve each message in Merle before it goes."),
-            );
-        let mail_state = self.mail.read(cx);
-        let accounts = mail_state.accounts().iter().map(|state| {
-            let id = state.account.id;
-            let mailboxes: Vec<(String, Option<engine::MailboxRole>)> = mail_state
-                .store()
-                .mailboxes(id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, mailbox)| (mailbox.name, mailbox.role))
-                .collect();
-            let (visible, decrypt, folders) = (self.mail.clone(), self.mail.clone(), self.mail.clone());
-            SettingGroup::new()
-                .title(state.label())
-                .item(
-                    SettingItem::new(
-                        "Visible to agents",
-                        SettingField::render(move |_, _, cx| {
-                            let mail = visible.clone();
-                            let agents = &mail.read(cx).settings().agents;
-                            Switch::new(SharedString::from(format!("agents-account-{}", id.0)))
-                                .checked(agents.sees_account(id))
-                                .disabled(!agents.enabled)
-                                .on_click(move |on, _, cx| {
-                                    change(&mail, cx, |settings| settings.agents.show_account(id, *on));
-                                })
-                        }),
-                    ),
-                )
-                .item(
-                    SettingItem::new(
-                        "Read encrypted mail",
-                        SettingField::render(move |_, _, cx| {
-                            let mail = decrypt.clone();
-                            let agents = &mail.read(cx).settings().agents;
-                            Switch::new(SharedString::from(format!("agents-decrypt-{}", id.0)))
-                                .checked(agents.decrypts(id))
-                                .disabled(!agents.sees_account(id))
-                                .on_click(move |on, _, cx| {
-                                    change(&mail, cx, |settings| settings.agents.allow_decryption(id, *on));
-                                })
-                        }),
-                    )
-                    .description("Agents see this account's encrypted mail decrypted. Off, they see that it is encrypted."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Folders",
-                        SettingField::render(move |_, _, cx| {
-                            let agents = folders.read(cx).settings().agents.clone();
-                            v_flex()
-                                .items_start()
-                                .gap(cx.theme().spacing_tokens().xs)
-                                .children(mailboxes.iter().map(|(name, role)| {
-                                    let (mail, name, role) = (folders.clone(), name.clone(), *role);
-                                    Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
-                                        .label(role.map_or_else(
-                                            || name.clone(),
-                                            |role| crate::inbox::role_name(role).to_owned(),
-                                        ))
-                                        .checked(agents.sees_mailbox(id, &name, role))
-                                        .disabled(!agents.sees_account(id))
-                                        .on_click(move |on, _, cx| {
-                                            change(&mail, cx, |settings| {
-                                                settings.agents.show_mailbox(id, &name, *on);
-                                            });
-                                        })
-                                }))
-                        }),
-                    )
-                    .description("Junk and Trash are hidden unless you show them."),
-                )
-        });
-        let lines = agents::activity(mail_state.store());
-        let activity = SettingGroup::new().title("Activity").item(
-            SettingItem::new(
-                "Every call agents made",
-                SettingField::render(move |_, _, cx| {
-                    let theme = cx.theme();
-                    let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
-                    let (now, zone) = (std::time::SystemTime::now(), jiff::tz::TimeZone::system());
-                    let rows = lines.iter().enumerate().map(|(index, line)| {
-                        v_flex()
-                            .id(("agent-call", index))
-                            .gap(space.xs)
-                            .child(div().text_role(TextRole::Chrome).text_color(muted).child(format!(
-                                "{} \u{b7} {} \u{b7} {}",
-                                crate::dates::short(line.at, now, &zone),
-                                line.client,
-                                line.tool
-                            )))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_role(TextRole::Chrome)
-                                    .child(line.summary.clone()),
-                            )
-                            .children(
-                                line.linked
-                                    .clone()
-                                    .map(|linked| div().text_role(TextRole::Chrome).child(linked)),
-                            )
-                    });
-                    v_flex()
-                        .id("agent-activity")
-                        .w_full()
-                        .gap(space.md)
-                        .when(lines.is_empty(), |list| {
-                            list.child(div().text_color(muted).child("No agent has made a call yet."))
-                        })
-                        .children(rows)
-                }),
-            )
-            .description(
-                "Newest first, with the draft or send each one wrote. Agents can't read or change this log.",
-            )
-            .layout(Axis::Vertical),
-        );
-        SettingPage::new("Agents")
-            .group(access)
-            .groups(accounts)
-            .group(activity)
-    }
-
-    fn about_page(&self, cx: &App) -> SettingPage {
-        let database: SharedString = self.mail.read(cx).database().display().to_string().into();
-        let text = |value: SharedString| SettingField::render(move |_, _, _| div().child(value.clone()));
-        SettingPage::new("About").group(
-            SettingGroup::new()
-                .item(SettingItem::new(
-                    "Version",
-                    text(env!("CARGO_PKG_VERSION").into()),
-                ))
-                .item(
-                    SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
-                        .description("Merle is free software."),
-                )
-                .item(
-                    SettingItem::new("Mail store", text(database))
-                        .description("Encrypted with SQLCipher. Its key is in the system keyring."),
-                ),
-        )
-    }
-}
-
-/// One option of a set the user picks one of, as a radio button.
-#[derive(Clone)]
-struct Choice {
-    id: String,
-    label: &'static str,
-    chosen: Rc<dyn Fn(&Settings) -> bool>,
-    choose: Rc<dyn Fn(&mut Settings)>,
-}
-
-fn choose(mail: &Entity<Mail>, choices: Vec<Choice>, cx: &App) -> RadioGroup {
-    let settings = mail.read(cx).settings();
-    let selected = choices.iter().position(|choice| (choice.chosen)(settings));
-    let group = choices.first().map_or_default(|choice| choice.id.clone());
-    let mail = mail.clone();
-    RadioGroup::horizontal(SharedString::from(format!("{group}-group")))
-        .children(
-            choices
-                .iter()
-                .map(|choice| Radio::new(SharedString::from(choice.id.clone())).label(choice.label)),
-        )
-        .selected_index(selected)
-        .on_click(move |index: &usize, _, cx| {
-            if let Some(choice) = choices.get(*index) {
-                let choose = choice.choose.clone();
-                change(&mail, cx, move |settings| choose(settings));
-            }
-        })
-}
-
-fn change(mail: &Entity<Mail>, cx: &mut App, change: impl FnOnce(&mut Settings)) {
-    mail.update(cx, |mail, cx| {
-        if let Err(error) = mail.change_settings(change, cx) {
-            log::warn!("can't save the settings: {error}");
-        }
-    });
-}
-
-/// An address's key, to export or copy, with a way to generate one when there is none.
-fn key_item(
-    title: String,
-    key: Option<PublicKey>,
-    owner: Option<Address>,
-    this: WeakEntity<SettingsScreen>,
-) -> SettingItem {
-    let fingerprint: SharedString = key
-        .as_ref()
-        .map_or_else(|| "No key".to_owned(), |key| spaced(&key.fingerprint().0))
-        .into();
-    let id = owner
-        .as_ref()
-        .map_or_else(|| title.clone(), |owner| owner.email.clone());
-    SettingItem::new(
-        title,
-        SettingField::render(move |_, _, cx| {
-            let this = this.clone();
-            match (&key, &owner) {
-                (Some(key), _) => {
-                    let (copied, exported) = (key.clone(), key.clone());
-                    let on_export = this.clone();
-                    h_flex()
-                        .gap(cx.theme().spacing_tokens().sm)
-                        .child(
-                            Button::new(SharedString::from(format!("export-key-{id}")))
-                                .outline()
-                                .small()
-                                .label("Export secret key")
-                                .on_click(move |_, window, cx| {
-                                    on_export
-                                        .update(cx, |this, cx| this.start_export(&exported, window, cx))
-                                        .ok();
-                                }),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("copy-key-{id}")))
-                                .outline()
-                                .small()
-                                .label("Copy public key")
-                                .on_click(move |_, _, cx| {
-                                    let armored = copied.to_armored().map_err(|error| error.to_string());
-                                    this.update(cx, |this, cx| this.copy(armored, cx)).ok();
-                                }),
-                        )
-                        .into_any_element()
-                }
-                (None, owner) => {
-                    let owner = owner.clone();
-                    Button::new(SharedString::from(format!("generate-key-{id}")))
-                        .outline()
-                        .small()
-                        .label("Generate key")
-                        .on_click(move |_, _, cx| {
-                            if let Some(owner) = owner.clone() {
-                                this.update(cx, |this, cx| this.generate(&owner, cx)).ok();
-                            }
-                        })
-                        .into_any_element()
-                }
-            }
-        }),
-    )
-    .description(fingerprint)
-}
-
-/// Contacts' keys, listed virtually: Autocrypt keeps one for every sender that offers a key.
-fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<SettingsScreen>) -> SettingItem {
-    contacts_list(
-        "contact-keys",
-        keys,
-        loading,
-        "No contacts' keys yet.",
-        move |key, cx| {
-            let (email, this) = (key.email.clone(), this.clone());
-            let (decided, on_decide) = (email.clone(), this.clone());
-            (
-                key.email.clone(),
-                format!("{} · {}", spaced(&key.fingerprint.0), origin_label(key.origin)),
-                h_flex()
-                    .flex_none()
-                    .gap(cx.theme().spacing_tokens().sm)
-                    .child(
-                        RadioGroup::horizontal(SharedString::from(format!("acceptance-{email}")))
-                            .children(Acceptance::ALL.iter().map(|acceptance| {
-                                Radio::new(SharedString::from(format!("{}-{email}", acceptance.key())))
-                                    .label(acceptance_label(*acceptance))
-                            }))
-                            .selected_index(Acceptance::ALL.iter().position(|a| *a == key.acceptance))
-                            .on_click(move |index: &usize, _, cx| {
-                                if let Some(acceptance) = Acceptance::ALL.get(*index) {
-                                    on_decide
-                                        .update(cx, |this, cx| {
-                                            this.set_acceptance(&decided, *acceptance, cx);
-                                        })
-                                        .ok();
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("copy-key-{email}")))
-                            .outline()
-                            .small()
-                            .label("Copy public key")
-                            .on_click(move |_, _, cx| {
-                                this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
-                            }),
-                    )
-                    .into_any_element(),
-            )
-        },
-    )
-}
-
-/// `items` listed virtually, each as an address over a description beside its controls, or
-/// `empty` once loaded with none.
-fn contacts_list<T: 'static>(
-    id: &'static str,
-    items: Rc<[T]>,
-    loading: bool,
-    empty: &'static str,
-    row: impl Fn(&T, &App) -> (String, String, AnyElement) + 'static,
-) -> SettingItem {
-    let row = Rc::new(row);
-    SettingItem::render(move |_, _, cx| {
-        let theme = cx.theme();
-        if items.is_empty() {
-            return div()
-                .text_role(TextRole::Chrome)
-                .text_color(theme.muted_foreground)
-                .when(!loading, |list| list.child(empty))
-                .into_any_element();
-        }
-        let (items, row) = (items.clone(), row.clone());
-        uniform_list(id, items.len(), move |range, _, cx| {
-            let theme = cx.theme();
-            let space = theme.spacing_tokens();
-            items[range]
-                .iter()
-                .map(|item| {
-                    let (email, description, trailing) = row(item, cx);
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap(space.sm)
-                        .py(space.xs)
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(div().text_role(TextRole::Chrome).child(email))
-                                .child(
-                                    div()
-                                        .text_role(TextRole::Meta)
-                                        .text_color(theme.muted_foreground)
-                                        .child(description),
-                                ),
-                        )
-                        .child(trailing)
-                })
-                .collect()
-        })
-        .with_sizing_behavior(ListSizingBehavior::Infer)
-        .w_full()
-        .max_h(theme::contact_keys_height())
-        .into_any_element()
-    })
-}
-
-fn acceptance_label(acceptance: Acceptance) -> &'static str {
-    match acceptance {
-        Acceptance::Undecided => "Undecided",
-        Acceptance::Rejected => "Rejected",
-        Acceptance::Accepted => "Accepted",
-        Acceptance::Verified => "Verified",
-    }
-}
-
-/// Looks up the key of an address typed in, online.
-fn find_form(find: &Entity<InputState>, finding: bool, this: WeakEntity<SettingsScreen>) -> SettingItem {
-    let find = find.clone();
-    SettingItem::render(move |_, _, cx| {
-        let this = this.clone();
-        h_flex()
-            .w_full()
-            .gap(cx.theme().spacing_tokens().sm)
-            .child(
-                div()
-                    .id("find-key-address")
-                    .test_support()
-                    .flex_1()
-                    .child(Input::new(&find)),
-            )
-            .child(
-                Button::new("find-key")
-                    .outline()
-                    .small()
-                    .label(if finding { "Finding…" } else { "Find key" })
-                    .disabled(finding)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, SettingsScreen::find_key).ok();
-                    }),
-            )
-    })
-}
-
-fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
-    let (key, passphrase) = (import.key.clone(), import.passphrase.clone());
-    let importing = import.importing.is_some();
-    SettingItem::render(move |_, _, cx| {
-        let space = cx.theme().spacing_tokens();
-        let (on_import, on_cancel) = (this.clone(), this.clone());
-        v_flex()
-            .w_full()
-            .gap(space.sm)
-            .child(
-                div()
-                    .text_role(TextRole::Chrome)
-                    .child("Armored public or secret key"),
-            )
-            .child(
-                div()
-                    .id("import-key-text")
-                    .test_support()
-                    .h(theme::quote_height())
-                    .child(Textarea::new(&key).h_full()),
-            )
-            .child(div().text_role(TextRole::Chrome).child("Passphrase"))
-            .child(
-                div()
-                    .id("import-key-passphrase")
-                    .test_support()
-                    .child(Input::new(&passphrase).mask_toggle()),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(space.sm)
-                    .child(
-                        Button::new("cancel-import")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .disabled(importing)
-                            .on_click(move |_, window, cx| {
-                                on_cancel
-                                    .update(cx, |this, cx| {
-                                        this.import = None;
-                                        this.focus.focus(window, cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        Button::new("finish-import")
-                            .primary()
-                            .small()
-                            .label(if importing { "Importing…" } else { "Import" })
-                            .disabled(importing)
-                            .on_click(move |_, window, cx| {
-                                on_import
-                                    .update(cx, |this, cx| this.finish_import(window, cx))
-                                    .ok();
-                            }),
-                    ),
-            )
-    })
-}
-
-fn export_form(export: &Export, this: WeakEntity<SettingsScreen>) -> SettingItem {
-    let passphrase = export.passphrase.clone();
-    let exporting = export.exporting.is_some();
-    let title: SharedString = format!("Export the secret key of {}", export.email).into();
-    SettingItem::render(move |_, _, cx| {
-        let space = cx.theme().spacing_tokens();
-        let (on_save, on_cancel) = (this.clone(), this.clone());
-        v_flex()
-            .w_full()
-            .gap(space.sm)
-            .child(div().text_role(TextRole::Chrome).child(title.clone()))
-            .child(
-                div()
-                    .text_role(TextRole::Chrome)
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Anyone with the file and its passphrase can read your mail and sign as you."),
-            )
-            .child(div().text_role(TextRole::Chrome).child("Passphrase"))
-            .child(
-                div()
-                    .id("export-key-passphrase")
-                    .test_support()
-                    .child(Input::new(&passphrase).mask_toggle()),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(space.sm)
-                    .child(
-                        Button::new("cancel-export")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .disabled(exporting)
-                            .on_click(move |_, window, cx| {
-                                on_cancel
-                                    .update(cx, |this, cx| {
-                                        this.export = None;
-                                        this.focus.focus(window, cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        Button::new("finish-export")
-                            .primary()
-                            .small()
-                            .label(if exporting { "Saving…" } else { "Save…" })
-                            .disabled(exporting)
-                            .on_click(move |_, window, cx| {
-                                on_save.update(cx, |this, cx| this.finish_export(window, cx)).ok();
-                            }),
-                    ),
-            )
-    })
-}
-
-/// A certificate to remove.
-#[derive(Clone)]
-enum Removed {
-    /// One of the user's own, by fingerprint.
-    Own(String),
-    /// A correspondent's, by address.
-    Contact(String),
-}
-
-/// Who `cert` is for, who issued it and until when.
-fn certificate_description(cert: &Certificate) -> String {
-    let expires = jiff::Timestamp::try_from(cert.not_after())
-        .map_or_default(|time| time.strftime("%-d %b %Y").to_string());
-    format!(
-        "{} · issued by {} · expires {expires}",
-        cert.name(),
-        cert.issuer()
-    )
-}
-
-fn remove_certificate_button(
-    cert: &Certificate,
-    removed: Removed,
-    this: WeakEntity<SettingsScreen>,
-) -> Button {
-    Button::new(SharedString::from(format!(
-        "remove-certificate-{}",
-        cert.fingerprint()
-    )))
-    .outline()
-    .small()
-    .label("Remove")
-    .on_click(move |_, window, cx| {
-        this.update(cx, |this, cx| match removed {
-            Removed::Own(_) => this.confirm_remove_certificate(removed.clone(), window, cx),
-            Removed::Contact(_) => this.remove_certificate(&removed, cx),
-        })
-        .ok();
-    })
-}
-
-/// One of the user's certificates, and a way to remove it.
-fn certificate_item(
-    title: String,
-    cert: &Certificate,
-    removed: Removed,
-    this: WeakEntity<SettingsScreen>,
-) -> SettingItem {
-    let (description, cert) = (certificate_description(cert), cert.clone());
-    SettingItem::new(
-        title,
-        SettingField::render(move |_, _, _| remove_certificate_button(&cert, removed.clone(), this.clone())),
-    )
-    .description(description)
-}
-
-/// Contacts' certificates, listed virtually: one is kept for every sender whose signed mail
-/// checks out.
-fn contact_certificate_list(
-    certificates: Rc<[(String, Certificate)]>,
-    loading: bool,
-    this: WeakEntity<SettingsScreen>,
-) -> SettingItem {
-    contacts_list(
-        "contact-certificates",
-        certificates,
-        loading,
-        "No contacts' certificates yet.",
-        move |(email, cert), _| {
-            (
-                email.clone(),
-                certificate_description(cert),
-                remove_certificate_button(cert, Removed::Contact(email.clone()), this.clone())
-                    .into_any_element(),
-            )
-        },
-    )
-}
-
-fn pkcs12_form(import: &Pkcs12Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
-    let password = import.password.clone();
-    let importing = import.importing.is_some();
-    let title: SharedString = format!(
-        "Password of {}",
-        import.path.file_name().map_or_else(
-            || import.path.display().to_string(),
-            |name| name.to_string_lossy().into_owned()
-        )
-    )
-    .into();
-    SettingItem::render(move |_, _, cx| {
-        let space = cx.theme().spacing_tokens();
-        let (on_import, on_cancel) = (this.clone(), this.clone());
-        v_flex()
-            .w_full()
-            .gap(space.sm)
-            .child(div().text_role(TextRole::Chrome).child(title.clone()))
-            .child(
-                div()
-                    .id("pkcs12-password")
-                    .test_support()
-                    .child(Input::new(&password).mask_toggle()),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(space.sm)
-                    .child(
-                        Button::new("cancel-pkcs12")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .disabled(importing)
-                            .on_click(move |_, window, cx| {
-                                on_cancel
-                                    .update(cx, |this, cx| {
-                                        this.pkcs12 = None;
-                                        this.focus.focus(window, cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        Button::new("finish-pkcs12")
-                            .primary()
-                            .small()
-                            .label(if importing { "Importing…" } else { "Import" })
-                            .disabled(importing)
-                            .on_click(move |_, window, cx| {
-                                on_import
-                                    .update(cx, |this, cx| this.finish_pkcs12(window, cx))
-                                    .ok();
-                            }),
-                    ),
-            )
-    })
-}
-
-/// A fingerprint in groups of four, as people read them out.
-fn spaced(fingerprint: &str) -> String {
-    fingerprint
-        .as_bytes()
-        .chunks(4)
-        .map(|chunk| String::from_utf8_lossy(chunk))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 impl Render for SettingsScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let pages = [
-            self.accounts_page(cx),
-            self.appearance_page(),
-            self.notifications_page(),
-            self.compose_page(),
-            self.encryption_page(cx),
-            self.agents_page(cx),
-            self.about_page(cx),
-        ];
-        v_flex()
-            .id("settings")
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = v_flex()
+            .id(SharedString::from(format!("settings-view/{}", self.area.label())))
+            .test_support()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
+            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                if !this.cancel_widening(window, cx) {
+                    cx.emit(SettingsEvent::Close);
+                }
+            }))
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .text_color(cx.theme().foreground);
+        let groups = match self.area {
+            Area::Accounts => self.accounts(window, cx),
+            Area::Appearance => self.appearance(cx),
+            Area::Inbox => self.inbox(window, cx),
+            Area::Notifications => self.notifications(cx),
+            Area::Compose => self.compose(cx),
+            Area::Encryption => self.encryption(cx),
+            Area::Agents => self.agents(cx),
+            Area::About => return self.about(view, window, cx).into_any_element(),
+        };
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let title = self.area.label();
+        let (side, top) = theme::settings_inset(theme::one_pane(window));
+        view.px(side)
+            .pt(top)
+            .pb(side)
             .child(
-                h_flex()
-                    .justify_between()
-                    .px(space.lg)
-                    .py(space.sm)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().text_role(TextRole::ViewTitle).child("Settings"))
+                v_flex()
+                    .id("settings-column")
+                    .test_support()
+                    .w_full()
+                    .max_w(theme::settings_width())
                     .child(
-                        Button::new("close-settings")
-                            .ghost()
-                            .small()
-                            .label("Close")
-                            .tooltip_with_action("Back to mail", &CloseSettings, Some(KEY_CONTEXT))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-                    ),
+                        div()
+                            .pb(space.xl)
+                            .child(view_title(title, self.saved.is_some(), cx)),
+                    )
+                    .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(SettingsPanel::new("settings-pages").pages(pages)),
-            )
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::{
+        AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
+        WindowOptions, px, size,
+    };
+
+    use engine::{Acceptance, AgentAccess, AgentTool, Agents};
+
+    use crate::agents::hidden_at_first;
+
+    use super::controls::spaced;
+    use super::encryption::key_note;
     use super::*;
 
-    #[test]
-    fn settings_text_names_merle_and_its_mcp_binary() {
-        let source = include_str!("settings.rs");
-        let old = concat!("rust", "-mail");
-        let shown = source
-            .lines()
-            .filter(|line| line.contains(old) && line.contains('"'));
-        assert_eq!(shown.count(), 0);
-        assert!(source.contains("Agents connect with merle-mcp"));
+    #[gpui_kit::test]
+    async fn deciding_on_a_contacts_key_shows_saved(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            })
+        });
+        let (_, screen) = opening.await.expect("open the settings window");
+        let saved_after =
+            |cx: &mut TestAppContext, decide: &dyn Fn(&mut SettingsScreen, &mut Context<SettingsScreen>)| {
+                cx.executor().advance_clock(SAVED_FOR * 2);
+                cx.run_until_parked();
+                let before = cx.update(|cx| screen.read(cx).saved.is_some());
+                screen.update(cx, |screen, cx| decide(screen, cx));
+                (before, cx.update(|cx| screen.read(cx).saved.is_some()))
+            };
+        let accepted = saved_after(cx, &|screen, cx| {
+            screen.set_acceptance("bob@example.org", Acceptance::Accepted, cx);
+        });
+        let used = saved_after(cx, &|screen, cx| {
+            screen.decide_pending_key("bob@example.org", true, cx);
+        });
+        let kept = saved_after(cx, &|screen, cx| {
+            screen.decide_pending_key("bob@example.org", false, cx);
+        });
+        assert_eq!(
+            (accepted, used, kept),
+            ((false, true), (false, true), (false, true))
+        );
     }
 
     #[test]
     fn a_fingerprint_reads_in_groups_of_four() {
         assert_eq!(spaced("ABCD1234EF"), "ABCD 1234 EF");
+    }
+
+    /// The settings on a store with what `prepare` puts there, in a window tall enough for any area.
+    async fn open_settings(cx: &mut TestAppContext, prepare: impl FnOnce(&mut mail_store::Store)) -> Opened {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        prepare(&mut store);
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shown = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(shown, window, cx))
+            })
+        });
+        let (window, screen) = opening.await.expect("open the settings window");
+        let mut tall = crate::theme::window_size();
+        tall.height *= 4.;
+        cx.simulate_window_resize(window, tall);
+        Opened {
+            _directory: directory,
+            window,
+            mail,
+            screen,
+        }
+    }
+
+    struct Opened {
+        _directory: tempfile::TempDir,
+        window: AnyWindowHandle,
+        mail: Entity<Mail>,
+        screen: Entity<SettingsScreen>,
+    }
+
+    impl Opened {
+        fn show(&self, area: Area, cx: &mut TestAppContext) {
+            self.act(cx, |window, cx| {
+                self.screen.update(cx, |screen, cx| screen.show(area, window, cx));
+            });
+        }
+
+        fn act(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App)) {
+            cx.update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                act(window, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+
+        fn click(&self, id: &str, cx: &mut TestAppContext) {
+            let id = SharedString::from(id.to_owned());
+            self.act(cx, |window, cx| window.click(id, cx));
+        }
+
+        fn press(&self, key: &str, cx: &mut TestAppContext) {
+            self.act(cx, |window, cx| window.press(key, cx));
+        }
+
+        fn find(&self, id: &str, cx: &mut TestAppContext) -> Option<ElementSnapshot> {
+            let id = SharedString::from(id.to_owned());
+            cx.update_window(self.window, |_, window, _| window.try_find(id))
+                .unwrap()
+        }
+
+        /// Whether the row's button says the row is open, and whether it has the focus.
+        fn row(&self, id: &str, cx: &mut TestAppContext) -> (Option<bool>, Option<bool>) {
+            let row = self.find(id, cx).expect("the row shows");
+            (row.expanded(), row.focused())
+        }
+
+        fn stored(&self, cx: &mut TestAppContext) -> Settings {
+            cx.update(|cx| self.mail.read(cx).store().settings().unwrap())
+        }
+    }
+
+    fn one_account(store: &mut mail_store::Store) {
+        crate::demo::seed(store, 0).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn the_inbox_area_sets_junk_filtering_per_account_and_says_pop3_ones_have_none(
+        cx: &mut TestAppContext,
+    ) {
+        let mut accounts = Vec::new();
+        let opened = open_settings(cx, |store| {
+            accounts.extend([(); 2].map(|()| crate::demo::seed(store, 0).unwrap()));
+        })
+        .await;
+        opened.show(Area::Inbox, cx);
+        for toggle in ["junk-filter", "junk-trust"] {
+            opened.click(&format!("{toggle}-{}", accounts[1].0), cx);
+        }
+        let kept = opened.stored(cx).junk;
+        let kept: Vec<_> = accounts
+            .iter()
+            .map(|&account| (kept.filters(account), kept.trusts_server(account)))
+            .collect();
+        assert_eq!(kept, [(true, false), (false, true)]);
+        assert!(opened.find("junk-pop3", cx).is_none(), "no account uses POP3");
+
+        let with_pop3 = open_settings(cx, |store| {
+            one_account(store);
+            let mut account = store.accounts().unwrap().remove(0);
+            account.protocol = engine::Protocol::Pop3 {
+                delete_after_days: None,
+            };
+            store.save_account(&account).unwrap();
+        })
+        .await;
+        with_pop3.show(Area::Inbox, cx);
+        assert!(with_pop3.find("junk-pop3", cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    async fn the_inbox_area_asks_for_pictures_or_always_loads_them(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        let choices = ["pictures-ask", "pictures-always"];
+        let chosen = |cx: &mut TestAppContext| {
+            choices.map(|id| opened.find(id, cx).expect("the choice shows").checked() == Some(true))
+        };
+        let said = choices.map(|id| opened.find(id, cx).unwrap().label().map(str::to_owned));
+        let before = (chosen(cx), opened.stored(cx).load_pictures);
+        opened.click("pictures-always", cx);
+        let after = (chosen(cx), opened.stored(cx).load_pictures);
+        assert_eq!(
+            said.each_ref().map(Option::as_deref),
+            [
+                Some(
+                    "Ask for each message. Senders can't see that you opened their mail. This is how Merle comes."
+                ),
+                Some("Always load. Senders can see when you open their mail, and your IP address."),
+            ]
+        );
+        assert_eq!((before, after), (([true, false], false), ([false, true], true)));
+    }
+
+    #[gpui_kit::test]
+    async fn the_inbox_area_keeps_category_names_the_ones_turned_off_and_the_largest_message(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        opened.click("category-on-social", cx);
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input(" and lists", cx));
+        let ten = 10 * 1024 * 1024;
+        opened.click("max-body", cx);
+        opened.click(&format!("max-body-{ten}"), cx);
+        let kept = opened.stored(cx);
+        assert_eq!(
+            (
+                kept.categories.is_on(Category::Social),
+                kept.categories.name(Category::Forums),
+                kept.categories.name(Category::Social),
+                kept.max_body
+            ),
+            (false, "Forums and lists", "Social", ten)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_category_name_another_has_is_refused_under_its_field(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened
+            .mail
+            .update(cx, |mail, cx| {
+                let rename = |settings: &mut Settings| {
+                    settings.categories.rename(Category::Social, "Forums2").unwrap();
+                };
+                mail.change_settings(rename, cx)
+            })
+            .unwrap();
+        opened.show(Area::Inbox, cx);
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input("2", cx));
+        let reason = opened.find("failed/category-name-forums", cx).unwrap();
+        assert_eq!(
+            (
+                reason.label().unwrap_or_default(),
+                opened.stored(cx).categories.name(Category::Forums)
+            ),
+            ("Not saved: There is a tab called Forums2 already.", "Forums")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_row_opens_with_the_keyboard_and_closes_the_one_that_was_open(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        for _ in 0..5 {
+            if opened.row("category-row-primary", cx).1 != Some(true) {
+                opened.press("tab", cx);
+            }
+        }
+        let mut states = vec![opened.row("category-row-primary", cx)];
+        for key in ["space", "enter", "enter", "space"] {
+            opened.press(key, cx);
+            states.push(opened.row("category-row-primary", cx));
+        }
+        assert_eq!(
+            states,
+            [false, true, false, true, false].map(|open| (Some(open), Some(true)))
+        );
+
+        opened.click("category-row-forums", cx);
+        let first = opened.row("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.click("category-row-updates", cx);
+        assert_eq!(
+            (
+                first,
+                opened.row("category-row-forums", cx),
+                opened.row("category-row-updates", cx),
+                opened.find("category-name-forums", cx).is_some(),
+                opened.find("category-name-updates", cx).is_some(),
+            ),
+            (
+                (Some(true), Some(true)),
+                (Some(false), Some(false)),
+                (Some(true), Some(true)),
+                false,
+                true
+            )
+        );
+    }
+
+    /// Settings on Agents over two demo accounts, with their settings as `agents` leaves them.
+    async fn on_agents(
+        cx: &mut TestAppContext,
+        agents: impl FnOnce(&mut Agents, [AccountId; 2]),
+    ) -> (Opened, [AccountId; 2]) {
+        let mut accounts = [AccountId(0); 2];
+        let opened = open_settings(cx, |store| {
+            accounts = accounts.map(|_| crate::demo::seed(store, 0).unwrap());
+            store
+                .change_settings(|settings| agents(&mut settings.agents, accounts))
+                .unwrap();
+        })
+        .await;
+        opened.show(Area::Agents, cx);
+        (opened, accounts)
+    }
+
+    fn label(opened: &Opened, id: &str, cx: &mut TestAppContext) -> Option<String> {
+        opened.find(id, cx)?.label().map(str::to_owned)
+    }
+
+    #[gpui_kit::test]
+    async fn tab_reaches_each_account_and_only_the_open_one_has_levels(cx: &mut TestAppContext) {
+        let (opened, accounts) = on_agents(cx, |agents, _| agents.enabled = true).await;
+        let rows = accounts.map(|account| format!("agents-account-{}", account.0));
+        for row in &rows {
+            for _ in 0..10 {
+                if opened.row(row, cx).1 != Some(true) {
+                    opened.press("tab", cx);
+                }
+            }
+            assert_eq!(opened.row(row, cx), (Some(false), Some(true)), "{row}");
+        }
+        opened.press("space", cx);
+        let levels = accounts.map(|account| {
+            AgentAccess::ALL
+                .iter()
+                .filter(|level| {
+                    let radio = format!("agents-access-{}-{}", account.0, level.key());
+                    opened.find(&radio, cx).is_some()
+                })
+                .count()
+        });
+        assert_eq!(levels, [0, 4]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_lower_level_is_saved_at_once_and_a_higher_one_only_by_allow(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Draft);
+            agents.allow_recipient("grace@example.org", true);
+        })
+        .await;
+        let row = format!("agents-account-{}", ada.0);
+        let radio = |level: &str| format!("agents-access-{}-{level}", ada.0);
+        opened.click(&row, cx);
+
+        opened.click(&radio("send"), cx);
+        let waiting = (
+            opened.stored(cx).agents.access(ada),
+            opened.find(&radio("send"), cx).unwrap().checked(),
+            label(&opened, "agents-widening", cx),
+        );
+        assert_eq!(
+            waiting,
+            (
+                AgentAccess::Draft,
+                Some(true),
+                Some("Agents will also be able to ask you to send to 1 person.".to_owned())
+            )
+        );
+
+        opened.click("agents-allow", cx);
+        let allowed = opened.stored(cx).agents.access(ada);
+        assert_eq!((allowed, opened.row(&row, cx).1), (AgentAccess::Send, Some(true)));
+        assert!(opened.find("agents-widening", cx).is_none());
+
+        opened.click(&radio("read"), cx);
+        assert_eq!(opened.stored(cx).agents.access(ada), AgentAccess::Read);
+        assert!(opened.find("agents-widening", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn every_way_out_of_a_higher_level_leaves_the_old_one_stored(cx: &mut TestAppContext) {
+        let (opened, [ada, other]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Read);
+        })
+        .await;
+        let closed = Rc::new(Cell::new(0));
+        let counted = closed.clone();
+        cx.update(|cx| {
+            cx.subscribe(&opened.screen, move |_, event, _| {
+                counted.set(counted.get() + usize::from(*event == SettingsEvent::Close));
+            })
+            .detach();
+        });
+        let row = format!("agents-account-{}", ada.0);
+        let pick = |cx: &mut TestAppContext| {
+            if opened.row(&row, cx).0 == Some(false) {
+                opened.click(&row, cx);
+            }
+            opened.click(&format!("agents-access-{}-send", ada.0), cx);
+            assert!(opened.find("agents-widening", cx).is_some());
+        };
+        let left = |way: &str, cx: &mut TestAppContext| {
+            assert_eq!(opened.stored(cx).agents.access(ada), AgentAccess::Read, "{way}");
+            assert!(opened.find("agents-widening", cx).is_none(), "{way}");
+        };
+
+        pick(cx);
+        opened.click("agents-cancel", cx);
+        left("Cancel", cx);
+
+        pick(cx);
+        opened.press("escape", cx);
+        left("Esc", cx);
+        assert_eq!(closed.get(), 0, "Esc only cancels");
+        opened.press("escape", cx);
+        assert_eq!(closed.get(), 1, "a second Esc leaves");
+
+        pick(cx);
+        opened.click(&format!("agents-account-{}", other.0), cx);
+        left("another row", cx);
+        opened.click(&row, cx);
+        left("the row again", cx);
+
+        pick(cx);
+        opened.show(Area::About, cx);
+        opened.show(Area::Agents, cx);
+        opened.click(&row, cx);
+        left("another page", cx);
+
+        pick(cx);
+        cx.update_window(opened.window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.stored(cx).agents.access(ada), AgentAccess::Read);
+    }
+
+    #[gpui_kit::test]
+    async fn what_a_higher_level_adds_comes_into_view(cx: &mut TestAppContext) {
+        let (opened, [_, other]) = on_agents(cx, |agents, _| agents.enabled = true).await;
+        let low = crate::theme::window_size().map(|side| side * 0.7);
+        cx.simulate_window_resize(opened.window, low);
+        opened.click(&format!("agents-account-{}", other.0), cx);
+        opened.click(&format!("agents-access-{}-read", other.0), cx);
+        opened.act(cx, |_, _| {});
+        let strip = opened
+            .find("agents-widening", cx)
+            .expect("the strip shows")
+            .bounds();
+        let view = opened.find("settings-view/Agents", cx).unwrap().bounds();
+        assert!(strip.bottom() <= view.bottom(), "{strip:?} in {view:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn agents_turned_on_see_nothing_at_first_and_what_they_saw_after_a_pause(cx: &mut TestAppContext) {
+        let (opened, [ada, other]) = on_agents(cx, |_, _| {}).await;
+        let row = format!("agents-account-{}", ada.0);
+        let words = format!("agents-words-{}", ada.0);
+        let levels = |cx: &mut TestAppContext| {
+            let agents = opened.stored(cx).agents;
+            [ada, other].map(|account| (agents.access(account), agents.sees_account(account)))
+        };
+        opened.click("agents-enabled", cx);
+        assert_eq!(levels(cx), [(AgentAccess::Nothing, false); 2]);
+
+        opened.click(&row, cx);
+        opened.click(&format!("agents-access-{}-draft", ada.0), cx);
+        opened.click("agents-allow", cx);
+        assert!(opened.find("agents-ask-what", cx).is_some());
+        assert_eq!(levels(cx), [(AgentAccess::Nothing, false); 2]);
+        opened.click("ok", cx);
+        opened.click("agents-enabled", cx);
+        assert_eq!(
+            (
+                levels(cx),
+                label(&opened, "agents-now", cx).as_deref(),
+                label(&opened, &words, cx).as_deref(),
+                label(&opened, &format!("agents-read-{}", ada.0), cx).as_deref()
+            ),
+            (
+                [(AgentAccess::Draft, false), (AgentAccess::Nothing, false)],
+                Some("Agents can't see your mail."),
+                Some("Paused: Read and draft"),
+                Some("Read: not allowed")
+            )
+        );
+
+        opened.click("agents-enabled", cx);
+        assert_eq!(
+            levels(cx),
+            [(AgentAccess::Draft, true), (AgentAccess::Nothing, false)]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn folders_encrypted_mail_and_changes_start_off_and_junk_warns_once_shown(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Read);
+        })
+        .await;
+        opened.click(&format!("agents-account-{}", ada.0), cx);
+        let extras = format!("agents-extras-{}", ada.0);
+        let decrypt = format!("agents-decrypt-{}", ada.0);
+        assert!(opened.find(&decrypt, cx).is_none());
+        opened.click(&extras, cx);
+
+        let folders = cx.update(|cx| opened.mail.read(cx).store().mailboxes(ada).unwrap());
+        let folders: Vec<_> = folders.into_iter().map(|(_, folder)| folder).collect();
+        let (hostile, others): (Vec<_>, Vec<_>) = folders.iter().partition(|folder| hidden_at_first(folder));
+        let checked = |id: &str, cx: &mut TestAppContext| opened.find(id, cx).unwrap().checked().unwrap();
+        let folder_box = |folder: &engine::Mailbox| format!("agents-folder-{}-{}", ada.0, folder.name);
+        let warning = |folder: &engine::Mailbox| format!("agents-hostile-{}-{}", ada.0, folder.name);
+        assert_eq!(hostile.len(), 2, "Junk and Trash");
+        assert!(others.iter().all(|folder| checked(&folder_box(folder), cx)));
+        assert_eq!(
+            label(&opened, &decrypt, cx).as_deref(),
+            Some("Open encrypted mail")
+        );
+        assert!(!checked(&decrypt, cx));
+        for tool in AgentTool::ALL {
+            let id = format!("agents-tool-{}-{}", ada.0, tool.key());
+            assert!(!checked(&id, cx), "{id}");
+        }
+        for folder in hostile {
+            assert!(!checked(&folder_box(folder), cx));
+            assert!(opened.find(&warning(folder), cx).is_none());
+            opened.click(&folder_box(folder), cx);
+            assert_eq!(
+                label(&opened, &warning(folder), cx).as_deref(),
+                Some("Mail in here may try to give agents orders.")
+            );
+            let agents = opened.stored(cx).agents;
+            assert!(agents.sees_mailbox(ada, &folder.name, folder.purpose()));
+        }
+        assert_eq!(
+            label(&opened, &format!("agents-words-{}", ada.0), cx).as_deref(),
+            Some("Read only, Junk, Trash")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_change_makes_the_level_read_and_goes_off_below_read_and_draft(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Draft);
+        })
+        .await;
+        opened.click(&format!("agents-account-{}", ada.0), cx);
+        opened.click(&format!("agents-extras-{}", ada.0), cx);
+        let read = format!("agents-access-{}-read", ada.0);
+        let said = |cx: &mut TestAppContext| {
+            [&read, &format!("agents-words-{}", ada.0)].map(|id| label(&opened, id, cx).unwrap_or_default())
+        };
+        let before = said(cx);
+        opened.click(&format!("agents-tool-{}-flag", ada.0), cx);
+        let ticked = said(cx);
+        opened.click(&read, cx);
+        assert_eq!(
+            [before, ticked, said(cx)],
+            [
+                [
+                    "Read only. Search and read, without Junk and Trash.",
+                    "Read and draft"
+                ],
+                [
+                    "Read. Search and read, without Junk and Trash. The changes you allowed go off.",
+                    "Read and draft, 1 kind of change"
+                ],
+                ["Read only. Search and read, without Junk and Trash.", "Read only"],
+            ]
+        );
+        assert!(opened.stored(cx).agents.tools.is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn the_columns_have_names_and_each_cell_says_allowed_or_not(cx: &mut TestAppContext) {
+        let (opened, [ada, _]) = on_agents(cx, |agents, [ada, _]| {
+            agents.enabled = true;
+            agents.set_access(ada, AgentAccess::Draft);
+            agents.allow_tool(ada, AgentTool::Flag, true);
+        })
+        .await;
+        let columns = ["account", "read", "draft", "send", "change"].map(|column| {
+            let head = opened.find(&format!("agents-column-{column}"), cx).unwrap();
+            (head.role(), head.label().unwrap_or_default().to_owned())
+        });
+        let cells = ["read", "draft", "send", "change"].map(|column| {
+            let cell = opened.find(&format!("agents-{column}-{}", ada.0), cx).unwrap();
+            (cell.role(), cell.label().unwrap_or_default().to_owned())
+        });
+        assert_eq!(
+            columns,
+            ["Accounts", "Read", "Draft", "Ask to send", "Change"]
+                .map(|name| (Some(Role::ColumnHeader), name.to_owned()))
+        );
+        assert_eq!(
+            cells,
+            [
+                "Read: allowed",
+                "Draft: allowed",
+                "Ask to send: not allowed",
+                "Change: allowed"
+            ]
+            .map(|said| (Some(Role::Cell), said.to_owned()))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_change_of_any_kind_shows_saved(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        let mut stamped = Vec::new();
+        for (area, clicks) in [
+            (Area::Appearance, &["density-compact"][..]),
+            (Area::Appearance, &["accent", "accent-green"]),
+            (Area::Inbox, &["category-on-social"]),
+            (Area::Inbox, &["junk-filter-1"]),
+            (Area::Notifications, &["notify-new-mail"]),
+            (Area::Compose, &["plain-text-default"]),
+            (Area::Encryption, &["find-keys"]),
+            (Area::Agents, &["agents-enabled"]),
+            (Area::About, &["check-updates"]),
+        ] {
+            opened.show(area, cx);
+            let before = opened.find("settings-saved", cx).is_some();
+            for id in clicks {
+                opened.click(id, cx);
+            }
+            stamped.push((before, opened.find("settings-saved", cx).is_some()));
+        }
+        assert_eq!(stamped, [(false, true); 9]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_save_that_fails_puts_the_control_back_and_says_why_under_it(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        cx.update(|cx| opened.mail.read(cx).store().refuse_writes());
+        let before = opened.stored(cx);
+        let said = |id: &str, control: &str, cx: &mut TestAppContext| {
+            let line = opened
+                .find(&format!("failed/{id}"), cx)
+                .expect("the reason shows");
+            let under = opened.find(control, cx).expect("the control shows").bounds();
+            assert!(line.bounds().bottom() > under.bottom(), "{id}: under its control");
+            assert!(opened.find("settings-saved", cx).is_none(), "{id}: not saved");
+            line.label().unwrap_or_default().to_owned()
+        };
+        let mut reasons = Vec::new();
+
+        opened.show(Area::Inbox, cx);
+        opened.click("category-on-social", cx);
+        reasons.push(said("category-on-social", "category-on-social", cx));
+        let switch = opened.find("category-on-social", cx).unwrap().checked();
+        opened.click("category-row-forums", cx);
+        opened.click("category-name-forums", cx);
+        opened.act(cx, |window, cx| window.input("x", cx));
+        reasons.push(said("category-name-forums", "category-name-forums", cx));
+        let name = cx.update(|cx| {
+            let names = &opened.screen.read(cx).category_names;
+            let (_, input) = names
+                .iter()
+                .find(|(named, _)| *named == Category::Forums)
+                .unwrap();
+            input.read(cx).value().to_string()
+        });
+        opened.click("max-body", cx);
+        opened.click(&format!("max-body-{}", u64::MAX), cx);
+        reasons.push(said("max-body", "max-body", cx));
+
+        opened.show(Area::Appearance, cx);
+        opened.click("density-compact", cx);
+        reasons.push(said("density", "density-compact", cx));
+        let density = opened.find("density-compact", cx).unwrap().checked();
+
+        assert!(
+            reasons.iter().all(|reason| reason.starts_with("Not saved: ")),
+            "{reasons:?}"
+        );
+        assert_eq!(
+            (switch, name.as_str(), density, opened.stored(cx)),
+            (Some(true), "Forums", Some(false), before)
+        );
+    }
+
+    impl Opened {
+        /// The print About shows in `appearance`.
+        fn print(&self, appearance: Appearance, cx: &mut TestAppContext) -> Arc<RenderImage> {
+            cx.update(|cx| crate::theme::show_appearance(appearance, None, cx));
+            self.act(cx, |_, _| {});
+            cx.update(|cx| {
+                let about = self.screen.read(cx).about.as_ref().expect("About shows");
+                about.print.read(cx).image().expect("the print is decoded")
+            })
+        }
+    }
+
+    /// The linear light of the pixel at `at` in `image`, which holds BGRA.
+    fn light(image: &RenderImage, at: usize) -> f32 {
+        let pixel = &image.as_bytes(0).unwrap()[at * 4..];
+        let [b, g, r] = [0, 1, 2].map(|channel| f32::from(pixel[channel]) / 255.);
+        crate::theme::luminance(Rgba { r, g, b, a: 1. })
+    }
+
+    #[gpui_kit::test]
+    async fn the_about_print_is_in_the_themes_light_and_goes_with_the_page(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        let shown = [Appearance::Light, Appearance::Dark, Appearance::Dusk].map(|appearance| {
+            let print = opened.print(appearance, cx);
+            let sky: f32 = (0..1000).map(|at| light(&print, at)).sum();
+            (sky / 1000. < 0.2, Arc::downgrade(&print))
+        });
+        let kept = |shown: &[(bool, std::sync::Weak<RenderImage>)]| {
+            shown
+                .iter()
+                .map(|(_, print)| print.upgrade().is_some())
+                .collect::<Vec<_>>()
+        };
+        let open = kept(&shown);
+        opened.show(Area::Appearance, cx);
+        assert_eq!(
+            (shown.each_ref().map(|(night, _)| *night), open, kept(&shown)),
+            ([false, true, true], vec![false, true, true], vec![false; 3])
+        );
+    }
+
+    /// The least contrast `ink` has with a 4 px square of `image`, which covers `print`, under `text`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: places in the picture
+    fn least_contrast(image: &RenderImage, print: Bounds<Pixels>, text: Bounds<Pixels>, ink: Hsla) -> f32 {
+        const SQUARE: f32 = 4.;
+        let drawn = ObjectFit::Cover.get_bounds(print, image.size(0));
+        let width = u16::try_from(image.size(0).width.0).unwrap();
+        let scale = f32::from(width) / f32::from(drawn.size.width);
+        let place = |length: Pixels| (f32::from(length) * scale) as usize;
+        let ink = crate::theme::luminance(ink.into());
+        let side = (SQUARE * scale).max(1.) as usize;
+        let (left, right) = (
+            place(text.left() - drawn.left()),
+            place(text.right() - drawn.left()),
+        );
+        let (top, bottom) = (
+            place(text.top() - drawn.top()),
+            place(text.bottom() - drawn.top()),
+        );
+        let mut least = f32::INFINITY;
+        for top in (top..bottom).step_by(side) {
+            for left in (left..right).step_by(side) {
+                let lights: Vec<f32> = (top..top + side)
+                    .flat_map(|y| (left..left + side).map(move |x| y * usize::from(width) + x))
+                    .map(|at| light(image, at))
+                    .collect();
+                let count = f32::from(u16::try_from(lights.len()).unwrap());
+                let ground = lights.iter().sum::<f32>() / count;
+                least = least.min((ink.max(ground) + 0.05) / (ink.min(ground) + 0.05));
+            }
+        }
+        least
+    }
+
+    #[gpui_kit::test]
+    async fn the_wordmark_and_the_tagline_are_readable_on_the_print(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        let height = crate::theme::window_size().height;
+        for appearance in [Appearance::Light, Appearance::Dark, Appearance::Dusk] {
+            for width in [620., 760., 1038., 1500., 2300.] {
+                cx.simulate_window_resize(opened.window, size(px(width), height));
+                let image = opened.print(appearance, cx);
+                let ink = cx.update(|cx| cx.theme().foreground);
+                let [print, wordmark, tagline] = ["about-print", "about-wordmark", "about-tagline"]
+                    .map(|id| opened.find(id, cx).expect("it shows").bounds());
+                assert!(tagline.right() < print.right() && tagline.bottom() < print.bottom());
+                for text in [wordmark, tagline] {
+                    let least = least_contrast(&image, print, text, ink);
+                    assert!(least >= 4.5, "{appearance:?} at {width}: {least} under {text:?}");
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_build_that_never_checks_says_so_and_offers_no_button(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        let status = opened.find("update-status", cx).expect("the status shows");
+        assert_eq!(status.label(), Some("This build never checks for updates"));
+        for button in ["check-now", "restart-to-update"] {
+            assert!(opened.find(button, cx).is_none(), "{button}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_details_for_a_report_say_nothing_about_the_user(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::About, cx);
+        opened.click("copy-details", cx);
+        let said = opened.find("about-copied", cx).is_some();
+        let details = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the details are copied");
+        let (accounts, directory) = cx.update(|cx| {
+            let mail = opened.mail.read(cx);
+            let directory = mail.database().parent().unwrap().display().to_string();
+            (mail.store().accounts().unwrap(), directory)
+        });
+        let home = dirs::home_dir().map(|home| home.display().to_string());
+        let mut private = vec![directory];
+        private.extend(home.filter(|home| home.len() > 1));
+        for account in accounts {
+            private.extend([account.host, account.username, account.smtp.host]);
+            for identity in account.identities.all() {
+                private.push(identity.email);
+                private.extend(identity.name);
+            }
+        }
+        assert!(private.len() > 5, "{private:?}");
+        for private in private {
+            assert!(!details.contains(&private), "{private} in {details}");
+        }
+        let channel = cx.update(|cx| crate::update::channel(cx).key());
+        assert_eq!(
+            (details, said),
+            (
+                format!(
+                    "Merle {}\nSystem: {} {}\nChannel: {channel}\nRenderer: unknown",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+                true
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_notification_switch_that_is_not_kept_goes_back_and_says_why_under_it(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("notifications");
+        std::fs::write(&state, "keep-running 0\n").unwrap();
+        let in_the_way = state.with_extension("new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        cx.update(|cx| crate::desktop::start_on(state.clone(), cx));
+        opened.show(Area::Notifications, cx);
+        for (id, kept) in [("notify-new-mail", true), ("keep-running", false)] {
+            opened.click(id, cx);
+            let reason = opened
+                .find(&format!("failed/{id}"), cx)
+                .expect("the reason shows");
+            let switch = opened.find(id, cx).expect("the switch shows");
+            assert!(reason.label().unwrap_or_default().starts_with("Not saved: "));
+            assert!(reason.bounds().bottom() > switch.bounds().bottom(), "{id}");
+            assert_eq!(switch.checked(), Some(kept), "{id}");
+            assert!(opened.find("settings-saved", cx).is_none(), "{id}");
+        }
+
+        std::fs::remove_dir(&in_the_way).unwrap();
+        opened.click("notify-new-mail", cx);
+        assert!(opened.find("settings-saved", cx).is_some());
+        assert!(opened.find("failed/keep-running", cx).is_none());
+        assert!(std::fs::read_to_string(&state).unwrap().contains("quiet 1"));
+    }
+
+    #[test]
+    fn a_key_says_what_it_cannot_do_for_new_mail() {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let key = || TestKey::with_signing_subkey(&["ann@example.org"]);
+        assert_eq!(
+            [
+                key(),
+                key().bind(Subkey::Encryption, 1, Some(10)),
+                key().bind(Subkey::Signing, 1, Some(10)),
+                key().certify(1, Some(10)),
+            ]
+            .map(|key| key_note(&key.public_key())),
+            [
+                None,
+                Some("Can sign new mail but not encrypt it."),
+                Some("Can encrypt new mail but not sign it."),
+                Some("Can't be used for new mail. Kept to open old mail."),
+            ]
+        );
     }
 }

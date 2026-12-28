@@ -7,22 +7,42 @@
 //!
 //! ```text
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
+//! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
+//! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
+//! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
+//! update-ready 0.4.0  show that version as downloaded and ready to install on restart
+//! update-checked      show a check for updates that just found none (or that `failed`)
+//! progress INBOX 3120 5040  report the newest account's sync that far through that mailbox
+//! synced              report the newest account's sync done
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
 //! drag row:2 alice@x.org/Archive  drag the third row of the list (or `message:<stored id>`) onto an element
 //! hover archive       move the pointer over the element with that id
+//! expect undo         fail unless the element with that id shows
+//! expect-gone undo    fail while the element with that id shows
+//! expect-label row:0 Lunch on Friday  fail unless that element's label has that text
+//! send-now            end the undo-send window of the mail waiting it out, and send it
 //! scroll all/Inbox 400  scroll what is under that element down 400 px (up when negative)
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
+//! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
+//! failing-for 4320    move the start of the last account's trouble that many minutes back
+//! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
+//! google etching      have the last account signed in with Google, with that picture as its photo (or `none`)
+//! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
+//! close               close the window
 //! ```
+//!
+//! With [`MODE_VARIABLE`] set to `window` the app runs as it does for a user, and takes the commands
+//! `key`, `type`, `click`, `expect` and `close` for its window ([`listen`]).
 //!
 //! `GPUI_KIT_DRIVER_SIZE=1280x800` sets the window size (the default) at scale factor 1. The
 //! profile is `$RUST_MAIL_HOME`, or a temporary directory, with passwords kept in memory, the
@@ -33,32 +53,37 @@
 use std::io::BufRead as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
-use engine::{MailKey, MailboxRole, Uid};
+use engine::oauth::Client;
+use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
+use gpui_kit::base::test_support::snapshots;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
-    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, point, px, size,
+    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, Window, point, px, size,
 };
 use tempfile::TempDir;
 
+use crate::assets::Print;
 use crate::gallery::Gallery;
+use crate::mail::Status;
 use crate::profile::{HOME_VARIABLE, Profile};
-use crate::{Inbox, Mail, demo};
+use crate::{Body, Inbox, Mail, demo};
 
-/// Set to `stdin` to run the driver instead of the app.
-pub const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
+/// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
+const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
+const WINDOW_MODE: &str = "window";
 const SIZE_VARIABLE: &str = "GPUI_KIT_DRIVER_SIZE";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_millis(50);
 
-/// The element `spec` names: `message:<id>` for a message row, an element's id, or a sidebar row
-/// as `account/Mailbox`.
-fn element(window: &gpui_kit::Window, spec: &str) -> Option<ElementId> {
+/// The element `spec` names: `message:<id>` for a message row, an element's id, without its number
+/// when it ends in one (`message-body`), or a sidebar row as `account/Mailbox`.
+fn element(window: &Window, spec: &str) -> Option<ElementId> {
     if let Some(id) = spec
         .strip_prefix("message:")
         .and_then(|id| id.parse::<u64>().ok())
@@ -66,17 +91,132 @@ fn element(window: &gpui_kit::Window, spec: &str) -> Option<ElementId> {
         return Some(("message", id).into());
     }
     let id = ElementId::from(SharedString::from(spec.to_owned()));
-    if window.try_find(id.clone()).is_some() {
+    if !window.find_all(id.clone()).is_empty() {
         return Some(id);
     }
-    let own = ElementId::Name(spec.to_owned().into());
-    window.find_all("sidebar-item").into_iter().find_map(|item| {
+    let row = window.find_all("sidebar-item").into_iter().find_map(|item| {
         let row = item
             .path()
             .iter()
-            .find(|id| matches!(id, ElementId::NamedChild(named, _) if **named == own))?;
+            .find(|part| matches!(part, ElementId::NamedChild(named, _) if **named == id))?;
         Some(row.clone())
+    });
+    row.or_else(|| {
+        snapshots(window).iter().find_map(|numbered| {
+            let last = numbered.path().last()?;
+            matches!(last, ElementId::NamedInteger(name, _) if **name == *spec).then(|| last.clone())
+        })
     })
+}
+
+/// Drops `file`, dragged in from another app, on the element with the id `target`.
+fn drop_file(window: &mut Window, target: &str, file: PathBuf, cx: &mut gpui_kit::App) -> Result<(), String> {
+    let position = window
+        .try_find(SharedString::from(target.to_owned()))
+        .ok_or_else(|| format!("drop: no element {target:?}"))?
+        .bounds()
+        .center();
+    let paths = ExternalPaths(vec![file].into());
+    window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
+    window.render_frame(cx);
+    window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+    Ok(())
+}
+
+fn visible(window: &Window, spec: &str) -> Vec<ElementSnapshot> {
+    element(window, spec)
+        .map_or_default(|id| window.find_all(id))
+        .into_iter()
+        .filter(ElementSnapshot::visible)
+        .collect()
+}
+
+/// The element `command` puts the pointer on, whose centre must take it: an error when it is
+/// hidden, disabled or under a menu, a dialog or a toast. A dialog fading out still counts, since
+/// nothing fades until the script waits.
+fn target(window: &Window, command: &str, spec: &str) -> Result<ElementId, String> {
+    let id = element(window, spec).ok_or_else(|| format!("{command}: no element {spec:?}"))?;
+    let found = match &window.find_all(id.clone())[..] {
+        [] => return Err(format!("{command}: no element {spec:?}")),
+        [found] => found.clone(),
+        many => return Err(format!("{command}: {} elements are {spec:?}", many.len())),
+    };
+    if !found.visible() {
+        return Err(format!("{command}: {spec:?} is out of view"));
+    }
+    let at = found.bounds().center();
+    let here: Vec<_> = snapshots(window)
+        .into_iter()
+        .filter(|element| element.visible() && element.bounds().contains(&at))
+        .collect();
+    if here
+        .iter()
+        .any(|element| element.disabled() == Some(true) && element.path().starts_with(found.path()))
+    {
+        return Err(format!("{command}: {spec:?} is disabled"));
+    }
+    let cover = here
+        .iter()
+        .filter(|element| element.path().last().is_some_and(floats))
+        .max_by_key(|element| layer(element.path()))
+        .filter(|cover| layer(cover.path()) > layer(found.path()));
+    match cover {
+        Some(cover) => Err(format!(
+            "{command}: {spec:?} is covered by {}",
+            called(window, cover)
+        )),
+        None => Ok(id),
+    }
+}
+
+/// Whether the element `id` paints over the page it is opened from.
+fn floats(id: &ElementId) -> bool {
+    matches!(id, ElementId::Name(name) if matches!(&**name, "dialog" | "notification")) || is_menu(id)
+}
+
+fn is_menu(id: &ElementId) -> bool {
+    matches!(id, ElementId::Name(name)
+        if matches!(&**name, "popup-menu" | "submenu") || name.ends_with("-suggestions"))
+}
+
+/// How high the element at `path` paints: toasts over dialogs, a later dialog over an earlier one,
+/// and a menu over what opened it.
+fn layer(path: &[ElementId]) -> (bool, Option<u64>, usize) {
+    let toast = path
+        .iter()
+        .any(|id| matches!(id, ElementId::Name(name) if &**name == "notification"));
+    let dialog = path.iter().find_map(|id| match id {
+        ElementId::NamedInteger(name, number) if &**name == "dialog-instance" => Some(*number),
+        _ => None,
+    });
+    (toast, dialog, path.iter().filter(|id| is_menu(id)).count())
+}
+
+fn called(window: &Window, element: &ElementSnapshot) -> String {
+    let id = element.path().last().map_or_default(ToString::to_string);
+    match label(window, element) {
+        label if label.is_empty() => format!("the {id}"),
+        label => format!("the {id} {label:?}"),
+    }
+}
+
+/// The accessibility label of `element`, or of the outermost thing in it that has one.
+fn label(window: &Window, element: &ElementSnapshot) -> String {
+    if let Some(label) = element.label() {
+        return label.to_owned();
+    }
+    snapshots(window)
+        .into_iter()
+        .filter(|inner| inner.label().is_some() && inner.path().starts_with(element.path()))
+        .min_by_key(|inner| {
+            (
+                inner.path().len(),
+                inner.bounds().origin.y,
+                inner.bounds().origin.x,
+            )
+        })
+        .and_then(|inner| inner.label().map(ToOwned::to_owned))
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,24 +225,69 @@ enum View {
     Gallery,
 }
 
+/// A body still to come that `body` shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waiting {
+    Fetching,
+    Failed,
+}
+
 #[derive(Debug, PartialEq)]
 enum Command {
     Open(View),
+    Resize(Size<Pixels>),
     Seed(usize),
     Deliver(&'static [u8]),
+    Announce(&'static [u8]),
+    Categorise,
     AgentSend,
-    Key { key: String, count: usize },
+    UpdateReady(String),
+    UpdateChecked {
+        failed: bool,
+    },
+    Progress {
+        mailbox: String,
+        done: usize,
+        total: usize,
+    },
+    Synced,
+    Key {
+        key: String,
+        count: usize,
+    },
     Type(String),
     Click(String),
-    Drag { from: String, to: String },
+    Drag {
+        from: String,
+        to: String,
+    },
     Hover(String),
-    Scroll { target: String, pixels: f32 },
-    Drop { target: String, path: PathBuf },
+    Expect(String),
+    ExpectGone(String),
+    ExpectLabel {
+        target: String,
+        text: String,
+    },
+    SendNow,
+    Scroll {
+        target: String,
+        pixels: f32,
+    },
+    Drop {
+        target: String,
+        path: PathBuf,
+    },
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(ThemeMode),
+    Status(Status),
+    FailingFor(Duration),
+    Photo(&'static [u8]),
+    Google(Option<&'static [u8]>),
+    Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
+    Close,
 }
 
 /// `None` for blank lines and `#` comments.
@@ -139,10 +324,37 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .parse()
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
+        "categorise" => Command::Categorise,
         "agent-send" => Command::AgentSend,
+        "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
+        "update-ready" => return Err("update-ready: missing version".into()),
+        "update-checked" => Command::UpdateChecked {
+            failed: match argument {
+                "" => false,
+                "failed" => true,
+                other => return Err(format!("update-checked: unknown end {other:?}")),
+            },
+        },
+        "progress" => match argument.split_whitespace().collect::<Vec<_>>()[..] {
+            [mailbox, done, total] => match (done.parse(), total.parse()) {
+                (Ok(done), Ok(total)) => Command::Progress {
+                    mailbox: mailbox.into(),
+                    done,
+                    total,
+                },
+                _ => return Err(format!("progress: bad counts in {argument:?}")),
+            },
+            _ => return Err("progress: expected a mailbox, the messages stored and their total".into()),
+        },
+        "synced" => Command::Synced,
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
-            _ => return Err(format!("deliver: expected photos, got {argument:?}")),
+            "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
+            _ => {
+                return Err(format!(
+                    "deliver: expected photos or undownloaded, got {argument:?}"
+                ));
+            }
         },
         "type" if !argument.is_empty() => Command::Type(argument.into()),
         "type" => return Err("type: missing text".into()),
@@ -157,6 +369,18 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         },
         "hover" if !argument.is_empty() => Command::Hover(argument.into()),
         "hover" => return Err("hover: missing element id".into()),
+        "expect" if !argument.is_empty() => Command::Expect(argument.into()),
+        "expect" => return Err("expect: missing element id".into()),
+        "expect-gone" if !argument.is_empty() => Command::ExpectGone(argument.into()),
+        "expect-gone" => return Err("expect-gone: missing element id".into()),
+        "expect-label" => match argument.split_once(' ') {
+            Some((target, text)) if !text.trim().is_empty() => Command::ExpectLabel {
+                target: target.into(),
+                text: text.trim().into(),
+            },
+            _ => return Err("expect-label: expected an element id and text".into()),
+        },
+        "send-now" => Command::SendNow,
         "scroll" => match argument
             .split_once(' ')
             .map(|(target, pixels)| (target, pixels.trim().parse()))
@@ -179,6 +403,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "gallery" => Command::Open(View::Gallery),
             _ => return Err(format!("open: expected inbox or gallery, got {argument:?}")),
         },
+        "resize" => match parse_size(argument) {
+            Some((width, height)) => Command::Resize(size(px(width), px(height))),
+            None => return Err(format!("resize: expected WIDTHxHEIGHT, got {argument:?}")),
+        },
         "wait" => Command::Wait(milliseconds("wait")?),
         "wait-idle" if argument.is_empty() => Command::WaitIdle(IDLE_TIMEOUT),
         "wait-idle" => Command::WaitIdle(milliseconds("wait-idle")?),
@@ -187,8 +415,42 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "dark" => Command::Appearance(ThemeMode::Dark),
             _ => return Err(format!("appearance: expected light or dark, got {argument:?}")),
         },
+        "status" => Command::Status(match argument {
+            "syncing" => Status::Syncing,
+            "offline" => Status::Offline,
+            "in-use" => Status::InUse,
+            "refused" => Status::LoginRefused,
+            "untrusted" => Status::Untrusted,
+            "no-password" => Status::NoPassword,
+            "stopped" => Status::Stopped("the database is full".into()),
+            _ => {
+                return Err(format!(
+                    "status: expected syncing, offline, in-use, refused, untrusted, no-password or stopped, got {argument:?}"
+                ));
+            }
+        }),
+        "failing-for" => match argument.parse::<u32>() {
+            Ok(minutes) => Command::FailingFor(Duration::from_secs(60) * minutes),
+            Err(_) => return Err(format!("failing-for: expected minutes, got {argument:?}")),
+        },
+        "photo" => Command::Photo(match argument {
+            "etching" => Print::PontAuChange.jpeg(false),
+            "text" => b"Not a picture.",
+            _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
+        }),
+        "google" => Command::Google(match argument {
+            "etching" => Some(Print::PontAuChange.jpeg(false)),
+            "none" => None,
+            _ => return Err(format!("google: expected etching or none, got {argument:?}")),
+        }),
+        "body" => Command::Body(match argument {
+            "fetching" => Waiting::Fetching,
+            "failed" => Waiting::Failed,
+            _ => return Err(format!("body: expected fetching or failed, got {argument:?}")),
+        }),
         "screenshot" if !argument.is_empty() => Command::Screenshot(argument.into()),
         "screenshot" => return Err("screenshot: missing path".into()),
+        "close" => Command::Close,
         "notification-click" => Command::NotificationClick(
             argument
                 .parse()
@@ -228,16 +490,34 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.autoconfig = Arc::new(DemoNet);
     profile.keys = Arc::new(DemoKeys);
+    profile.oauth = Arc::new(|_| Some(demo_client()));
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
-            .set(fixture::HOST, account.email, account.password)?;
+            .set(fixture::HOST, account.email, account.password)
+            .map_err(|error| error.to_string())?;
     }
     Ok((profile, scratch))
 }
 
+/// An OAuth client for scripted runs, so the screens that sign in with a provider show; its pages
+/// don't exist.
+fn demo_client() -> Client {
+    Client {
+        authorize_url: "https://oauth.invalid/authorize".into(),
+        token_url: "https://oauth.invalid/token".into(),
+        device_url: None,
+        client_id: "demo".into(),
+        client_secret: None,
+        scope: String::new(),
+        profile_scope: None,
+        extra: Vec::new(),
+        redirect_host: "127.0.0.1".into(),
+    }
+}
+
 /// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
-/// database knows example.com, and example.net's mail goes to example.com's server.
+/// database knows example.com, gmail.com and outlook.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
@@ -248,7 +528,12 @@ const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="exam
 
 impl Net for DemoNet {
     fn get(&self, url: &str) -> Option<String> {
-        (url == format!("{}example.com", autoconfig::ISPDB)).then(|| DEMO_CONFIG.to_owned())
+        match url.strip_prefix(autoconfig::ISPDB)? {
+            "example.com" => Some(DEMO_CONFIG.to_owned()),
+            "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            "outlook.com" => Some(DEMO_CONFIG.replace("imap.example.com", "outlook.office365.com")),
+            _ => None,
+        }
     }
 
     fn mx(&self, domain: &str) -> Option<String> {
@@ -270,6 +555,104 @@ impl mail_pgp::KeyClient for DemoKeys {
     }
 }
 
+/// Carries out a command that needs nothing but `window`; returns the rest of its reply.
+fn act(window: &mut Window, command: &Command, cx: &mut gpui_kit::App) -> Result<String, String> {
+    match command {
+        Command::Key { key, count } => {
+            let keystroke =
+                Keystroke::parse_with_os(key, cx.platform_info().os).map_err(|error| error.to_string())?;
+            for _ in 0..*count {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(
+                    KeyUpEvent {
+                        keystroke: keystroke.clone(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            Ok(format!(",\"key\":{key:?},\"count\":{count}"))
+        }
+        Command::Type(text) => {
+            for character in text.chars() {
+                if character == ' ' {
+                    let mut space = Keystroke::parse("space").map_err(|error| error.to_string())?;
+                    space.key_char = Some(" ".into());
+                    window.dispatch_keystroke(space, cx);
+                    window.render_frame(cx);
+                } else {
+                    window.input(&character.to_string(), cx);
+                }
+            }
+            Ok(format!(",\"typed\":{text:?}"))
+        }
+        Command::Click(id) => {
+            let element = target(window, "click", id)?;
+            window.click(element, cx);
+            Ok(format!(",\"click\":{id:?}"))
+        }
+        Command::Expect(id) => match visible(window, id)[..] {
+            [] => Err(format!("expect: {id:?} isn't shown")),
+            _ => Ok(format!(",\"expect\":{id:?}")),
+        },
+        Command::Close => {
+            window.remove_window();
+            Ok(String::new())
+        }
+        _ => Err("the app's own window takes key, type, click, expect and close".into()),
+    }
+}
+
+/// Whether to run the driver instead of the app.
+pub fn is_headless() -> bool {
+    std::env::var_os(MODE_VARIABLE).is_some_and(|mode| mode != WINDOW_MODE)
+}
+
+/// Carries out the commands on stdin in the app's window, when [`MODE_VARIABLE`] asks for it.
+pub fn listen(cx: &mut gpui_kit::App) {
+    if std::env::var_os(MODE_VARIABLE).is_none() {
+        return;
+    }
+    let (sender, lines) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if sender.send_blocking(line).is_err() {
+                return;
+            }
+        }
+    });
+    cx.spawn(async move |cx| {
+        while let Ok(line) = lines.recv().await {
+            let reply = parse(&line).and_then(|command| {
+                command
+                    .map(|command| {
+                        cx.update(|cx| {
+                            let window = cx.windows().first().copied().ok_or("no window is open")?;
+                            window
+                                .update(cx, |_, window, cx| {
+                                    window.render_frame(cx);
+                                    act(window, &command, cx)
+                                })
+                                .map_err(|error| error.to_string())?
+                        })
+                    })
+                    .transpose()
+            });
+            answer(&reply);
+        }
+    })
+    .detach();
+}
+
+/// Prints the reply to a command, but for a blank line or a comment.
+fn answer(reply: &Result<Option<String>, String>) {
+    match reply {
+        Ok(None) => {}
+        Ok(Some(reply)) => println!("{{\"ok\":true{reply}}}"),
+        Err(error) => println!("{{\"ok\":false,\"error\":{error:?}}}"),
+    }
+}
+
 struct Driver {
     cx: HeadlessAppContext,
     mail: Entity<Mail>,
@@ -280,7 +663,18 @@ struct Driver {
 
 /// Runs the commands on stdin against a headless `Inbox` window; returns the exit code.
 pub fn run() -> i32 {
-    match start() {
+    let window_size = std::env::var(SIZE_VARIABLE)
+        .ok()
+        .and_then(|value| parse_size(&value))
+        .map_or_else(crate::theme::window_size, |(width, height)| {
+            size(px(width), px(height))
+        });
+    let cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        Arc::new(crate::AppAssets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    match start(cx, window_size) {
         Ok((mut driver, _scratch)) => driver.run(),
         Err(error) => {
             println!("{{\"ok\":false,\"error\":{error:?}}}");
@@ -289,22 +683,12 @@ pub fn run() -> i32 {
     }
 }
 
-fn start() -> Result<(Driver, Option<TempDir>), String> {
-    let window_size = std::env::var(SIZE_VARIABLE)
-        .ok()
-        .and_then(|value| parse_size(&value))
-        .map_or_else(crate::theme::window_size, |(width, height)| {
-            size(px(width), px(height))
-        });
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(crate::AppAssets),
-        gpui_kit::platform::current_headless_renderer,
-    );
+fn start(mut cx: HeadlessAppContext, window_size: Size<Pixels>) -> Result<(Driver, Option<TempDir>), String> {
     cx.allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::init(cx);
+        crate::desktop::start_detached(cx);
     });
     let (profile, scratch) = profile()?;
     let mail = cx.update(|cx| Mail::open(profile, cx))?;
@@ -355,23 +739,20 @@ impl Driver {
         for line in std::io::stdin().lock().lines() {
             let result = line
                 .map_err(|error| error.to_string())
-                .and_then(|line| parse(&line))
-                .and_then(|command| command.map_or(Ok(None), |command| self.execute(command).map(Some)));
-            match result {
-                Ok(None) => {}
-                Ok(Some(reply)) => println!("{{\"ok\":true{reply}}}"),
-                Err(error) => {
-                    failed = true;
-                    println!("{{\"ok\":false,\"error\":{error:?}}}");
-                }
-            }
+                .and_then(|line| self.play(&line));
+            failed |= result.is_err();
+            answer(&result);
         }
         i32::from(failed)
     }
 
+    fn play(&mut self, line: &str) -> Result<Option<String>, String> {
+        parse(line)?.map(|command| self.execute(command)).transpose()
+    }
+
     fn on_window<R>(
         &mut self,
-        f: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> Result<R, String>,
+        f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> Result<R, String>,
     ) -> Result<R, String> {
         let result = self
             .cx
@@ -390,12 +771,24 @@ impl Driver {
                 (self.window, self.inbox) = open(&mut self.cx, &self.mail, view, self.size)?;
                 Ok(format!(",\"view\":\"{view:?}\""))
             }
+            Command::Resize(size) => {
+                self.size = size;
+                (self.window, self.inbox) = open(&mut self.cx, &self.mail, View::Inbox, size)?;
+                Ok(format!(
+                    ",\"size\":\"{}x{}\"",
+                    f32::from(size.width),
+                    f32::from(size.height)
+                ))
+            }
             Command::Seed(count) => {
                 let started = Instant::now();
                 let mail = self.mail.clone();
                 self.cx.update(|cx| {
                     mail.update(cx, |mail, cx| {
-                        demo::seed(mail.store_mut(), count).map_err(|error| error.to_string())?;
+                        let account =
+                            demo::seed(mail.store_mut(), count).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        mail.set_status(account, Status::UpToDate);
                         mail.reload(cx);
                         Ok::<_, String>(())
                     })
@@ -406,12 +799,15 @@ impl Driver {
                     started.elapsed().as_millis()
                 ))
             }
-            Command::Deliver(raw) => {
+            Command::Deliver(raw) | Command::Announce(raw) => {
+                let put = match command {
+                    Command::Announce(_) => demo::announce,
+                    _ => demo::deliver,
+                };
                 let mail = self.mail.clone();
                 let delivered = self.cx.update(|cx| {
                     mail.update(cx, |mail, cx| {
-                        let delivered =
-                            demo::deliver(mail.store_mut(), raw).map_err(|error| error.to_string())?;
+                        let delivered = put(mail.store_mut(), raw).map_err(|error| error.to_string())?;
                         mail.reload(cx);
                         Ok::<_, String>(delivered)
                     })
@@ -419,6 +815,18 @@ impl Driver {
                 self.cx.run_until_parked();
                 let id = delivered.ok_or("deliver: seed a demo account first")?;
                 Ok(format!(",\"message\":{}", id.0))
+            }
+            Command::Categorise => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        demo::categorise(mail.store_mut()).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
             }
             Command::AgentSend => {
                 let mail = self.mail.clone();
@@ -432,70 +840,105 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(format!(",\"send\":{send}"))
             }
-            Command::Key { key, count } => {
-                self.on_window(|window, cx| {
-                    let keystroke = Keystroke::parse_with_os(&key, cx.platform_info().os)
-                        .map_err(|error| error.to_string())?;
-                    for _ in 0..count {
-                        window.dispatch_keystroke(keystroke.clone(), cx);
-                        window.dispatch_event(
-                            KeyUpEvent {
-                                keystroke: keystroke.clone(),
-                            }
-                            .to_platform_input(),
-                            cx,
+            Command::Status(status) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        mail.set_status(
+                            account.ok_or("status: seed a demo account first")?,
+                            status.clone(),
                         );
-                    }
-                    Ok(())
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
                 })?;
-                Ok(format!(",\"key\":{key:?},\"count\":{count}"))
+                self.cx.run_until_parked();
+                Ok(format!(",\"status\":\"{status:?}\""))
             }
-            Command::Type(text) => {
-                self.on_window(|window, cx| {
-                    for character in text.chars() {
-                        if character == ' ' {
-                            let mut space = Keystroke::parse("space").map_err(|error| error.to_string())?;
-                            space.key_char = Some(" ".into());
-                            window.dispatch_keystroke(space, cx);
-                            window.render_frame(cx);
-                        } else {
-                            window.input(&character.to_string(), cx);
+            Command::FailingFor(time) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("failing-for: seed a demo account first")?;
+                        mail.set_failing_since(account, Some(SystemTime::now() - time));
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"minutes\":{}", time.as_secs() / 60))
+            }
+            Command::Photo(bytes) => {
+                let file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+                std::fs::write(file.path(), bytes).map_err(|error| error.to_string())?;
+                self.on_window(|window, cx| drop_file(window, "photo-circle", file.path().to_owned(), cx))?;
+                Ok(String::new())
+            }
+            Command::Google(picture) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("google: seed a demo account first")?;
+                        mail.show_google_account(account, picture, cx)
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::Body(waiting) => {
+                let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
+                let body = match waiting {
+                    Waiting::Fetching => Body::Fetching,
+                    Waiting::Failed => Body::Failed("network error: connection reset".into()),
+                };
+                self.cx.update(|cx| {
+                    let reader = inbox.read(cx).reader().clone();
+                    reader.update(cx, |reader, cx| {
+                        let (key, message) = reader.shown().ok_or("body: no message is open")?;
+                        if !reader.waits_for_body() {
+                            return Err("body: the open message's body is here; open one not downloaded");
                         }
-                    }
-                    Ok(())
+                        reader.set_body(key, message, body.into(), cx);
+                        Ok(())
+                    })
                 })?;
-                Ok(format!(",\"typed\":{text:?}"))
+                self.cx.run_until_parked();
+                Ok(format!(",\"body\":\"{waiting:?}\""))
             }
-            Command::Click(id) => {
-                self.on_window(|window, cx| {
-                    let element = element(window, &id).ok_or_else(|| format!("click: no element {id:?}"))?;
-                    window.click(element, cx);
-                    Ok(())
-                })?;
-                Ok(format!(",\"click\":{id:?}"))
+            Command::UpdateChecked { failed } => {
+                self.cx.update(|cx| crate::update::pretend_checked(failed, cx));
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::UpdateReady(version) => {
+                self.cx
+                    .update(|cx| crate::update::pretend_ready(&version, cx))
+                    .map_err(|error| error.to_string())?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::Progress { mailbox, done, total } => {
+                self.leave_history(Some(&mailbox), u32::try_from(total).ok().filter(|_| done < total))?;
+                self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
+                Ok(format!(",\"done\":{done},\"total\":{total}"))
+            }
+            Command::Synced => {
+                self.leave_history(None, None)?;
+                self.report_sync(SyncEvent::Watching)?;
+                Ok(String::new())
+            }
+            Command::Key { .. } | Command::Type(_) | Command::Click(_) | Command::Close => {
+                self.on_window(|window, cx| act(window, &command, cx))
             }
             Command::Drag { from, to } => {
-                let from = match from
-                    .strip_prefix("row:")
-                    .and_then(|row| row.parse::<usize>().ok())
-                {
-                    Some(row) => {
-                        let inbox = self.inbox.clone().ok_or("drag: the window shows no Inbox")?;
-                        let message = self
-                            .cx
-                            .update(|cx| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)));
-                        format!(
-                            "message:{}",
-                            message.ok_or(format!("drag: the list has no row {row}"))?.0
-                        )
-                    }
-                    None => from.clone(),
-                };
+                let from = self.row("drag", from)?;
                 self.on_window(|window, cx| {
-                    let source =
-                        element(window, &from).ok_or_else(|| format!("drag: no element {from:?}"))?;
-                    let target = element(window, &to).ok_or_else(|| format!("drag: no element {to:?}"))?;
-                    window.drag_to(source, target, cx);
+                    let source = target(window, "drag", &from)?;
+                    let to = target(window, "drag", &to)?;
+                    window.drag_to(source, to, cx);
                     Ok(())
                 })?;
                 Ok(format!(",\"drag\":{from:?}"))
@@ -514,32 +957,70 @@ impl Driver {
                 Ok(format!(",\"scroll\":{target:?}"))
             }
             Command::Hover(id) => {
+                let id = self.row("hover", id)?;
                 self.on_window(|window, cx| {
-                    let id = SharedString::from(id.clone());
-                    if window.try_find(id.clone()).is_none() {
-                        return Err(format!("hover: no element {id:?}"));
-                    }
-                    window.hover(id, cx);
+                    let element = target(window, "hover", &id)?;
+                    window.hover(element, cx);
                     Ok(())
                 })?;
                 Ok(format!(",\"hover\":{id:?}"))
             }
+            Command::Expect(id) => {
+                let element = self.row("expect", id)?;
+                self.on_window(|window, cx| act(window, &Command::Expect(element), cx))
+            }
+            Command::ExpectGone(id) => {
+                let Ok(element) = self.row("expect-gone", id.clone()) else {
+                    return Ok(format!(",\"gone\":{id:?}"));
+                };
+                self.on_window(|window, _| match visible(window, &element)[..] {
+                    [] => Ok(format!(",\"gone\":{id:?}")),
+                    _ => Err(format!("expect-gone: {id:?} is still shown")),
+                })
+            }
+            Command::ExpectLabel { target, text } => {
+                let element = self.row("expect-label", target.clone())?;
+                self.on_window(|window, _| {
+                    let labels: Vec<_> = visible(window, &element)
+                        .iter()
+                        .map(|element| label(window, element))
+                        .collect();
+                    if labels.is_empty() {
+                        return Err(format!("expect-label: {target:?} isn't shown"));
+                    }
+                    if !labels.iter().any(|label| label.contains(&text)) {
+                        return Err(format!(
+                            "expect-label: {target:?} is labelled {labels:?}, without {text:?}"
+                        ));
+                    }
+                    Ok(format!(",\"label\":{text:?}"))
+                })
+            }
+            Command::SendNow => {
+                let mail = self.mail.clone();
+                let window = self.cx.update(|cx| {
+                    let mail = mail.read(cx);
+                    let held = mail
+                        .accounts()
+                        .iter()
+                        .any(|state| matches!(mail.store().next_send_at(state.account.id), Ok(Some(_))));
+                    if !held {
+                        return Err("send-now: no message is waiting to be sent".to_owned());
+                    }
+                    mail.store()
+                        .undo_send_seconds()
+                        .map_err(|error| error.to_string())
+                })?;
+                self.cx.advance_clock(Duration::from_secs(window.into()));
+                self.cx.run_until_parked();
+                self.cx
+                    .update(|cx| mail.update(cx, |mail, _| drop(mail.send_held_now())));
+                Ok(String::new())
+            }
             Command::Drop { target, path } => {
                 let file = std::fs::canonicalize(&path)
                     .map_err(|error| format!("drop: {}: {error}", path.display()))?;
-                self.on_window(|window, cx| {
-                    let id = SharedString::from(target.clone());
-                    let position = window
-                        .try_find(id.clone())
-                        .ok_or_else(|| format!("drop: no element {id:?}"))?
-                        .bounds()
-                        .center();
-                    let paths = ExternalPaths(vec![file].into());
-                    window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
-                    window.render_frame(cx);
-                    window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
-                    Ok(())
-                })?;
+                self.on_window(|window, cx| drop_file(window, &target, file, cx))?;
                 Ok(format!(",\"drop\":{:?}", path.display().to_string()))
             }
             Command::Wait(duration) => {
@@ -583,7 +1064,14 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Screenshot(path) => {
-                self.on_window(|_, _| Ok(()))?;
+                self.on_window(|_, cx| {
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let dark = Theme::global(cx).mode.is_dark();
+                    match stem.ends_with(if dark { "-light" } else { "-dark" }) {
+                        true => Err(format!("screenshot: {stem:?} would show the other appearance")),
+                        false => Ok(()),
+                    }
+                })?;
                 let image = self
                     .cx
                     .capture_screenshot(self.window)
@@ -603,6 +1091,72 @@ impl Driver {
                 ))
             }
         }
+    }
+
+    /// `spec`, with `row:N` as the message in that row of the list.
+    fn row(&mut self, command: &str, spec: String) -> Result<String, String> {
+        let Some(row) = spec
+            .strip_prefix("row:")
+            .and_then(|row| row.parse::<usize>().ok())
+        else {
+            return Ok(spec);
+        };
+        let inbox = self
+            .inbox
+            .clone()
+            .ok_or_else(|| format!("{command}: the window shows no Inbox"))?;
+        self.cx
+            .update(|cx| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)))
+            .map(|message| format!("message:{}", message.0))
+            .ok_or_else(|| format!("{command}: the list has no row {row}"))
+    }
+
+    /// Has the server hold `total` messages of the newest account's `mailbox`, or of any without
+    /// one, the older ones still to fetch. Without a total none are left.
+    fn leave_history(&mut self, mailbox: Option<&str>, total: Option<u32>) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts().last().map(|state| state.account.id);
+                let account = account.ok_or("there is no account")?;
+                let store = mail.store_mut();
+                let below = Uid::new(1).filter(|_| total.is_some());
+                for (id, mut stored) in store.mailboxes(account).map_err(|error| error.to_string())? {
+                    if mailbox.is_some_and(|mailbox| stored.name != mailbox) {
+                        continue;
+                    }
+                    if let (Some(sync), Some(total)) = (&mut stored.sync, total) {
+                        sync.message_count = total;
+                        store
+                            .save_mailbox(account, &stored)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    engine::LocalStore::set_history_below(store, id, below)
+                        .map_err(|error| error.to_string())?;
+                }
+                mail.reload(cx);
+                Ok(())
+            })
+        })
+    }
+
+    /// Reports `event` for the newest account, as its sync does, and lets the list take it in.
+    fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail
+                    .accounts()
+                    .last()
+                    .map(|state| state.account.id)
+                    .ok_or("there is no account")?;
+                mail.report_sync(account, event, cx);
+                Ok::<_, String>(())
+            })
+        })?;
+        self.cx.advance_clock(crate::mail::REPORTS_APART);
+        self.cx.run_until_parked();
+        Ok(())
     }
 
     fn first_inbox_key(&mut self, uid: u32) -> Result<MailKey, String> {
@@ -631,166 +1185,222 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blank_lines_and_comments_are_skipped() {
-        assert_eq!(parse("  # scroll down"), Ok(None));
-        assert_eq!(parse(""), Ok(None));
+    fn arguments_keep_their_spaces_and_defaults() {
+        let key = |key: &str, count| Command::Key {
+            key: key.into(),
+            count,
+        };
+        for (line, command) in [
+            ("", None),
+            ("  # scroll down", None),
+            ("key j", Some(key("j", 1))),
+            ("key down 4999", Some(key("down", 4999))),
+            ("wait-idle", Some(Command::WaitIdle(IDLE_TIMEOUT))),
+            ("wait-idle 5000", Some(Command::WaitIdle(Duration::from_secs(5)))),
+            (
+                "failing-for 90",
+                Some(Command::FailingFor(Duration::from_secs(90 * 60))),
+            ),
+            (
+                "type from:ada  invoice",
+                Some(Command::Type("from:ada  invoice".into())),
+            ),
+            (
+                "expect-label row:0 Lunch on Friday",
+                Some(Command::ExpectLabel {
+                    target: "row:0".into(),
+                    text: "Lunch on Friday".into(),
+                }),
+            ),
+            (
+                "drop compose notes from Tuesday.txt",
+                Some(Command::Drop {
+                    target: "compose".into(),
+                    path: "notes from Tuesday.txt".into(),
+                }),
+            ),
+            (
+                "resize 900x700",
+                Some(Command::Resize(size(Pixels::from(900.), Pixels::from(700.)))),
+            ),
+        ] {
+            assert_eq!(parse(line), Ok(command), "{line:?}");
+        }
     }
 
     #[test]
-    fn drop_takes_an_element_and_a_file() {
-        assert_eq!(
-            parse("drop compose notes from Tuesday.txt"),
-            Ok(Some(Command::Drop {
-                target: "compose".into(),
-                path: "notes from Tuesday.txt".into()
-            }))
+    fn a_line_with_a_wrong_argument_or_name_is_refused() {
+        for line in [
+            "appearance sepia",
+            "body missing",
+            "click",
+            "deliver mail.eml",
+            "drag row:3",
+            "drop compose",
+            "expect",
+            "expect-gone",
+            "expect-label undo",
+            "failing-for yesterday",
+            "google ada@gmail.com",
+            "hover",
+            "label:Save",
+            "notification-click latest",
+            "open settings",
+            "photo /home/ada.png",
+            "progress INBOX 3120",
+            "progress INBOX many 5040",
+            "resize 900",
+            "screenshot",
+            "scroll all/Inbox far",
+            "seed lots",
+            "status lost",
+            "type",
+            "wait soon",
+        ] {
+            assert!(parse(line).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_apps_own_window_closes_on_command_and_refuses_what_needs_the_driver() {
+        let (mut driver, _scratch) = demo_driver();
+        let refused = driver.on_window(|window, cx| act(window, &Command::SendNow, cx));
+        assert!(refused.is_err_and(|error| error.contains("key, type, click, expect and close")));
+        play(&mut driver, "expect open-settings\nclose");
+        assert!(driver.cx.update(|cx| cx.windows().is_empty()));
+    }
+
+    /// A driver over a demo account, without a renderer, so it takes no screenshots.
+    fn demo_driver() -> (Driver, Option<TempDir>) {
+        let cx = HeadlessAppContext::with_asset_source(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(crate::AppAssets),
         );
-        assert!(parse("drop compose").is_err());
+        let (mut driver, scratch) = start(cx, crate::theme::window_size()).unwrap();
+        play(&mut driver, "seed 30\nwait-idle");
+        (driver, scratch)
+    }
+
+    fn play(driver: &mut Driver, script: &str) {
+        for line in script.lines() {
+            driver
+                .play(line)
+                .unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        }
+    }
+
+    fn refusals<const N: usize>(driver: &mut Driver, lines: [&str; N]) -> [String; N] {
+        lines.map(|line| driver.play(line).expect_err(line))
     }
 
     #[test]
-    fn deliver_names_a_built_in_message() {
-        assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
-        assert!(parse("deliver").is_err());
-        assert!(parse("deliver mail.eml").is_err());
-    }
-
-    #[test]
-    fn key_defaults_to_one_press() {
+    fn the_pointer_refuses_a_disabled_element_until_it_is_enabled() {
+        let (mut driver, _scratch) = demo_driver();
+        play(&mut driver, "agent-send\nwait-idle");
         assert_eq!(
-            parse("key j"),
-            Ok(Some(Command::Key {
-                key: "j".into(),
-                count: 1
-            }))
+            refusals(
+                &mut driver,
+                [
+                    "click approve-agent-send",
+                    "hover approve-agent-send",
+                    "drag row:0 approve-agent-send"
+                ]
+            ),
+            [
+                "click: \"approve-agent-send\" is disabled",
+                "hover: \"approve-agent-send\" is disabled",
+                "drag: \"approve-agent-send\" is disabled"
+            ]
         );
-    }
-
-    #[test]
-    fn key_takes_a_repeat_count() {
-        assert_eq!(
-            parse("key down 4999"),
-            Ok(Some(Command::Key {
-                key: "down".into(),
-                count: 4999
-            }))
+        play(
+            &mut driver,
+            "scroll message-body 10000\nwait-idle\nclick approve-agent-send\nwait 500\nexpect-gone agent-send\n\
+             expect undo\nsend-now",
         );
-    }
-
-    #[test]
-    fn type_keeps_the_text_after_the_command() {
         assert_eq!(
-            parse("type from:ada  invoice"),
-            Ok(Some(Command::Type("from:ada  invoice".into())))
-        );
-        assert!(parse("type").is_err());
-    }
-
-    #[test]
-    fn hover_names_an_element() {
-        assert_eq!(parse("hover archive"), Ok(Some(Command::Hover("archive".into()))));
-        assert!(parse("hover").is_err());
-    }
-
-    #[test]
-    fn click_names_an_element() {
-        assert_eq!(
-            parse("click alice@rust-mail.test/Archive"),
-            Ok(Some(Command::Click("alice@rust-mail.test/Archive".into())))
-        );
-        assert!(parse("click").is_err());
-    }
-
-    #[test]
-    fn drag_names_the_element_dragged_and_the_one_dropped_on() {
-        assert_eq!(
-            parse("drag row:3 alice@x.org/Archive"),
-            Ok(Some(Command::Drag {
-                from: "row:3".into(),
-                to: "alice@x.org/Archive".into()
-            }))
-        );
-        assert!(parse("drag row:3").is_err());
-    }
-
-    #[test]
-    fn scroll_names_an_element_and_pixels() {
-        assert_eq!(
-            parse("scroll all/Inbox -400"),
-            Ok(Some(Command::Scroll {
-                target: "all/Inbox".into(),
-                pixels: -400.
-            }))
-        );
-        assert!(parse("scroll all/Inbox").is_err());
-        assert!(parse("scroll all/Inbox far").is_err());
-    }
-
-    #[test]
-    fn seed_takes_a_message_count() {
-        assert_eq!(parse("seed 10000"), Ok(Some(Command::Seed(10_000))));
-        assert!(parse("seed lots").is_err());
-    }
-
-    #[test]
-    fn appearance_accepts_light_and_dark_only() {
-        assert_eq!(
-            parse("appearance dark"),
-            Ok(Some(Command::Appearance(ThemeMode::Dark)))
-        );
-        assert!(parse("appearance sepia").is_err());
-    }
-
-    #[test]
-    fn screenshot_needs_a_path() {
-        assert_eq!(
-            parse("screenshot evidence/11/a.png"),
-            Ok(Some(Command::Screenshot("evidence/11/a.png".into())))
-        );
-        assert!(parse("screenshot").is_err());
-    }
-
-    #[test]
-    fn open_names_a_window() {
-        assert_eq!(parse("open gallery"), Ok(Some(Command::Open(View::Gallery))));
-        assert!(parse("open settings").is_err());
-    }
-
-    #[test]
-    fn wait_takes_milliseconds() {
-        assert_eq!(
-            parse("wait 500"),
-            Ok(Some(Command::Wait(Duration::from_millis(500))))
-        );
-        assert!(parse("wait soon").is_err());
-    }
-
-    #[test]
-    fn wait_idle_has_a_default_limit() {
-        assert_eq!(parse("wait-idle"), Ok(Some(Command::WaitIdle(IDLE_TIMEOUT))));
-        assert_eq!(
-            parse("wait-idle 5000"),
-            Ok(Some(Command::WaitIdle(Duration::from_secs(5))))
+            refusals(&mut driver, ["send-now"]),
+            ["send-now: no message is waiting to be sent"]
         );
     }
 
     #[test]
-    fn notification_click_takes_a_uid() {
-        assert_eq!(
-            parse("notification-click 7"),
-            Ok(Some(Command::NotificationClick(7)))
+    fn the_pointer_reaches_past_the_account_page_but_not_past_a_dialog() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500\n\
+             expect setup-email\nclick settings/Appearance\nexpect-gone setup-email\n\
+             click settings/Accounts\nclick account-menu-1\nclick remove-account-1\nwait 500",
         );
-        assert!(parse("notification-click latest").is_err());
+        let cover = "is covered by the dialog \"Remove \u{201c}demo1@example.org\u{201d}?\"";
+        assert_eq!(
+            refusals(
+                &mut driver,
+                [
+                    "click settings/Appearance",
+                    "hover settings/Appearance",
+                    "drag cancel settings/Appearance"
+                ]
+            ),
+            [
+                format!("click: \"settings/Appearance\" {cover}"),
+                format!("hover: \"settings/Appearance\" {cover}"),
+                format!("drag: \"settings/Appearance\" {cover}")
+            ]
+        );
+        play(
+            &mut driver,
+            "click cancel\nwait 500\nclick settings/Appearance\nexpect-gone account-menu-1",
+        );
     }
 
     #[test]
-    fn unknown_commands_are_errors() {
-        assert!(parse("drag label:Save").is_err());
+    fn expect_fails_unless_the_element_shows_with_that_label() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "expect-gone undo\nkey e\nwait 500\nexpect undo\nexpect-gone row:99\n\
+             expect-label undo Undo\nexpect-label demo1@example.org/Inbox Inbox",
+        );
+        let [missing, shown, gone, label] = refusals(
+            &mut driver,
+            [
+                "expect compose-subject",
+                "expect-gone undo",
+                "expect-label compose-subject Lunch",
+                "expect-label undo Redo",
+            ],
+        );
+        assert_eq!(
+            [missing, shown, gone],
+            [
+                "expect: \"compose-subject\" isn't shown",
+                "expect-gone: \"undo\" is still shown",
+                "expect-label: \"compose-subject\" isn't shown"
+            ]
+        );
+        assert!(label.contains("Undo") && label.contains("\"Redo\""), "{label}");
+
+        play(&mut driver, "appearance dark");
+        assert_eq!(
+            refusals(&mut driver, ["screenshot settings-09-found-light.png"]),
+            ["screenshot: \"settings-09-found-light\" would show the other appearance"]
+        );
     }
 
     #[test]
-    fn size_parses_width_by_height() {
-        assert_eq!(parse_size("900x700"), Some((900., 700.)));
-        assert_eq!(parse_size("900"), None);
+    fn every_flow_parses() {
+        let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ui");
+        for folder in ["", "fixture", "fixture/first-launch"] {
+            for flow in std::fs::read_dir(scripts.join(folder)).unwrap() {
+                let flow = flow.unwrap().path();
+                if flow.extension().is_none_or(|extension| extension != "txt") {
+                    continue;
+                }
+                for line in std::fs::read_to_string(&flow).unwrap().lines() {
+                    assert!(parse(line).is_ok(), "{}: {line}", flow.display());
+                }
+            }
+        }
     }
 }

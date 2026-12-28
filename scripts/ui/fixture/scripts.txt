@@ -15,6 +15,7 @@ wait-idle 60000
 screenshot alice-scripts-02-search-ja-light.png
 key enter
 wait-idle 60000
+expect-label message-body 日本語
 screenshot alice-scripts-03-open-ja-light.png
 appearance dark
 screenshot alice-scripts-03-open-ja-dark.png
@@ -25,6 +26,7 @@ type مرحبا
 wait-idle 60000
 key enter
 wait-idle 60000
+expect-label message-body مرحبا
 screenshot alice-scripts-04-open-ar-light.png
 key /
 key ctrl-a
@@ -32,6 +34,7 @@ type שלום
 wait-idle 60000
 key enter
 wait-idle 60000
+expect-label message-body שלום
 screenshot alice-scripts-05-open-he-light.png
 key /
 key ctrl-a
@@ -39,4 +42,5 @@ type नमस्ते
 wait-idle 60000
 key enter
 wait-idle 60000
+expect-label message-body नमस्ते
 screenshot alice-scripts-06-open-hi-light.png

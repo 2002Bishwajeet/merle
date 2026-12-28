@@ -7,3 +7,9 @@ fixture = { max-threads = 1 }
 filter = "binary(/^fixture_/)"
 test-group = "fixture"
 success-output = "immediate"
+
+# perf_* tests assert wall-clock budgets, so each takes every test slot and is timed with nothing
+# beside it (#568).
+[[profile.default.overrides]]
+filter = "test(/(^|::)perf_/)"
+threads-required = "num-test-threads"

@@ -6,6 +6,10 @@ deliver photos
 # The first newsletter was selected before the message arrived above it.
 key k
 wait-idle
+expect-label message-body Photos from Lisbon
+# Past the attachments, to the text.
+scroll message-body 400
+wait-idle
 appearance light
 screenshot reader-dark-01-plain-light.png
 appearance dark
@@ -13,6 +17,7 @@ wait-idle
 screenshot reader-dark-01-plain-dark.png
 key j
 wait-idle
+expect-label message-body Weekly Digest #42
 screenshot reader-dark-02-newsletter-dark.png
 appearance light
 wait-idle

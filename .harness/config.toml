@@ -1,5 +1,5 @@
 # Ergane harness config for rust-mail. Reference: the Ergane README and templates/config.toml.
-repo              = "2002Bishwajeet/rust-mail"   # REPO / R / repo in every script
+repo              = "2002Bishwajeet/merle"   # REPO / R / repo in every script
 default_branch    = "main"
 lanes             = 5                            # implement-epic.js LANES
 fix_rounds        = 5                            # MAX_FIX_ROUNDS
@@ -30,6 +30,7 @@ command         = "scripts/gate.sh --changed"   # the definition of done; agents
 ci_workflow     = "ci.yml"                      # ci-gate.sh: gh workflow run ci.yml
 ci_jobs         = ["gate", "test", "ui"]        # lander.sh required gate + ui (test always reports with them); ui skips itself when the app isn't affected
 ci_wait_minutes = 9                             # ci-gate.sh: 18 polls x 30 s
+contract        = "ci"                          # scripts/gate.sh runs the acceptance contract in CI's test job, never this machine
 autofix         = ["cargo fmt --all"]           # ci-gate.sh
 autofix_message = "style: cargo fmt"
 failure_pattern = '^(FAIL|PASS|SKIP) |^ +FAIL \[|panicked at|^error(\[|:)|^\[ui-check\]|budget|exceeded'
@@ -38,6 +39,7 @@ working on (`scripts/harness/serial.sh cargo nextest run -p <crate> -E 'test(<na
 `serial.sh cargo clippy -p <crate> --all-targets -- -D warnings` for the crates you touched. Never run the GUI crates' \
 tests (app, mail-render) locally: CI runs them. Tests named `perf_*` assert wall-clock budgets and run on CI only; \
 name any new timing test that way. Never run `scripts/ui-check.sh` locally, even if the issue lists it."""
+local_forbidden = ["ui-check[.]sh", "nextest .*--profile ui", "nextest .*-p (app|mail-render)( |$)"]   # throttle.sh refuses these here, CI runs them
 fast            = "scripts/harness/serial.sh cargo check --all-targets $(printf -- '-p %s ' {packages})"   # Stop hook: the crates the branch touched
 
 [checks]   # ci-gate.sh runs these before the push; both stay in rust-mail and also run inside scripts/gate.sh on CI
@@ -61,6 +63,7 @@ command = "CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_TARGET_DIR=${REDGREEN_
 command = "scripts/harness/serial.sh"
 lock    = "/tmp/journal-heavy.lock"   # the machine-wide heavy lock cleanup.sh waits on
 heavy   = "cargo builds, tests and clippy (the machine has 16 GB)"
+timeout_minutes = 45   # the same limit as the heavy lock's own
 
 [sync]   # sync-base.sh: a Cargo.lock conflict takes main's copy and regenerates it
 lockfiles = [{ path = "Cargo.lock", regen = "cargo update --workspace" }]   # adds what the branch needs, bumps nothing else
@@ -71,6 +74,7 @@ auto          = true
 max_ci_rounds = 2   # lander.sh MAX_CI_ROUNDS
 delete_branch = true
 owner_checks  = ["cla"]  # #220: rerun once, then report; never a fix round
+resolve_conflicts = true   # the supervisor timer resolves conflicts on harness PRs, with or without a run
 
 [commit]
 attribution = "none"   # CLAUDE.md: no Co-Authored-By, no "Generated with Claude Code", no session links
@@ -140,7 +144,7 @@ protected_paths = [".github/workflows/**", ".claude/settings*.json", ".claude/ho
 command = "cargo build --workspace --all-targets"
 
 [flaky]   # a failing nextest test is rerun on main and once more on the branch before it costs a fix round
-rerun        = "cargo nextest run --workspace --no-fail-fast -E 'test(={test})'"
+rerun        = "scripts/harness/rerun-test.sh '{test}'"
 test_pattern = '^\s+FAIL \[ *[0-9.]+s\] (?:\( *\d+/\d+\) )?\S+ (\S+)'
 
 [postmerge]   # daily: the full gate (not --changed) on main, then bisect and revert

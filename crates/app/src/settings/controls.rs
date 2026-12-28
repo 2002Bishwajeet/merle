@@ -1,0 +1,773 @@
+//! What every settings view is built from (docs/DESIGN.md, "Settings"): groups of rows in one column,
+//! the controls that save themselves, inline forms and fingerprints. The `gallery` shows each part.
+
+use std::rc::Rc;
+
+use engine::Settings;
+use gpui_kit::assets::IconName;
+use gpui_kit::base;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, ThemeStyled as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    Anchor, AnyElement, App, Axis, ClickEvent, Context, Div, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _,
+};
+
+use super::SettingsScreen;
+use crate::components::{error_line, muted_line, small_button};
+use crate::theme::{self, StyledText as _, TextRole};
+
+/// What picking the choice at an index does.
+pub(crate) type Choose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// What opening or closing a row does.
+type Toggle = Box<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
+
+impl SettingsScreen {
+    /// A 28×16 switch for a setting, `cta` when on, that saves itself.
+    pub(super) fn toggle(
+        &self,
+        id: impl Into<SharedString>,
+        on: bool,
+        enabled: bool,
+        set: impl Fn(&mut Settings, bool) + 'static,
+        cx: &Context<Self>,
+    ) -> Switch {
+        let id = id.into();
+        Switch::new(id.clone())
+            .small()
+            .checked(on)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                let on = *on;
+                this.save(id.clone(), |settings| set(settings, on), cx);
+            }))
+    }
+
+    /// A row with a [`toggle`](Self::toggle), and under it why the last change of it wasn't saved.
+    pub(super) fn switch_row(
+        &self,
+        id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        on: bool,
+        enabled: bool,
+        set: impl Fn(&mut Settings, bool) + 'static,
+        cx: &Context<Self>,
+    ) -> Row {
+        let (id, name) = (id.into(), name.into());
+        let failed = self.failed(&id, cx);
+        Row::new(name.clone())
+            .disabled(!enabled)
+            .control(self.toggle(id, on, enabled, set, cx).accessibility_label(name))
+            .failed(failed)
+    }
+
+    /// A group of [`radios`] for a setting that is `current`, one for each of `options`: a value, its
+    /// key, its name and what it does.
+    pub(super) fn radio_setting<T: Copy + PartialEq + 'static>(
+        &self,
+        (id, title): (&'static str, &'static str),
+        current: T,
+        options: &[(T, &'static str, &'static str, &'static str)],
+        set: fn(&mut Settings, T),
+        cx: &Context<Self>,
+    ) -> Group {
+        let choices = options
+            .iter()
+            .map(|&(_, key, name, line)| Choice::new(format!("{id}-{key}"), name, line));
+        let chosen = options.iter().position(|&(value, ..)| value == current);
+        let values = options.iter().map(|&(value, ..)| value).collect();
+        Group::new(title)
+            .child(radios(id, choices, chosen, self.choose(id, values, set, cx), cx))
+            .children(self.failed(id, cx))
+    }
+
+    /// A row for a setting that is `current`, with a menu of `options`: a value, its key and its
+    /// name. Its button says `shown`.
+    pub(super) fn menu_setting<T: Copy + PartialEq + 'static>(
+        &self,
+        (id, name): (impl Into<SharedString>, &'static str),
+        (current, shown): (T, SharedString),
+        options: &[(T, String, SharedString)],
+        set: impl Fn(&mut Settings, T) + 'static,
+        cx: &Context<Self>,
+    ) -> Row {
+        let id = id.into();
+        let values = options.iter().map(|(value, ..)| *value).collect();
+        let choose = self.choose(id.clone(), values, set, cx);
+        self.menu_row((id, name), (current, shown), options, choose, cx)
+    }
+
+    /// [`Self::menu_setting`] where `choose` decides what a pick does.
+    pub(super) fn menu_row<T: PartialEq>(
+        &self,
+        (id, name): (SharedString, &'static str),
+        (current, shown): (T, SharedString),
+        options: &[(T, String, SharedString)],
+        choose: Choose,
+        cx: &Context<Self>,
+    ) -> Row {
+        let choices = options
+            .iter()
+            .map(|(_, key, name)| (format!("{id}-{key}").into(), name.clone()))
+            .collect();
+        let chosen = options.iter().position(|(value, ..)| *value == current);
+        Row::new(name).failed(self.failed(&id, cx)).control(choice_menu(
+            menu_button(id, name, shown, cx),
+            choices,
+            chosen,
+            choose,
+        ))
+    }
+
+    /// Saves the one of `values` picked, for the control `id`.
+    pub(super) fn choose<T: Copy + 'static>(
+        &self,
+        id: impl Into<SharedString>,
+        values: Vec<T>,
+        set: impl Fn(&mut Settings, T) + 'static,
+        cx: &Context<Self>,
+    ) -> Choose {
+        let (this, id) = (cx.weak_entity(), id.into());
+        Rc::new(move |at, _, cx| {
+            if let Some(&value) = values.get(at) {
+                this.update(cx, |this, cx| {
+                    this.save(id.clone(), |settings| set(settings, value), cx);
+                })
+                .ok();
+            }
+        })
+    }
+
+    /// Why the last change of the control `id` wasn't saved, to go under it.
+    pub(super) fn failed(&self, id: &str, cx: &App) -> Option<AnyElement> {
+        let (_, reason) = self.failed.as_ref().filter(|(control, _)| control == id)?;
+        Some(
+            error_line(reason.clone(), cx)
+                .id(SharedString::from(format!("failed/{id}")))
+                .test_support()
+                .aria_label(reason.clone())
+                .into_any_element(),
+        )
+    }
+}
+
+/// A view's title, with "Saved" beside it for a while after a change.
+pub(crate) fn view_title(title: &'static str, saved: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .gap(theme.spacing_tokens().md)
+        .child(
+            div()
+                .id("settings-title")
+                .test_support()
+                .aria_label(title)
+                .text_role(TextRole::ViewTitle)
+                .child(title),
+        )
+        .children(saved.then(|| saved_stamp(cx)))
+}
+
+/// What a view says for a while after a control of it saved.
+pub(super) fn saved_stamp(cx: &App) -> impl IntoElement + use<> {
+    done("settings-saved", "Saved", cx)
+}
+
+/// `word` in `ok`, for something just done.
+pub(super) fn done(id: &'static str, word: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(word)
+        .text_role(TextRole::Chrome)
+        .text_color(cx.theme().success)
+        .child(word)
+}
+
+/// A part of a settings view: its title at 16/500 and a `mute` note, both when it has them, over its
+/// content.
+#[derive(IntoElement, Default)]
+pub(crate) struct Group {
+    title: Option<SharedString>,
+    note: Option<SharedString>,
+    children: Vec<AnyElement>,
+}
+
+impl Group {
+    pub(crate) fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: Some(title.into()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    pub(crate) fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+}
+
+impl RenderOnce for Group {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let headed = self.title.is_some() || self.note.is_some();
+        v_flex()
+            .w_full()
+            .gap(space.md)
+            .when(headed, |group| {
+                group.child(
+                    v_flex()
+                        .gap(space.xs)
+                        .children(
+                            self.title
+                                .map(|title| div().text_role(TextRole::SectionTitle).child(title)),
+                        )
+                        .children(
+                            self.note.map(|note| {
+                                muted_line(note, cx).max_w(theme::accounts::settings_note_width())
+                            }),
+                        ),
+                )
+            })
+            .child(v_flex().w_full().gap(space.lg).children(self.children))
+    }
+}
+
+/// `rows` one under another, split by 1 px `line` rules.
+pub(crate) fn rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
+    let line = cx.theme().border;
+    v_flex()
+        .w_full()
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div()
+                .w_full()
+                .when(index > 0, |ruled| ruled.border_t_1().border_color(line))
+                .child(row)
+        }))
+}
+
+/// A row of a settings view, at least 56 px: its name over what it does, and its control at the end.
+/// One that [`opens`](Self::opens) ends in a chevron and shows its body under it while it is open.
+#[derive(IntoElement)]
+pub(crate) struct Row {
+    avatar: Option<AnyElement>,
+    name: SharedString,
+    note: Option<AnyElement>,
+    control: Option<AnyElement>,
+    cells: Option<AnyElement>,
+    failed: Option<AnyElement>,
+    disabled: bool,
+    opens: Option<Opens>,
+}
+
+struct Opens {
+    id: SharedString,
+    focus: Option<FocusHandle>,
+    body: Option<AnyElement>,
+    on_toggle: Toggle,
+}
+
+impl Row {
+    pub(crate) fn new(name: impl Into<SharedString>) -> Self {
+        Self {
+            avatar: None,
+            name: name.into(),
+            note: None,
+            control: None,
+            cells: None,
+            failed: None,
+            disabled: false,
+            opens: None,
+        }
+    }
+
+    pub(crate) fn note(mut self, note: impl IntoElement) -> Self {
+        self.note = Some(note.into_any_element());
+        self
+    }
+
+    pub(crate) fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    /// Before the name.
+    pub(crate) fn avatar(mut self, avatar: impl IntoElement) -> Self {
+        self.avatar = Some(avatar.into_any_element());
+        self
+    }
+
+    /// Makes it a row of a table: its columns after the name. A click on them opens the row too.
+    pub(crate) fn cells(mut self, cells: impl IntoElement) -> Self {
+        self.cells = Some(cells.into_any_element());
+        self
+    }
+
+    /// Why the last change wasn't saved, from [`SettingsScreen::failed`].
+    pub(crate) fn failed(mut self, failed: Option<AnyElement>) -> Self {
+        self.failed = failed;
+        self
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Has a click, Return and Space ask `on_toggle` to open or close the row, whose button is `id`.
+    /// It is open while it has a `body`.
+    pub(crate) fn opens(
+        mut self,
+        id: impl Into<SharedString>,
+        body: Option<impl IntoElement>,
+        on_toggle: impl Fn(bool, &ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.opens = Some(Opens {
+            id: id.into(),
+            focus: None,
+            body: body.map(IntoElement::into_any_element),
+            on_toggle: Box::new(on_toggle),
+        });
+        self
+    }
+
+    /// Gives the button of a row that [`opens`](Self::opens) the focus `focus`, to come back to it.
+    pub(crate) fn focus(mut self, focus: Option<&FocusHandle>) -> Self {
+        if let Some(opens) = &mut self.opens {
+            opens.focus = focus.cloned();
+        }
+        self
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let table_row = self
+            .opens
+            .as_ref()
+            .filter(|_| self.cells.is_some())
+            .map(|opens| SharedString::from(format!("{}/line", opens.id)));
+        let (button, body) = match self.opens {
+            Some(opens) => {
+                let button = open_button(
+                    (opens.id, opens.focus),
+                    self.name.clone(),
+                    opens.body.is_some(),
+                    self.disabled,
+                    opens.on_toggle,
+                    window,
+                    cx,
+                );
+                (Some(button), opens.body)
+            }
+            None => (None, None),
+        };
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let chevron = button.is_some().then(|| {
+            let icon = match body {
+                Some(_) => IconName::ChevronUp,
+                None => IconName::ChevronDown,
+            };
+            Icon::new(icon).flex_shrink_0().text_color(theme.muted_foreground)
+        });
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .truncate()
+                    .text_role(TextRole::Label)
+                    .when(self.disabled, |name| name.text_color(theme.muted_foreground))
+                    .child(self.name),
+            )
+            .children(self.note.map(|note| {
+                div()
+                    .text_role(TextRole::Chrome)
+                    .text_color(theme.muted_foreground)
+                    .child(note)
+            }))
+            .children(self.failed);
+        // The button lies under the words, so the control beside them isn't inside it.
+        let height = match self.cells {
+            Some(_) => theme::agents_row_height(),
+            None => theme::settings_row_height(),
+        };
+        let line = div().relative().w_full().children(button).child(
+            h_flex()
+                .w_full()
+                .min_h(height)
+                .py(space.sm)
+                .gap(space.lg)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(space.md)
+                        .children(self.avatar)
+                        .child(words),
+                )
+                .children(self.cells)
+                .children(
+                    self.control
+                        .map(|control| div().flex_none().block_mouse_except_scroll().child(control)),
+                )
+                .children(chevron),
+        );
+        let line = match table_row {
+            Some(id) => line.id(id).role(Role::Row).into_any_element(),
+            None => line.into_any_element(),
+        };
+        v_flex()
+            .w_full()
+            .child(line)
+            .children(body.map(|body| div().w_full().pb(space.lg).child(body)))
+    }
+}
+
+/// The button a row that opens is, with a focus of its own unless it is given one, 8 px past its
+/// text on both sides.
+fn open_button(
+    (id, focus): (SharedString, Option<FocusHandle>),
+    name: SharedString,
+    open: bool,
+    disabled: bool,
+    on_toggle: impl Fn(bool, &ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> base::AccordionTrigger {
+    let focus = focus.unwrap_or_else(|| {
+        let own = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
+        own.read(cx).clone()
+    });
+    let focus = focus.tab_stop(true);
+    let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    base::AccordionTrigger::new(id)
+        .open(open)
+        .disabled(disabled)
+        .on_change(on_toggle)
+        .aria_label(name)
+        .when(!disabled, |button| {
+            button.track_focus(&focus).hover(|style| style.bg(theme.accent))
+        })
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(-space.sm)
+        .right(-space.sm)
+        .rounded(theme.radius)
+        .when(keyboard, |button| button.focus_ring_style(window, cx))
+}
+
+/// One of the few things a setting can be: what it is and what that does.
+pub(crate) struct Choice {
+    id: SharedString,
+    name: SharedString,
+    line: SharedString,
+    disabled: bool,
+}
+
+impl Choice {
+    pub(crate) fn new(
+        id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        line: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            line: line.into(),
+            disabled: false,
+        }
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// What a screen reader says for it.
+    fn spoken(&self) -> String {
+        format!("{}. {}", self.name, self.line)
+    }
+
+    fn words(&self, name: TextRole, chosen: bool, cx: &App) -> Div {
+        let theme = cx.theme();
+        v_flex()
+            .min_w_0()
+            .child(
+                div()
+                    .text_role(name)
+                    .when(chosen, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .when(self.disabled, |name| name.text_color(theme.muted_foreground))
+                    .child(self.name.clone()),
+            )
+            .child(muted_line(self.line.clone(), cx))
+    }
+}
+
+/// Radios with a line under each that says what it does. Their focus ring stands 4 px clear of them.
+pub(crate) fn radios(
+    id: impl Into<SharedString>,
+    choices: impl IntoIterator<Item = Choice>,
+    chosen: Option<usize>,
+    choose: Choose,
+    cx: &App,
+) -> RadioGroup {
+    let space = cx.theme().spacing_tokens();
+    RadioGroup::new(id.into())
+        .selected_index(chosen)
+        .on_click(move |at, window, cx| choose(*at, window, cx))
+        .mx(-space.xs)
+        .children(choices.into_iter().map(|choice| {
+            Radio::new(choice.id.clone())
+                .disabled(choice.disabled)
+                .accessibility_label(choice.spoken())
+                .gap_x(space.md)
+                .px(space.xs)
+                .py(space.xxs)
+                .child(choice.words(TextRole::Label, false, cx))
+        }))
+}
+
+/// A choice a picture explains, `picture` over its name; the chosen one has a 2 px `cta` ring.
+#[derive(IntoElement)]
+struct Tile {
+    choice: Choice,
+    picture: AnyElement,
+    chosen: bool,
+    /// Its place among all of them, counted from 0.
+    place: (usize, usize),
+    choose: Choose,
+}
+
+/// Picture tiles side by side.
+pub(crate) fn tiles(
+    id: &'static str,
+    tiles: Vec<(Choice, AnyElement)>,
+    chosen: Option<usize>,
+    choose: &Choose,
+    cx: &App,
+) -> base::RadioGroup {
+    let count = tiles.len();
+    base::RadioGroup::new(id)
+        .axis(Axis::Horizontal)
+        .flex()
+        .w_full()
+        .gap(cx.theme().spacing_tokens().lg)
+        .children(tiles.into_iter().enumerate().map(|(at, (choice, picture))| Tile {
+            choice,
+            picture,
+            chosen: chosen == Some(at),
+            place: (at, count),
+            choose: choose.clone(),
+        }))
+}
+
+impl RenderOnce for Tile {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            choice,
+            picture,
+            chosen,
+            place: (at, count),
+            choose,
+        } = self;
+        let focus = window
+            .use_keyed_state(choice.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
+        let theme = cx.theme();
+        let edge = div()
+            .absolute()
+            .inset_0()
+            .rounded(theme.radius_lg)
+            .map(|edge| match chosen {
+                true => edge.border_2().border_color(theme.primary),
+                false => edge.border_1().border_color(theme.border),
+            })
+            .when(!chosen && !choice.disabled, |edge| {
+                edge.group_hover(choice.id.clone(), |edge| {
+                    edge.border_color(theme.muted_foreground)
+                })
+            });
+        let frame = div()
+            .relative()
+            .w_full()
+            .h(theme::settings_tile_height())
+            .rounded(theme.radius_lg)
+            .bg(theme.sidebar)
+            .when(choice.disabled, |frame| frame.opacity(0.5))
+            .when(keyboard, |frame| frame.focus_ring_style(window, cx))
+            .child(picture)
+            .child(edge);
+        base::Radio::new(choice.id.clone())
+            .checked(chosen)
+            .disabled(choice.disabled)
+            .track_focus(&focus)
+            .set_position(at + 1, count)
+            .accessibility_label(choice.spoken())
+            .on_change(move |_, _, window, cx| choose(at, window, cx))
+            .group(choice.id.clone())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(theme.spacing_tokens().sm)
+            .child(frame)
+            .child(choice.words(TextRole::List, chosen, cx))
+    }
+}
+
+/// The 32 px button that shows what a setting `name` is; [`choice_menu`] gives it its menu.
+pub(crate) fn menu_button(
+    id: impl Into<SharedString>,
+    name: &'static str,
+    value: impl Into<SharedString>,
+    cx: &App,
+) -> Button {
+    let value = value.into();
+    small_button(id, value.clone(), cx)
+        .dropdown_caret(true)
+        .accessibility_label(format!("{name}: {value}"))
+}
+
+/// `button` with a menu of `choices` (element id and label), the one at `chosen` ticked.
+pub(crate) fn choice_menu(
+    button: Button,
+    choices: Vec<(SharedString, SharedString)>,
+    chosen: Option<usize>,
+    choose: Choose,
+) -> impl IntoElement {
+    button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        choices.iter().enumerate().fold(menu, |menu, (at, (id, label))| {
+            let (id, shown, choose) = (id.clone(), label.clone(), choose.clone());
+            menu.item(
+                PopupMenuItem::element(move |_, _| {
+                    h_flex()
+                        .id(id.clone())
+                        .test_support()
+                        .h(theme::accounts::menu_item_height())
+                        .child(shown.clone())
+                })
+                .accessibility_label(label.clone())
+                .checked(chosen == Some(at))
+                .on_click(move |_, window, cx| choose(at, window, cx)),
+            )
+        })
+    })
+}
+
+/// One option of a segmented control: the chosen one on `selected` in `ink`, the others on
+/// `sheet` in `mute`.
+pub(crate) fn segment(id: impl Into<SharedString>, label: &'static str, chosen: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    let (fill, text) = if chosen {
+        (theme::selected_fill(theme), theme.foreground)
+    } else {
+        (theme.background, theme.muted_foreground)
+    };
+    Button::new(id.into())
+        .label(label)
+        .selected(chosen)
+        .bg(fill)
+        .text_color(text)
+}
+
+/// A menu item's click handler that runs `action` on the settings view while it is open, with the
+/// focus back in the view first, so a dialog `action` opens returns it there and Esc still leaves.
+pub(super) fn on_screen(
+    this: &WeakEntity<SettingsScreen>,
+    action: impl Fn(&mut SettingsScreen, &mut Window, &mut Context<SettingsScreen>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let this = this.clone();
+    move |_, window, cx| {
+        this.update(cx, |this, cx| {
+            this.focus.focus(window, cx);
+            action(this, window, cx);
+        })
+        .ok();
+    }
+}
+
+/// `control` under its 14/500 label, 8 px above it.
+pub(super) fn labelled(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .gap(cx.theme().spacing_tokens().sm)
+        .child(div().text_role(TextRole::Label).child(label.into()))
+        .child(control)
+}
+
+/// The Cancel and confirm buttons that end an inline form.
+pub(super) fn form_buttons(
+    (id, confirm): (&'static str, &'static str),
+    busy: Option<&'static str>,
+    on_cancel: impl Fn(&mut SettingsScreen, &mut Window, &mut Context<SettingsScreen>) + 'static,
+    on_confirm: impl Fn(&mut SettingsScreen, &mut Window, &mut Context<SettingsScreen>) + 'static,
+    cx: &Context<SettingsScreen>,
+) -> Div {
+    h_flex()
+        .justify_end()
+        .gap(cx.theme().spacing_tokens().sm)
+        .child(
+            Button::new(SharedString::from(format!("cancel-{id}")))
+                .ghost()
+                .label("Cancel")
+                .disabled(busy.is_some())
+                .on_click(cx.listener(move |this, _, window, cx| on_cancel(this, window, cx))),
+        )
+        .child(
+            Button::new(SharedString::from(format!("finish-{id}")))
+                .primary()
+                .label(busy.unwrap_or(confirm))
+                .disabled(busy.is_some())
+                .on_click(cx.listener(move |this, _, window, cx| on_confirm(this, window, cx))),
+        )
+}
+
+/// `text`, a fingerprint or key, in monospace.
+pub(super) fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .child(text.into())
+}
+
+/// A fingerprint in monospace, grouped in fours, five groups to a line as OpenPGP tools show one.
+pub(crate) fn fingerprint(fingerprint: &str, cx: &App) -> Div {
+    let spaced = spaced(fingerprint);
+    let groups: Vec<&str> = spaced.split(' ').collect();
+    v_flex().children(groups.chunks(5).map(|line| mono(line.join(" "), cx)))
+}
+
+/// A fingerprint in groups of four, as people read them out.
+pub(super) fn spaced(fingerprint: &str) -> String {
+    fingerprint
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| String::from_utf8_lossy(chunk))
+        .collect::<Vec<_>>()
+        .join(" ")
+}

@@ -3,6 +3,10 @@
 use mail_mime::sanitize_html;
 use proptest::prelude::*;
 
+mod safety;
+
+use safety::violation;
+
 const TAGS: &[&str] = &[
     "a",
     "b",
@@ -74,6 +78,12 @@ const VALUES: &[&str] = &[
     "background:url(javascript:alert(1))",
     "width:expression(alert(1))",
     "\\75 rl(x)",
+    "background-image:image-set('https://example.com/p.png' 1x)",
+    "background:IMAGE-SET(url(http://example.com/p.png) 2x)",
+    "https://example.com/a.png 1x, //example.com/b.png 2x",
+    "//example.com/p.png 2x",
+    "background:url(//example.com/x)",
+    "background:url('https://example.com/x'), url(cid:img1)",
     "",
 ];
 
@@ -119,34 +129,6 @@ fn html() -> impl Strategy<Value = String> {
 /// out of it, and tables, which foster-parent misplaced content (#230).
 const UNSTABLE: &[&str] = &["form", "object", "svg", "math", "template", "table"];
 
-/// Attributes whose value is fetched or followed as a URL.
-const URL_ATTRIBUTES: &[&str] = &[
-    "href",
-    "src",
-    "background",
-    "action",
-    "formaction",
-    "xlink:href",
-    "srcset",
-    "cite",
-    "poster",
-];
-
-/// Whether a tag of ammonia's output, lower-cased and without its `<` and `>`, is a script, has an
-/// event handler or a `javascript:` URL.
-fn unsafe_tag(tag: &str) -> bool {
-    let (name, attributes) = tag.split_once(' ').unwrap_or((tag, ""));
-    let pieces: Vec<&str> = attributes.split('"').collect();
-    name == "script"
-        || pieces.chunks(2).any(|pair| {
-            let attribute = pair[0].trim().trim_end_matches('=');
-            let value = pair.get(1).copied().unwrap_or_default();
-            attribute.starts_with("on")
-                || (URL_ATTRIBUTES.contains(&attribute) && value.trim().starts_with("javascript:"))
-                || (attribute == "style" && value.contains("url(javascript:"))
-        })
-}
-
 /// `html` with each tag's attributes in sorted order: ammonia moves the last attribute into the
 /// place of one it drops, so a second pass may order the same attributes differently.
 fn sorted_attributes(html: &str) -> String {
@@ -167,14 +149,12 @@ fn sorted_attributes(html: &str) -> String {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
     #[test]
     fn prop_sanitize_safe_and_idempotent(html in html()) {
         let clean = sanitize_html(&html, &[]);
-        let lower = clean.html.to_ascii_lowercase();
-        // Text is escaped, so every `<` opens a tag; `<noscript>` keeps its markup as such text.
-        for tag in lower.split('<').skip(1).map(|rest| rest.split('>').next().unwrap_or(rest)) {
-            prop_assert!(!unsafe_tag(tag), "{}", clean.html);
-        }
+        prop_assert_eq!(violation(&clean.html), None, "{}", clean.html);
         // A resource URL becomes a `remote:` or `attachment:` placeholder that only the first pass
         // can resolve, so cleaning the output again drops it.
         let input = html.to_ascii_lowercase();
@@ -186,6 +166,38 @@ proptest! {
     }
 }
 
+fn unsafe_tag(tag: &str) -> bool {
+    violation(&format!("<{tag}>")).is_some()
+}
+
+#[test]
+fn fetchable_url_spots_unrewritten_urls() {
+    for tag in [
+        "img src=\"http://a.example/x\"",
+        "img src=\"//a.example/x\"",
+        "link href=\"https://a.example/x.css\"",
+        "td background=\"x\"",
+        "img srcset=\"https://a.example/x 1x\"",
+        "div style=\"background:url(//a.example/x)\"",
+        "div style=\"background-image:image-set('x' 1x)\"",
+        "IMG alt='>' SRC=http://a.example/x",
+        "td style='background:URL(&quot;//a.example/x&quot;)'",
+    ] {
+        assert!(unsafe_tag(tag), "{tag}");
+    }
+    for tag in [
+        "img src=\"remote:0\"",
+        "img src=\"attachment:12\"",
+        "img src=\"\"",
+        "link href=\"remote:1\"",
+        "a href=\"https://a.example/\"",
+        "div style=\"background:url(remote:0), url()\"",
+        "div style=\"color:red\"",
+    ] {
+        assert!(!unsafe_tag(tag), "{tag}");
+    }
+}
+
 #[test]
 fn unsafe_tag_spots_scripts_handlers_and_javascript_urls() {
     for tag in [
@@ -193,6 +205,9 @@ fn unsafe_tag_spots_scripts_handlers_and_javascript_urls() {
         "img src=\"x\" onerror=\"alert(1)\"",
         "a href=\" javascript:alert(1)\"",
         "div style=\"background:url(javascript:alert(1))\"",
+        "a href=\"java&Tab;script:alert(1)\"",
+        "b/onclick=alert(1)",
+        "style",
     ] {
         assert!(unsafe_tag(tag), "{tag}");
     }

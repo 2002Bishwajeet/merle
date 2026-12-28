@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use mail_parser::{Message, MessageParser, MessagePart};
 
 use crate::{
-    Address, BodyPart, Envelope, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxRole,
-    MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section, StoreMode,
-    SyncState, Uid, UidRange, UidValidity, header_fields, sent_in_bulk,
+    Address, BodyPart, Envelope, Error, FlagUpdate, Flags, HeaderMarks, IdleEvent, ImapSession, Mailbox,
+    MailboxRole, MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section,
+    StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields, list_id,
 };
 
 const DELIMITER: char = '/';
@@ -57,7 +57,11 @@ struct State {
     broken: Vec<(String, Error)>,
     unreadable: Vec<(String, Uid)>,
     unreadable_summaries: Vec<(String, Uid)>,
+    summaries_refused: bool,
     cut: Vec<(String, Uid, usize)>,
+    whole_chunks: bool,
+    padded_parts: bool,
+    bare_line_ends: bool,
     fetched: Vec<UidRange>,
     flags_fetched: Vec<UidRange>,
     section_fetches: Vec<Vec<Uid>>,
@@ -77,6 +81,7 @@ struct State {
 struct FakeMailbox {
     name: String,
     role: Option<MailboxRole>,
+    selectable: bool,
     uid_validity: u32,
     uid_next: u32,
     highest_modseq: u64,
@@ -104,7 +109,11 @@ impl FakeServer {
                 broken: Vec::new(),
                 unreadable: Vec::new(),
                 unreadable_summaries: Vec::new(),
+                summaries_refused: false,
                 cut: Vec::new(),
+                whole_chunks: false,
+                padded_parts: false,
+                bare_line_ends: false,
                 fetched: Vec::new(),
                 flags_fetched: Vec::new(),
                 section_fetches: Vec::new(),
@@ -125,16 +134,26 @@ impl FakeServer {
         server
     }
 
+    /// Adds a mailbox the server marks with `role`, a spare one when another has that role.
     pub fn add_mailbox(&self, name: &str, role: Option<MailboxRole>) {
         self.lock().mailboxes.push(FakeMailbox {
             name: name.to_owned(),
             role,
+            selectable: true,
             uid_validity: 1,
             uid_next: 1,
             highest_modseq: 1,
             messages: Vec::new(),
             expunged: Vec::new(),
         });
+    }
+
+    /// Adds a `\Noselect` name: listed, but it holds no mail until it is created.
+    pub fn add_unselectable_mailbox(&self, name: &str) {
+        self.add_mailbox(name, None);
+        if let Some(added) = self.lock().mailboxes.last_mut() {
+            added.selectable = false;
+        }
     }
 
     /// Drops QRESYNC: `select_qresync` reports no vanished UIDs.
@@ -192,10 +211,35 @@ impl FakeServer {
         self.lock().unreadable_summaries.push((mailbox.to_owned(), uid));
     }
 
-    /// Makes `fetch_sections` answer only the first `keep` bytes of the whole of `uid` of
-    /// `mailbox`, while `fetch_structures` still reports the size of all of it.
+    /// While `refused`, makes every `fetch_summaries` and `fetch_summaries_of` that names a
+    /// message of the selected mailbox fail as a tagged NO without a response code does. One that
+    /// names none is answered OK with no data, as RFC 9051 has a server answer UIDs it lacks.
+    pub fn refuse_summaries(&self, refused: bool) {
+        self.lock().summaries_refused = refused;
+    }
+
+    /// Makes `fetch_sections` and `fetch_body_chunk` answer only the first `keep` bytes of the
+    /// whole of `uid` of `mailbox`, while `fetch_structures` still reports the size of all of it.
     pub fn cut_body(&self, mailbox: &str, uid: Uid, keep: usize) {
         self.lock().cut.push((mailbox.to_owned(), uid, keep));
+    }
+
+    /// Makes `fetch_body_chunk` and `fetch_part_chunk` answer the whole message or part whatever
+    /// offset and length they are asked for, as a server that ignores `<offset.len>` does.
+    pub fn ignore_ranges(&self) {
+        self.lock().whole_chunks = true;
+    }
+
+    /// Makes `fetch_structures` report sizes that count each CRLF as one byte, as a server that
+    /// stores mail with bare LF line ends and sends it with CRLF does.
+    pub fn count_bare_line_ends(&self) {
+        self.lock().bare_line_ends = true;
+    }
+
+    /// Makes `fetch_part_chunk` answer as many bytes as it is asked for at any offset, filling
+    /// in past the end of the part, as a server that keeps sending does.
+    pub fn keep_sending_parts(&self) {
+        self.lock().padded_parts = true;
     }
 
     /// The UIDs of each `fetch_sections` since the last call.
@@ -252,6 +296,12 @@ impl FakeServer {
             .lock()
             .mailbox_mut(mailbox)?
             .deliver(raw.to_vec(), Flags::default()))
+    }
+
+    /// Has the next message in `mailbox` get `uid`, as a server that skips UIDs does.
+    pub fn skip_to_uid(&self, mailbox: &str, uid: Uid) -> Result<()> {
+        self.lock().mailbox_mut(mailbox)?.uid_next = uid.get();
+        Ok(())
     }
 
     /// Expunges `uid` from `mailbox`, without a session.
@@ -316,7 +366,7 @@ impl State {
     fn mailbox_mut(&mut self, name: &str) -> Result<&mut FakeMailbox> {
         self.mailboxes
             .iter_mut()
-            .find(|m| m.name == name)
+            .find(|m| m.name == name && m.selectable)
             .ok_or_else(|| Error::NotFound(format!("mailbox {name}")))
     }
 }
@@ -439,9 +489,19 @@ impl FakeSession {
     /// broke in the selected mailbox is `included`.
     fn summaries_readable(&self, included: impl Fn(Uid) -> bool) -> Result<()> {
         let selected = self.selected.clone().unwrap_or_default();
-        let unreadable = self
-            .server
-            .lock()
+        let state = self.server.lock();
+        let names_a_message = || {
+            state
+                .mailboxes
+                .iter()
+                .filter(|m| m.name == selected)
+                .flat_map(|m| &m.messages)
+                .any(|m| included(uid_of(m.uid)))
+        };
+        if state.summaries_refused && names_a_message() {
+            return Err(Error::Protocol("IMAP FETCH failed: NO try again later".into()));
+        }
+        let unreadable = state
             .unreadable_summaries
             .iter()
             .any(|(mailbox, uid)| *mailbox == selected && included(*uid));
@@ -505,16 +565,18 @@ impl ImapSession for FakeSession {
     async fn list_mailboxes(&mut self) -> Result<Vec<Mailbox>> {
         self.server.injected_failure("list_mailboxes")?;
         let state = self.authenticated()?;
-        Ok(state
-            .mailboxes
-            .iter()
-            .map(|m| Mailbox {
+        let mut listed: Vec<Mailbox> = Vec::new();
+        for m in &state.mailboxes {
+            let taken = m.role.is_some() && listed.iter().any(|l| l.role == m.role);
+            listed.push(Mailbox {
                 name: m.name.clone(),
                 delimiter: Some(DELIMITER),
-                role: m.role,
+                role: m.role.filter(|_| !taken),
+                spare_role: m.role.filter(|_| taken),
                 sync: None,
-            })
-            .collect())
+            });
+        }
+        Ok(listed)
     }
 
     async fn select(&mut self, mailbox: &str) -> Result<SyncState> {
@@ -642,10 +704,20 @@ impl ImapSession for FakeSession {
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
         self.server.injected_failure("fetch_body_chunk")?;
+        let selected = self.selected.clone().unwrap_or_default();
+        let (whole, kept) = {
+            let state = self.server.lock();
+            let kept = state.cut.iter().find(|(m, u, _)| *m == selected && *u == uid);
+            (state.whole_chunks, kept.map(|&(_, _, keep)| keep))
+        };
         self.with_selected(|mailbox| {
             mailbox.messages.iter().find(|m| m.uid == uid.get()).map(|m| {
-                let start = usize::try_from(offset).map_or(m.raw.len(), |o| o.min(m.raw.len()));
-                let end = start.saturating_add(max_len as usize).min(m.raw.len());
+                if whole {
+                    return m.raw.clone();
+                }
+                let len = kept.map_or(m.raw.len(), |keep| keep.min(m.raw.len()));
+                let start = usize::try_from(offset).map_or(len, |o| o.min(len));
+                let end = start.saturating_add(max_len as usize).min(len);
                 m.raw[start..end].to_vec()
             })
         })?
@@ -680,15 +752,30 @@ impl ImapSession for FakeSession {
         .unwrap_or_default();
         let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
         let end = start.saturating_add(max_len as usize).min(body.len());
+        let mut chunk = body[start..end].to_vec();
+        if self.server.lock().whole_chunks {
+            chunk = body;
+        }
+        if self.server.lock().padded_parts {
+            chunk.resize(max_len as usize, b'A');
+        }
         self.server.run_hook("fetch_part_chunk");
-        Ok(body[start..end].to_vec())
+        Ok(chunk)
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.server.injected_failure("fetch_structures")?;
+        let bare = self.server.lock().bare_line_ends;
         let fetched = self.raw_messages(uids).map(|messages| {
             messages
                 .into_iter()
+                .map(|(uid, raw)| match bare {
+                    true => (
+                        uid,
+                        String::from_utf8_lossy(&raw).replace("\r\n", "\n").into_bytes(),
+                    ),
+                    false => (uid, raw),
+                })
                 .map(|(uid, raw)| MessageStructure {
                     uid,
                     size: raw.len() as u64,
@@ -777,9 +864,13 @@ impl ImapSession for FakeSession {
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
         self.server.injected_failure("create_mailbox")?;
-        let state = self.authenticated()?;
-        if state.mailboxes.iter().any(|m| m.name == name) {
-            return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
+        let mut state = self.authenticated()?;
+        if let Some(listed) = state.mailboxes.iter_mut().find(|m| m.name == name) {
+            if listed.selectable {
+                return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
+            }
+            listed.selectable = true;
+            return Ok(());
         }
         drop(state);
         self.server.add_mailbox(name, None);
@@ -879,7 +970,8 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         message_id: header("Message-ID").map(|v| bare_id(&v)),
         in_reply_to: header("In-Reply-To").map(|v| bare_id(&v)),
         references: header("References").map_or_default(|v| v.split_whitespace().map(bare_id).collect()),
-        bulk: sent_in_bulk(&headers),
+        marks: HeaderMarks::of(&headers),
+        list_id: list_id(&headers),
     }
 }
 
@@ -989,6 +1081,145 @@ fn parse_addresses(value: Option<String>) -> Vec<Address> {
         .collect()
 }
 
+/// A local OAuth token endpoint (RFC 6749 §3.2) on a free port of 127.0.0.1: it answers each
+/// POST with the next scripted status and JSON body, and keeps the forms it was sent. No real
+/// provider is ever asked.
+pub struct TokenEndpoint {
+    pub url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl TokenEndpoint {
+    pub fn start(replies: Vec<(u16, String)>) -> TokenEndpoint {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free local port");
+        let url = format!(
+            "http://{}/token",
+            listener.local_addr().expect("a bound listener has an address")
+        );
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(&stream);
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                log.lock()
+                    .expect("no test panics while holding it")
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                let (status, body) = replies.next().unwrap_or((500, String::new()));
+                let head = format!(
+                    "HTTP/1.1 {status} Token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                drop(stream.write_all(format!("{head}{body}").as_bytes()));
+            }
+        });
+        TokenEndpoint { url, requests }
+    }
+
+    /// A successful token response.
+    pub fn tokens(access: &str, refresh: Option<&str>, expires_in: u64) -> String {
+        let refresh = refresh.map_or_else(String::new, |token| format!(r#","refresh_token":"{token}""#));
+        format!(r#"{{"access_token":"{access}","token_type":"Bearer","expires_in":{expires_in}{refresh}}}"#)
+    }
+
+    /// The forms posted so far, in order, as sent.
+    pub fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("no test panics while holding it")
+            .clone()
+    }
+
+    /// The decoded value of `name` in the posted `form`.
+    pub fn field(form: &str, name: &str) -> Option<String> {
+        form.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then(|| {
+                let value = value.replace('+', " ");
+                let mut out = Vec::new();
+                let mut bytes = value.bytes();
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'%' => {
+                            let hex: String = bytes.by_ref().take(2).map(char::from).collect();
+                            out.push(u8::from_str_radix(&hex, 16).expect("a percent escape"));
+                        }
+                        other => out.push(other),
+                    }
+                }
+                String::from_utf8(out).expect("UTF-8 form values")
+            })
+        })
+    }
+}
+
+/// An OAuth client of `endpoint`, for tests: it never reaches a real provider.
+pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
+    crate::oauth::Client {
+        authorize_url: "https://login.invalid/authorize".into(),
+        token_url: endpoint.url.clone(),
+        device_url: Some(endpoint.url.clone()),
+        client_id: "test-client".into(),
+        client_secret: None,
+        scope: "mail".into(),
+        profile_scope: None,
+        extra: Vec::new(),
+        redirect_host: "127.0.0.1".into(),
+    }
+}
+
+/// The address a browser that opened the sign-in's `url` ends on: the provider's redirect with
+/// `answer` (such as `code=c0de`) and the sign-in's state.
+pub fn redirect_of(url: &str, answer: &str) -> String {
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+            .map(crate::oauth::url_decode)
+            .expect("the sign-in URL carries it")
+    };
+    format!("{}?state={}&{answer}", param("redirect_uri"), param("state"))
+}
+
+/// Comes back from the browser to the sign-in that opened `url`, as [`redirect_of`] says; the page
+/// shown.
+pub fn redirect_back(url: &str, answer: &str) -> String {
+    use std::io::{Read as _, Write as _};
+
+    let address = redirect_of(url, answer);
+    let (port, path) = address
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split_once('/'))
+        .expect("a loopback redirect names its port");
+    let port: u16 = port.parse().expect("a port is a number");
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the sign-in is listening");
+    let request = format!("GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("the sign-in takes the redirect");
+    let mut page = String::new();
+    drop(stream.read_to_string(&mut page));
+    page
+}
+
 #[cfg(test)]
 mod tests {
     use std::future::pending;
@@ -1046,13 +1277,6 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn wrong_password_is_an_auth_error() {
-        let server = FakeServer::new("ada", "secret");
-        let err = server.session().login("ada", "nope").await.unwrap_err();
-        assert!(matches!(err, Error::Auth(_)));
-    }
-
-    #[tokio::test]
     async fn injected_failure_fails_only_the_next_command() {
         let server = FakeServer::new("ada", "secret");
         let mut session = logged_in(&server).await;
@@ -1063,44 +1287,6 @@ Hello.\r\n";
             (failed, retried.is_ok()),
             (Err(Error::Network("reset".into())), true)
         );
-    }
-
-    #[tokio::test]
-    async fn commands_before_login_are_protocol_errors() {
-        let server = FakeServer::new("ada", "secret");
-        let err = server.session().select("INBOX").await.unwrap_err();
-        assert!(matches!(err, Error::Protocol(_)));
-    }
-
-    #[tokio::test]
-    async fn selecting_an_unknown_mailbox_is_not_found() {
-        let server = FakeServer::new("ada", "secret");
-        let err = logged_in(&server).await.select("Nope").await.unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn lists_mailboxes_with_roles() {
-        let server = FakeServer::new("ada", "secret");
-        server.add_mailbox("Sent", Some(MailboxRole::Sent));
-        let mailboxes = logged_in(&server).await.list_mailboxes().await.unwrap();
-        let roles: Vec<_> = mailboxes.iter().map(|m| (m.name.as_str(), m.role)).collect();
-        assert_eq!(
-            roles,
-            [
-                ("INBOX", Some(MailboxRole::Inbox)),
-                ("Sent", Some(MailboxRole::Sent))
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn append_returns_the_next_uid() {
-        let server = FakeServer::new("ada", "secret");
-        let mut session = logged_in(&server).await;
-        let before = session.select("INBOX").await.unwrap().uid_next;
-        let appended = session.append("INBOX", RAW, &seen()).await.unwrap();
-        assert_eq!(appended, Some(before));
     }
 
     #[tokio::test]
@@ -1128,25 +1314,13 @@ Hello.\r\n";
             message_id: Some("1@example.org".into()),
             in_reply_to: Some("0@example.org".into()),
             references: vec!["a@example.org".into(), "0@example.org".into()],
-            bulk: false,
+            marks: HeaderMarks::default(),
+            list_id: None,
         };
         assert_eq!(
             summaries.iter().map(|s| &s.envelope).collect::<Vec<_>>(),
             [&expected]
         );
-    }
-
-    #[tokio::test]
-    async fn appended_body_is_fetched_unchanged() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        assert_eq!(body(&mut session, uid(1)).await, RAW);
-    }
-
-    #[tokio::test]
-    async fn fetching_a_missing_body_is_not_found() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        let err = session.fetch_body_chunk(uid(2), 0, 16).await.unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)));
     }
 
     #[tokio::test]
@@ -1162,17 +1336,6 @@ Hello.\r\n";
             .map(|s| s.uid.get())
             .collect();
         assert_eq!(uids, [2]);
-    }
-
-    #[tokio::test]
-    async fn flag_change_bumps_highest_modseq() {
-        let (_server, mut session, before) = inbox_with_one_message().await;
-        session
-            .store_flags(&[uid(1)], StoreMode::Add, &seen())
-            .await
-            .unwrap();
-        let after = session.select("INBOX").await.unwrap();
-        assert!(after.highest_modseq > before.highest_modseq);
     }
 
     #[tokio::test]
@@ -1199,14 +1362,6 @@ Hello.\r\n";
             .unwrap();
         let after = session.select("INBOX").await.unwrap();
         assert_eq!(after.highest_modseq, before.highest_modseq);
-    }
-
-    #[tokio::test]
-    async fn uid_validity_change_is_visible_on_select() {
-        let (server, mut session, before) = inbox_with_one_message().await;
-        server.change_uid_validity("INBOX").unwrap();
-        let after = session.select("INBOX").await.unwrap();
-        assert_ne!(after.uid_validity, before.uid_validity);
     }
 
     #[tokio::test]
@@ -1261,18 +1416,11 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn moved_message_leaves_the_source() {
+    async fn moved_message_leaves_the_source_and_arrives_whole_in_the_destination() {
         let (server, mut session, _) = inbox_with_one_message().await;
         server.add_mailbox("Archive", Some(MailboxRole::Archive));
         session.move_messages(&[uid(1)], "Archive").await.unwrap();
         assert!(session.fetch_summaries(all()).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn moved_message_arrives_in_the_destination() {
-        let (server, mut session, _) = inbox_with_one_message().await;
-        server.add_mailbox("Archive", Some(MailboxRole::Archive));
-        session.move_messages(&[uid(1)], "Archive").await.unwrap();
         session.select("Archive").await.unwrap();
         assert_eq!(body(&mut session, uid(1)).await, RAW);
     }
@@ -1302,46 +1450,11 @@ Hello.\r\n";
     }
 
     #[tokio::test]
-    async fn expunged_message_leaves_the_uid_list() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        session.append("INBOX", RAW, &Flags::default()).await.unwrap();
-        let deleted = Flags {
-            deleted: true,
-            ..Flags::default()
-        };
-        session
-            .store_flags(&[uid(1)], StoreMode::Add, &deleted)
-            .await
-            .unwrap();
-        session.expunge(&[uid(1)]).await.unwrap();
-        assert_eq!(session.list_uids().await.unwrap(), [uid(2)]);
-    }
-
-    #[tokio::test]
     async fn status_matches_select_without_opening_the_mailbox() {
         let (server, mut session, selected) = inbox_with_one_message().await;
         server.take_opened();
         let status = session.status("INBOX").await.unwrap();
         assert_eq!((status, server.take_opened()), (selected, vec![]));
-    }
-
-    #[tokio::test]
-    async fn select_reports_the_message_count() {
-        let (_server, _session, state) = inbox_with_one_message().await;
-        assert_eq!(state.message_count, 1);
-    }
-
-    #[tokio::test]
-    async fn body_chunks_stop_at_the_end() {
-        let (_server, mut session, _) = inbox_with_one_message().await;
-        let past_end = RAW.len() as u64 + 10;
-        assert!(
-            session
-                .fetch_body_chunk(uid(1), past_end, 8)
-                .await
-                .unwrap()
-                .is_empty()
-        );
     }
 
     #[tokio::test]

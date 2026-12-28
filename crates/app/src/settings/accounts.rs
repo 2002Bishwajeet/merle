@@ -1,0 +1,319 @@
+//! Settings › Accounts (docs/DESIGN.md, "Settings"): a row for each account with what is wrong and
+//! its fix, and a way to add one.
+
+use std::time::SystemTime;
+
+use engine::AccountId;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _,
+};
+use jiff::tz::TimeZone;
+
+use super::controls::{Group, on_screen, rows};
+use super::{Check, SettingsEvent, SettingsScreen};
+use crate::account_trouble::Trouble;
+use crate::components::{Avatar, Hint, Hinted as _, address_line, muted_line, page_field, small_button};
+use crate::dates;
+use crate::mail::{AccountState, Status};
+use crate::photo_dialog;
+use crate::theme::{self, StyledText as _, TextRole};
+
+/// An account's name being typed in its row.
+pub(super) struct Renaming {
+    account: AccountId,
+    name: Entity<InputState>,
+    _events: Subscription,
+}
+
+impl SettingsScreen {
+    pub(super) fn accounts(&mut self, window: &Window, cx: &Context<Self>) -> Vec<Group> {
+        let accounts = self.mail.read(cx).accounts();
+        for state in accounts {
+            self.menus
+                .entry(state.account.id)
+                .or_insert_with(|| cx.focus_handle());
+        }
+        let listed = accounts.iter().map(|state| self.account_row(state, window, cx));
+        vec![Group::default().child(rows(listed.chain([Self::add_row(cx)]), cx))]
+    }
+
+    fn add_row(cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let button = Button::new("settings-add-account")
+            .ghost()
+            .mt(space.sm)
+            .ml(-space.sm)
+            .h(theme::accounts::settings_add_height())
+            .px(space.sm)
+            .rounded(theme::accounts::control_radius())
+            .accessibility_label("Add account")
+            .child(
+                h_flex()
+                    .gap(space.lg)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(theme::accounts::settings_avatar())
+                            .rounded(theme.radius_full())
+                            .bg(theme.muted)
+                            .child(Icon::new(IconName::Plus)),
+                    )
+                    .child(div().text_role(TextRole::Label).child("Add account")),
+            )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::AddAccount)));
+        h_flex().child(button).into_any_element()
+    }
+
+    /// An account: its name and address, when it last synced or what stops it, the fix, and a menu
+    /// of what else can be done to it.
+    fn account_row(&self, state: &AccountState, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let id = state.account.id;
+        let (title, email) = (state.title(), state.email());
+        let trouble = Trouble::of(state);
+        let renaming = self.renaming.as_ref().filter(|renaming| renaming.account == id);
+        let line = match (&trouble, state.synced_at) {
+            (Some(trouble), _) => trouble.line(cx).into_any_element(),
+            (None, Some(at)) if state.status == Status::UpToDate => {
+                let at = dates::short(at, SystemTime::now(), &TimeZone::system());
+                muted_line(format!("Updated {at}"), cx).into_any_element()
+            }
+            _ => {
+                let line = state.status_line().unwrap_or_else(|| "Up to date".to_owned());
+                muted_line(line, cx).truncate().into_any_element()
+            }
+        };
+        let strong = |text: Div| text.text_role(TextRole::List).font_weight(FontWeight::SEMIBOLD);
+        let name = match renaming {
+            Some(renaming) => self.name_field(&renaming.name, window, cx).into_any_element(),
+            None if title != email => h_flex()
+                .gap(space.sm)
+                .child(
+                    strong(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(theme::accounts::rename_width())
+                            .truncate(),
+                    )
+                    .child(title.clone()),
+                )
+                .child(
+                    address_line(&email)
+                        .text_role(TextRole::List)
+                        .text_color(theme.muted_foreground),
+                )
+                .into_any_element(),
+            None => strong(address_line(&email)).into_any_element(),
+        };
+        let button = match (renaming, trouble) {
+            (Some(_), _) => Some(
+                small_button("save-name", "Save", cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))),
+            ),
+            (None, Some(trouble)) => {
+                let fix = trouble.fix;
+                let button = small_button(format!("fix-account-{}", id.0), fix.label(), cx)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::FixAccount(id, fix))));
+                Some(button)
+            }
+            (None, None) => None,
+        };
+        h_flex()
+            .id(account_id(id))
+            .test_support()
+            .w_full()
+            .min_h(theme::accounts::account_row_height())
+            .py(space.sm)
+            .gap(space.lg)
+            .child(
+                Avatar::new(&title, &email)
+                    .photo(state.photo.clone())
+                    .large(theme::accounts::settings_avatar(), TextRole::PaneTitle),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name)
+                    .child(line)
+                    .children(self.check_line(id, cx))
+                    .children(self.failed(&account_id(id), cx)),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(space.lg)
+                    .children(button)
+                    .child(self.account_menu(state, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// How the connection test went.
+    fn check_line(&self, account: AccountId, cx: &App) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme();
+        let (line, colour): (SharedString, _) = match self.checks.get(&account)? {
+            Check::Running => ("Connecting\u{2026}".into(), theme.muted_foreground),
+            Check::Passed => (
+                "Connected. The server accepted the login.".into(),
+                theme.muted_foreground,
+            ),
+            Check::Failed(error) => (error.clone(), theme.danger),
+        };
+        Some(
+            div()
+                .id(SharedString::from(format!("account-check-{}", account.0)))
+                .test_support()
+                .text_role(TextRole::Chrome)
+                .text_color(colour)
+                .child(line),
+        )
+    }
+
+    /// The account's `⋯` menu: test the connection, edit its servers, rename it, give it
+    /// a photo, and last, apart and in `error`, remove it.
+    fn account_menu(&self, state: &AccountState, cx: &Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let id = state.account.id;
+        let label: SharedString = state.label().into();
+        let testing = matches!(self.checks.get(&id), Some(Check::Running));
+        Button::new(SharedString::from(format!("account-menu-{}", id.0)))
+            .ghost()
+            .size(theme::control_height())
+            .rounded(theme::accounts::small_radius())
+            .icon(Icon::new(IconName::Ellipsis))
+            .when_some(self.menus.get(&id), Button::track_focus)
+            .accessibility_label(format!("{label} actions"))
+            .hint(Hint::new("Account actions"), cx)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let label = label.clone();
+                let item = |action, icon, text| item(format!("{action}-account-{}", id.0), icon, text, false);
+                menu.item(
+                    item("test", IconName::Plug, "Test connection")
+                        .disabled(testing)
+                        .on_click(on_screen(&this, move |this, _, cx| this.check(id, cx))),
+                )
+                .item(
+                    item("edit", IconName::Server, "Edit account\u{2026}").on_click(on_screen(
+                        &this,
+                        move |_, _, cx| {
+                            cx.emit(SettingsEvent::EditAccount(id));
+                        },
+                    )),
+                )
+                .item(item("rename", IconName::Pencil, "Rename").on_click(on_screen(
+                    &this,
+                    move |this, window, cx| {
+                        this.rename(id, window, cx);
+                    },
+                )))
+                .item(
+                    item("photo", IconName::Image, "Your photo\u{2026}").on_click(on_screen(
+                        &this,
+                        move |this, window, cx| {
+                            if let Some(button) = this.menus.get(&id) {
+                                photo_dialog::open(this.mail.clone(), id, button, window, cx);
+                            }
+                        },
+                    )),
+                )
+                .separator()
+                .item(
+                    self::item(
+                        format!("remove-account-{}", id.0),
+                        IconName::Trash,
+                        "Remove account\u{2026}",
+                        true,
+                    )
+                    .on_click(on_screen(&this, move |this, window, cx| {
+                        this.confirm_remove(id, label.clone(), window, cx);
+                    })),
+                )
+            })
+    }
+
+    /// Turns the account's name into a field, filled in with it.
+    fn rename(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = self.mail.read(cx).accounts();
+        let Some(state) = accounts.iter().find(|state| state.account.id == account) else {
+            return;
+        };
+        let (name, email) = (state.account.name.clone().unwrap_or_default(), state.email());
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(name).placeholder(email));
+        name.update(cx, |name, cx| name.focus(window, cx));
+        let events = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.save_name(window, cx);
+            }
+        });
+        self.renaming = Some(Renaming {
+            account,
+            name,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn name_field(&self, name: &Entity<InputState>, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let field = page_field(name, false, false, window, cx)
+            .rounded(theme::accounts::small_radius())
+            .px(cx.theme().spacing_tokens().sm)
+            .aria_label("Account name");
+        div()
+            .id("account-name")
+            .test_support()
+            .w(theme::accounts::rename_width())
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.stop_renaming(window, cx)))
+            .child(gpui_kit::Styled::h(field, theme::control_height()))
+    }
+
+    fn stop_renaming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = &self.renaming else { return };
+        let (account, name) = (renaming.account, renaming.name.read(cx).value().to_string());
+        let renamed = self
+            .mail
+            .update(cx, |mail, cx| mail.rename_account(account, &name, cx));
+        self.report(account_id(account), renamed, cx);
+        self.stop_renaming(window, cx);
+    }
+}
+
+/// The id of an account's row.
+fn account_id(account: AccountId) -> SharedString {
+    format!("account-{}", account.0).into()
+}
+
+/// A menu item found by `id`, in `error` when it destroys something.
+pub(crate) fn item(id: String, icon: IconName, label: &'static str, destroys: bool) -> PopupMenuItem {
+    let id = SharedString::from(id);
+    PopupMenuItem::element(move |_, cx| {
+        let theme = cx.theme();
+        h_flex()
+            .id(id.clone())
+            .test_support()
+            .h(theme::accounts::menu_item_height())
+            .gap(theme.spacing_tokens().sm)
+            .when(destroys, |item| item.text_color(theme.danger))
+            .child(Icon::new(icon))
+            .child(label)
+    })
+    .accessibility_label(label)
+}

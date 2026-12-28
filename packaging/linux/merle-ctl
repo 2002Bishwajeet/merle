@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs a command of merle-server with the root key that only a systemd unit gets, as root:
+#   merle-ctl account add ada@example.org
+#   merle-ctl --help
+# It is a unit of its own, so it works beside merle-server.service. At a terminal it gets one of its own (--pty), and in a
+# script the pipes it is given (--pipe), so a password can be piped in.
+exec systemd-run --quiet --collect --wait --pty --pipe --expand-environment=no \
+    --description="Merle command" \
+    --property=User=merle \
+    --property=StateDirectory=merle \
+    --property=StateDirectoryMode=0700 \
+    --property=UMask=0077 \
+    --property=LoadCredentialEncrypted=merle-root-key:/etc/credstore.encrypted/merle-root-key \
+    --property=LoadCredential=merle-root-key-sealed:/etc/credstore.encrypted/merle-root-key \
+    --property=LimitCORE=0 \
+    --property=ProtectSystem=strict \
+    --property=ProtectHome=yes \
+    --property=NoNewPrivileges=yes \
+    --property=PrivateTmp=yes \
+    /usr/bin/merle-server "$@" --profile /var/lib/merle

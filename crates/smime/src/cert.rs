@@ -29,6 +29,7 @@ use x509_cert::ext::pkix::{
     BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName, SubjectKeyIdentifier,
 };
 use x509_cert::name::Name;
+use zeroize::Zeroizing;
 
 use crate::{Error, Result};
 
@@ -494,7 +495,7 @@ fn platform_roots() -> Vec<Certificate> {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     /// The PKCS#8 DER private key.
-    key: Vec<u8>,
+    key: Zeroizing<Vec<u8>>,
     /// The certificate of `key` first, then the rest of its chain.
     chain: Vec<Certificate>,
 }
@@ -534,12 +535,14 @@ impl Identity {
 
     /// The identity [`Identity::key_der`] and [`Identity::chain_der`] wrote.
     pub fn from_parts(key: Vec<u8>, chain: &[u8]) -> Result<Identity> {
+        let key = Zeroizing::new(key);
         Identity::new(key, certificates(chain)?)
     }
 
     /// `key` with `certs`, each once, since a signature can't carry a certificate twice, and
     /// ordered with the key's own certificate first.
-    pub(crate) fn new(key: Vec<u8>, certs: Vec<Certificate>) -> Result<Identity> {
+    pub(crate) fn new(key: impl Into<Zeroizing<Vec<u8>>>, certs: Vec<Certificate>) -> Result<Identity> {
+        let key = key.into();
         let public = RsaPrivateKey::from_pkcs8_der(&key)
             .map_err(|_| Error::Unsupported("a private key that isn't RSA".into()))?
             .to_public_key();

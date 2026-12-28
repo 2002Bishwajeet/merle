@@ -1,0 +1,104 @@
+# Sending identities (#92) on a demo account, which never syncs: Settings › Compose lists the
+# account's one address; add another with a signature, which refuses an address already there; look
+# at the menu, make it the default and see it say so, then ask to remove the first. A new message
+# then shows From and the signature under its text; pick the other address with the keyboard, and the
+# signature goes. Collapsed, the header sums From up in one line. Light and dark at each step, at 1280x800, then
+# at 900x700.
+seed 30
+wait-idle
+appearance light
+key ctrl-,
+click settings/Compose
+expect identity-demo1@example.org
+screenshot identities-01-one-light.png
+appearance dark
+screenshot identities-01-one-dark.png
+click add-identity-1
+type demo1@example.org
+key enter
+wait-idle
+expect identity-error
+screenshot identities-02-refused-dark.png
+appearance light
+screenshot identities-02-refused-light.png
+key ctrl-a
+type ada@work.example
+click identity-signature
+type Ada Lovelace, Analytical Engines Ltd
+click finish-identity
+wait-idle
+expect identity-ada@work.example
+expect settings-saved
+screenshot identities-03-added-light.png
+click identity-menu-ada@work.example
+wait 300
+expect remove-identity-ada@work.example
+screenshot identities-04-menu-light.png
+appearance dark
+screenshot identities-04-menu-dark.png
+click default-identity-ada@work.example
+wait-idle
+expect default-ada@work.example
+screenshot identities-05-default-dark.png
+click identity-menu-demo1@example.org
+click remove-identity-demo1@example.org
+wait 500
+expect dialog
+screenshot identities-06-remove-dark.png
+appearance light
+screenshot identities-06-remove-light.png
+key escape
+wait 500
+key escape
+wait-idle
+expect-gone settings-title
+key c
+wait-idle
+expect compose-signature
+type grace@example.org
+click compose-body
+type The figures are ready.
+screenshot identities-07-summed-up-light.png
+key ctrl-shift-f
+wait-idle
+expect compose-from
+screenshot identities-08-from-light.png
+key enter
+wait 300
+screenshot identities-09-from-menu-light.png
+appearance dark
+screenshot identities-09-from-menu-dark.png
+key down
+key enter
+wait 300
+expect-gone compose-signature
+screenshot identities-10-swapped-dark.png
+key ctrl-shift-f
+key enter
+wait 300
+key up
+key enter
+wait 300
+expect compose-signature
+screenshot identities-11-back-dark.png
+key escape
+wait-idle
+resize 900x700
+wait-idle
+key c
+wait-idle
+key ctrl-shift-f
+wait-idle
+expect compose-from
+appearance light
+screenshot identities-12-900x700-light.png
+appearance dark
+screenshot identities-12-900x700-dark.png
+key escape
+wait-idle
+appearance light
+key ctrl-,
+click settings/Compose
+screenshot identities-13-900x700-settings-light.png
+appearance dark
+screenshot identities-13-900x700-settings-dark.png

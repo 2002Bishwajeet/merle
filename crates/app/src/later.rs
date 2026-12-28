@@ -187,7 +187,10 @@ mod tests {
     fn shown(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, String)> {
         presets(now, zone)
             .into_iter()
-            .map(|(label, at)| (label, dates::full(at, zone)))
+            .filter_map(|(label, at)| {
+                let at = dates::local(at, zone)?;
+                Some((label, at.strftime("%b %-d, %Y, %H:%M").to_string()))
+            })
             .collect()
     }
 

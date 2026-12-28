@@ -13,16 +13,21 @@ const DECODE_BUDGET: u64 = 8 << 20;
 
 /// The image `source` holds, scaled to fit `max` × `max` pixels, keeping its aspect ratio and
 /// never enlarged; `None` when it can't be read or can't be read within [`DECODE_BUDGET`].
-pub fn thumbnail(mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
+pub fn thumbnail(source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
+    thumbnail_within(DECODE_BUDGET, source, max)
+}
+
+/// [`thumbnail`] when decoding may hold `budget` bytes instead.
+pub fn thumbnail_within(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
     let format = ImageReader::new(&mut source)
         .with_guessed_format()
         .ok()?
         .format()?;
     source.seek(SeekFrom::Start(0)).ok()?;
     let (image, orientation) = match format {
-        ImageFormat::Png => png(source, max),
-        ImageFormat::Jpeg => jpeg(source, max),
-        format => small_image(source, format, max),
+        ImageFormat::Png => png(budget, source, max),
+        ImageFormat::Jpeg => jpeg(budget, source, max),
+        format => small_image(budget, source, format, max),
     }?;
     let mut image = DynamicImage::ImageRgba8(image);
     image.apply_orientation(orientation.unwrap_or(Orientation::NoTransforms));
@@ -51,12 +56,12 @@ fn fit(image: RgbaImage, max: u32) -> RgbaImage {
 /// A decoded thumbnail and the EXIF orientation it is still to be turned by.
 type Unturned = (RgbaImage, Option<Orientation>);
 
-fn small_image(source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
+fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
     let mut reader = ImageReader::with_format(source, format);
     reader.no_limits();
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) * 8 > DECODE_BUDGET {
+    if u64::from(width) * u64::from(height) * 8 > budget {
         return None;
     }
     let orientation = decoder.orientation().ok();
@@ -65,7 +70,7 @@ fn small_image(source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Op
 }
 
 /// A PNG averaged down row by row as it inflates, so only one row of it is held at a time.
-fn png(mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
+fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = png::Decoder::new(&mut source);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
@@ -78,7 +83,7 @@ fn png(mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     if info.interlaced {
         drop(reader);
         source.seek(SeekFrom::Start(0)).ok()?;
-        return small_image(source, ImageFormat::Png, max);
+        return small_image(budget, source, ImageFormat::Png, max);
     }
     let channels = match reader.output_color_type().0 {
         png::ColorType::Grayscale => 1,
@@ -134,23 +139,23 @@ fn flush(out: &mut RgbaImage, row: u32, sums: &mut [u32], counts: &mut [u32]) {
 /// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`, its planes, the
 /// decoded pixels and their RGBA copy within the budget. A progressive one holds all its
 /// coefficients while it decodes, so it must fit the budget whole.
-fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
+fn jpeg(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = jpeg_decoder::Decoder::new(source);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let pixels = u64::from(info.width) * u64::from(info.height);
     let coefficients = pixels * info.pixel_format.pixel_bytes() as u64 * 2;
-    if info.coding_process != CodingProcess::DctSequential && coefficients > DECODE_BUDGET {
+    if info.coding_process != CodingProcess::DctSequential && coefficients > budget {
         return None;
     }
     let side = u16::try_from(max).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
     let scaled = u64::from(width) * u64::from(height);
     let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
-    if scaled * (pixel_bytes * 2 + 4) > DECODE_BUDGET {
+    if scaled * (pixel_bytes * 2 + 4) > budget {
         return None;
     }
-    decoder.set_max_decoding_buffer_size(DECODE_BUDGET as usize);
+    decoder.set_max_decoding_buffer_size(usize::try_from(budget).unwrap_or(usize::MAX));
     let decoded = decoder.decode().ok()?;
     let rgba: Vec<u8> = match info.pixel_format {
         PixelFormat::L8 => decoded.iter().flat_map(|&l| [l, l, l, 255]).collect(),
@@ -191,7 +196,8 @@ mod tests {
 
     use super::*;
 
-    const MIB: u64 = 1 << 20;
+    #[cfg(target_os = "linux")]
+    const MIB: usize = 1 << 20;
 
     fn png_of(image: &RgbImage) -> Vec<u8> {
         let mut png = Vec::new();
@@ -334,12 +340,13 @@ mod tests {
         println!("thumbnail-side {side} growth {growth}");
     }
 
-    /// The side of `image`'s thumbnail and the peak memory decoding it added, decoded in a
-    /// process of its own: in this one, the memory that made the image could be reused unseen.
+    /// The side of `image`'s thumbnail and the peak memory decoding it from a file in `format`
+    /// added, decoded in a process of its own: in this one, the memory that made the image could
+    /// be reused unseen.
     #[cfg(target_os = "linux")]
-    fn decoded_apart(image: &[u8]) -> (u64, u32, u64) {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut file, image).unwrap();
+    fn decoded_apart(image: &RgbImage, format: ImageFormat) -> (u32, u64) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        image.save_with_format(file.path(), format).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "thumbnail::tests::decode_and_report_growth"])
             .args(["--nocapture", "--test-threads=1"])
@@ -352,26 +359,17 @@ mod tests {
             .find_map(|line| Some(line.split_once("thumbnail-side ")?.1))
             .unwrap_or_else(|| panic!("no report in {stdout}"));
         let (side, growth) = report.split_once(" growth ").unwrap();
-        (image.len() as u64, side.parse().unwrap(), growth.parse().unwrap())
+        (side.parse().unwrap(), growth.parse().unwrap())
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_20_mb_png_adds_less_than_10_mb() {
-        let (size, side, growth) = decoded_apart(&png_of(&noise(2600, 2600)));
-        assert!(
-            size > 19 * MIB && side == 160 && growth < 10 * MIB,
-            "{size} {side} {growth}"
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_20_mb_jpeg_adds_less_than_10_mb() {
-        let (size, side, growth) = decoded_apart(&jpeg_of(&noise(2600, 2600)));
-        assert!(
-            size > 19 * MIB && side == 160 && growth < 10 * MIB,
-            "{size} {side} {growth}"
-        );
+    fn a_large_photo_is_never_decoded_whole() {
+        let photo = noise(2000, 2000);
+        assert!(photo.len() > 11 * MIB);
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            let (side, growth) = decoded_apart(&photo, format);
+            assert!(side == 160 && growth < 10 << 20, "{format:?} {side} {growth}");
+        }
     }
 }

@@ -1,0 +1,32 @@
+# The page of an account just added, with the photo its sign-in with Google brings, next to a demo account
+# and against the local mail fixture (scripts/fixture/, seeded): alice signs in with her password, then
+# `google` has her account as one of Google's. In a profile of its own, as the change stays in it.
+seed 0
+synced
+wait-idle
+key ctrl-k
+type add an account
+key enter
+expect setup-email
+type alice@rust-mail.test
+key enter
+wait-idle 60000
+click setup-host
+type 127.0.0.1
+click setup-port
+key ctrl-a
+type 31993
+click setup-password
+type alice-fixture-pw
+key enter
+wait-idle 60000
+expect account-added
+expect-gone avatar-photo
+google etching
+wait-idle 60000
+wait 500
+expect avatar-photo
+appearance light
+screenshot google-photo-05-added-light.png
+appearance dark
+screenshot google-photo-05-added-dark.png

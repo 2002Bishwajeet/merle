@@ -2,17 +2,20 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    AccountId, Action, Flags, MailboxId, MailboxRole, Messages, Queued, Reverse, SavedDraft, StoreMode, Uid,
-    UidValidity, Undo,
+    AccountId, Action, Flags, JUNK, MailboxId, MailboxRole, MessageId, Messages, NOT_JUNK, Queued, Reverse,
+    SavedDraft, StoreMode, Uid, UidValidity, Undo, holds_junk,
 };
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::agent_log::AGENT_DRAFTS;
+use crate::drafts::OWED_SINCE_TRASH;
+use crate::junk::{note_mark, note_swapped, take_back_mark};
 use crate::messages::{
-    empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
-    role_name, set_flags, unix_seconds,
+    PURPOSE, empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies,
+    remove_orphan, role_name, set_flags, unix_seconds,
 };
+use crate::pop3::{is_local, number_local_copies, save_draft_local};
 use crate::{Error, Result, Store};
 
 /// A draft save the server refused, kept so the draft isn't lost.
@@ -37,10 +40,71 @@ impl Store {
     /// Applies `action` to the stored messages and queues it for the server, in one transaction,
     /// so the local change and the promise to make it on the server can't part. A draft save
     /// takes the place of a save of the same draft still queued. [`Store::undo`] takes the change
-    /// back.
+    /// back. The junk filter learns from [`Action::Junk`].
     pub fn queue(&mut self, account: AccountId, action: &Action) -> Result<Undo> {
         let tx = self.write()?;
+        if let Action::Junk { messages, junk } = action {
+            let mailbox = current_mailbox(&tx, account, messages)?;
+            for (_, message) in messages_at(&tx, mailbox, &messages.uids)? {
+                note_mark(&tx, message, *junk)?;
+            }
+        }
         let undo = queue_in(&tx, account, action)?;
+        tx.commit()?;
+        Ok(undo)
+    }
+
+    /// Moves `messages` from Drafts to `trash`, or trashes them where the account has no such
+    /// mailbox yet, as [`Store::queue`] does, and with them the drafts they are the saves of, except
+    /// the one being written, `open`. [`Store::undo`] brings both back where it can take the action
+    /// back, until [`Store::forget_trashed_drafts`].
+    pub fn trash_drafts(
+        &mut self,
+        account: AccountId,
+        messages: &Messages,
+        trash: Option<&str>,
+        open: Option<u64>,
+    ) -> Result<Undo> {
+        let tx = self.write()?;
+        let mailbox = current_mailbox(&tx, account, messages)?;
+        let mut saves = Vec::new();
+        for (uid, message) in messages_at(&tx, mailbox, &messages.uids)? {
+            let drafts = tx
+                .prepare_cached(
+                    "SELECT d.id FROM drafts d JOIN draft_versions v ON v.account_id = d.account_id AND v.draft = d.id
+                     WHERE d.account_id = ?1 AND d.sending = 0 AND d.id IS NOT ?2
+                     AND v.uid_validity = ?3 AND v.uid = ?4",
+                )?
+                .query_map(
+                    params![account.0, open, messages.uid_validity.get(), uid.map(Uid::get)],
+                    |row| row.get::<_, u64>(0),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            saves.extend(drafts.into_iter().map(|draft| (draft, message)));
+        }
+        let messages = messages.clone();
+        let action = match trash {
+            Some(trash) => Action::Move {
+                messages,
+                to: trash.to_owned(),
+            },
+            None => Action::Trash { messages },
+        };
+        let undo = queue_in(&tx, account, &action)?;
+        for (draft, message) in saves {
+            let unsaved = tx.execute(
+                "DELETE FROM outbox WHERE account_id = ?1 AND action = 'draft' AND draft = ?2",
+                params![account.0, draft],
+            )?;
+            if unsaved > 0 {
+                tx.execute("UPDATE drafts SET owed = 1 WHERE id = ?1", [draft])?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO trashed_drafts (draft, message, mailbox, action)
+                 VALUES (?1, (SELECT id FROM messages WHERE id = ?2), ?3, NULLIF(?4, ?5))",
+                params![draft, message, mailbox.0, undo.queued, NOT_QUEUED],
+            )?;
+        }
         tx.commit()?;
         Ok(undo)
     }
@@ -52,39 +116,7 @@ impl Store {
     /// draft save, or a trash or archive that found no mailbox to file the messages in.
     pub fn undo(&mut self, undo: &Undo) -> Result<()> {
         let tx = self.write()?;
-        let unclaimed = tx
-            .query_row(
-                &format!("SELECT {ACTION_COLUMNS}, o.moved FROM outbox o WHERE o.id = ?1 AND o.claimed = 0"),
-                [undo.queued],
-                |row| {
-                    Ok((
-                        queued(row)?,
-                        row.get::<_, Option<String>>(8)?,
-                        row.get::<_, Option<String>>(12)?,
-                    ))
-                },
-            )
-            .optional()?;
-        match (unclaimed, &undo.reverse) {
-            (Some((action, target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
-                return Err(Error::Irreversible);
-            }
-            (Some((action, target, changed)), _) => {
-                tx.execute("DELETE FROM outbox WHERE id = ?1", [undo.queued])?;
-                revert(
-                    &tx,
-                    undo.account,
-                    &action,
-                    target.as_deref(),
-                    &pairs(changed.as_deref()),
-                )?;
-            }
-            (None, Reverse::Queue(reverse)) => {
-                queue_in(&tx, undo.account, reverse)?;
-            }
-            (None, Reverse::Nothing) => {}
-            (None, Reverse::Impossible) => return Err(Error::Irreversible),
-        }
+        undo_in(&tx, undo)?;
         tx.commit()?;
         Ok(())
     }
@@ -148,6 +180,18 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The cancelled drafts of `account` whose versions are still recorded: deleting them from
+    /// Drafts failed or was cut short. Ascending.
+    pub fn cancelled_drafts(&self, account: AccountId) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT v.draft FROM draft_versions v
+             JOIN draft_cancelled c ON c.account_id = v.account_id AND c.draft = v.draft
+             WHERE v.account_id = ?1 ORDER BY v.draft",
+        )?;
+        let drafts = stmt.query_map([account.0], |row| row.get(0))?;
+        Ok(drafts.collect::<rusqlite::Result<_>>()?)
     }
 
     /// A draft id above every one this store still tracks, never handed out before by this
@@ -253,6 +297,7 @@ impl Store {
                 .filter(|(_, message)| !later.contains(message))
                 .collect();
             revert(&tx, account, &action, target.as_deref(), &newest)?;
+            restore_trashed_drafts(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
@@ -277,7 +322,8 @@ impl Store {
 
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records
     /// them as the versions the next save of `draft` replaces. When the draft was cancelled
-    /// meanwhile, `versions` come back for the caller to delete, then [`Store::forget_draft`].
+    /// meanwhile, `versions` come back for the caller to delete, then [`Store::forget_draft`]. When
+    /// its earlier versions were moved to Trash meanwhile, `versions` are queued to follow them.
     pub fn draft_saved(
         &mut self,
         account: AccountId,
@@ -292,11 +338,35 @@ impl Store {
             params![account.0, draft],
             |row| row.get::<_, bool>(0),
         )?;
+        // Whether Drafts lists no older copy of the draft, nor will at its next sync.
+        let alone = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM draft_blind_saves WHERE draft = ?2)
+             AND NOT EXISTS (SELECT 1 FROM draft_versions v
+                 JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
+                 LEFT JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
+                 WHERE v.account_id = ?1 AND v.draft = ?2 AND b.role = 'drafts'
+                 AND (c.uid IS NOT NULL OR (v.alone = 0 AND v.uid >= b.uid_next)))",
+            params![account.0, draft],
+            |row| row.get::<_, bool>(0),
+        )?;
         tx.execute(
             "DELETE FROM draft_versions WHERE account_id = ?1 AND draft = ?2",
             params![account.0, draft],
         )?;
         add_draft_versions(&tx, account, draft, versions)?;
+        tx.execute(
+            "UPDATE draft_versions SET alone = ?3 WHERE account_id = ?1 AND draft = ?2",
+            params![account.0, draft, alone],
+        )?;
+        if versions.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO draft_blind_saves (draft) SELECT id FROM drafts WHERE id = ?1",
+                [draft],
+            )?;
+        } else {
+            tx.execute("DELETE FROM draft_blind_saves WHERE draft = ?1", [draft])?;
+        }
+        follow_to_trash(&tx, account, draft, versions)?;
         tx.commit()?;
         Ok(if cancelled { versions.to_vec() } else { Vec::new() })
     }
@@ -314,21 +384,153 @@ impl Store {
             "UPDATE mailboxes SET synced_at = ?2 WHERE id = ?1",
             params![mailbox.0, now],
         )?;
-        let settled: Vec<u64> = tx
-            .prepare(
-                "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM outbox o JOIN mailboxes b
-                     ON b.account_id = o.account_id AND b.name = o.target WHERE b.id = ?1)
-                 RETURNING message_id",
-            )?
-            .query_map([mailbox.0], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for message in settled {
-            remove_orphan(&tx, message)?;
+        if !files_queued(&tx, mailbox)? {
+            let settled: Vec<u64> = tx
+                .prepare(
+                    "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL
+                     RETURNING message_id",
+                )?
+                .query_map([mailbox.0], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for message in settled {
+                remove_orphan(&tx, message)?;
+            }
         }
+        settle_trashed_drafts(&tx)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// [`Store::undo`] in `tx`.
+pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
+    let unclaimed = tx
+        .query_row(
+            &format!("SELECT {ACTION_COLUMNS}, o.moved FROM outbox o WHERE o.id = ?1 AND o.claimed = 0"),
+            [undo.queued],
+            |row| {
+                Ok((
+                    queued(row)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(12)?,
+                ))
+            },
+        )
+        .optional()?;
+    match (unclaimed, &undo.reverse) {
+        (Some((action, target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
+            return Err(Error::Irreversible);
+        }
+        (Some((action, target, changed)), _) => {
+            tx.execute("DELETE FROM outbox WHERE id = ?1", [undo.queued])?;
+            revert(
+                tx,
+                undo.account,
+                &action,
+                target.as_deref(),
+                &pairs(changed.as_deref()),
+            )?;
+        }
+        (None, Reverse::Queue(reverse)) => {
+            queue_in(tx, undo.account, reverse)?;
+        }
+        (None, Reverse::Unmark { messages, actions }) => {
+            for message in messages {
+                take_back_mark(tx, message.0)?;
+            }
+            for action in actions {
+                queue_in(tx, undo.account, action)?;
+            }
+        }
+        (None, Reverse::Nothing) => {}
+        (None, Reverse::Impossible) => return Err(Error::Irreversible),
+    }
+    restore_trashed_drafts(tx, undo.queued)
+}
+
+/// Brings back the drafts that went to Trash with the queued action `action`, now taken back.
+fn restore_trashed_drafts(tx: &Transaction, action: u64) -> Result<()> {
+    tx.execute(
+        "UPDATE trashed_drafts SET restored = 1 WHERE action = ?1",
+        [action],
+    )?;
+    tx.execute(
+        "UPDATE draft_versions SET moved_out = 0 WHERE moved_out = 1 AND EXISTS (SELECT 1 FROM mailboxes b
+             JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = draft_versions.uid
+             WHERE b.account_id = draft_versions.account_id AND b.uid_validity = draft_versions.uid_validity
+             AND b.role = 'drafts')",
+        [],
+    )?;
+    settle_trashed_drafts(tx)
+}
+
+/// Notes that the copies of drafts among `messages` leave Drafts for another mailbox, so that they
+/// aren't taken for deleted. Undoing the action brings them back.
+fn mark_moved_out(tx: &Transaction, account: AccountId, messages: &Messages) -> Result<()> {
+    let mut mark = tx.prepare_cached(
+        "UPDATE draft_versions SET moved_out = 1 WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3
+         AND EXISTS (SELECT 1 FROM mailboxes WHERE account_id = ?1 AND name = ?4 AND role = 'drafts')",
+    )?;
+    for uid in &messages.uids {
+        mark.execute(params![
+            account.0,
+            messages.uid_validity.get(),
+            uid.get(),
+            messages.mailbox
+        ])?;
+    }
+    Ok(())
+}
+
+/// Brings back the drafts whose copy is in the mailbox it left again, as the version their next
+/// save replaces, and stops waiting for a copy that an undo couldn't bring back.
+fn settle_trashed_drafts(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO draft_versions (account_id, draft, uid_validity, uid)
+         SELECT b.account_id, t.draft, b.uid_validity, c.uid FROM trashed_drafts t
+         JOIN mailbox_messages c ON c.message_id = t.message AND c.mailbox_id = t.mailbox
+         JOIN mailboxes b ON b.id = t.mailbox WHERE b.uid_validity IS NOT NULL AND c.uid IS NOT NULL",
+        [],
+    )?;
+    let back = tx
+        .prepare_cached(
+            "DELETE FROM trashed_drafts WHERE coalesce(
+                 (SELECT max(c.uid IS NOT NULL) FROM mailbox_messages c
+                  WHERE c.message_id = trashed_drafts.message AND c.mailbox_id = trashed_drafts.mailbox), restored)
+             RETURNING draft",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<u64>>>()?;
+    for draft in back {
+        tx.execute(
+            "UPDATE drafts SET owed = ?2 WHERE id = ?1 AND owed > 0",
+            params![draft, OWED_SINCE_TRASH],
+        )?;
+    }
+    Ok(())
+}
+
+/// Queues moving `versions`, which a save of `draft` just left in Drafts, to Trash when its
+/// earlier ones went there while the save was on its way.
+fn follow_to_trash(tx: &Transaction, account: AccountId, draft: u64, versions: &[SavedDraft]) -> Result<()> {
+    let drafts: Option<String> = tx
+        .query_row(
+            "SELECT b.name FROM trashed_drafts t JOIN mailboxes b ON b.account_id = ?1 AND b.role = 'drafts'
+             WHERE t.draft = ?2 AND t.restored = 0",
+            params![account.0, draft],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (Some(mailbox), Some(saved)) = (drafts, versions.first()) else {
+        return Ok(());
+    };
+    let messages = Messages {
+        mailbox,
+        uid_validity: saved.uid_validity,
+        uids: versions.iter().map(|version| version.uid).collect(),
+    };
+    insert(tx, account, &Action::Trash { messages }, None, &[])?;
+    Ok(())
 }
 
 /// The first draft id above every one tracked in `[from, below)`: the app's ids lie under
@@ -350,6 +552,16 @@ pub(crate) fn first_free_in(conn: &Connection, from: u64, below: u64) -> Result<
     )?)
 }
 
+/// Whether a queued action files messages in `mailbox`.
+pub(crate) fn files_queued(conn: &Connection, mailbox: MailboxId) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM outbox o JOIN mailboxes b ON b.account_id = o.account_id AND b.name = o.target
+             WHERE b.id = ?1",
+        )?
+        .exists([mailbox.0])?)
+}
+
 pub(crate) fn queued_on(conn: &Connection, mailbox: MailboxId) -> Result<Vec<Action>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {ACTION_COLUMNS} FROM outbox o JOIN mailboxes b ON b.account_id = o.account_id
@@ -359,7 +571,7 @@ pub(crate) fn queued_on(conn: &Connection, mailbox: MailboxId) -> Result<Vec<Act
     Ok(actions.collect::<rusqlite::Result<_>>()?)
 }
 
-fn add_draft_versions(
+pub(crate) fn add_draft_versions(
     tx: &Transaction,
     account: AccountId,
     draft: u64,
@@ -379,7 +591,7 @@ fn add_draft_versions(
     Ok(())
 }
 
-fn draft_versions(conn: &Connection, account: AccountId, draft: u64) -> Result<Vec<SavedDraft>> {
+pub(crate) fn draft_versions(conn: &Connection, account: AccountId, draft: u64) -> Result<Vec<SavedDraft>> {
     let mut stmt = conn.prepare_cached(
         "SELECT uid_validity, uid FROM draft_versions WHERE account_id = ?1 AND draft = ?2
          ORDER BY uid_validity, uid",
@@ -460,9 +672,19 @@ fn file_locally(
     }
 }
 
-/// Applies `action` to the stored messages and queues it, in `tx`.
+/// Applies `action` to the stored messages and queues it, in `tx`. The mailboxes of a POP3
+/// account are local, so its actions are only applied (SPEC §3.2a), and its undo applies the
+/// reverse.
 pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) -> Result<Undo> {
+    let local = is_local(tx, account)?;
     let mut filed_under = None;
+    if let Action::Move { messages, .. }
+    | Action::Archive { messages, .. }
+    | Action::Junk { messages, .. }
+    | Action::Trash { messages } = action
+    {
+        mark_moved_out(tx, account, messages)?;
+    }
     let (changed, reverse) = match action {
         Action::Flag {
             messages,
@@ -506,13 +728,18 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             from,
             message_ids,
             to,
+            keyword,
+            restored,
         } => {
             let from = mailbox_id(tx, account, from)?;
             let to = mailbox_id(tx, account, to)?;
-            (
-                move_found(tx, account, (from, to), message_ids)?,
-                Reverse::Nothing,
-            )
+            let moved = move_found(tx, account, (from, to), message_ids)?;
+            if let Some(keyword) = keyword {
+                for (_, message) in &moved {
+                    swap_keywords(tx, to, *message, keyword, restored.as_deref())?;
+                }
+            }
+            (moved, Reverse::Nothing)
         }
         Action::Delete { messages } => {
             let mailbox = current_mailbox(tx, account, messages)?;
@@ -568,6 +795,32 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             };
             (moved, reverse)
         }
+        Action::Junk { messages, junk } => {
+            let from = current_mailbox(tx, account, messages)?;
+            let marked = messages_at(tx, from, &messages.uids)?;
+            let swapped = mark(tx, from, &messages.uids, *junk)?;
+            let target = junk_target(tx, account, from, *junk)?;
+            if let Some((to, _)) = &target {
+                move_copies(tx, from, *to, &messages.uids)?;
+            }
+            filed_under = target.map(|(_, name)| name);
+            let reverse = unmarking(
+                tx,
+                (messages, *junk),
+                &marked,
+                swapped.as_deref(),
+                filed_under.as_deref(),
+            )?;
+            (marked, reverse)
+        }
+        Action::AppendDraft {
+            draft,
+            message,
+            replaces,
+        } if local => {
+            save_draft_local(tx, account, *draft, message, replaces)?;
+            (Vec::new(), Reverse::Nothing)
+        }
         Action::AppendDraft { draft, replaces, .. } => {
             tx.execute(
                 "DELETE FROM outbox WHERE account_id = ?1 AND action = 'draft' AND draft = ?2",
@@ -581,13 +834,21 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             (Vec::new(), Reverse::Nothing)
         }
     };
-    let queued = insert(tx, account, action, filed_under.as_deref(), &changed)?;
+    let queued = if local {
+        number_local_copies(tx, account)?;
+        NOT_QUEUED
+    } else {
+        insert(tx, account, action, filed_under.as_deref(), &changed)?
+    };
     Ok(Undo {
         account,
         queued,
         reverse,
     })
 }
+
+/// The [`Undo::queued`] of a local action: no outbox row has rowid 0, so undo applies the reverse.
+const NOT_QUEUED: u64 = 0;
 
 /// A message an action changed, as the `moved` column lists them: with its UID where the action
 /// took it by UID.
@@ -603,8 +864,181 @@ fn move_back(tx: &Transaction, moved: &[Changed], from: &str, to: &str) -> Resul
             from: from.to_owned(),
             message_ids,
             to: to.to_owned(),
+            keyword: None,
+            restored: None,
         }),
     })
+}
+
+/// What takes back marking `messages`, found as `marked`, junk or not junk: `swapped` are those
+/// whose keyword [`mark`] exchanged, `None` where the server keeps no keywords, and `filed_under` is
+/// where they moved.
+fn unmarking(
+    tx: &Transaction,
+    (messages, junk): (&Messages, bool),
+    marked: &[Changed],
+    swapped: Option<&[Changed]>,
+    filed_under: Option<&str>,
+) -> Result<Reverse> {
+    let (on, off) = (keyword_of(junk), keyword_of(!junk));
+    let rest: Vec<Changed> = marked
+        .iter()
+        .filter(|changed| !swapped.unwrap_or_default().contains(changed))
+        .copied()
+        .collect();
+    let mut actions = Vec::new();
+    if let Some(from) = filed_under {
+        for (moved, restored) in [(rest.as_slice(), None), (swapped.unwrap_or_default(), Some(off))] {
+            let Some(message_ids) = header_ids(tx, moved)? else {
+                return Ok(Reverse::Impossible);
+            };
+            if !message_ids.is_empty() {
+                actions.push(Action::MoveBack {
+                    from: from.to_owned(),
+                    message_ids,
+                    to: messages.mailbox.clone(),
+                    keyword: Some(on.to_owned()),
+                    restored: restored.map(str::to_owned),
+                });
+            }
+        }
+    } else if let Some(swapped) = swapped {
+        for (changed, mode, keyword) in [(marked, StoreMode::Remove, on), (swapped, StoreMode::Add, off)] {
+            if !changed.is_empty() {
+                actions.push(Action::Flag {
+                    messages: Messages {
+                        uids: changed.iter().filter_map(|(uid, _)| *uid).collect(),
+                        ..messages.clone()
+                    },
+                    mode,
+                    flags: keywords(keyword),
+                });
+            }
+        }
+    }
+    Ok(Reverse::Unmark {
+        messages: marked.iter().map(|(_, message)| MessageId(*message)).collect(),
+        actions,
+    })
+}
+
+fn keyword_of(junk: bool) -> &'static str {
+    if junk { JUNK } else { NOT_JUNK }
+}
+
+pub(crate) fn keywords(keyword: &str) -> Flags {
+    Flags {
+        keywords: vec![keyword.to_owned()],
+        ..Flags::default()
+    }
+}
+
+/// Puts the keyword for `junk` on the copies at `uids` in `mailbox` and takes the opposite one off
+/// them, where the server keeps keywords: `None` where it doesn't, and else the messages that had
+/// the opposite one.
+fn mark(tx: &Transaction, mailbox: MailboxId, uids: &[Uid], junk: bool) -> Result<Option<Vec<Changed>>> {
+    let kept: bool = tx.query_row(
+        "SELECT keywords FROM mailboxes WHERE id = ?1",
+        [mailbox.0],
+        |row| row.get(0),
+    )?;
+    if !kept {
+        return Ok(None);
+    }
+    let mut swapped = Vec::new();
+    for &uid in uids {
+        if let Some((message, mut flags)) = copy_at(tx, mailbox, uid)? {
+            if flags.apply(StoreMode::Remove, &keywords(keyword_of(!junk))) {
+                note_swapped(tx, message)?;
+                swapped.push((Some(uid), message));
+            }
+            flags.apply(StoreMode::Add, &keywords(keyword_of(junk)));
+            set_flags(tx, mailbox, uid, &flags, None)?;
+        }
+    }
+    Ok(Some(swapped))
+}
+
+/// Takes the keyword `off` the copy of `message` in `mailbox`, and puts `on` back on it.
+fn swap_keywords(
+    tx: &Transaction,
+    mailbox: MailboxId,
+    message: u64,
+    off: &str,
+    on: Option<&str>,
+) -> Result<()> {
+    let flags = tx
+        .prepare_cached(
+            "SELECT flags, keywords FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2",
+        )?
+        .query_row(params![mailbox.0, message], |row| {
+            Ok(flags_from(row.get(0)?, &row.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let Some(mut flags) = flags else {
+        return Ok(());
+    };
+    flags.apply(StoreMode::Remove, &keywords(off));
+    if let Some(on) = on {
+        flags.apply(StoreMode::Add, &keywords(on));
+    }
+    tx.prepare_cached("UPDATE mailbox_messages SET keywords = ?3 WHERE mailbox_id = ?1 AND message_id = ?2")?
+        .execute(params![mailbox.0, message, flags.keywords.join(" ")])?;
+    Ok(())
+}
+
+/// Where marking mail in `from` junk, or not junk, moves it: to the account's Junk mailbox, made
+/// here when it has none yet, as the replay makes it on the server; or from there to the Inbox.
+/// `None` when it stays.
+fn junk_target(
+    tx: &Transaction,
+    account: AccountId,
+    from: MailboxId,
+    junk: bool,
+) -> Result<Option<(MailboxId, String)>> {
+    let mailboxes: Vec<(MailboxId, String, Option<MailboxRole>)> = tx
+        .prepare_cached(&format!(
+            "SELECT b.id, b.name, {PURPOSE} FROM mailboxes b WHERE b.account_id = ?1 ORDER BY b.role IS NULL"
+        ))?
+        .query_map([account.0], |row| {
+            let role: Option<String> = row.get(2)?;
+            Ok((
+                MailboxId(row.get(0)?),
+                row.get(1)?,
+                role.as_deref().and_then(parse_role),
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let in_junk = mailboxes
+        .iter()
+        .any(|(id, name, role)| *id == from && holds_junk(name, *role));
+    if in_junk == junk {
+        return Ok(None);
+    }
+    let target = mailboxes.into_iter().find(|(_, name, role)| {
+        if junk {
+            holds_junk(name, *role)
+        } else {
+            *role == Some(MailboxRole::Inbox)
+        }
+    });
+    Ok(match target {
+        Some((id, name, _)) => Some((id, name)),
+        None if junk => Some(create_junk(tx, account)?),
+        None => None,
+    })
+}
+
+fn create_junk(tx: &Transaction, account: AccountId) -> Result<(MailboxId, String)> {
+    let name = "Junk";
+    let id = tx.query_row(
+        "INSERT INTO mailboxes (account_id, name, delimiter, role) VALUES (?1, ?2,
+         (SELECT delimiter FROM mailboxes WHERE account_id = ?1 AND delimiter IS NOT NULL LIMIT 1), 'junk')
+         ON CONFLICT (account_id, name) DO UPDATE SET name = ?2 RETURNING id",
+        params![account.0, name],
+        |row| row.get(0),
+    )?;
+    Ok((MailboxId(id), name.to_owned()))
 }
 
 /// Takes back the local change `action` made to the messages in `changed`; `filed_under` is
@@ -653,6 +1087,25 @@ fn revert(
                 )?;
             }
         }
+        Action::Junk { messages, junk } => {
+            if let Some(to) = filed_under {
+                put_back(
+                    tx,
+                    account,
+                    (&messages.mailbox, messages.uid_validity.get()),
+                    to,
+                    changed,
+                )?;
+            }
+            let mailbox = current_mailbox(tx, account, messages).ok();
+            for (_, message) in changed {
+                let swapped = take_back_mark(tx, *message)?;
+                if let Some(mailbox) = mailbox {
+                    let restored = swapped.then(|| keyword_of(!*junk));
+                    swap_keywords(tx, mailbox, *message, keyword_of(*junk), restored)?;
+                }
+            }
+        }
         Action::MoveBack { .. }
         | Action::Delete { .. }
         | Action::AppendDraft { .. }
@@ -667,7 +1120,7 @@ fn revert(
 fn reverts_locally(action: &Action, filed_under: Option<&str>) -> bool {
     match action {
         Action::Flag { mode, .. } => opposite(*mode).is_some(),
-        Action::Move { .. } => true,
+        Action::Move { .. } | Action::Junk { .. } => true,
         Action::Trash { .. } | Action::Archive { .. } => filed_under.is_some(),
         Action::MoveBack { .. }
         | Action::Delete { .. }
@@ -776,7 +1229,8 @@ fn pairs(changed: Option<&str>) -> Vec<Changed> {
 }
 
 /// Puts the messages of a move, as [`messages_at`] found them, back from `to` into `from`, a
-/// mailbox name and the UIDVALIDITY the move was made under.
+/// mailbox name and the UIDVALIDITY the move was made under. A copy the move dropped, as `to` had
+/// the message already, is made again, so the next sync doesn't take it for new mail.
 fn put_back(
     tx: &Transaction,
     account: AccountId,
@@ -800,12 +1254,19 @@ fn put_back(
         "UPDATE OR IGNORE mailbox_messages SET mailbox_id = ?1, uid = ?2
          WHERE mailbox_id = ?3 AND uid IS NULL AND message_id = ?4",
     )?;
+    let mut again = tx.prepare_cached(
+        "INSERT OR IGNORE INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords)
+         SELECT message_id, ?1, ?2, flags, keywords FROM mailbox_messages
+         WHERE message_id = ?4 AND mailbox_id IN (?1, ?3) LIMIT 1",
+    )?;
     let mut left = tx.prepare_cached(
         "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL AND message_id = ?2",
     )?;
     for &(uid, message) in moved {
-        if let (Some((from, _)), Some(uid)) = (from, uid) {
-            back.execute(params![from, uid.get(), to, message])?;
+        if let (Some((from, _)), Some(uid)) = (from, uid)
+            && back.execute(params![from, uid.get(), to, message])? == 0
+        {
+            again.execute(params![from, uid.get(), to, message])?;
         }
         if left.execute(params![to, message])? > 0 {
             remove_orphan(tx, message)?;
@@ -814,13 +1275,22 @@ fn put_back(
     Ok(())
 }
 
-fn insert(
-    tx: &Transaction,
-    account: AccountId,
-    action: &Action,
-    filed_under: Option<&str>,
-    changed: &[Changed],
-) -> Result<u64> {
+/// An action in the outbox's columns, as [`queued`] reads them back.
+pub(crate) struct ActionColumns<'a> {
+    pub kind: &'static str,
+    pub mailbox: Option<&'a str>,
+    pub uid_validity: Option<u32>,
+    pub uids: Option<String>,
+    pub mode: Option<&'static str>,
+    pub flags: Option<u8>,
+    pub keywords: Option<String>,
+    pub target: Option<&'a str>,
+    pub draft: Option<u64>,
+    pub message: Option<&'a [u8]>,
+    pub message_ids: Option<String>,
+}
+
+pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> ActionColumns<'a> {
     let (kind, messages, mode, flags, target, draft, message) = match action {
         Action::CreateMailbox { name } => ("create", None, None, None, Some(name.as_str()), None, None),
         Action::RenameMailbox { to, .. } => ("rename", None, None, None, Some(to.as_str()), None, None),
@@ -832,24 +1302,69 @@ fn insert(
         } => ("flag", Some(messages), Some(*mode), Some(flags), None, None, None),
         Action::Move { messages, to } => ("move", Some(messages), None, None, Some(to.as_str()), None, None),
         Action::MoveBack { to, .. } => ("moveback", None, None, None, Some(to.as_str()), None, None),
+        Action::Junk { messages, junk } => (
+            if *junk { "junk" } else { "notjunk" },
+            Some(messages),
+            None,
+            None,
+            filed_under,
+            None,
+            None,
+        ),
         Action::Delete { messages } => ("delete", Some(messages), None, None, None, None, None),
         Action::Trash { messages } => ("trash", Some(messages), None, None, filed_under, None, None),
         Action::Archive { messages } => ("archive", Some(messages), None, None, filed_under, None, None),
-        Action::AppendDraft { draft, message, .. } => {
-            ("draft", None, None, None, None, Some(draft), Some(message))
-        }
+        Action::AppendDraft { draft, message, .. } => (
+            "draft",
+            None,
+            None,
+            None,
+            None,
+            Some(*draft),
+            Some(message.as_slice()),
+        ),
     };
     let (mailbox, message_ids) = match action {
         Action::MoveBack {
             from, message_ids, ..
-        } => (Some(from), Some(message_ids.join(" "))),
-        Action::RenameMailbox { from, .. } => (Some(from), None),
-        _ => (messages.map(|m| &m.mailbox), None),
+        } => (Some(from.as_str()), Some(message_ids.join(" "))),
+        Action::RenameMailbox { from, .. } => (Some(from.as_str()), None),
+        _ => (messages.map(|m| m.mailbox.as_str()), None),
     };
-    let uids = messages.map(|m| {
-        let uids: Vec<String> = m.uids.iter().map(|uid| uid.get().to_string()).collect();
-        uids.join(" ")
-    });
+    ActionColumns {
+        kind,
+        mailbox,
+        uid_validity: messages.map(|m| m.uid_validity.get()),
+        uids: messages.map(|m| {
+            let uids: Vec<String> = m.uids.iter().map(|uid| uid.get().to_string()).collect();
+            uids.join(" ")
+        }),
+        mode: mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
+        flags: flags.map(flag_bits),
+        keywords: match action {
+            Action::MoveBack {
+                keyword, restored, ..
+            } => keyword.as_ref().map(|keyword| match restored {
+                Some(restored) => format!("{keyword} {restored}"),
+                None => keyword.clone(),
+            }),
+            _ => flags.map(|f| f.keywords.join(" ")),
+        },
+        target,
+        draft,
+        message,
+        message_ids,
+    }
+}
+
+fn insert(
+    tx: &Transaction,
+    account: AccountId,
+    action: &Action,
+    filed_under: Option<&str>,
+    changed: &[Changed],
+) -> Result<u64> {
+    let columns = columns(action, filed_under);
     let changed: Vec<String> = changed
         .iter()
         .map(|(uid, message)| match uid {
@@ -863,24 +1378,25 @@ fn insert(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
         params![
             account.0,
-            kind,
-            mailbox,
-            messages.map(|m| m.uid_validity.get()),
-            uids,
-            mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
-            flags.map(flag_bits),
-            flags.map(|f| f.keywords.join(" ")),
-            target,
-            draft,
-            message,
+            columns.kind,
+            columns.mailbox,
+            columns.uid_validity,
+            columns.uids,
+            columns.mode,
+            columns.flags,
+            columns.keywords,
+            columns.target,
+            columns.draft,
+            columns.message,
             (!changed.is_empty()).then(|| changed.join(" ")),
-            message_ids,
+            columns.message_ids,
         ],
         |row| row.get(0),
     )?)
 }
 
-fn queued(row: &Row) -> rusqlite::Result<Action> {
+/// The action in a row of [`ACTION_COLUMNS`], whose first is the row's id.
+pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
     let kind: String = row.get(1)?;
     match kind.as_str() {
         "draft" => {
@@ -892,10 +1408,14 @@ fn queued(row: &Row) -> rusqlite::Result<Action> {
         }
         "moveback" => {
             let message_ids: String = row.get(11)?;
+            let keywords: Option<String> = row.get(7)?;
+            let mut keywords = keywords.iter().flat_map(|k| k.split(' ')).map(str::to_owned);
             return Ok(Action::MoveBack {
                 from: row.get(2)?,
                 message_ids: message_ids.split_whitespace().map(str::to_owned).collect(),
                 to: row.get(8)?,
+                keyword: keywords.next(),
+                restored: keywords.next(),
             });
         }
         _ => {}
@@ -940,6 +1460,10 @@ fn queued(row: &Row) -> rusqlite::Result<Action> {
         "delete" => Ok(Action::Delete { messages }),
         "trash" => Ok(Action::Trash { messages }),
         "archive" => Ok(Action::Archive { messages }),
+        "junk" | "notjunk" => Ok(Action::Junk {
+            messages,
+            junk: kind == "junk",
+        }),
         _ => Err(unknown(1, &kind)),
     }
 }

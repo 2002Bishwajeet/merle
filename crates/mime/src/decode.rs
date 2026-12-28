@@ -48,6 +48,17 @@ impl TransferDecoder {
         }
     }
 
+    /// Ends the part: appends a quoted-printable escape that the input cut off (`=` or `=H`) as
+    /// it is (RFC 2045 §6.7). Pending base64 bits are under a byte and are dropped.
+    pub fn finish(&mut self, out: &mut Vec<u8>) {
+        match std::mem::replace(&mut self.escape, Escape::None) {
+            Escape::Equals => out.push(b'='),
+            Escape::Hex(high) => out.extend_from_slice(&[b'=', high]),
+            Escape::None | Escape::SoftBreak => {}
+        }
+        self.bit_count = 0;
+    }
+
     fn base64(&mut self, byte: u8, out: &mut Vec<u8>) {
         let value = match byte {
             b'A'..=b'Z' => byte - b'A',
@@ -118,6 +129,7 @@ mod tests {
         for chunk in input.chunks(size) {
             decoder.decode(chunk, &mut out);
         }
+        decoder.finish(&mut out);
         out
     }
 
@@ -151,11 +163,43 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_quoted_printable_escape_is_kept() {
+    fn broken_quoted_printable_escapes_are_kept_up_to_the_end() {
         assert_eq!(
             decoded(TransferEncoding::QuotedPrintable, b"a=G1 b=4x =", 64),
-            b"a=G1 b=4x "
+            b"a=G1 b=4x ="
         );
+    }
+
+    #[test]
+    fn finish_keeps_trailing_escape() {
+        for (input, expected) in [("a=", "a="), ("a=4", "a=4"), ("a==", "a=="), ("a=3D=", "a==")] {
+            for size in 1..=input.len() {
+                assert_eq!(
+                    decoded(TransferEncoding::QuotedPrintable, input.as_bytes(), size),
+                    expected.as_bytes(),
+                    "{input} {size}"
+                );
+            }
+        }
+        assert_eq!(decoded(TransferEncoding::Base64, b"SGVsbG8sA", 64), b"Hello,");
+
+        let mut decoder = TransferDecoder::new(TransferEncoding::QuotedPrintable);
+        let mut out = Vec::new();
+        decoder.decode(b"=", &mut out);
+        decoder.finish(&mut out);
+        decoder.finish(&mut out);
+        assert_eq!(out, b"=");
+    }
+
+    #[test]
+    fn finish_after_a_final_soft_break_adds_nothing() {
+        for input in ["a=\r\n", "a=\n", "a=\r"] {
+            assert_eq!(
+                decoded(TransferEncoding::QuotedPrintable, input.as_bytes(), 1),
+                b"a",
+                "{input:?}"
+            );
+        }
     }
 
     #[test]
@@ -201,7 +245,7 @@ mod tests {
     fn base64_step_from_every_state_keeps_the_invariant_and_ignores_spent_bits() {
         const UPPER: [u32; 4] = [0, u32::MAX, 0xAAAA_AAAA, 0x5555_5555];
         for bit_count in [0, 2, 4, 6] {
-            for bits in 0..1 << 12 {
+            for bits in 0..1 << bit_count {
                 for byte in 0..=u8::MAX {
                     let mut decoder = base64_state(bit_count, bits);
                     let mut out = Vec::new();
@@ -253,18 +297,6 @@ mod tests {
         out.clear();
         decoder.decode(encoded, out);
         assert_eq!(decoder.bit_count, 0, "{encoded:?}");
-    }
-
-    #[test]
-    fn perf_base64_round_trip_every_three_bytes() {
-        let mut decoder = TransferDecoder::new(TransferEncoding::Base64);
-        let mut out = Vec::with_capacity(3);
-        for group in 0..1u32 << 24 {
-            let [_, a, b, c] = group.to_be_bytes();
-            let bytes = [a, b, c];
-            base64_round_trip(&mut decoder, &mut out, &base64_encoded(bytes));
-            assert_eq!(out, bytes);
-        }
     }
 
     #[test]

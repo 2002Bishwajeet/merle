@@ -13,7 +13,7 @@ Five corpus newsletters were rendered with both renderers in the reader, and the
 At 593 px a render takes 6–13 ms in release, up to ~20 ms at scale factor 2, after one font scan of 30–55 ms per process. A message holds 1.5–3.5 MB while open, or 4.5–11 MB at scale factor 2, which is mostly its pixels. Idle RSS of the real window with a newsletter open went from 214–217 MB to 240–247 MB, mostly Blitz and Stylo code pages. Details and limits: `docs/spikes/html-rendering.md`.
 
 ## Rules regardless of option
-Sanitise first. Remote content (images, CSS, fonts, tracking pixels) blocked by default; "load remote content" per message (`i`), reset when another message is opened, or always for a sender the user chose (#55). No JavaScript, ever.
+Sanitise first. Remote content (images, CSS, fonts, tracking pixels) blocked by default; "load remote content" per message (`i`), reset when another message is opened, or always for a sender the user chose (#55), or for every sender once the user has turned that on in Settings (owner, 25 Dec 2026). Never by itself in Junk; tracking pixels are dropped in every case. No JavaScript, ever.
 
 ## Consequences
 - The page is pixels, but its document stays alive on its own thread while the message is open (#55): a press and drag on the page select text through Blitz, Ctrl/Cmd-C copies it, and Ctrl/Cmd-F finds and highlights text. Screen readers don't get the page's text yet; links are exposed as `Role::Link` hotspots with their text as the label, and the body's description offers Simplified view (`shift-v`), the accessible path until Blitz's AccessKit tree is bridged.

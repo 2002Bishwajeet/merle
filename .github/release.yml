@@ -1,0 +1,13 @@
+# Sections of the notes GitHub generates for each release, from the labels on merged PRs.
+changelog:
+  exclude:
+    labels: [dependencies, github_actions]
+  categories:
+    - title: Security
+      labels: [security]
+    - title: New
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: Everything else
+      labels: ["*"]

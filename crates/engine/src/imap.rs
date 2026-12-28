@@ -2,8 +2,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::{
-    Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure, MessageSummary, ModSeq, Query, Result,
-    Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
+    Account, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure, MessageSummary, ModSeq, Query,
+    Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,13 @@ pub enum PartBytes {
     Encoded,
     /// Decoded by the server (RFC 3516 BINARY).
     Decoded,
+}
+
+/// Opens a logged-in IMAP session for an account, e.g. with its password from the OS keyring.
+pub trait Connect: Clone + Send + Sync + 'static {
+    type Session: ImapSession;
+
+    fn connect(&self, account: &Account) -> impl Future<Output = Result<Self::Session>> + Send;
 }
 
 /// One IMAP connection. Commands after `select` act on the selected mailbox.

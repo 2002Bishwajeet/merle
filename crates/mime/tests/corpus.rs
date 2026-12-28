@@ -39,6 +39,9 @@ fn render(msg: &ParsedMessage) -> String {
     );
     field(&mut out, "references", &envelope.references.join(" "));
     field(&mut out, "pgp", &format!("{:?}", msg.pgp));
+    if let Some(part) = msg.protected_part {
+        field(&mut out, "protected part", &format!("{part:?}"));
+    }
     writeln!(out, "attachments:").unwrap();
     for a in &msg.attachments {
         writeln!(

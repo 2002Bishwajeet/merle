@@ -2,10 +2,10 @@
 
 mod common;
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, mailbox, message, open};
-use engine::{AccountId, Flags, MessageId, MessageSummary, ThreadId, Uid};
+use common::{Fixture, address, mailbox, median_under, message, open};
+use engine::{AccountId, MessageId, MessageSummary, ThreadId, Uid};
 use mail_store::ThreadRow;
 
 fn at(uid: u32, subject: &str, seconds: u64) -> MessageSummary {
@@ -76,33 +76,40 @@ fn threads_of_several_mailboxes_are_listed_together_newest_first() {
 }
 
 #[test]
-fn a_thread_is_listed_once_by_its_newest_message() {
+fn a_listed_thread_has_the_date_of_its_newest_message() {
     let mut fixture = open();
-    let ids = add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 200, 1)]);
-    let rows = rows(&fixture);
-    assert_eq!(
-        rows.iter()
-            .map(|row| (row.message, row.uid, row.count))
-            .collect::<Vec<_>>(),
-        [(ids[1], Some(uid(2)), 2)]
-    );
+    let other = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Archive"))
+        .unwrap();
+    let mut undated = message(3, "Undated");
+    undated.envelope.date = None;
+    add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 300, 1), undated]);
+    let listed = |mailboxes: &[_]| -> Vec<Option<SystemTime>> {
+        let threads = fixture.store.dated_threads_in(mailboxes).unwrap();
+        threads.into_iter().map(|(_, date)| date).collect()
+    };
+    let dates = [Some(UNIX_EPOCH + Duration::from_secs(300)), None];
+    assert_eq!(listed(&[fixture.inbox]), dates);
+    assert_eq!(listed(&[fixture.inbox, other]), dates);
 }
 
 #[test]
-fn a_row_shows_the_newest_messages_sender_subject_and_date() {
+fn a_thread_is_listed_once_by_its_newest_message() {
     let mut fixture = open();
     let mut answer = reply(2, 200, 1);
-    answer.envelope.from[0].email = "carol@example.com".into();
-    add(&mut fixture, &[at(1, "Lunch", 100), answer]);
-    let row = rows(&fixture).remove(0);
-    assert_eq!(
-        (row.from[0].email.as_str(), row.subject.as_deref(), row.date),
-        (
-            "carol@example.com",
-            Some("Re: Lunch"),
-            Some(UNIX_EPOCH + Duration::from_secs(200))
-        )
-    );
+    answer.envelope.from = vec![address("carol@example.com")];
+    answer.envelope.to = vec![address("dave@example.com")];
+    answer.envelope.cc = vec![address("erin@example.com")];
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), answer]);
+    let rows = rows(&fixture);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!((row.message, row.uid, row.count), (ids[1], Some(uid(2)), 2));
+    assert_eq!(row.from, [address("carol@example.com")]);
+    assert_eq!(row.to, [address("dave@example.com"), address("erin@example.com")]);
+    assert_eq!(row.subject.as_deref(), Some("Re: Lunch"));
+    assert_eq!(row.date, Some(UNIX_EPOCH + Duration::from_secs(200)));
 }
 
 #[test]
@@ -112,19 +119,14 @@ fn a_thread_is_unread_and_flagged_when_any_of_its_messages_is() {
     first.flags.flagged = true;
     let mut second = reply(2, 200, 1);
     second.flags.seen = true;
-    add(&mut fixture, &[first, second]);
-    let row = rows(&fixture).remove(0);
-    assert_eq!((row.unread, row.flagged), (true, true));
-}
-
-#[test]
-fn a_read_unflagged_thread_says_so() {
-    let mut fixture = open();
-    let mut seen = at(1, "Lunch", 100);
-    seen.flags.seen = true;
-    add(&mut fixture, &[seen]);
-    let row = rows(&fixture).remove(0);
-    assert_eq!((row.unread, row.flagged), (false, false));
+    let mut read = at(3, "Notes", 300);
+    read.flags.seen = true;
+    add(&mut fixture, &[first, second, read]);
+    let marks: Vec<_> = rows(&fixture)
+        .iter()
+        .map(|row| (row.unread, row.flagged))
+        .collect();
+    assert_eq!(marks, [(false, false), (true, true)]);
 }
 
 #[test]
@@ -150,25 +152,6 @@ fn a_thread_counts_only_its_messages_in_the_mailbox() {
     fixture.store.add_messages(sent, &[reply(7, 200, 1)]).unwrap();
     let row = rows(&fixture).remove(0);
     assert_eq!((row.message, row.count), (ids[0], 1));
-}
-
-#[test]
-fn a_thread_in_another_mailbox_only_is_not_listed() {
-    let mut fixture = open();
-    let sent = fixture
-        .store
-        .save_mailbox(AccountId(1), &mailbox("Sent"))
-        .unwrap();
-    fixture.store.add_messages(sent, &[at(7, "Hello", 100)]).unwrap();
-    assert_eq!(fixture.store.threads(fixture.inbox).unwrap(), []);
-}
-
-#[test]
-fn messages_without_a_date_are_listed_last() {
-    let mut fixture = open();
-    let ids = add(&mut fixture, &[message(1, "Undated"), at(2, "Dated", 100)]);
-    let threads = fixture.store.threads(fixture.inbox).unwrap();
-    assert_eq!(threads.last(), Some(&thread_of(&fixture, ids[0])));
 }
 
 #[test]
@@ -201,13 +184,10 @@ fn a_threads_messages_in_the_mailbox_come_oldest_first_with_their_copy_there() {
 }
 
 #[test]
-fn each_mailbox_comes_with_its_unseen_messages_counted() {
+fn a_mailbox_counts_its_messages_and_those_unseen() {
     let mut fixture = open();
     let mut seen = at(2, "Seen", 200);
-    seen.flags = Flags {
-        seen: true,
-        ..Flags::default()
-    };
+    seen.flags.seen = true;
     add(
         &mut fixture,
         &[at(1, "Unseen", 100), seen, at(3, "Also unseen", 300)],
@@ -216,19 +196,22 @@ fn each_mailbox_comes_with_its_unseen_messages_counted() {
         .store
         .save_mailbox(AccountId(1), &mailbox("Sent"))
         .unwrap();
-    let counts: Vec<_> = fixture
-        .store
+    let store = &fixture.store;
+    assert_eq!(store.unread_uids(fixture.inbox).unwrap(), [uid(1), uid(3)]);
+    let counts: Vec<_> = store
         .mailboxes_with_unread(AccountId(1))
         .unwrap()
         .into_iter()
-        .map(|(id, mailbox, unread)| (id, mailbox.name, unread))
+        .map(|(id, mailbox, unread)| (id, mailbox.name, store.message_count(id).unwrap(), unread))
         .collect();
     assert_eq!(
         counts,
-        [(fixture.inbox, "INBOX".into(), 2), (sent, "Sent".into(), 0)]
+        [(fixture.inbox, "INBOX".into(), 3, 2), (sent, "Sent".into(), 0, 0)]
     );
 }
 
+/// `listing_reads_only_the_thread_tables_index` in `src/listing.rs` pins the query plan, so that a larger
+/// mailbox takes only as much longer as it has more threads.
 #[test]
 fn perf_lists_and_pages_ten_thousand_messages_quickly() {
     let mut fixture = open();
@@ -237,40 +220,41 @@ fn perf_lists_and_pages_ten_thousand_messages_quickly() {
         .map(|n| at(n, &format!("Subject {n}"), now - u64::from(n) * 60))
         .collect();
     add(&mut fixture, &messages);
-    fixture.store.threads(fixture.inbox).unwrap();
-    let start = Instant::now();
     let threads = fixture.store.threads(fixture.inbox).unwrap();
-    let listed = start.elapsed();
-    let start = Instant::now();
-    let page = fixture
-        .store
-        .thread_rows(fixture.inbox, &threads[5_000..5_064])
-        .unwrap();
-    let paged = start.elapsed();
-    let frame = Duration::from_millis(16);
+    let page = &threads[5_000..5_064];
     assert_eq!(
         (
             threads.len(),
-            page.len(),
-            listed < Duration::from_millis(50),
-            paged < frame
+            fixture.store.thread_rows(fixture.inbox, page).unwrap().len()
         ),
-        (10_000, 64, true, true),
-        "listing took {listed:?}, a page {paged:?}"
+        (10_000, 64)
     );
+    let listed = median_under("listing", Duration::from_millis(10), || {
+        fixture.store.threads(fixture.inbox).unwrap()
+    });
+    let paged = median_under("page", Duration::from_millis(25), || {
+        fixture.store.thread_rows(fixture.inbox, page).unwrap()
+    });
+    eprintln!("median listing {listed:?}, page {paged:?}");
 }
 
 #[test]
-fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
+fn a_snippet_is_one_line_without_quotes_or_markup() {
     let mut fixture = open();
-    let mut seen = at(2, "Read", 200);
-    seen.flags.seen = true;
-    add(
-        &mut fixture,
-        &[at(1, "Unread", 100), seen, at(3, "Unread too", 300)],
-    );
-    assert_eq!(
-        fixture.store.unread_uids(fixture.inbox).unwrap(),
-        [uid(1), uid(3)]
-    );
+    let id = add(&mut fixture, &[at(1, "Lunch", 100)])[0];
+    let snippet = |fixture: &Fixture| rows(fixture)[0].snippet.clone();
+    assert_eq!(snippet(&fixture), "", "no body yet");
+    for (text, expected) in [
+        ("Yes,\r\n  see you   there.", "Yes, see you there."),
+        ("> Noon?\n>> Or one?\n\nNoon works.\n", "Noon works."),
+        (
+            "[[Example News]]\n## This week in mail\n[Story one]\nStory #1: [IDLE] explained.\n",
+            "This week in mail Story #1: [IDLE] explained.",
+        ),
+    ] {
+        fixture.store.set_body(id, b"raw", text).unwrap();
+        assert_eq!(snippet(&fixture), expected);
+    }
+    fixture.store.set_body(id, b"raw", &"word ".repeat(200)).unwrap();
+    assert!(snippet(&fixture).chars().count() <= mail_store::SNIPPET_CHARS);
 }

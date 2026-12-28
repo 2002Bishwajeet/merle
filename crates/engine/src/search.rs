@@ -427,51 +427,29 @@ mod tests {
     }
 
     #[test]
-    fn quotes_keep_a_phrase_together() {
-        assert_eq!(Query::parse("\"bon de commande\""), text("bon de commande"));
-    }
-
-    #[test]
-    fn from_takes_a_name_or_address() {
-        assert_eq!(
-            Query::parse("from:carol@corp.example"),
-            term(Term::From("carol@corp.example".into()))
-        );
-    }
-
-    #[test]
-    fn to_takes_a_recipient() {
-        assert_eq!(Query::parse("to:erin"), term(Term::To("erin".into())));
-    }
-
-    #[test]
-    fn subject_takes_a_quoted_phrase() {
-        assert_eq!(
-            Query::parse("subject:\"bon de commande\" alice"),
-            Query::And(vec![term(Term::Subject("bon de commande".into())), text("alice")])
-        );
-    }
-
-    #[test]
-    fn body_takes_a_word() {
-        assert_eq!(Query::parse("body:pelican"), term(Term::Body("pelican".into())));
-    }
-
-    #[test]
-    fn has_attachment_is_a_filter() {
-        assert_eq!(Query::parse("has:attachment"), term(Term::HasAttachment));
-    }
-
-    #[test]
-    fn is_takes_unread_read_and_starred() {
-        let parsed: Vec<Query> = ["is:unread", "IS:Read", "is:starred", "is:flagged"]
-            .iter()
-            .map(|q| Query::parse(q))
-            .collect();
-        assert_eq!(
-            parsed,
-            [Term::Unread, Term::Read, Term::Starred, Term::Starred].map(term)
-        );
+    fn one_operator_word_or_phrase_is_one_term() {
+        for (typed, expected) in [
+            ("\"bon de commande\"", text("bon de commande")),
+            (
+                "from:carol@corp.example",
+                term(Term::From("carol@corp.example".into())),
+            ),
+            ("to:erin", term(Term::To("erin".into()))),
+            (
+                "subject:\"bon de commande\"",
+                term(Term::Subject("bon de commande".into())),
+            ),
+            ("body:pelican", term(Term::Body("pelican".into()))),
+            ("has:attachment", term(Term::HasAttachment)),
+            ("is:unread", term(Term::Unread)),
+            ("IS:Read", term(Term::Read)),
+            ("is:starred", term(Term::Starred)),
+            ("is:flagged", term(Term::Starred)),
+            ("before:2026-02-30", text("before:2026-02-30")),
+            ("e-mail", text("e-mail")),
+        ] {
+            assert_eq!(Query::parse(typed), expected, "{typed}");
+        }
     }
 
     #[test]
@@ -486,11 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn an_impossible_date_is_searched_as_text() {
-        assert_eq!(Query::parse("before:2026-02-30"), text("before:2026-02-30"));
-    }
-
-    #[test]
     fn unknown_operators_and_bare_colons_stay_text() {
         assert_eq!(
             Query::parse("Re: lunch:friday has:dog"),
@@ -499,15 +472,11 @@ mod tests {
     }
 
     #[test]
-    fn or_binds_tighter_than_juxtaposition() {
+    fn or_binds_tighter_than_juxtaposition_and_is_a_word_in_lower_case() {
         assert_eq!(
             Query::parse("a b OR c"),
             Query::And(vec![text("a"), Query::Or(vec![text("b"), text("c")])])
         );
-    }
-
-    #[test]
-    fn lowercase_or_is_a_word() {
         assert_eq!(
             Query::parse("this or that"),
             Query::And(vec![text("this"), text("or"), text("that")])
@@ -532,11 +501,6 @@ mod tests {
                 not(Query::Or(vec![text("b"), text("c")]))
             ])
         );
-    }
-
-    #[test]
-    fn a_hyphen_inside_a_word_is_not_negation() {
-        assert_eq!(Query::parse("e-mail"), text("e-mail"));
     }
 
     #[test]
@@ -583,42 +547,20 @@ mod tests {
                 Query::Or(vec![text("quarterly"), text("lunch")])
             ]))
         );
-    }
-
-    #[test]
-    fn one_word_has_no_any_word_fallback() {
         assert_eq!(Query::parse("from:ada lunch").any_word(), None);
     }
 
     #[test]
-    fn server_query_drops_what_imap_cannot_express() {
-        assert_eq!(
-            Query::parse("has:attachment invoice").for_server(),
-            text("invoice")
-        );
-    }
-
-    #[test]
-    fn server_query_drops_negated_text_since_substrings_match_more() {
-        assert_eq!(Query::parse("invoice -draft").for_server(), text("invoice"));
-    }
-
-    #[test]
-    fn server_query_keeps_negated_flags() {
-        assert_eq!(Query::parse("-is:unread").for_server(), not(term(Term::Unread)));
-    }
-
-    #[test]
-    fn server_query_widens_an_alternative_it_cannot_express_to_everything() {
-        assert_eq!(
-            Query::parse("is:starred (has:attachment OR invoice)").for_server(),
-            term(Term::Starred)
-        );
-    }
-
-    #[test]
-    fn server_query_drops_a_negated_attachment_filter() {
-        assert_eq!(Query::parse("-has:attachment").for_server(), EVERYTHING);
+    fn server_query_drops_what_imap_cannot_express_or_would_match_too_little() {
+        for (typed, expected) in [
+            ("has:attachment invoice", text("invoice")),
+            ("invoice -draft", text("invoice")),
+            ("-is:unread", not(term(Term::Unread))),
+            ("is:starred (has:attachment OR invoice)", term(Term::Starred)),
+            ("-has:attachment", EVERYTHING),
+        ] {
+            assert_eq!(Query::parse(typed).for_server(), expected, "{typed}");
+        }
     }
 
     #[test]
@@ -696,10 +638,5 @@ mod tests {
         .map(|q| Query::parse(q).matches(&noon_15th))
         .collect();
         assert_eq!(hits, [true, true, false, false]);
-    }
-
-    #[test]
-    fn days_count_seconds_from_the_epoch() {
-        assert_eq!(day(1970, 1, 2).unix_seconds(), 86_400);
     }
 }

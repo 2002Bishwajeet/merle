@@ -5,6 +5,9 @@ use std::time::Duration;
 pub enum Error {
     #[error("network error: {0}")]
     Network(String),
+    /// The server's certificate didn't pass the check, so nothing was sent to it.
+    #[error("certificate refused: {0}")]
+    Certificate(String),
     #[error("authentication failed: {0}")]
     Auth(String),
     /// The server asked to be left alone for a while: for `wait` when it named how long.
@@ -43,6 +46,25 @@ pub enum Error {
 }
 
 impl Error {
+    /// What went wrong, for a log: without the text, which can be the server's own and hold a password
+    /// it repeats, or mail.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Network(_) => "the server can't be reached",
+            Self::Certificate(_) => "the server's certificate is refused",
+            Self::Auth(_) => "the server refused the sign-in",
+            Self::Busy { .. } | Self::TooManyConnections(_) | Self::Deferred(_) => "the server is busy",
+            Self::Protocol(_) => "the server's answer makes no sense",
+            Self::Rejected(_) => "the server refused it",
+            Self::NotFound(_) | Self::Gone | Self::UidValidityChanged { .. } => {
+                "it is no longer on the server"
+            }
+            Self::Uncertain(_) => "the server's answer was lost",
+            Self::TooLarge => "it is too large",
+            Self::Store(_) => "the database failed",
+        }
+    }
+
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self, Self::Busy { .. } | Self::TooManyConnections(_))
     }
@@ -56,7 +78,7 @@ impl Error {
     }
 
     pub(crate) fn ends_session(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Auth(_)) || self.is_busy()
+        matches!(self, Self::Network(_) | Self::Certificate(_) | Self::Auth(_)) || self.is_busy()
     }
 }
 

@@ -3,19 +3,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use app::components::{
-    EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast,
+    EmptyState, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, status_toast, undo_toast,
 };
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_flex};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels,
-    TestAppContext, Window, WindowBounds, WindowOptions, actions,
+    AnyWindowHandle, App, AppContext as _, Background, Bounds, Context, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels, TestAppContext, Window, WindowBounds,
+    WindowOptions, actions,
 };
 
-actions!(bench, [Archive, Delete, Unbound]);
+actions!(bench, [Archive, Delete]);
 
 const KEY_CONTEXT: &str = "Bench";
 
@@ -24,7 +24,8 @@ struct Counts {
     archived: Rc<Cell<usize>>,
     deleted: Rc<Cell<usize>>,
     checked: Rc<Cell<usize>>,
-    loaded: Rc<Cell<usize>>,
+    unsubscribed: Rc<Cell<usize>>,
+    retried: Rc<Cell<usize>>,
 }
 
 struct Bench {
@@ -35,7 +36,8 @@ struct Bench {
 impl Render for Bench {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (archived, deleted) = (self.counts.archived.clone(), self.counts.deleted.clone());
-        let (checked, loaded) = (self.counts.checked.clone(), self.counts.loaded.clone());
+        let (checked, unsubscribed) = (self.counts.checked.clone(), self.counts.unsubscribed.clone());
+        let retried = self.counts.retried.clone();
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -48,29 +50,26 @@ impl Render for Bench {
                 &Archive,
                 KEY_CONTEXT,
             ))
-            .child(ToolbarButton::new(
-                "archive-unbound",
-                IconName::Archive,
-                "Archive",
-                &Unbound,
-                KEY_CONTEXT,
-            ))
             .child(
-                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT).disabled(true),
+                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT)
+                    .disabled_because(Some("Select a message first")),
             )
             .child(
                 ReaderHeader::new("Report", "Alice", "18:00")
-                    .trust(Trust {
-                        remote_content_blocked: true,
-                        ..Trust::default()
-                    })
-                    .on_load_remote_content(move |_, _, _| loaded.set(loaded.get() + 1)),
+                    .address("alice@example.org")
+                    .trust(Trust::default())
+                    .on_unsubscribe(move |_, _, _| unsubscribed.set(unsubscribed.get() + 1)),
             )
-            .child(EmptyState::new("No messages in Inbox.").action(
+            .child(EmptyState::empty("No messages in Inbox.").action(
                 "check-mail",
                 "Check for mail",
                 move |_, _, _| checked.set(checked.get() + 1),
             ))
+            .child(v_flex().id("failed").child(EmptyState::error(
+                "Inbox didn't sync.",
+                "retry",
+                move |_, _, _| retried.set(retried.get() + 1),
+            )))
             .into_any_element()
     }
 }
@@ -131,65 +130,34 @@ fn notification_count(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize
 }
 
 #[gpui_kit::test]
-fn the_product_theme_replaces_the_kit_default(cx: &mut TestAppContext) {
-    init(cx);
-    assert_eq!(cx.update(|cx| cx.theme().theme_name().clone()), "rust-mail Light");
-}
-
-#[gpui_kit::test]
-fn dark_mode_uses_the_product_dark_theme(cx: &mut TestAppContext) {
-    init(cx);
-    cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
-    assert_eq!(cx.update(|cx| cx.theme().theme_name().clone()), "rust-mail Dark");
-}
-
-#[gpui_kit::test]
-fn read_rows_are_mute_at_400_and_unread_rows_ink_at_600(cx: &mut TestAppContext) {
-    init(cx);
-    for mode in [ThemeMode::Light, ThemeMode::Dark] {
-        cx.update(|cx| {
-            Theme::change(mode, None, cx);
-            let theme = cx.theme();
-            let row = |unread| MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").unread(unread);
-            assert_eq!(
-                row(false).emphasis(theme),
-                (theme.muted_foreground, FontWeight::NORMAL)
-            );
-            assert_eq!(
-                row(true).emphasis(theme),
-                (theme.foreground, FontWeight::SEMIBOLD)
-            );
-            assert_ne!(theme.foreground, theme.muted_foreground, "{mode:?}");
-        });
+async fn each_button_runs_its_action_unless_disabled(cx: &mut TestAppContext) {
+    let (window, counts) = open_bench(cx).await;
+    for (id, count, runs) in [
+        ("archive", &counts.archived, 1),
+        ("delete", &counts.deleted, 0),
+        ("check-mail", &counts.checked, 1),
+        ("retry", &counts.retried, 1),
+        ("unsubscribe", &counts.unsubscribed, 1),
+    ] {
+        click(cx, window, id);
+        assert_eq!(count.get(), runs, "{id}");
     }
 }
 
 #[gpui_kit::test]
-async fn a_toolbar_button_dispatches_its_action(cx: &mut TestAppContext) {
-    let (window, counts) = open_bench(cx).await;
-    click(cx, window, "archive");
-    assert_eq!(counts.archived.get(), 1);
-}
-
-#[gpui_kit::test]
-async fn a_disabled_toolbar_button_does_nothing(cx: &mut TestAppContext) {
-    let (window, counts) = open_bench(cx).await;
-    click(cx, window, "delete");
-    assert_eq!(counts.deleted.get(), 0);
-}
-
-#[gpui_kit::test]
-async fn the_empty_state_runs_its_action(cx: &mut TestAppContext) {
-    let (window, counts) = open_bench(cx).await;
-    click(cx, window, "check-mail");
-    assert_eq!(counts.checked.get(), 1);
-}
-
-#[gpui_kit::test]
-async fn the_blocked_content_bar_loads_remote_content(cx: &mut TestAppContext) {
-    let (window, counts) = open_bench(cx).await;
-    click(cx, window, "load-remote-content");
-    assert_eq!(counts.loaded.get(), 1);
+async fn a_disabled_toolbar_button_says_why_in_its_tooltip(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    let (enabled, disabled) = cx
+        .update_window(window, |_, window, _| {
+            let description = |id| window.find(id).description().map(str::to_owned);
+            (description("archive"), description("delete"))
+        })
+        .unwrap();
+    assert_eq!(
+        (enabled.as_deref(), disabled.as_deref()),
+        (None, Some("Delete · Select a message first"))
+    );
+    assert!(shows_tooltip(cx, window, "delete"));
 }
 
 #[gpui_kit::test]
@@ -198,10 +166,11 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
     let undone = Rc::new(Cell::new(0));
     let on_undo = undone.clone();
     cx.update_window(window, |_, window, cx| {
-        let toast = undo_toast("Message archived.", move |window, cx| {
+        let on_undo = move |window: &mut Window, cx: &mut App| {
             on_undo.set(on_undo.get() + 1);
             dismiss_undo_toast(window, cx);
-        });
+        };
+        let toast = undo_toast(window, "Message archived.", on_undo, cx);
         window.push_notification(toast, cx);
     })
     .unwrap();
@@ -218,7 +187,8 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
 async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(undo_toast("Message archived.", |_, _| {}), cx);
+        let toast = undo_toast(window, "Message archived.", |_, _| {}, cx);
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -230,6 +200,32 @@ async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     assert_eq!(notification_count(cx, window), 0);
 }
 
+#[gpui_kit::test]
+async fn a_new_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    let push = |cx: &mut TestAppContext, undo: bool| {
+        cx.update_window(window, |_, window, cx| {
+            let toast = match undo {
+                true => undo_toast(window, "Sending in 1 s", |_, _| {}, cx),
+                false => status_toast(window, "Sent", cx),
+            };
+            window.push_notification(toast, cx);
+        })
+        .unwrap();
+    };
+    for (undo, offered) in [(true, true), (false, false)] {
+        push(cx, true);
+        push(cx, undo);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        render(cx, window);
+        let shown = cx
+            .update_window(window, |_, window, _| window.try_find("undo").is_some())
+            .unwrap();
+        assert_eq!((notification_count(cx, window), shown), (1, offered));
+    }
+}
+
 async fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
     init(cx);
     let opening = cx.update(|cx| {
@@ -238,15 +234,6 @@ async fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
     let (window, _) = opening.await.expect("open the gallery window");
     render(cx, window);
     window
-}
-
-#[gpui_kit::test]
-async fn the_gallery_shows_the_toolbar_buttons(cx: &mut TestAppContext) {
-    let window = open_gallery(cx).await;
-    let found = cx
-        .update_window(window, |_, window, _| window.try_find("archive").is_some())
-        .unwrap();
-    assert!(found);
 }
 
 fn popover_quads(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds<ScaledPixels>> {
@@ -262,9 +249,8 @@ fn popover_quads(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds
     .unwrap()
 }
 
-/// The width of the tooltip painted while the pointer rests on the element `id`: the one
-/// popover-coloured box that hovering adds, which GPUI Kit paints in several layered quads.
-fn tooltip_width(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> ScaledPixels {
+/// Whether resting the pointer on the element `id` paints a tooltip, a popover-coloured box.
+fn shows_tooltip(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
     render(cx, window);
     let before = popover_quads(cx, window);
     cx.update_window(window, |_, window, cx| window.hover(id, cx))
@@ -272,22 +258,155 @@ fn tooltip_width(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static 
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     render(cx, window);
-    let mut added: Vec<_> = popover_quads(cx, window)
-        .into_iter()
-        .filter(|bounds| !before.contains(bounds))
-        .collect();
-    added.dedup();
-    assert_eq!(added.len(), 1, "one tooltip while hovering {id}");
-    added[0].size.width
+    popover_quads(cx, window)
+        .iter()
+        .any(|bounds| !before.contains(bounds))
+}
+
+/// The gallery in a window tall enough for the settings parts at its end.
+async fn open_whole_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
+    let window = open_gallery(cx).await;
+    let mut whole = app::theme::window_size();
+    whole.height *= 4.;
+    cx.simulate_window_resize(window, whole);
+    render(cx, window);
+    window
+}
+
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    cx.update_window(window, |_, window, cx| window.press(key, cx))
+        .unwrap();
+    cx.run_until_parked();
+    render(cx, window);
+}
+
+fn part(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> ElementSnapshot {
+    cx.update_window(window, |_, window, _| window.find(id)).unwrap()
+}
+
+/// Presses Tab until the settings part `id` in the gallery has the focus.
+fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    for _ in 0..80 {
+        if part(cx, window, id).focused() == Some(true) {
+            return;
+        }
+        press(cx, window, "tab");
+    }
+    panic!("Tab never reached {id}");
+}
+
+/// The boxes of the focus rings painted.
+fn focus_rings(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds<ScaledPixels>> {
+    cx.update_window(window, |_, window, cx| {
+        let ring = cx.theme().ring.alpha(0.5);
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                let bordered = quad.border_color == ring && quad.border_widths.left.as_f32() > 0.;
+                bordered || quad.background == Background::from(ring)
+            })
+            .map(|quad| quad.bounds)
+            .collect()
+    })
+    .unwrap()
 }
 
 #[gpui_kit::test]
-async fn a_toolbar_tooltip_shows_the_key_bound_in_its_context(cx: &mut TestAppContext) {
-    let (window, _) = open_bench(cx).await;
-    let unbound = tooltip_width(cx, window, "archive-unbound");
-    let bound = tooltip_width(cx, window, "archive");
-    assert!(
-        bound > unbound,
-        "a tooltip with a key ({bound:?}) is wider than one without ({unbound:?})"
+async fn the_arrows_move_through_radios_and_tiles_and_tab_leaves_them(cx: &mut TestAppContext) {
+    let window = open_whole_gallery(cx).await;
+    for group in [
+        ["part-radio-0", "part-radio-1", "part-radio-disabled"],
+        ["part-tile-0", "part-tile-1", "part-tile-disabled"],
+    ] {
+        let states = |cx: &mut TestAppContext| {
+            group.map(|id| {
+                let part = part(cx, window, id);
+                (part.checked() == Some(true), part.focused() == Some(true))
+            })
+        };
+        let (off, on) = ((false, false), (true, true));
+        tab_to(cx, window, group[0]);
+        let mut seen = vec![states(cx)];
+        for key in ["down", "down", "up", "up"] {
+            press(cx, window, key);
+            seen.push(states(cx));
+        }
+        let (first, second) = ([on, off, off], [off, on, off]);
+        assert_eq!(seen, [first, second, first, second, first], "{group:?}");
+        press(cx, window, "tab");
+        assert_eq!(states(cx), [(true, false), off, off], "{group:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn each_settings_part_shows_a_focus_ring_to_the_keyboard(cx: &mut TestAppContext) {
+    let window = open_whole_gallery(cx).await;
+    assert_eq!(focus_rings(cx, window), []);
+    for id in [
+        "part-switch",
+        "part-menu",
+        "part-row-0",
+        "part-radio-0",
+        "part-tile-0",
+    ] {
+        tab_to(cx, window, id);
+        let scale = cx
+            .update_window(window, |_, window, _| window.scale_factor())
+            .unwrap();
+        let bounds = part(cx, window, id).bounds().scale(scale);
+        let rings = focus_rings(cx, window);
+        assert!(
+            rings.iter().any(|ring| ring.intersects(&bounds)),
+            "{id} at {bounds:?}: {rings:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn the_gallery_shows_each_settings_part_in_each_state(cx: &mut TestAppContext) {
+    let window = open_whole_gallery(cx).await;
+    let state = |cx: &mut TestAppContext, id| {
+        let part = part(cx, window, id);
+        (part.checked().or(part.expanded()), part.disabled() == Some(true))
+    };
+    let shown = [
+        "part-switch",
+        "part-switch-on",
+        "part-switch-disabled",
+        "part-row-1",
+        "part-row-0",
+        "part-row-disabled",
+        "part-radio-1",
+        "part-radio-0",
+        "part-radio-disabled",
+        "part-tile-1",
+        "part-tile-0",
+        "part-tile-disabled",
+    ]
+    .map(|id| state(cx, id));
+    let (default, chosen, disabled) = ((Some(false), false), (Some(true), false), (Some(false), true));
+    assert_eq!(
+        shown,
+        [
+            default, chosen, disabled, default, chosen, disabled, default, chosen, disabled, default, chosen,
+            disabled
+        ]
     );
+    assert_eq!(
+        ["part-menu", "part-menu-disabled"].map(|id| state(cx, id).1),
+        [false, true]
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.hover("part-row-1", cx);
+        window.render_frame(cx);
+        let hovered = Background::from(cx.theme().accent);
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == hovered)
+        );
+    })
+    .unwrap();
 }

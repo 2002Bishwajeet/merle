@@ -1,0 +1,56 @@
+# Runs `merle-server serve` as its own user (ADR-0009, docs/SECURITY-SERVER.md).
+# Seal its root key once, before the first start:
+#   head -c 32 /dev/urandom | systemd-creds encrypt --with-key=host+tpm2 --name=merle-root-key \
+#       - /etc/credstore.encrypted/merle-root-key
+[Unit]
+Description=Merle mail server
+Documentation=https://github.com/2002Bishwajeet/merle
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/merle-server serve --profile ${STATE_DIRECTORY}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+
+User=merle
+StateDirectory=merle
+StateDirectoryMode=0700
+UMask=0077
+
+# The second credential is the first as it is on disk, still encrypted: the server refuses a root key
+# that isn't sealed to this machine and its TPM2.
+LoadCredentialEncrypted=merle-root-key:/etc/credstore.encrypted/merle-root-key
+LoadCredential=merle-root-key-sealed:/etc/credstore.encrypted/merle-root-key
+
+LimitCORE=0
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RemoveIPC=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

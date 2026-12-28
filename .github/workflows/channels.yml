@@ -1,0 +1,41 @@
+# Starts releases (docs/RELEASING.md, "Channels and versions"). On a schedule it releases the newest green commit on main
+# as an alpha when there is something new. Started by hand, it does that at once, or promotes the release it is given.
+# It only makes the tag and starts release.yml on it: the signing secrets are in the `release` environment, which this
+# job doesn't use. Neither trigger can come from a fork or a pull request.
+name: Channels
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      promote:
+        description: "An alpha's tag to make a beta of, or a beta's to make stable. Leave empty for a new alpha."
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: channels
+  cancel-in-progress: false
+
+jobs:
+  start:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # makes the tag
+      actions: write # reads CI's runs and starts release.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE: ${{ inputs.promote }}
+        run: |
+          if [ -n "$PROMOTE" ]; then scripts/release/promote.sh "$PROMOTE"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then scripts/release/alpha.sh --now
+          else scripts/release/alpha.sh; fi

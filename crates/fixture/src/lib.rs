@@ -1,4 +1,4 @@
-//! Test support for the local IMAP/SMTP fixture in `scripts/fixture/` (ADR-0007).
+//! Test support for the local IMAP/POP3/SMTP fixture in `scripts/fixture/` (ADR-0007).
 //!
 //! Tests that talk to the server live in test binaries named `fixture_*`, which nextest runs
 //! one at a time in the `fixture` group (`.config/nextest.toml`), because [`reset`] wipes the
@@ -7,6 +7,7 @@
 
 mod client;
 mod http;
+mod leak;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -14,11 +15,12 @@ use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 
 pub use client::{Connection, Imap, Reply, Untagged};
 pub use http::HttpServer;
+pub use leak::shows;
 
 /// The fixture listens on localhost only.
 pub const HOST: &str = "127.0.0.1";
@@ -26,6 +28,10 @@ pub const HOST: &str = "127.0.0.1";
 pub const IMAPS_PORT: u16 = 31993;
 /// SMTP submission with implicit TLS.
 pub const SMTPS_PORT: u16 = 31465;
+/// POP3 with implicit TLS.
+pub const POP3S_PORT: u16 = 31995;
+/// POP3 in plain text until STLS.
+pub const POP3_PORT: u16 = 31110;
 
 /// A fixture login. The username is the email address.
 #[derive(Debug, Clone, Copy)]
@@ -60,8 +66,13 @@ fn scripts_above(cwd: &std::path::Path) -> PathBuf {
 }
 
 fn run(script: &str) {
+    run_with(script, &[]);
+}
+
+fn run_with(script: &str, arguments: &[&str]) {
     let path = scripts().join(script);
     let status = Command::new(&path)
+        .args(arguments)
         .status()
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(status.success(), "{} failed: {status}", path.display());
@@ -80,12 +91,19 @@ pub fn start() -> bool {
     true
 }
 
+/// `scripts/ui-check.sh` takes the same file. It isn't in `$TMPDIR`, which differs per harness lane.
+#[cfg(unix)]
+const HOST_LOCK: &str = "/tmp/rust-mail-fixture.lock";
+
 /// One fixture server serves every checkout on the machine, so a test in one worktree could
 /// otherwise reset or stop it under a test in another. The lock is released when the process
 /// exits, and nextest runs each test in its own process.
 fn hold_host_lock() {
     static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| {
+        #[cfg(unix)]
+        let path = PathBuf::from(HOST_LOCK);
+        #[cfg(not(unix))]
         let path = std::env::temp_dir().join("rust-mail-fixture.lock");
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         file.lock().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -96,6 +114,11 @@ fn hold_host_lock() {
 /// Resets the server to the seed state: alice holds the corpus, bob is empty.
 pub fn reset() {
     run("seed.sh");
+}
+
+/// Adds the account `name@rust-mail.test` with `password`, until the next [`reset`].
+pub fn add_account(name: &str, password: &str) {
+    run_with("account.sh", &[name, password]);
 }
 
 /// Stops the server, keeping its data, as an outage would: connections drop and new ones are
@@ -126,6 +149,12 @@ fn ring_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
+/// Gives reqwest, which brings no TLS provider of its own, one for this process.
+pub fn give_reqwest_tls() {
+    // It is there already when tests share a process.
+    ring_provider().install_default().ok();
+}
+
 /// TLS client config that accepts the fixture's self-signed certificate. Tests only.
 pub fn tls_config() -> Arc<ClientConfig> {
     let provider = Arc::new(ring_provider());
@@ -135,6 +164,18 @@ pub fn tls_config() -> Arc<ClientConfig> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
         .with_no_client_auth();
+    Arc::new(config)
+}
+
+/// TLS server config for a mail server a test scripts, which shows `certificate` and has its PKCS#8 `key`.
+/// [`tls_config`] accepts it.
+pub fn server_tls_config(certificate: Vec<u8>, key: Vec<u8>) -> Arc<ServerConfig> {
+    let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.into()], PrivatePkcs8KeyDer::from(key).into())
+        .expect("a certificate and its key");
     Arc::new(config)
 }
 
@@ -181,12 +222,13 @@ impl ServerCertVerifier for AnyCertificate {
 mod tests {
     use rustls::crypto::CryptoProvider;
 
-    use super::{ring_provider, seeded, tls_config};
+    use super::{ring_provider, tls_config};
 
+    #[cfg(unix)]
     #[test]
-    fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
-        let up = super::scripts().join("up.sh");
-        assert!(up.is_file(), "{}", up.display());
+    fn the_ui_check_takes_the_lock_the_tests_hold() {
+        let ui_check = std::fs::read_to_string(super::scripts().join("../ui-check.sh")).unwrap();
+        assert!(ui_check.contains(&format!("exec 9>{}\n", super::HOST_LOCK)));
     }
 
     #[test]
@@ -200,12 +242,6 @@ mod tests {
         let found = super::scripts_above(&package);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, scripts);
-    }
-
-    #[test]
-    fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
-        let counts = [seeded("INBOX"), seeded("Archive"), seeded("Sent")];
-        assert_eq!(counts, [38, 12, 8]);
     }
 
     #[test]

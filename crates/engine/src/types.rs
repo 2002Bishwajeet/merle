@@ -28,12 +28,14 @@ pub enum TlsMode {
     Plain,
 }
 
-/// An IMAP/SMTP account. The password lives in the OS keyring, never here.
+/// An IMAP/SMTP or POP3/SMTP account. `host`, `port` and `tls` name the incoming server. The
+/// password, or the OAuth refresh token, lives in the OS keyring, never here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: AccountId,
     /// What the user calls the account, such as "Work"; `None` names it by its address.
     pub name: Option<String>,
+    pub protocol: Protocol,
     pub host: String,
     pub port: u16,
     pub tls: TlsMode,
@@ -41,6 +43,29 @@ pub struct Account {
     /// Where the account submits mail.
     pub smtp: SmtpServer,
     pub identities: Identities,
+    /// Signs in to IMAP and SMTP with this provider's OAuth 2.0 access tokens instead of a password.
+    pub oauth: Option<crate::Provider>,
+}
+
+impl Account {
+    /// Whether both sign in to the same server as the same user, and so share one saved password.
+    pub fn same_login(&self, other: &Account) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host) && self.username == other.username
+    }
+}
+
+/// How an account receives mail.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Protocol {
+    #[default]
+    Imap,
+    /// Mail is downloaded from the server's one mailbox into the local Inbox; the account's
+    /// other mailboxes are local (SPEC §3.2a).
+    Pop3 {
+        /// Days after its download at which a message is deleted from the server. `None` leaves
+        /// it there (the default); `Some(0)` deletes it as soon as it is stored.
+        delete_after_days: Option<u32>,
+    },
 }
 
 /// Where and as whom an account submits mail. The password lives in the OS keyring, never here.
@@ -53,13 +78,16 @@ pub struct SmtpServer {
 }
 
 impl SmtpServer {
-    /// The SMTP server named like the IMAP server `imap_host`, as providers name them:
-    /// `imap.example.org` submits to `smtp.example.org`, over implicit TLS on port 465 (RFC 8314),
-    /// with the same login.
-    pub fn named_like(imap_host: &str, username: &str) -> Self {
-        let host = match imap_host.strip_prefix("imap.") {
+    /// The SMTP server named like the IMAP or POP3 server `incoming_host`, as providers name them:
+    /// `imap.example.org` and `pop.example.org` submit to `smtp.example.org`, over implicit TLS on
+    /// port 465 (RFC 8314), with the same login.
+    pub fn named_like(incoming_host: &str, username: &str) -> Self {
+        let domain = ["imap.", "pop.", "pop3."]
+            .into_iter()
+            .find_map(|prefix| incoming_host.strip_prefix(prefix));
+        let host = match domain {
             Some(domain) => format!("smtp.{domain}"),
-            None => imap_host.to_owned(),
+            None => incoming_host.to_owned(),
         };
         Self {
             host,
@@ -158,6 +186,28 @@ pub enum MailboxRole {
     Junk,
 }
 
+impl MailboxRole {
+    /// The names servers without special-use attributes give the role's mailbox, the likeliest
+    /// first.
+    pub fn usual_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Inbox => &["INBOX"],
+            Self::Sent => &["Sent", "Sent Items", "Sent Messages", "Sent Mail", "Sent-Mail"],
+            Self::Drafts => &["Drafts", "Draft", "Draft Messages"],
+            Self::Trash => &["Trash", "Deleted Items", "Deleted Messages", "Deleted", "Bin"],
+            Self::Archive => &["Archive", "Archives"],
+            Self::Junk => &[
+                "Junk",
+                "Spam",
+                "Junk Mail",
+                "Junk E-mail",
+                "Junk Email",
+                "Bulk Mail",
+            ],
+        }
+    }
+}
+
 /// What SELECT reports, and what incremental sync compares against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncState {
@@ -174,9 +224,19 @@ pub struct Mailbox {
     /// Full hierarchical name, decoded to UTF-8.
     pub name: String,
     pub delimiter: Option<char>,
+    /// Mail is filed by it, so no two mailboxes of an account have the same one.
     pub role: Option<MailboxRole>,
+    /// The role the server marks it with, when another mailbox already has that role.
+    pub spare_role: Option<MailboxRole>,
     /// `None` until the mailbox has been selected or STATUSed.
     pub sync: Option<SyncState>,
+}
+
+impl Mailbox {
+    /// What the mailbox holds, as a role: a second `\Junk` mailbox holds junk too.
+    pub fn purpose(&self) -> Option<MailboxRole> {
+        self.role.or(self.spare_role)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,8 +257,91 @@ pub struct Envelope {
     pub message_id: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
-    /// Sent to a mailing list or in bulk rather than by a person: see [`sent_in_bulk`].
+    pub marks: HeaderMarks,
+    /// The mailing list it was posted to, as [`list_id`](crate::list_id) reads it.
+    pub list_id: Option<String>,
+}
+
+/// What a message's header says of how it was sent, without a word the sender chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeaderMarks {
+    /// Posted to a list people write to: a List-Post address, the fields Discourse, GitHub or
+    /// Google Groups add, or a List-Id (RFC 2919) that isn't a campaign's.
+    pub discussion: bool,
+    /// Has a List-Unsubscribe field (RFC 2369).
+    pub unsubscribe: bool,
+    /// Precedence `bulk`, `list` or `junk`.
     pub bulk: bool,
+    /// Auto-Submitted, other than `no` (RFC 3834).
+    pub automatic: bool,
+    /// Has a field that services for sending campaigns add, such as Feedback-ID.
+    pub campaign: bool,
+    /// Its Content-Type says it is encrypted as a whole, with OpenPGP (RFC 3156) or S/MIME
+    /// (RFC 8551 §3.2), or it came over POP3 with an armored OpenPGP message in its text.
+    pub encrypted: bool,
+}
+
+/// The fields that name a discussion's software: GitHub's, Discourse's and Google Groups'.
+const DISCUSSION_FIELDS: [&str; 3] = ["X-GitHub-Reason", "X-Discourse-Topic-Id", "X-Google-Group-Id"];
+/// The fields Mailchimp, SendGrid and SparkPost add; Braze sends through the last two. Feedback-ID
+/// is what Gmail asks of every bulk sender.
+const CAMPAIGN_FIELDS: [&str; 4] = ["Feedback-ID", "X-MC-User", "X-SG-EID", "X-MSFBL"];
+
+impl HeaderMarks {
+    /// The header fields [`HeaderMarks::of`] reads.
+    pub fn fields() -> Vec<&'static str> {
+        [
+            "List-Id",
+            "List-Post",
+            "List-Unsubscribe",
+            "Precedence",
+            "Auto-Submitted",
+            "Content-Type",
+        ]
+        .into_iter()
+        .chain(DISCUSSION_FIELDS)
+        .chain(CAMPAIGN_FIELDS)
+        .collect()
+    }
+
+    /// What header `fields` say.
+    pub fn of(fields: &[(String, String)]) -> Self {
+        let value = |wanted: &str| {
+            fields
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.to_ascii_lowercase())
+        };
+        let has_any = |names: &[&str]| names.iter().any(|name| value(name).is_some());
+        let unsubscribe = value("List-Unsubscribe").is_some();
+        let campaign = has_any(&CAMPAIGN_FIELDS);
+        Self {
+            discussion: has_any(&DISCUSSION_FIELDS)
+                || value("List-Post").is_some_and(|address| address != "no")
+                || (value("List-Id").is_some() && !(campaign && unsubscribe)),
+            unsubscribe,
+            bulk: value("Precedence").is_some_and(|value| matches!(value.as_str(), "bulk" | "list" | "junk")),
+            automatic: value("Auto-Submitted").is_some_and(|value| !value.is_empty() && value != "no"),
+            campaign,
+            encrypted: value("Content-Type").is_some_and(|kind| {
+                let smime = kind.starts_with("application/pkcs7-mime")
+                    || kind.starts_with("application/x-pkcs7-mime");
+                kind.starts_with("multipart/encrypted") || smime && !kind.contains("signed-data")
+            }),
+        }
+    }
+
+    /// Whether the header may have a List-Id: one always leaves one of these marks.
+    pub fn may_name_a_list(self) -> bool {
+        self.discussion || (self.campaign && self.unsubscribe)
+    }
+
+    /// Whether the message went to a mailing list or out in bulk rather than from a person.
+    /// `campaign` alone doesn't say so: a server that relays through such a service adds its
+    /// field to personal mail too.
+    pub fn sent_in_bulk(self) -> bool {
+        self.discussion || self.unsubscribe || self.bulk || self.automatic
+    }
 }
 
 /// The fields of a raw message header, unfolded (RFC 5322 §2.2.3), as name and value pairs in
@@ -226,21 +369,6 @@ pub fn header_fields(raw: &[u8]) -> Vec<(String, String)> {
         }
     }
     fields
-}
-
-/// Whether header `fields` say the message went to a mailing list or out in bulk: a List-Id or
-/// List-Unsubscribe field (RFC 2919, RFC 2369), Precedence `bulk`, `list` or `junk`, or an
-/// Auto-Submitted other than `no` (RFC 3834).
-pub fn sent_in_bulk(fields: &[(String, String)]) -> bool {
-    fields.iter().any(|(name, value)| {
-        let value = value.to_ascii_lowercase();
-        match name.to_ascii_lowercase().as_str() {
-            "list-id" | "list-unsubscribe" => true,
-            "precedence" => matches!(value.as_str(), "bulk" | "list" | "junk"),
-            "auto-submitted" => !value.is_empty() && value != "no",
-            _ => false,
-        }
-    })
 }
 
 /// IMAP system flags plus keywords. Keywords compare case-insensitively (RFC 9051 §2.3.2).
@@ -381,6 +509,13 @@ pub struct WantedBody {
     pub failures: u32,
 }
 
+/// Unicode category Cf: bidirectional overrides, zero-width characters and the like, which
+/// change how text reads without changing what it is.
+pub fn is_format_char(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    c.general_category() == GeneralCategory::Format
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,32 +525,38 @@ mod tests {
     }
 
     #[test]
-    fn the_guessed_smtp_server_is_named_like_the_imap_one() {
-        let servers = ["imap.example.org", "mail.example.org", "IMAP.example.org"]
-            .map(|host| SmtpServer::named_like(host, "ada"));
-        assert_eq!(
-            servers.map(|server| (server.host, server.port, server.tls, server.username)),
-            [
-                (
-                    "smtp.example.org".to_owned(),
-                    465,
-                    TlsMode::Implicit,
-                    "ada".to_owned()
-                ),
-                (
-                    "mail.example.org".to_owned(),
-                    465,
-                    TlsMode::Implicit,
-                    "ada".to_owned()
-                ),
-                (
-                    "IMAP.example.org".to_owned(),
-                    465,
-                    TlsMode::Implicit,
-                    "ada".to_owned()
-                ),
-            ]
-        );
+    fn a_header_says_whether_the_whole_message_is_encrypted() {
+        let encrypted = [
+            "multipart/encrypted; protocol=\"application/pgp-encrypted\"",
+            "Application/PKCS7-MIME; smime-type=enveloped-data",
+            "application/x-pkcs7-mime; name=smime.p7m",
+            "application/pkcs7-mime; smime-type=signed-data",
+            "multipart/signed; protocol=\"application/pgp-signature\"",
+            "text/plain",
+        ]
+        .map(|kind| HeaderMarks::of(&[("Content-type".into(), kind.into())]).encrypted);
+        assert_eq!(encrypted, [true, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn the_guessed_smtp_server_is_named_like_the_incoming_one() {
+        for (incoming, outgoing) in [
+            ("imap.example.org", "smtp.example.org"),
+            ("pop.example.org", "smtp.example.org"),
+            ("pop3.example.org", "smtp.example.org"),
+            ("mail.example.org", "mail.example.org"),
+            ("IMAP.example.org", "IMAP.example.org"),
+        ] {
+            assert_eq!(
+                SmtpServer::named_like(incoming, "ada"),
+                SmtpServer {
+                    host: outgoing.into(),
+                    port: 465,
+                    tls: TlsMode::Implicit,
+                    username: "ada".into(),
+                }
+            );
+        }
     }
 
     fn keywords(list: &[&str]) -> Flags {
@@ -426,130 +567,78 @@ mod tests {
     }
 
     #[test]
-    fn zero_is_not_a_valid_uid() {
+    fn zero_is_no_uid_uid_validity_or_modseq() {
         assert_eq!(Uid::new(0), None);
-    }
-
-    #[test]
-    fn zero_is_not_a_valid_uid_validity() {
         assert_eq!(UidValidity::new(0), None);
-    }
-
-    #[test]
-    fn zero_is_not_a_valid_modseq() {
         assert_eq!(ModSeq::new(0), None);
     }
 
     #[test]
-    fn uid_range_rejects_reversed_bounds() {
-        assert_eq!(UidRange::new(uid(5), uid(4)), None);
-    }
-
-    #[test]
-    fn uid_range_is_inclusive() {
+    fn uid_range_is_inclusive_and_rejects_reversed_bounds() {
         let range = UidRange::new(uid(2), uid(4)).unwrap();
         let inside: Vec<u32> = (1..=5).filter(|&n| range.contains(uid(n))).collect();
         assert_eq!(inside, [2, 3, 4]);
+        assert_eq!(UidRange::new(uid(5), uid(4)), None);
     }
 
     #[test]
     fn flags_compare_keywords_case_insensitively_in_any_order() {
         assert_eq!(keywords(&["$Later", "$Work"]), keywords(&["$work", "$Later"]));
-    }
-
-    #[test]
-    fn flags_with_different_keywords_differ() {
         assert_ne!(keywords(&["$Work"]), keywords(&["$Later"]));
     }
 
     #[test]
-    fn adding_a_set_flag_reports_no_change() {
-        let mut flags = Flags {
-            seen: true,
-            ..Flags::default()
+    fn flags_are_added_removed_or_replaced_and_say_whether_they_changed() {
+        let flags = |seen, flagged, list: &[&str]| Flags {
+            seen,
+            flagged,
+            ..keywords(list)
         };
-        let seen = flags.clone();
-        assert!(!flags.apply(StoreMode::Add, &seen));
-    }
-
-    #[test]
-    fn add_leaves_other_flags_alone() {
-        let mut flags = Flags {
-            flagged: true,
-            ..Flags::default()
-        };
-        flags.apply(
-            StoreMode::Add,
-            &Flags {
-                seen: true,
-                ..Flags::default()
-            },
-        );
-        assert_eq!(
-            flags,
-            Flags {
-                seen: true,
-                flagged: true,
-                ..Flags::default()
-            }
-        );
-    }
-
-    #[test]
-    fn remove_clears_only_named_flags() {
-        let mut flags = Flags {
-            seen: true,
-            flagged: true,
-            ..Flags::default()
-        };
-        flags.apply(
-            StoreMode::Remove,
-            &Flags {
-                seen: true,
-                ..Flags::default()
-            },
-        );
-        assert_eq!(
-            flags,
-            Flags {
-                flagged: true,
-                ..Flags::default()
-            }
-        );
-    }
-
-    #[test]
-    fn replace_drops_unnamed_flags() {
-        let mut flags = Flags {
-            seen: true,
-            keywords: vec!["$Work".into()],
-            ..Flags::default()
-        };
-        let draft = Flags {
-            draft: true,
-            ..Flags::default()
-        };
-        flags.apply(StoreMode::Replace, &draft);
-        assert_eq!(flags, draft);
-    }
-
-    #[test]
-    fn keywords_match_case_insensitively() {
-        let mut flags = keywords(&["$Work"]);
-        assert!(!flags.apply(StoreMode::Add, &keywords(&["$work"])));
-    }
-
-    #[test]
-    fn removing_a_keyword_ignores_case() {
-        let mut flags = keywords(&["$Work", "$Later"]);
-        flags.apply(StoreMode::Remove, &keywords(&["$WORK"]));
-        assert_eq!(flags, keywords(&["$Later"]));
-    }
-
-    #[test]
-    fn replacing_with_same_flags_in_other_case_reports_no_change() {
-        let mut flags = keywords(&["$Work"]);
-        assert!(!flags.apply(StoreMode::Replace, &keywords(&["$WORK"])));
+        for (mode, given, after, changed) in [
+            (
+                StoreMode::Add,
+                flags(true, false, &["$work"]),
+                flags(true, true, &["$Work"]),
+                true,
+            ),
+            (
+                StoreMode::Add,
+                flags(false, true, &["$WORK"]),
+                flags(false, true, &["$Work"]),
+                false,
+            ),
+            (
+                StoreMode::Remove,
+                flags(false, true, &[]),
+                flags(false, false, &["$Work"]),
+                true,
+            ),
+            (
+                StoreMode::Remove,
+                flags(true, false, &["$WORK"]),
+                flags(false, true, &[]),
+                true,
+            ),
+            (
+                StoreMode::Replace,
+                flags(true, false, &[]),
+                flags(true, false, &[]),
+                true,
+            ),
+            (
+                StoreMode::Replace,
+                flags(false, true, &["$WORK"]),
+                flags(false, true, &["$Work"]),
+                false,
+            ),
+        ] {
+            let mut stored = flags(false, true, &["$Work"]);
+            assert_eq!(
+                (stored.apply(mode, &given), stored),
+                (changed, after),
+                "{mode:?} {given:?}"
+            );
+        }
     }
 
     #[test]
@@ -572,13 +661,16 @@ mod tests {
             "Precedence: Bulk",
             "Auto-Submitted: auto-generated",
         ] {
-            assert!(sent_in_bulk(&header_fields(field.as_bytes())), "{field}");
+            assert!(
+                HeaderMarks::of(&header_fields(field.as_bytes())).sent_in_bulk(),
+                "{field}"
+            );
         }
     }
 
     #[test]
     fn personal_mail_is_not_sent_in_bulk() {
         let raw = b"From: ada@example.org\r\nPrecedence: first-class\r\nAuto-Submitted: no\r\n";
-        assert!(!sent_in_bulk(&header_fields(raw)));
+        assert!(!HeaderMarks::of(&header_fields(raw)).sent_in_bulk());
     }
 }

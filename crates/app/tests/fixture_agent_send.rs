@@ -6,9 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::Profile;
 use app::mail::{Mail, NewAccount};
-use engine::Account;
+use engine::{Account, Connect};
 use gpui_kit::{Entity, TestAppContext};
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_store::Store;
 use rmcp::ServiceExt as _;
 use rmcp::model::CallToolRequestParams;
@@ -33,8 +33,12 @@ fn alice() -> NewAccount {
         email: fixture::ALICE.email.into(),
         password: fixture::ALICE.password.into(),
         host: fixture::HOST.into(),
+        protocol: engine::Protocol::Imap,
         port: fixture::IMAPS_PORT,
+        tls: engine::TlsMode::Implicit,
         username: fixture::ALICE.email.into(),
+        smtp: None,
+        oauth: None,
     }
 }
 
@@ -46,7 +50,7 @@ fn ask_over_mcp(store: Store, subject: String) -> std::thread::JoinHandle<Value>
             .build()
             .unwrap()
             .block_on(async move {
-                let server = MailServer::new(store, NoImap).following_agent_settings();
+                let server = MailServer::new(store, NoImap);
                 let (client_io, server_io) = tokio::io::duplex(1 << 20);
                 tokio::spawn(async move {
                     let running = server.serve(server_io).await.unwrap();
@@ -120,11 +124,13 @@ async fn fixture_an_agent_send_approved_in_the_app_reaches_the_fixture(cx: &mut 
     let added = mail.update(cx, |mail, cx| mail.add_account(alice(), cx)).await;
     assert_eq!(added, Ok(()));
     mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.id;
         mail.set_undo_send(mail_store::UNDO_SEND_MIN).unwrap();
         mail.change_settings(
             |settings| {
                 settings.agents.enabled = true;
-                settings.agents.send_with_approval = true;
+                settings.agents.set_access(account, engine::AgentAccess::Send);
+                settings.agents.allow_recipient(fixture::BOB.email, true);
             },
             cx,
         )

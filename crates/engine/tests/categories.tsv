@@ -1,0 +1,55 @@
+learn	primary	ann@home.example	Dinner on Sunday	Are you coming to dinner on Sunday? Mum is cooking and the kids would love to see you.
+learn	primary	ben@studio.example	Quick question	Could you look at my draft before we meet on Thursday? I am stuck on the second part.
+learn	primary	cem@home.example	Holiday plans	We are thinking of the lake in July. Would you and the kids like to come with us?
+learn	primary	dora@school.example	Parents evening	Thanks for coming on Tuesday. I would love to talk about Leo again, are you free next week?
+learn	primary	eve@studio.example	Lunch?	Are you free for lunch on Friday? I would like to hear how the move went.
+learn	primary	finn@home.example	Your keys	You left your keys at our place. I can bring them on Thursday if you are home.
+learn	primary	gina@studio.example	About the draft	I read your draft, it is good. Could we meet and talk about the second part?
+learn	updates	hello@bank.example	Your account summary	Your account balance changed. Sign in to your account to see the payment details.
+learn	updates	service@power.example	Meter reading due	Your meter reading is due. Enter the reading in your account by the end of the month.
+learn	updates	team@parcel.example	Parcel on its way	Your parcel is on its way and arrives tomorrow. Track the delivery in your account.
+learn	updates	hello@clinic.example	Appointment reminder	This is a reminder of your appointment. To change the appointment, sign in to your account.
+learn	updates	service@bank.example	New device	Your account was used on a new device. If this was not you, change your password.
+learn	updates	hello@rail.example	Change to your train	Your train leaves from another platform. See the details of your ticket in your account.
+learn	updates	team@cloud.example	Payment due	Your payment is due at the end of the month. Update the payment details in your account.
+learn	promotions	hello@shoes.example	20% off everything	Save 20% on all shoes this weekend only. Shop the sale now, free shipping on everything.
+learn	promotions	hi@coffee.example	New roasts	Discover our new winter roasts. Shop now and save 10% with the code WINTER.
+learn	promotions	hello@travel.example	Last chance deals	Last chance to save on summer trips. Book now, the offer ends tonight.
+learn	promotions	team@books.example	The big book sale	Everything must go: save up to 50% on bestsellers. Shop the sale before the offer ends.
+learn	promotions	hi@garden.example	Spring is here	Shop our spring collection and save 15%. Free shipping this weekend only.
+learn	promotions	hello@phones.example	Exclusive offer	An exclusive offer for you: the new phone at half price. Shop now, limited stock.
+learn	promotions	hi@wine.example	A gift for you	Get a free bottle with the code GIFT. Discover the collection, the offer ends Sunday.
+learn	social	hello@photos.example	Mia followed you	Mia started following you. See her profile and follow her back.
+learn	social	hi@runners.example	3 new kudos	Tom and 2 others liked your activity. See who liked it and comment back.
+learn	social	hello@friends.example	Friend request	Lena sent you a friend request. See her profile and accept the request.
+learn	social	hi@photos.example	New comment	Tom commented on your photo. See the comment and reply to him.
+learn	social	hello@network.example	You have a new connection	Mia accepted your request. See her profile and send a message to say hello.
+learn	social	hi@friends.example	You were tagged	Lena tagged you in a photo. See the photo and who liked it.
+learn	social	hello@runners.example	New followers	2 people started following you this week. See their profiles and follow them back.
+learn	forums	kay@boards.example	[dev] Parser fails on empty input	I get a panic in the parser with version 2.1. Steps to reproduce below, the patch is attached.
+learn	forums	lou@boards.example	[dev] Release 2.2 plan	I propose we cut the release branch next week. Reply to the thread with open patches.
+learn	forums	max@boards.example	[users] How to configure logging	Which option turns on debug logging in version 2? The documentation does not say.
+learn	forums	nia@boards.example	[dev] Review of patch 12	The patch looks good, but one test fails on Windows. Please rebase it on the branch.
+learn	forums	oli@boards.example	[users] Crash after upgrade	Since the upgrade to version 2.1 the server crashes at start. Has anyone seen this bug?
+learn	forums	pia@boards.example	[dev] Vote on the proposal	The proposal thread has been open for two weeks. Please vote on the thread by Friday.
+learn	forums	kay@boards.example	[users] Works for me	I can not reproduce the bug with version 2.2. Which compiler option did you use?
+judge	primary	hugo@home.example	Saturday	Would you like to come over on Saturday? The kids are at home and I am cooking.
+judge	primary	ida@studio.example	Notes for Thursday	I would love to talk about the draft before Thursday. Are you free for lunch?
+judge	primary	jan@home.example	Thank you	Thanks for coming to dinner, the kids loved it. We would like to see you again next week.
+judge	primary	eve@studio.example	Moving	Could you help me with the move on Friday? I can bring lunch if you are free.
+judge	updates	hello@water.example	Your bill	Your payment is due by the end of the month. Sign in to your account to see the details.
+judge	updates	team@post.example	Delivery tomorrow	Your parcel arrives tomorrow. Track the delivery or change the details in your account.
+judge	updates	service@insurer.example	Password changed	Your password was changed. If this was not you, sign in to your account.
+judge	updates	hello@dentist.example	See you tomorrow	A reminder of your appointment tomorrow. To change the appointment sign in to your account.
+judge	promotions	hello@toys.example	Weekend sale	Save 30% on toys this weekend only. Shop now, free shipping on everything.
+judge	promotions	hi@tea.example	New teas	Discover the new collection and save 10% with the code TEA. The offer ends Sunday.
+judge	promotions	hello@flights.example	Deals to the sun	Book now and save on summer trips. An exclusive offer, last chance tonight.
+judge	promotions	team@lamps.example	Half price lamps	Shop the sale: lamps at half price, limited stock, free shipping.
+judge	social	hello@climbers.example	Ben liked your photo	Ben and 3 others liked your photo. See who liked it and comment back.
+judge	social	hi@music.example	New follower	Lena started following you. See her profile and follow her back.
+judge	social	hello@chess.example	A request from Tom	Tom sent you a friend request. See his profile and accept the request.
+judge	social	hi@photos.example	Mia commented	Mia commented on your photo. See the comment and reply to her.
+judge	forums	quin@boards.example	[dev] Test fails on the branch	One test fails on the release branch with version 2.2. The patch is attached, please review.
+judge	forums	rae@boards.example	[users] Crash with debug logging	The server crashes when I turn on debug logging. Has anyone seen this bug in version 2?
+judge	forums	sam@boards.example	[dev] Proposal: drop version 1	I propose we drop version 1 in the next release. Please vote on the thread.
+judge	forums	lou@boards.example	[users] Which option	Which option sets the compiler version? The documentation of the release does not say.

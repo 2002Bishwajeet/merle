@@ -31,12 +31,13 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 
 | Feature | Seen in | Plan |
 |---|---|---|
-| OAuth2 (XOAUTH2) for Gmail and Outlook | all major | needs owner's OAuth client IDs |
+| OAuth2 (XOAUTH2, OAUTHBEARER) for Gmail and Outlook | all major | ✓ (#165); release builds need the owner's OAuth client IDs, and Google's verification for the mail scope |
 | Rich-text compose (bold, lists, links, inline images) | all | ✓ |
 | Rules/filters (local, simple conditions → actions) | Thunderbird, Apple Mail | ✓ |
+| Junk / Not junk, and a local filter that learns from them (per account; can follow the server's `X-Spam-*` verdict) | Thunderbird, Apple Mail | ✓ (#164) |
 | Templates / snippets | Superhuman, Spark | ✓ |
 | Read later / pin / mute thread | Spark, Gmail | ✓ |
-| Split inbox (people vs newsletters vs notifications) | Superhuman, Spark, Hey | ✓ (local heuristics, no cloud) |
+| Split inbox (people vs newsletters vs notifications) | Superhuman, Spark, Hey | ✓ (#175: five local categories, no cloud) |
 | Unsubscribe button (List-Unsubscribe, RFC 8058 one-click) | Gmail, Apple Mail | ✓ |
 | Calendar invite (iCalendar) display + accept/decline | all | ✓ |
 | Autocrypt headers and key gossip | Thunderbird, Delta Chat | ✓ |
@@ -47,7 +48,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Localisation | all | ✓ |
 
 ## M3 — Mobile and web
-- Mobile: native shells (SwiftUI/Compose) over the engine via UniFFI, or GPUI mobile if it matures (ADR-0005).
+- Mobile: a Flutter app over the engine through `flutter_rust_bridge` (#393, ADR-0005).
 - Web: GPUI's WASM target plus a small self-hostable relay that speaks IMAP/SMTP for the browser. Encryption stays client-side.
 
 ## Deliberately not doing

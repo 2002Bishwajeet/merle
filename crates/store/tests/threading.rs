@@ -19,21 +19,15 @@ fn reply(uid: u32, subject: &str, parent: &str) -> MessageSummary {
 }
 
 #[test]
-fn reply_joins_its_parent_by_in_reply_to() {
+fn reply_joins_its_thread_by_in_reply_to_or_references() {
     let mut fixture = open();
     let mut answer = message(2, "Something else entirely");
     answer.envelope.in_reply_to = Some("1@example.com".into());
-    let ids = add(&mut fixture, &[message(1, "Lunch?"), answer]);
-    assert_eq!(thread_of(&fixture, ids[1]), thread_of(&fixture, ids[0]));
-}
-
-#[test]
-fn reply_joins_its_root_by_references() {
-    let mut fixture = open();
-    let mut answer = message(3, "Lunch?");
-    answer.envelope.references = vec!["1@example.com".into(), "missing@example.com".into()];
-    let ids = add(&mut fixture, &[message(1, "Lunch?"), answer]);
-    assert_eq!(thread_of(&fixture, ids[1]), thread_of(&fixture, ids[0]));
+    let mut later = message(3, "Another subject");
+    later.envelope.references = vec!["1@example.com".into(), "missing@example.com".into()];
+    let ids = add(&mut fixture, &[message(1, "Lunch?"), answer, later]);
+    let threads: Vec<ThreadId> = ids.iter().map(|&id| thread_of(&fixture, id)).collect();
+    assert_eq!(threads, [threads[0]; 3]);
 }
 
 #[test]

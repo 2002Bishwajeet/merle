@@ -5,8 +5,8 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use engine::{
-    BodyPart, Error, Flags, IdleEvent, ImapSession, MailboxRole, PartBytes, Section, StoreMode, SyncState,
-    Uid, UidRange,
+    AccountId, BodyPart, Credential, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole,
+    PartBytes, Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
 };
 use fixture::Account;
 use imap::Session;
@@ -79,18 +79,95 @@ fn proc_status_kib(field: &str) -> u64 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
+fn account(tls: TlsMode) -> engine::Account {
+    engine::Account {
+        id: AccountId(1),
+        name: None,
+        protocol: engine::Protocol::Imap,
+        host: fixture::HOST.into(),
+        port: fixture::IMAPS_PORT,
+        tls,
+        username: fixture::ALICE.email.into(),
+        smtp: SmtpServer::named_like(fixture::HOST, fixture::ALICE.email),
+        identities: Identities::new(Identity {
+            name: None,
+            email: fixture::ALICE.email.into(),
+            reply_to: None,
+            signature: String::new(),
+        }),
+        oauth: None,
+    }
+}
+
+fn password(password: &str) -> Credential {
+    Credential::Password(password.into())
+}
+
+const SIGN_IN: Duration = Duration::from_secs(10);
+
 #[tokio::test]
-async fn wrong_password_is_an_auth_error() {
+async fn sign_in_tells_a_wrong_password_and_an_unknown_certificate_apart() {
     if !fresh_fixture() {
         return;
     }
-    let mut session = connect().await;
-    let result = session.login(fixture::ALICE.email, "wrong").await;
-    assert!(matches!(result, Err(Error::Auth(_))), "{result:?}");
+    let sign_in = async |secret: &str, tls| {
+        imap::sign_in(&account(TlsMode::Implicit), &password(secret), tls, SIGN_IN).await
+    };
+    let right = fixture::ALICE.password;
+    let mut session = sign_in(right, fixture::tls_config()).await.unwrap();
+    assert!(!session.list_mailboxes().await.unwrap().is_empty());
+
+    let wrong = sign_in("wrong", fixture::tls_config()).await;
+    assert!(matches!(wrong, Err(Error::Auth(_))), "{:?}", wrong.err());
+    let unknown = sign_in(right, imap::web_tls()).await;
+    assert!(
+        matches!(unknown, Err(Error::Certificate(_))),
+        "{:?}",
+        unknown.err()
+    );
 }
 
 #[tokio::test]
-async fn list_reports_special_use_roles() {
+async fn sign_in_refuses_a_tls_mode_it_does_not_support() {
+    for tls in [TlsMode::StartTls, TlsMode::Plain] {
+        let result = imap::sign_in(
+            &account(tls),
+            &password(fixture::ALICE.password),
+            fixture::tls_config(),
+            SIGN_IN,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(Error::Network(_))),
+            "{tls:?}: {:?}",
+            result.err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn sign_in_to_a_server_that_never_answers_times_out() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = engine::Account {
+        host: "127.0.0.1".into(),
+        port: silent.local_addr().unwrap().port(),
+        ..account(TlsMode::Implicit)
+    };
+    let result = imap::sign_in(
+        &server,
+        &password(fixture::ALICE.password),
+        fixture::tls_config(),
+        Duration::from_millis(100),
+    )
+    .await;
+    assert_eq!(
+        result.err(),
+        Some(Error::Network("no answer within 100ms".into()))
+    );
+}
+
+#[tokio::test]
+async fn mailboxes_report_their_role_and_state_and_a_missing_one_is_not_found() {
     if !fresh_fixture() {
         return;
     }
@@ -114,33 +191,10 @@ async fn list_reports_special_use_roles() {
             ("Sent Items".into(), Some(MailboxRole::Sent)),
         ]
     );
-}
 
-#[tokio::test]
-async fn status_reports_what_select_reports() {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut session = login(fixture::ALICE).await;
     let status = session.status("Archive").await.unwrap();
     assert_eq!(status, session.select("Archive").await.unwrap());
-}
-
-#[tokio::test]
-async fn status_of_a_missing_mailbox_is_not_found() {
-    if !fresh_fixture() {
-        return;
-    }
-    let result = login(fixture::ALICE).await.status("Nope").await;
-    assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
-}
-
-#[tokio::test]
-async fn select_with_condstore_reports_highest_modseq() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_, state) = inbox(fixture::ALICE).await;
+    let state = session.select("INBOX").await.unwrap();
     let seeded = u32::try_from(fixture::seeded("INBOX")).unwrap();
     assert_eq!(
         (
@@ -150,16 +204,10 @@ async fn select_with_condstore_reports_highest_modseq() {
         ),
         (seeded, seeded + 1, true)
     );
-}
 
-#[tokio::test]
-async fn selecting_a_missing_mailbox_is_not_found() {
-    if !fresh_fixture() {
-        return;
+    for missing in [session.status("Nope").await, session.select("Nope").await] {
+        assert!(matches!(missing, Err(Error::NotFound(_))), "{missing:?}");
     }
-    let mut session = login(fixture::ALICE).await;
-    let result = session.select("No Such Mailbox").await;
-    assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
 }
 
 #[tokio::test]
@@ -183,7 +231,7 @@ async fn fetch_summaries_returns_envelopes_for_a_uid_range() {
 }
 
 #[tokio::test]
-async fn flags_changed_since_modseq_lists_only_the_stored_message() {
+async fn flags_are_added_replaced_and_removed_and_a_change_is_listed_since_its_modseq() {
     if !fresh_fixture() {
         return;
     }
@@ -198,14 +246,7 @@ async fn flags_changed_since_modseq_lists_only_the_stored_message() {
     assert_eq!(updates[0].uid, uid(5));
     assert!(updates[0].flags.flagged);
     assert!(updates[0].modseq > Some(before));
-}
 
-#[tokio::test]
-async fn store_replace_and_remove_change_flags() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
     let work = Flags {
         flagged: true,
         keywords: vec!["$Work".into()],
@@ -238,8 +279,25 @@ async fn store_replace_and_remove_change_flags() {
     assert_eq!(flags, [work, keyword_only]);
 }
 
+/// Part 3 of message 22, fetched 16 bytes at a time as `bytes`.
+async fn streamed_part(session: &mut Session, bytes: PartBytes) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let offset = u64::try_from(body.len()).unwrap();
+        let chunk = session
+            .fetch_part_chunk(uid(22), &[3], offset, 16, bytes)
+            .await
+            .unwrap();
+        let last = chunk.len() < 16;
+        body.extend_from_slice(&chunk);
+        if last {
+            return body;
+        }
+    }
+}
+
 #[tokio::test]
-async fn body_streams_in_chunks_that_add_up_to_the_message() {
+async fn a_message_and_its_parts_stream_in_chunks_that_add_up() {
     if !fresh_fixture() {
         return;
     }
@@ -259,32 +317,9 @@ async fn body_streams_in_chunks_that_add_up_to_the_message() {
         }
     }
     assert!(chunks > 1);
-    assert_eq!(body, corpus("INBOX/22-attachments.eml"));
-}
+    let raw = corpus("INBOX/22-attachments.eml");
+    assert_eq!(body, raw);
 
-/// Part 3 of message 22, fetched 16 bytes at a time as `bytes`.
-async fn streamed_part(session: &mut Session, bytes: PartBytes) -> Vec<u8> {
-    let mut body = Vec::new();
-    loop {
-        let offset = u64::try_from(body.len()).unwrap();
-        let chunk = session
-            .fetch_part_chunk(uid(22), &[3], offset, 16, bytes)
-            .await
-            .unwrap();
-        let last = chunk.len() < 16;
-        body.extend_from_slice(&chunk);
-        if last {
-            return body;
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
     let whole = session
         .fetch_sections(&[uid(22)], &[Section::Part(vec![3])])
         .await
@@ -292,20 +327,12 @@ async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
         .remove(0)
         .1
         .remove(0);
-    let body = streamed_part(&mut session, PartBytes::Encoded).await;
-    assert!(whole.len() > 16 && body == whole, "{body:?} {whole:?}");
-}
+    let part = streamed_part(&mut session, PartBytes::Encoded).await;
+    assert!(whole.len() > 16 && part == whole, "{part:?} {whole:?}");
 
-#[tokio::test]
-async fn a_part_streams_decoded_from_a_server_offering_binary() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
     if !session.can_decode() {
         return;
     }
-    let raw = corpus("INBOX/22-attachments.eml");
     let message = mail_parser::MessageParser::new().parse(&raw).unwrap();
     let decoded = message
         .root_part()
@@ -314,8 +341,8 @@ async fn a_part_streams_decoded_from_a_server_offering_binary() {
         .unwrap()
         .decoded()
         .into_owned();
-    let body = streamed_part(&mut session, PartBytes::Decoded).await;
-    assert!(decoded.len() > 16 && body == decoded, "{body:?} {decoded:?}");
+    let part = streamed_part(&mut session, PartBytes::Decoded).await;
+    assert!(decoded.len() > 16 && part == decoded, "{part:?} {decoded:?}");
 }
 
 fn part(content_type: &str, attachment: bool) -> (String, bool) {
@@ -323,33 +350,7 @@ fn part(content_type: &str, attachment: bool) -> (String, bool) {
 }
 
 #[tokio::test]
-async fn bodystructure_lists_the_parts_and_the_attachments() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
-    let structures = session.fetch_structures(&[uid(22)]).await.unwrap();
-    let leaves: Vec<(String, bool)> = structures[0]
-        .body
-        .parts
-        .iter()
-        .map(|p: &BodyPart| (p.content_type.clone(), p.attachment))
-        .collect();
-    assert_eq!(
-        (structures[0].body.content_type.as_str(), leaves),
-        (
-            "multipart/mixed",
-            vec![
-                part("text/plain", false),
-                part("text/plain", true),
-                part("application/pdf", true)
-            ]
-        )
-    );
-}
-
-#[tokio::test]
-async fn bodystructure_size_is_the_message_size() {
+async fn bodystructure_lists_the_size_the_parts_and_the_attachments() {
     if !fresh_fixture() {
         return;
     }
@@ -364,10 +365,27 @@ async fn bodystructure_size_is_the_message_size() {
             expected(22, "22-attachments.eml")
         ]
     );
+    let leaves: Vec<(String, bool)> = structures[1]
+        .body
+        .parts
+        .iter()
+        .map(|p: &BodyPart| (p.content_type.clone(), p.attachment))
+        .collect();
+    assert_eq!(
+        (structures[1].body.content_type.as_str(), leaves),
+        (
+            "multipart/mixed",
+            vec![
+                part("text/plain", false),
+                part("text/plain", true),
+                part("application/pdf", true)
+            ]
+        )
+    );
 }
 
 #[tokio::test]
-async fn sections_come_back_in_the_order_asked() {
+async fn sections_come_back_in_the_order_asked_and_whole_messages_in_one_fetch() {
     if !fresh_fixture() {
         return;
     }
@@ -389,14 +407,7 @@ async fn sections_come_back_in_the_order_asked() {
         (uid(22), "See attached.", true, true),
         "{parts:?}"
     );
-}
 
-#[tokio::test]
-async fn whole_messages_of_a_batch_come_in_one_fetch() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
     let mut fetched = session
         .fetch_sections(&[uid(1), uid(22)], &[Section::Full])
         .await
@@ -407,32 +418,25 @@ async fn whole_messages_of_a_batch_come_in_one_fetch() {
         (uid(22), vec![corpus("INBOX/22-attachments.eml")]),
     ];
     assert_eq!(fetched, expected);
+
+    let missing = session.fetch_body_chunk(uid(999), 0, 64).await;
+    assert!(matches!(missing, Err(Error::NotFound(_))), "{missing:?}");
 }
 
 #[tokio::test]
-async fn body_of_a_missing_uid_is_not_found() {
+async fn move_takes_messages_out_of_the_mailbox_into_a_new_one() {
     if !fresh_fixture() {
         return;
     }
     let (mut session, _) = inbox(fixture::ALICE).await;
-    let result = session.fetch_body_chunk(uid(999), 0, 64).await;
-    assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
-}
-
-#[tokio::test]
-async fn move_takes_messages_out_of_the_mailbox() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
-    session.move_messages(&[uid(1), uid(2)], "Archive").await.unwrap();
+    session.create_mailbox("Receipts").await.unwrap();
+    session
+        .move_messages(&[uid(1), uid(2)], "Receipts")
+        .await
+        .unwrap();
     let left = session.list_uids().await.unwrap();
-    let archive = session.select("Archive").await.unwrap();
-    let seeded = u32::try_from(fixture::seeded("Archive")).unwrap();
-    assert_eq!(
-        (left.first().copied(), archive.message_count),
-        (Some(uid(3)), seeded + 2)
-    );
+    let receipts = session.select("Receipts").await.unwrap();
+    assert_eq!((left.first().copied(), receipts.message_count), (Some(uid(3)), 2));
 }
 
 #[tokio::test]
@@ -542,18 +546,7 @@ async fn qresync_reports_vanished_uids_on_reconnect_after_a_delete() {
 }
 
 #[tokio::test]
-async fn idle_times_out_when_nothing_changes() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::BOB).await;
-    let event = session.idle(Duration::from_millis(500), pending()).await.unwrap();
-    assert_eq!(event, IdleEvent::TimedOut);
-    assert!(session.list_uids().await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn idle_after_select_qresync_does_not_report_its_own_answer() {
+async fn idle_after_select_qresync_times_out_and_does_not_report_its_own_answer() {
     if !fresh_fixture() {
         return;
     }
@@ -564,8 +557,9 @@ async fn idle_after_select_qresync_does_not_report_its_own_answer() {
         .await
         .unwrap();
     assert_eq!(state.message_count, before.message_count);
-    let event = session.idle(Duration::from_millis(500), pending()).await.unwrap();
+    let event = session.idle(Duration::from_millis(200), pending()).await.unwrap();
     assert_eq!(event, IdleEvent::TimedOut);
+    assert!(session.list_uids().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -577,7 +571,7 @@ async fn idle_wakes_within_two_seconds_of_an_append_by_another_session() {
     let mut writer = login(fixture::BOB).await;
 
     let append = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         writer
             .append("INBOX", &message(1), &Flags::default())
             .await
@@ -653,16 +647,4 @@ async fn fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
     let growth_kib = peak.saturating_sub(baseline);
     eprintln!("1000 envelopes: peak RSS grew {growth_kib} KiB");
     assert!(growth_kib < 20 * 1024, "peak RSS grew {growth_kib} KiB");
-}
-
-#[tokio::test]
-async fn created_mailbox_receives_moved_messages() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (mut session, _) = inbox(fixture::ALICE).await;
-    session.create_mailbox("Receipts").await.unwrap();
-    session.move_messages(&[uid(1)], "Receipts").await.unwrap();
-    let receipts = session.select("Receipts").await.unwrap();
-    assert_eq!(receipts.message_count, 1);
 }

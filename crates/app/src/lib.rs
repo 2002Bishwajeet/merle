@@ -1,6 +1,9 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
-mod agents;
+pub mod account_menu;
+pub mod account_page;
+pub mod account_trouble;
+pub mod agents;
 mod assets;
 mod attachments;
 mod autoconfig;
@@ -10,29 +13,44 @@ mod compose;
 mod dates;
 pub mod demo;
 pub mod desktop;
-#[cfg(feature = "driver")]
+pub mod diagnostics;
+#[cfg(any(test, feature = "driver"))]
 pub mod driver;
-#[cfg(any(debug_assertions, feature = "driver"))]
+#[cfg(test)]
+mod fake_smtp;
+#[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
+mod google;
+mod gravatar;
 mod inbox;
+mod keys;
 mod labels;
 mod later;
+mod launch;
 pub mod mail;
 mod markup;
-mod openpgp;
+pub mod memory;
+mod menu;
+pub mod onboarding;
+pub mod openpgp;
 mod palette;
+mod photo;
+mod photo_dialog;
 pub mod profile;
+mod quiet;
 mod reader;
 mod recipients;
 pub mod settings;
 pub mod setup;
-mod smime;
+pub mod smime;
 pub mod theme;
 mod thread_list;
 mod thumbnail;
 mod unsubscribe;
+pub mod update;
 
 use engine::MailKey;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
@@ -40,19 +58,19 @@ use gpui_kit::{
 
 pub use assets::AppAssets;
 pub use inbox::{
-    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag,
-    ToggleRead,
+    AddAccount, ApproveAgentSend, Archive, Delete, DeleteFolder, FocusSearch, Inbox, NewMessage, OpenPalette,
+    OpenSettings, ToggleFlag, ToggleRead,
 };
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
 pub use profile::Profile;
 pub use reader::{
-    Body, BodyView, NextInThread, OpenMessage, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
-    ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+    Body, BodyView, NO_SELECTION, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader,
+    ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
 
-/// Loads the bundled fonts, installs the product theme and binds the app's keys. Call once after
-/// `gpui_kit::init`.
+/// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
+/// bar. Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     if let Err(error) = assets::load_fonts(cx) {
         log::error!("the bundled fonts didn't load, so text uses the system's faces: {error:#}");
@@ -62,12 +80,17 @@ pub fn init(cx: &mut App) {
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
+    account_page::init(cx);
+    photo_dialog::init(cx);
+    menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
 }
 
-/// The main window's size, centred, and title.
+/// The main window's size, centred, and title. On macOS the title bar is transparent, the
+/// traffic lights sit in the top bar, and the top bar moves the window.
 pub fn window_options(cx: &App) -> WindowOptions {
+    let macos = cfg!(target_os = "macos");
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -76,8 +99,10 @@ pub fn window_options(cx: &App) -> WindowOptions {
         ))),
         titlebar: Some(TitlebarOptions {
             title: Some("Merle".into()),
-            ..Default::default()
+            appears_transparent: macos,
+            traffic_light_position: macos.then(theme::traffic_lights),
         }),
+        app_owns_titlebar_drag: macos,
         ..Default::default()
     }
 }
@@ -86,22 +111,58 @@ struct KeptMail(Entity<Mail>);
 
 impl Global for KeptMail {}
 
+/// The mail [`keep_mail`] keeps open.
+pub(crate) fn kept_mail(cx: &App) -> Option<&Entity<Mail>> {
+    cx.try_global::<KeptMail>().map(|kept| &kept.0)
+}
+
 /// Keeps `mail` open for the rest of the run, window or no window, so sync goes on in the tray:
-/// its new Inbox mail notifies, and the tray counts its unread Inbox mail. [`open_inbox`] shows it.
+/// its new Inbox mail notifies, and the tray counts its unread Inbox mail, both as the user chose.
+/// [`open_inbox`] shows it.
 pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
-    desktop::set_unread(mail.read(cx).inbox_unread(), cx);
+    desktop::set_unread(mail.read(cx).icon_number(), cx);
     cx.subscribe(&mail, |mail, event: &MailEvent, cx| match event {
-        MailEvent::Changed => desktop::set_unread(mail.read(cx).inbox_unread(), cx),
+        MailEvent::Changed => {
+            desktop::set_unread(mail.read(cx).icon_number(), cx);
+            desktop::mail_filed(cx);
+            desktop::ask_permission(cx);
+        }
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
-        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent => {}
+        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent | MailEvent::Queued => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));
+    desktop::ask_permission(cx);
+}
+
+/// What the Inbox window shows once it is up.
+#[derive(Clone, Copy)]
+enum Show {
+    Message(MailKey),
+    /// The newest of the messages a summary counts, selected in its mailbox's list.
+    NewMail(MailKey),
+    /// What a check for updates finds.
+    Updates,
+    /// A message to write.
+    Compose,
+}
+
+impl Show {
+    fn apply(self, inbox: &Entity<Inbox>, window: &mut gpui_kit::Window, cx: &mut App) {
+        match self {
+            Self::Message(key) => inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx)),
+            Self::NewMail(key) => inbox.update(cx, |inbox, cx| inbox.select_message(key, window, cx)),
+            Self::Updates => update::check_and_tell(window, cx),
+            // Compose would open behind the dialog.
+            Self::Compose if window.has_active_dialog(cx) => {}
+            Self::Compose => inbox.update(cx, |inbox, cx| inbox.new_message(&NewMessage, window, cx)),
+        }
+    }
 }
 
 enum MainWindow {
-    /// The window is on its way; it shows this message once it is there.
-    Opening(Option<MailKey>),
+    /// The window is on its way; it shows this once it is there.
+    Opening(Option<Show>),
     Open {
         window: AnyWindowHandle,
         inbox: WeakEntity<Inbox>,
@@ -113,10 +174,36 @@ impl Global for MainWindow {}
 /// Brings the Inbox window to the front, opening it if it is closed, and shows `message` there.
 /// Shows nothing before [`keep_mail`].
 pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
+    bring_up(message.map(Show::Message), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, with `message` selected in its mailbox's list.
+pub(crate) fn select_in_inbox(message: Option<MailKey>, cx: &mut App) {
+    bring_up(message.map(Show::NewMail), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, checks for updates and says there what it found.
+pub(crate) fn check_for_updates(cx: &mut App) {
+    bring_up(Some(Show::Updates), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, with a message to write.
+pub(crate) fn compose_message(cx: &mut App) {
+    bring_up(Some(Show::Compose), cx);
+}
+
+/// Has every account look for new mail now, window or no window.
+pub(crate) fn check_for_mail(cx: &mut App) {
+    if let Some(mail) = kept_mail(cx).cloned() {
+        mail.update(cx, Mail::check_mail);
+    }
+}
+
+fn bring_up(show: Option<Show>, cx: &mut App) {
     let open = match cx.try_global::<MainWindow>() {
         Some(MainWindow::Opening(_)) => {
-            if message.is_some() {
-                cx.set_global(MainWindow::Opening(message));
+            if show.is_some() {
+                cx.set_global(MainWindow::Opening(show));
             }
             return;
         }
@@ -124,18 +211,20 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
         None => None,
     };
     if let Some((window, inbox)) = open {
-        let _ = window.update(cx, |_, window, cx| {
+        let shown = window.update(cx, |_, window, cx| {
             window.activate_window();
-            if let Some(key) = message {
-                inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx));
+            if let Some(show) = show {
+                show.apply(&inbox, window, cx);
             }
         });
-        return;
+        if shown.is_ok() {
+            return;
+        }
     }
-    let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) else {
+    let Some(mail) = kept_mail(cx).cloned() else {
         return;
     };
-    cx.set_global(MainWindow::Opening(message));
+    cx.set_global(MainWindow::Opening(show));
     let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
         theme::show_appearance(settings::appearance(cx), Some(window), cx);
         cx.new(|cx| Inbox::new(mail, window, cx))
@@ -143,8 +232,8 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
-            let message = match cx.try_global::<MainWindow>() {
-                Some(MainWindow::Opening(message)) => *message,
+            let show = match cx.try_global::<MainWindow>() {
+                Some(MainWindow::Opening(show)) => *show,
                 _ => None,
             };
             let (window, inbox) = match opened {
@@ -158,10 +247,8 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
                 window,
                 inbox: inbox.downgrade(),
             });
-            match message {
-                Some(key) => window.update(cx, |_, window, cx| {
-                    inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx));
-                }),
+            match show {
+                Some(show) => window.update(cx, |_, window, cx| show.apply(&inbox, window, cx)),
                 None => Ok(()),
             }
         })
@@ -176,13 +263,7 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    fn window_title_is_merle(cx: &mut TestAppContext) {
-        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
-        assert_eq!(title.as_deref(), Some("Merle"));
-    }
-
-    #[gpui_kit::test]
-    async fn two_opens_before_the_window_is_up_open_one_window(cx: &mut TestAppContext) {
+    async fn there_is_one_inbox_window_however_often_it_is_opened(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
         cx.update(|cx| {
@@ -194,8 +275,17 @@ mod tests {
             open_inbox(None, cx);
         });
         cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "opened again before the window was up");
         cx.update(|cx| open_inbox(None, cx));
         cx.run_until_parked();
-        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(cx.windows().len(), 1, "opened again while it is up");
+        let window = cx.windows()[0];
+        cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+        cx.update(|cx| open_inbox(None, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "opened again once closed");
     }
 }

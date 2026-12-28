@@ -18,11 +18,15 @@ type This one should never leave.
 key ctrl-enter
 # The toast fades in. wait-idle would wait out the undo-send window.
 wait 500
+expect undo
+expect-gone compose
 screenshot alice-undo-send-01-sending-light.png
 appearance dark
 screenshot alice-undo-send-01-sending-dark.png
 key ctrl-z
 wait 500
+expect compose
+expect-gone undo
 screenshot alice-undo-send-02-unsent-dark.png
 appearance light
 screenshot alice-undo-send-02-unsent-light.png

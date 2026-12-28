@@ -1,0 +1,2 @@
+0response_type=code&client_id=https%3A%2F%2Fagent.example%2Fclient.json&redirect_uri=http%3A%2F%2F127.0.0.1%3A3118%2Fcallback%3Fa%3Db&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&scope=read+draft&state=a%26b&resource=https%3A%2F%2Fmail.example.com%2Fmcp
+{"client_id":"https://agent.example/client.json","client_name":"Agent","redirect_uris":["http://127.0.0.1/callback?a=b"]}

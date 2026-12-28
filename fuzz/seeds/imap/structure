@@ -1,0 +1,15 @@
+sr
+* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE UIDPLUS MOVE BINARY] ready
+%%
+* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Forwarded)
+* 30 EXISTS
+* 0 RECENT
+* OK [UNSEEN 4] first
+* OK [UIDVALIDITY 7] v
+* OK [UIDNEXT 31] n
+* OK [HIGHESTMODSEQ 53] m
+* OK [PERMANENTFLAGS (\Seen \Deleted \*)] p
+TAG OK [READ-WRITE] selected
+%%
+* 1 FETCH (UID 1 RFC822.SIZE 4286 BODYSTRUCTURE ((("text" "plain" ("charset" "utf-8" "format" "flowed") NIL NIL "7bit" 12 1 NIL NIL NIL NIL)("text" "html" ("charset" "utf-8") NIL NIL "quoted-printable" 40 2 NIL ("inline" NIL) NIL NIL) "alternative" ("boundary" "b") NIL NIL NIL)("message" "rfc822" NIL NIL NIL "7bit" 30 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 2 1) 3)("application" "pdf" ("name" "a.pdf") "<i@x>" "desc" "base64" 3500 NIL ("attachment" ("filename" "a.pdf")) ("en" "de") NIL) "mixed" ("boundary" "a") NIL NIL NIL))
+TAG OK done

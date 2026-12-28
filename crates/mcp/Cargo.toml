@@ -1,41 +1,66 @@
 [package]
 name = "mail-mcp"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [features]
-# `RUST_MAIL_TEST_KEY` opens the store with the fixed test key, so tests need no OS keyring.
+# `RUST_MAIL_TEST_KEY` opens the store with the fixed test key, so tests need no OS keyring, and
+# `RUST_MAIL_TEST_CRASH` panics with the mail it holds.
 testing = ["mail-store/testing"]
+# The entry of the fuzz target in fuzz/, never on in a release.
+fuzzing = []
 
 [[bin]]
 name = "merle-mcp"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 engine = { path = "../engine" }
+form_urlencoded = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
+# The server's endpoint for agents (#379).
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+# Attachments for agents (#415): pure-Rust, permissive decoders only.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
+log = "0.4"
+lopdf = { version = "0.48", default-features = false }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
+mail-service = { path = "../service" }
 mail-store = { path = "../store" }
-rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io"] }
+quick-xml = "0.41"
+# Checks what a passkey signed (#380).
+ring = "0.17"
+rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
+# Reads the documents that remote agents describe themselves with (#380).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
+flate2 = "1"
 mail-mcp = { path = ".", features = ["testing"] }
+mail-pgp = { path = "../pgp", features = ["testing"] }
+mail-smime = { path = "../smime", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }
-rmcp = { version = "3.13", default-features = false, features = ["client", "server", "macros", "transport-io"] }
+rmcp = { version = "3.13", default-features = false, features = ["client", "server", "macros", "transport-io", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "io-util", "process", "test-util"] }

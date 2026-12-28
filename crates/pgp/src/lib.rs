@@ -5,11 +5,14 @@ mod autocrypt;
 mod keys;
 mod open;
 mod protect;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod wkd;
 
 pub use autocrypt::{autocrypt_header, autocrypt_key};
 pub use keys::{
-    Fingerprint, PublicKey, SecretKeyStore, export_secret_key, generate_key, import_secret_key, public_keys,
+    Fingerprint, PublicKey, ReadOnlyKeys, SecretKeyStore, Unusable, curve25519_only, export_secret_key,
+    generate_key, import_secret_key, own_encryption_key, own_signing_key, public_keys, set_expiry,
 };
 pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
 pub use protect::{Protection, protect};
@@ -28,6 +31,12 @@ pub enum Error {
     NoSecretKey(String),
     #[error("no public key for {0}")]
     NoPublicKey(String),
+    #[error("the key for {0} {1}")]
+    UnusableKey(String, Unusable),
+    #[error("the key {0} can't sign for itself: {1}")]
+    CannotSignItself(String, String),
+    #[error("a key has to expire in the future and within 136 years of when it was made")]
+    BadExpiry,
     #[error("key {0} cannot encrypt")]
     NoEncryptionSubkey(String),
     #[error("key store: {0}")]

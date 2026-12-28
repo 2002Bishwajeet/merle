@@ -2,13 +2,12 @@
 //! StatusNotifierItem with ksni.
 
 use async_channel::Sender;
-use engine::Alert;
 use gpui_kit::App;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Category, ToolTip, TrayMethods as _};
 use notify_rust::{Hint, Notification};
 
-use super::{Desktop, Request, target, text, update_tray};
+use super::{Desktop, Notice, Request, TrayState, unread_label, update_tray};
 
 const APP_NAME: &str = "Merle";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -17,20 +16,18 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// action (Desktop Notifications Specification 1.2, "Actions").
 const DEFAULT_ACTION: &str = "default";
 
-/// Shows `alert` from a thread of its own, which waits for a click until the notification closes.
-pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
-    let (title, body) = text(alert);
-    let opens = target(alert);
-    let id = alert.id;
+/// Shows `notice` from a thread of its own, which waits for a click until the notification closes.
+pub(super) fn show(notice: Notice, requests: Sender<Request>) {
+    let Notice { id, opens, .. } = notice;
     let mut notification = Notification::new();
     notification
         .appname(APP_NAME)
-        .summary(&title)
-        .body(&body)
+        .summary(&notice.title)
+        .body(&notice.body)
         .icon("mail-unread")
         .action(DEFAULT_ACTION, "Open")
         .hint(Hint::Category("email.arrived".into()))
-        .hint(if alert.sound {
+        .hint(if notice.sound {
             Hint::SoundName("message-new-email".into())
         } else {
             Hint::SuppressSound(true)
@@ -42,7 +39,7 @@ pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
                 let _ = requests.send_blocking(Request::Shown(id, shown.id()));
                 shown.wait_for_action(|action| {
                     if action == DEFAULT_ACTION {
-                        let _ = requests.send_blocking(Request::Open(opens));
+                        let _ = requests.send_blocking(opens);
                     }
                 });
                 let _ = requests.send_blocking(Request::Closed(id));
@@ -74,13 +71,6 @@ pub(super) async fn close(ids: Vec<u32>) {
             log::warn!("can't close notification {id}: {error}");
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct TrayState {
-    pub(super) unread: usize,
-    pub(super) quiet: bool,
-    pub(super) keep_running: bool,
 }
 
 /// The tray icon: the unread count, and a menu to open the app, mute it, or quit.
@@ -120,8 +110,8 @@ impl ksni::Tray for Tray {
 
     fn title(&self) -> String {
         match self.state.unread {
-            0 => APP_NAME.into(),
-            unread => format!("{APP_NAME} ({unread} unread)"),
+            None | Some(0) => APP_NAME.into(),
+            Some(unread) => format!("{APP_NAME} ({unread} unread)"),
         }
     }
 
@@ -130,7 +120,7 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_name(&self) -> String {
-        if self.state.unread > 0 {
+        if self.state.unread.is_some_and(|unread| unread > 0) {
             "mail-unread"
         } else {
             "mail-read"
@@ -186,24 +176,19 @@ impl ksni::Tray for Tray {
     }
 }
 
-fn unread_label(unread: usize) -> String {
-    match unread {
-        0 => "No unread mail".into(),
-        1 => "1 unread message".into(),
-        unread => format!("{unread} unread messages"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_tooltip_counts_unread_mail() {
-        let labels: Vec<String> = [0, 1, 42].into_iter().map(unread_label).collect();
+        let labels: Vec<String> = [None, Some(0), Some(1), Some(42)]
+            .into_iter()
+            .map(unread_label)
+            .collect();
         assert_eq!(
             labels,
-            ["No unread mail", "1 unread message", "42 unread messages"]
+            ["", "No unread mail", "1 unread message", "42 unread messages"]
         );
     }
 }

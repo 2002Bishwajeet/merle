@@ -1,8 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
+version = "0.2.0-alpha.4"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -10,6 +12,12 @@ publish = false
 # Shared dev-dependencies only: each crate still lists its own runtime dependencies.
 [workspace.dependencies]
 proptest = "1"
+
+# Our patched copies of published crates: third_party/README.md says why and how to upgrade them.
+[patch.crates-io]
+gpui-pre-apple = { path = "third_party/gpui-pre-apple" }
+gpui-pre-linux = { path = "third_party/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "third_party/gpui-pre-wgpu" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -53,11 +61,33 @@ needless_collect = "warn"
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
+# Listing a 60,000-message inbox steps through 40,000 rows within 10 ms (#426); unoptimised
+# rusqlite spends longer on them than SQLite does.
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+# Filing a message under a category takes under 2 ms (#175); an unoptimised inflate of its body
+# spends a tenth of that.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+# html5ever's serializer rescans the text after each character it escapes (#620); unoptimised,
+# memchr takes 37 s on the longest HTML an agent may write.
+[profile.dev.package.memchr]
+opt-level = 3
+
 # S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
 
 [profile.dev.package.rsa]
+opt-level = 3
+
+# Unlocking a server's key file runs Argon2id over 64 MiB (#626); unoptimised, each time takes seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3
 
 # Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into

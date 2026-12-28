@@ -59,7 +59,9 @@ const RENDER_STACK_BYTES: usize = 64 << 20;
 /// a narrower pane. Blitz lays tables out as grids, where a cell's minimum width would be its
 /// content's, so a 600 px table inside a padded cell would never shrink. Browsers centre
 /// `<table align="center">` (HTML Standard, Rendering, Tables); Blitz has no margins for it.
-const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; } \
+/// Nothing scrolls sideways, so preformatted lines wrap and words longer than a line break.
+const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; overflow-wrap: break-word; } \
+    pre { white-space: pre-wrap; } \
     table { max-width: 100%; } td, th { min-width: 0; } \
     table[align=\"center\" i] { margin-left: auto; margin-right: auto; }";
 static MAIL_SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(MAIL_CSS));
@@ -109,12 +111,16 @@ pub struct Page {
     pub scale: f32,
     /// The message runs on past the bottom: the page hit its cap on rows.
     pub truncated: bool,
+    /// Part of the message is wider than the page, which cuts it off at the side.
+    pub clipped: bool,
     /// Links to web pages and mail addresses, in document order.
     pub links: Vec<Link>,
     /// Remote resources that did not load.
     pub failed_remote: FailedRemote,
     /// What it was asked to be painted on.
     pub paper: Paper,
+    /// The message sets colours, so it is painted on white whatever the paper.
+    pub own_colours: bool,
 }
 
 impl Page {
@@ -131,17 +137,28 @@ impl Page {
 /// Remote resources a page could not load, by why.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FailedRemote {
-    /// The network failed or was still unfinished at the timeout: often the user is offline.
+    /// The network failed: often the user is offline.
     pub unreachable: usize,
-    /// The server answered with an error status.
+    /// The fetch timed out, or was still unfinished when the page stopped waiting.
+    pub timed_out: usize,
+    /// The image host answered with an error status that asking again won't change.
     pub refused: usize,
-    /// Over the message's caps on requests, bytes or decoded image size; retrying won't help.
+    /// The image host answered 429 or 5xx.
+    pub unavailable: usize,
+    /// Over the message's caps on requests or bytes, which [`Session::raised`] lifts.
     pub over_limit: usize,
+    /// Over the caps on one resource or on decoded image size; nothing lifts those.
+    pub too_large: usize,
 }
 
 impl FailedRemote {
     pub fn total(&self) -> usize {
-        self.unreachable + self.refused + self.over_limit
+        self.retryable() + self.refused + self.over_limit + self.too_large
+    }
+
+    /// The failures that fetching again may mend.
+    pub fn retryable(&self) -> usize {
+        self.unreachable + self.timed_out + self.unavailable
     }
 }
 
@@ -186,15 +203,51 @@ pub struct Rect {
 pub struct Session {
     cancelled: Arc<AtomicBool>,
     fetched: Arc<net::Fetched>,
+    /// Times its renders styled and laid out their page.
+    #[cfg(test)]
+    layouts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Session {
+    /// A session whose caps on the message's requests and bytes are higher, for the user who
+    /// asked for all of it. The cap on decoded images stays.
+    pub fn raised() -> Self {
+        Self {
+            fetched: Arc::new(net::Fetched::raised()),
+            ..Self::default()
+        }
+    }
+
+    /// A session for fetching again what failed in this one and may now load. It keeps what
+    /// this one fetched, so each retry gets further, and its caps.
+    pub fn retrying(&self) -> Self {
+        Self {
+            fetched: Arc::new(self.fetched.retrying()),
+            ..Self::default()
+        }
+    }
+
+    /// A session with [`raised`](Self::raised) caps that keeps what this one fetched, so only
+    /// what did not load is asked for.
+    pub fn raising(&self) -> Self {
+        Self {
+            fetched: Arc::new(self.fetched.raising()),
+            ..Self::default()
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        self.fetched.signal.notify();
     }
 
     fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn count_layout(&self) {
+        #[cfg(test)]
+        self.layouts.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -242,18 +295,27 @@ fn lay_out(
         let _styles = net.as_deref().map(net::RemoteNet::styles);
         document(&content.html.html, width_px, scale, paper, net.clone())
     };
+    session.count_layout();
     if let Some(net) = &net {
-        let started = Instant::now();
-        while (net.in_flight() > 0 || doc.has_pending_critical_resources())
-            && started.elapsed() < REMOTE_TIMEOUT
-            && !session.cancelled()
-        {
-            std::thread::sleep(Duration::from_millis(10));
+        let lay_out_again = |doc: &mut HtmlDocument| {
             let _styles = net.styles();
             doc.resolve_at_time_origin();
+            session.count_layout();
+        };
+        let started = Instant::now();
+        let mut laid_out = 0;
+        while (net.in_flight() > 0 || net.finished() != laid_out || doc.has_pending_critical_resources())
+            && started.elapsed() < REMOTE_TIMEOUT
+        {
+            let left = REMOTE_TIMEOUT.saturating_sub(started.elapsed());
+            net.wait(laid_out, left, || session.cancelled());
+            if session.cancelled() {
+                return None;
+            }
+            laid_out = net.finished();
+            lay_out_again(&mut doc);
         }
-        let _styles = net.styles();
-        doc.resolve_at_time_origin();
+        lay_out_again(&mut doc);
     }
     if session.cancelled() {
         return None;
@@ -266,14 +328,18 @@ fn lay_out(
         .max((root.scrollable_overflow().y1 / f64::from(scale)) as f32)
         .max(1.);
     let truncated = (full_height * scale).ceil() > MAX_PAGE_ROWS as f32;
+    let boxes = root.scrollable_overflow();
+    let (left, right) = (boxes.x0 as f32 / scale, boxes.x1 as f32 / scale);
     let page = Page {
         width,
         height: full_height.min(MAX_PAGE_ROWS as f32 / scale),
         scale,
         truncated,
+        clipped: left < -1. || right.max(document::text_right(&doc)) > width + 1.,
         links: links(&doc),
         failed_remote: net.as_ref().map_or_default(|net| net.failed()),
         paper,
+        own_colours: colours_its_own(&doc),
     };
     Some((page, doc, fill))
 }
@@ -595,12 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn page_has_the_requested_width() {
-        let (page, tiles) = page("<p>Hello</p>", 320., 1.);
-        assert_eq!((page.width, tiles[0].width), (320., 320));
-    }
-
-    #[test]
     fn tiles_are_in_physical_pixels() {
         let (page, tiles) = page(r#"<div style="height:100px"></div>"#, 320., 2.);
         assert_eq!(
@@ -610,19 +670,16 @@ mod tests {
     }
 
     #[test]
-    fn paints_backgrounds() {
+    fn the_body_has_no_margin_and_is_white_where_the_message_paints_nothing() {
         let (_, tiles) = page(
-            r#"<div style="margin:0;height:50px;background:#ff0000"></div>"#,
+            r#"<div style="height:20px;background:#ff0000"></div><div style="height:50px"></div>"#,
             100.,
             1.,
         );
-        assert_eq!(pixel(&tiles, 50, 20), [255, 0, 0]);
-    }
-
-    #[test]
-    fn the_body_has_no_margin() {
-        let (_, tiles) = page(r#"<div style="height:20px;background:#ff0000"></div>"#, 100., 1.);
-        assert_eq!(pixel(&tiles, 0, 0), [255, 0, 0]);
+        assert_eq!(
+            (pixel(&tiles, 0, 0), pixel(&tiles, 50, 40)),
+            ([255, 0, 0], [255, 255, 255])
+        );
     }
 
     #[test]
@@ -658,12 +715,6 @@ mod tests {
             1.,
         );
         assert!(page.links[0].rects[0].x > 90., "{:?}", page.links[0].rects[0]);
-    }
-
-    #[test]
-    fn paints_the_page_white_where_the_message_does_not() {
-        let (_, tiles) = page(r#"<div style="height:50px"></div>"#, 100., 1.);
-        assert_eq!(pixel(&tiles, 50, 20), [255, 255, 255]);
     }
 
     #[test]
@@ -706,20 +757,18 @@ mod tests {
 
     #[test]
     fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
-        let cut = |scale: f32| {
-            let html = sanitized(r#"<div style="height:900000px"></div>"#);
+        let cut = |height: u32, scale: f32| {
+            let html = sanitized(&format!(r#"<div style="height:{height}px"></div>"#));
             let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, &Session::default())
                 .unwrap()
                 .unwrap();
             (page.truncated, page.tiles() * TILE_ROWS)
         };
-        assert_eq!((cut(1.), cut(2.)), ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS)));
-    }
-
-    #[test]
-    fn short_pages_are_not_truncated() {
-        let (page, _) = document(r#"<div style="height:900px"></div>"#, 300.);
-        assert!(!page.truncated);
+        assert_eq!(
+            (cut(900_000, 1.), cut(900_000, 2.)),
+            ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS))
+        );
+        assert!(!cut(900, 1.).0, "a short page is whole");
     }
 
     #[test]
@@ -733,6 +782,37 @@ mod tests {
             (page.width, tiles[0].width, pixel(&tiles, 299, 10)),
             (300., 300, [255, 0, 0])
         );
+    }
+
+    #[test]
+    fn a_page_says_when_part_of_it_is_cut_off_at_the_side() {
+        let long = "word ".repeat(100);
+        let cases = [
+            ("<p>Short</p>".to_owned(), false),
+            (format!("<p>{long}</p>"), false),
+            (format!("<p>{}</p>", "x".repeat(300)), false),
+            (format!("<p style=\"white-space:nowrap\">{long}</p>"), true),
+            (format!("<table><tr><td nowrap>{long}</td></tr></table>"), true),
+            (r#"<div style="width:900px;height:20px"></div>"#.to_owned(), true),
+        ];
+        let clipped = cases
+            .each_ref()
+            .map(|(html, _)| [1., 2.].map(|scale| page(html, 300., scale).0.clipped));
+        assert_eq!(clipped, cases.map(|(_, clipped)| [clipped; 2]));
+    }
+
+    #[test]
+    fn preformatted_text_wraps_to_the_page() {
+        let spaces = " ".repeat(300);
+        let word = "x".repeat(300);
+        let (page, _) = document(
+            &format!(
+                r#"<pre>Totals attached.{spaces}<a href="https://example.com/">the rest</a> {word}</pre>"#
+            ),
+            300.,
+        );
+        let link = page.links[0].rects[0];
+        assert!(!page.clipped && link.x + link.width <= 300., "{link:?}");
     }
 
     #[test]
@@ -839,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn find_selects_each_match_in_turn_ignoring_case() {
+    fn find_selects_each_match_in_turn_ignoring_case_and_nothing_when_there_is_none() {
         let (_, document) = document(
             r#"<p style="margin:0">An apple.</p><div style="height:300px"></div><p>Another Apple.</p>"#,
             400.,
@@ -856,21 +936,10 @@ mod tests {
             ),
             ((0, 2), (1, 2), Some("Apple"), true)
         );
-    }
-
-    #[test]
-    fn find_wraps_around_after_the_last_match() {
-        let (_, document) = document("<p>one two one</p>", 400.);
-        let (found, _) = document.find("one", 2).unwrap();
-        assert_eq!(found.map(|found| found.index), Some(0));
-    }
-
-    #[test]
-    fn finding_nothing_clears_the_selection() {
-        let (_, document) = document("<p>one two</p>", 400.);
-        document.find("two", 0).unwrap();
-        let (found, _) = document.find("three", 0).unwrap();
-        assert_eq!((found, document.selected_text().unwrap()), (None, None));
+        let (wrapped, _) = document.find("APPLE", 2).unwrap();
+        assert_eq!(wrapped.map(|found| found.index), Some(0), "after the last");
+        let (missing, _) = document.find("pear", 0).unwrap();
+        assert_eq!((missing, document.selected_text().unwrap()), (None, None));
     }
 
     #[test]

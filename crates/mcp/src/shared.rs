@@ -60,5 +60,6 @@ impl LocalStore for Shared {
         (&mut) draft_saved(account: AccountId, id: u64, draft: u64, versions: &[SavedDraft]) -> Vec<SavedDraft>;
         (&mut) cancel_draft(account: AccountId, draft: u64) -> Vec<SavedDraft>;
         (&mut) forget_draft(account: AccountId, draft: u64) -> ();
+        (&) cancelled_drafts(account: AccountId) -> Vec<u64>;
     }
 }

@@ -11,20 +11,24 @@ ALLOWED = {
     "fixture": set(),
     "mail-mime": {"engine"},
     "imap": {"engine"},
+    "mail-pop3": {"engine"},
     "mail-smtp": {"engine", "mail-mime"},
     "mail-pgp": {"engine", "mail-mime"},
     "mail-smime": {"mail-mime"},
     "mail-store": {"engine", "mail-mime"},
-    "mail-render": {"mail-mime"},
-    "mail-mcp": {"engine", "mail-mime", "mail-pgp", "mail-store", "imap", "mail-smtp"},
-    "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-smime", "mail-smtp", "mail-store", "fixture"},
+    "mail-render": {"engine", "mail-mime"},
+    "mail-service": {"engine", "imap", "mail-mime", "mail-pgp", "mail-pop3", "mail-smime", "mail-smtp", "mail-store"},
+    "mail-mcp": {"engine", "mail-mime", "mail-pgp", "mail-store", "imap", "mail-smtp", "mail-service"},
+    "mail-server": {"engine", "imap", "mail-mcp", "mail-service", "mail-smtp", "mail-store", "fixture"},
+    "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-service", "mail-smime", "mail-smtp", "mail-store", "fixture"},
 }
 WHY = {
     "app": "The app and the MCP server depend on the engine, never on each other (ADR-0006, #102).",
     "mail-mcp": "The app and the MCP server depend on the engine, never on each other (ADR-0006, #102).",
+    "mail-server": "The server runs the account service without a window: it never depends on the app (ADR-0009, #375).",
     "engine": "The engine depends on no other workspace crate, so UniFFI can wrap it alone (ADR-0005).",
 }
-LAYERS = "Layers: engine <- protocol crates (imap, mime, smtp, pgp, store) <- app / mcp."
+LAYERS = "Layers: engine <- protocol crates (imap, pop3, mime, smtp, pgp, smime, store) <- service <- app / mcp / server."
 UI = ("gpui", "gpui-kit", "blitz", "blitz-dom", "blitz-html", "blitz-paint")
 UI_OK = {"app", "mail-render"}
 bad = []

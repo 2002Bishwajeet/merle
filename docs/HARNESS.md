@@ -4,12 +4,15 @@
 
 `scripts/gate.sh` is the definition of done. It runs:
 - migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `ergane ci-gate` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
+- the memory report (`scripts/rss-test.sh`): `scripts/rss.sh` against a made-up `/proc`;
+- patched copies (`scripts/harness/patches.sh`): Cargo uses every crate in `third_party/`, and no published version of one next to it, so an upgrade can't drop our fix. `scripts/harness/patches-test.sh` checks it against made-up lockfiles;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
-- `cargo nextest run`;
+- `cargo nextest run`, with the tests of the patched copies when everything is checked;
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
 - crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
+- pinned actions (`scripts/harness/pinned-actions.sh`): every `uses:` in `.github/workflows` names a full 40-hex commit SHA (with `# vX.Y.Z`), local `./` actions excepted. Dependabot bumps the pins;
 - main sync (Ergane's `main-sync.sh`): the branch merges cleanly into `origin/main`;
 - red/green (in the diff guard, off `main`): every test function the branch adds or changes must fail on the base commit and pass on the branch. It builds only the crates in the gate's scope, on both commits;
 - on `agent/*` branches, the diff guard also fails on edits to accepted decisions (`docs/adr/*`, `docs/SPEC.md`). They change in owner-approved docs PRs.
@@ -24,16 +27,77 @@ It writes its result to `.harness/gate.json`.
 - `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
 - Locally the gate skips the tests of the GUI crates (`app`, `mail-render`); clippy still checks them. Linking their debug test binaries swapped the 16 GB G14 until the OOM killer took the desktop session (2026-12-10). The PR's CI runs those tests, and the lander reports failures. Don't run `cargo test`/`nextest` on those crates by hand.
 - CI (GitHub-hosted, `.github/workflows/ci.yml`) runs the same selection on PRs, plus the `ui` job when the app is affected. On `main` it runs everything.
+- On a PR or a harness run, CI's `test` job also runs the branch's acceptance contract after the suite, as the check `verify`: `verify.sh` from the branch's trail ref, `refs/ergane/trail/<branch>`.
 - Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory. A second slot takes clippy and non-GUI test runs when 9 GB or more is free, so iterate with those (`cargo nextest run -p <crate> -E 'test(<name>)'`) and run the full gate once, at the end.
+
+## Fuzzing
+
+`scripts/fuzz.sh [seconds] [target…]` fuzzes the parsers that read what strangers wrote, 60 seconds each by default:
+- `attachments`: a file through the readers agents are given attachments by: text, HTML, PDF, DOCX, ODT and images;
+- `authorization`: what an agent's client and a browser hand the sign-in of `merle-server`: an authorization request with the client's document, a token request, and a passkey's answer;
+- `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
+- `mime`: a raw message through `crates/mime`'s parser and decoders;
+- `oauth`: the address pasted to end a sign-in on a server;
+- `pgp`: a raw message through `crates/pgp`, as a protected message and as each form of key;
+- `sanitize`: HTML through the sanitiser. Its output, parsed again, must hold no script, event handler or fetchable URL.
+
+It starts from the fixture corpus, the MIME test corpus, the OpenPGP fixtures and `fuzz/seeds/`. A crash fails the run and leaves its input in `fuzz/artifacts/<target>/`; replay it with `cargo +nightly fuzz run <target> <file>`, fix it, and add the input to a regression test.
+
+It needs nightly Rust and cargo-fuzz: `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. `fuzz/` is outside the workspace, so the gate and `cargo deny` don't see it, and the pinned toolchain stays as it is. Locally, run it as `scripts/harness/serial.sh scripts/fuzz.sh`. No workflow runs it yet: to schedule it, add a job on a GitHub-hosted runner with the two installs and `scripts/fuzz.sh 600`, uploading `fuzz/artifacts` when it fails.
 
 ## UI verification
 
 UI changes are verified headlessly:
 - GPUI test contexts for interaction;
 - the app's driver under `xvfb-run` for scripted flows that end in screenshots (`scripts/ui-check.sh`, `scripts/ui/*.txt`);
-- `scripts/rss.sh` for memory.
+- `scripts/ui/memory.sh` for memory, CPU time and wake-ups at rest, which it reads with `scripts/rss.sh` (below).
+
+On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
+
+### Memory
+
+`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it three times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:
+
+| Reading | What its budget is for |
+|---|---|
+| after a first sync | what the onboarding and the sync leave behind, and growth of the open window |
+| the same process, its window closed to the tray | what has to go with the window |
+| after a restart, with the same mail | what a start loads and an open window keeps |
+
+The check also fails when the first sync leaves over 25 MB more private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back.
+
+CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle. A number to publish is taken as below.
+
+Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
+
+#### A public number
+
+`scripts/rss.sh --gpu <pid>` reads an installed Merle on a computer with a GPU. It prints the split above, the GPU memory, the graphics driver files, whether the software renderer is in use, and the CPU time and wake-ups of the following minute, as in "CPU at rest" below.
+
+1. Install a release build.
+2. Give it an account with 10,000 messages (the fixture's bob, after `scripts/fixture/seed.sh` and `scripts/fixture/fill.sh 10000`) and let the first sync end.
+3. Restart Merle, then leave it for five minutes of rest, with nobody using it.
+4. Run the script. Run it again from step 3 until there are five runs.
+5. Give the median and the range of the five: PSS, private memory and GPU memory.
+
+A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
+
+AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.
+
+### CPU at rest
+
+`scripts/ui/memory.sh` also watches the app for 60 seconds twice, when all mail is synced and nothing is focused, with `scripts/rss.sh --idle`. That prints the CPU time used, the wake-ups a second in all and for each thread, and the bytes read and written outside sockets. A thread wakes once for each time it waited. After each reading a message arrives, and has to show within seconds: so the account was connected and in IDLE all along.
+
+| Reading | Budget | Goal |
+|---|---|---|
+| the window closed to the tray | 0.0035% of one core, 0.6 wake-ups a second | under 0.1% of one core and under 2 wake-ups a second |
+| the window open, after a restart | 0.2% of one core, 12 wake-ups a second | under 0.2% of one core |
+
+The budgets with the window closed are what CI's release build measured plus 20%, and change like the memory ones. With the window open, the CPU budget is the spec's goal, as CI's runners differ too much for a closer one: they read from 0.14% to 0.37% for the same 63 wake-ups a second. Under X11, the published GPUI wakes the main thread at the display's refresh rate for as long as a window shows; our copy of `gpui-pre-linux` looks at a resting window 4 times a second (`third_party/README.md`), and the wake-up budget fails when that stops working.
+
+On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget, and `--gpu` ends with it.
 
 ## Landing
 
@@ -72,9 +136,10 @@ Real STOP conditions (stop and report, don't improvise):
 
 For environment problems, run `ergane report-problem "<what is wrong>"`.
 
-The harness itself is the Ergane plugin (`/ergane:implement`, `/ergane:harness-status`, `ergane <helper>`), configured by `.harness/config.toml`. `ergane metrics` prints the last runs' rounds, stalls and idle lanes. Ergane is private, so none of its code is committed here (`ci.public = true`; `config.mjs check` fails if `.harness/bin/` holds files). Its CI helpers (`main-sync.sh`, `diff-guard.sh` with `red-green.mjs`) are fetched at run time: the gate job's "Ergane helpers" step shallow-clones the Ergane release pinned in `.claude/settings.json` into the runner's temp dir with the `ERGANE_DEPLOY_KEY` secret (a read-only deploy key on the Ergane repo) and passes the bin dir to `scripts/gate.sh` as `ERGANE_BIN`. Bumping the pin's `ref` moves CI too. Without `ERGANE_BIN`, `gate.sh` runs them through the installed plugin (`~/.local/share/ergane/bin/ergane-run`, else `ergane` on PATH), and with neither, as on fork PRs (no secrets), it skips main sync and the diff guard and says so.
+The harness itself is the Ergane plugin (`/ergane:implement`, `/ergane:harness-status`, `ergane <helper>`), configured by `.harness/config.toml`. `ergane metrics` prints the last runs' rounds, stalls and idle lanes. Ergane is private, so none of its code is committed here (`ci.public = true`; `config.mjs check` fails if `.harness/bin/` holds files). Its CI helpers (`main-sync.sh`, `diff-guard.sh` with `red-green.mjs`) are fetched at run time: the gate job's "Ergane helpers" step shallow-clones the Ergane release pinned in `.claude/settings.json` into the runner's temp dir with the `ERGANE_DEPLOY_KEY` secret (a read-only deploy key on the Ergane repo) and passes the bin dir to `scripts/gate.sh` as `ERGANE_BIN`. The helpers are never uploaded. Because that job holds the key, it runs only GitHub-owned actions pinned by SHA and this repo's scripts, never a third-party action (#402): mold comes from apt, the cache from `actions/cache` (trimmed by `scripts/ci-cache-prune.sh`), and cargo-nextest and cargo-deny from `scripts/ci-tools.sh`, which downloads their release binaries and checks pinned SHA-256s. Bumping the pin's `ref` moves CI too. Without `ERGANE_BIN`, `gate.sh` runs them through the installed plugin (`~/.local/share/ergane/bin/ergane-run`, else `ergane` on PATH), and with neither, as on fork PRs (no secrets), it skips main sync and the diff guard and says so.
 
 rust-mail keeps its own checks in `scripts/harness/`:
 - `migrations.sh` (+ `migrations-test.sh`): migration numbers;
 - `boundaries.sh`: crate edges;
-- `serial.sh`: the machine-wide build lock (Ergane's `throttle.command`).
+- `pinned-actions.sh`: workflow actions pinned to commit SHAs;
+- `serial.sh`: the machine-wide build lock (Ergane's `throttle.command`); called in a lane, it hands over to the lane's Ergane, which builds in the slot with the dependencies other lanes have compiled.

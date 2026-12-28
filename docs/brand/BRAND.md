@@ -63,13 +63,13 @@ Don't:
 - Use yellow, violet or indigo anywhere in the brand.
 - Add gradients, glows, outlines or drop shadows to the mark or the wordmark.
 - Retype the wordmark, capitalise it, stretch it or change its spacing.
-- Put the mark on a photo or a busy pattern, or rotate it.
+- Put the mark on a photo or a busy pattern, or rotate it. The one exception is the calm sky of *Le Pont-au-Change*, where Settings › About and the banner set it.
 - Use emoji alongside the mark or in product copy.
 
 ## Tone of voice
 
 - Plain: say what happened and what to do next, in short sentences. "Draft by your agent. Review before sending."
-- Calm: no exclamation marks, no urgency we didn't need. "You're all caught up."
+- Calm: no exclamation marks, no urgency we didn't need. "No mail waiting."
 - No hype: no "magic", no "supercharge", no "AI-powered". Say what the agent did, and stop there.
 
 ## Polish rules
@@ -91,4 +91,48 @@ These rules apply to the UI. For the full method, see the `charles-design-princi
 
 ## Banner and link preview
 
-The tagline is **Open code. Sealed letters. Agents by invitation.** The banner and link preview set it over Charles Meryon's etching *Le Pont-au-Change, Paris* (1854; The Metropolitan Museum of Art, CC0, https://www.metmuseum.org/art/collection/search/371937), printed in Aegean ink on light grounds. The dark banner renders the same etching as a night scene: deep blue sky and river, with warm lights only in real windows and lamps of the print and their reflections. The warm amber exists in that image alone and is never a UI colour.
+The tagline is **Open code. Sealed letters. Agents by invitation.** The banner and link preview set it over Charles Meryon's etching *Le Pont-au-Change, Paris* (1854; The Metropolitan Museum of Art, CC0, https://www.metmuseum.org/art/collection/search/371937), printed in Aegean ink on light grounds. The dark banner renders the same etching as a night scene: deep blue sky and river, with warm lights only in real windows and lamps of the print and their reflections. The warm amber exists only in the dark banner and the onboarding's night prints, only in real windows, lamps and their reflections, and is never a UI colour.
+
+## Onboarding prints
+
+The first launch shows five etchings by Charles Meryon, one per step, each prepared as a night print (for Dark and Dusk) and an Aegean-ink print (for Light), like the banner. They ship as JPEGs in `crates/app/assets/onboarding/`. All are in the public domain.
+
+| Step | Print | Source |
+|---|---|---|
+| Welcome | *Le Pont-au-Change, Paris*, 1854 | The Metropolitan Museum of Art, 371937, CC0 |
+| Address | *Le Petit Pont, Paris*, 1850 | Rijksmuseum, RP-P-1944-2828, via Wikimedia Commons, public domain |
+| Sign in | *La Galerie Notre-Dame, Paris*, 1853 | Art Institute of Chicago, 28761, CC0 |
+| Seal your letters | *Le Stryge*, 1853 | Rijksmuseum, RP-P-1973-219, via Wikimedia Commons, public domain |
+| Getting your mail | *Saint-Étienne-du-Mont, Paris*, 1852 | Rijksmuseum, RP-P-1985-497, via Wikimedia Commons, public domain |
+
+Every night print has warm lights. Each lights only what Meryon drew, in the shape he drew it, and the nearest light is the brightest. In *La Galerie Notre-Dame* the lights are in the small city behind the columns, with the church tower's lantern as the main one. The empty-folder etchings and the bridge have none: they are marks in one ink, not scenes.
+
+The pages that add another account show one more, small and without a caption: the arches of *Le Petit Pont*, from the same print, kept as its ink alone (`crates/app/assets/accounts/bridge.webp`) and drawn in the theme's `cta`.
+
+None of the licences asks for a credit, so the pictures carry no caption; Settings › About names the artist and the museums.
+
+## Empty folder etchings
+
+An empty folder shows a single object cut out of one of the same prints. Each ships once, as a grey WebP of its ink in `crates/app/assets/quiet/`, and the app tints it with `cta` for the theme. All are in the public domain, from the sources above.
+
+| Folder | Object | Print |
+|---|---|---|
+| Inbox | Birds | *Le Pont-au-Change* |
+| Snoozed, Scheduled | The bell tower | *Saint-Étienne-du-Mont* |
+| Sent | An arch of the bridge | *Le Pont-au-Change* |
+| Drafts | Tracery, half drawn | *La Galerie Notre-Dame* |
+| Archive | Two towers of the Conciergerie | *Le Pont-au-Change* |
+| Junk | The chimera | *Le Stryge* |
+| Trash | A plume of smoke | *Le Pont-au-Change* |
+
+## Reference pictures
+
+The pictures in `docs/design/` are mock-ups with demo people, not screenshots of the app. Their faces are details of paintings in The Metropolitan Museum of Art, public domain (CC0). Nobody shown is a user, and none of these pictures ships in the app.
+
+| Painter | Met object numbers |
+|---|---|
+| Édouard Manet | 436953, 436955, 436958, 436959 |
+| Edgar Degas | 436124, 436158 |
+| Auguste Renoir | 437424 |
+
+Bea Moreau's photo is drawn for the mock-ups, and the company logos in them are invented. The print is *Le Pont-au-Change*, credited above.

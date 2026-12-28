@@ -1,12 +1,17 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings,
+    Accent, Acceptance, AccountAccess, AccountId, AgentAccess, AgentTool, Agents, Appearance, Categories,
+    ComposeCorner, ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
+    MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings,
+    TextSize, ToolAccess, UpdateChannel,
 };
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
+use zeroize::Zeroizing;
 
 use crate::messages::unix_seconds;
-use crate::{Result, Store};
+use crate::sealed::{SECRET_KEYS, SMIME_KEYS};
+use crate::{Result, Store, tabs};
 
 const APPEARANCE: &str = "appearance";
 const DENSITY: &str = "density";
@@ -16,8 +21,30 @@ const FIND_KEYS: &str = "find_keys";
 /// An address's key is looked up online at most this often, in seconds.
 const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
-const AGENTS: &str = "agents";
-const AGENTS_SEND: &str = "agents_send";
+const MAX_BODY: &str = "max_body";
+const CHECK_UPDATES: &str = "check_updates";
+const UPDATE_CHANNEL: &str = "update_channel";
+const LIST_WIDTH: &str = "list_width";
+const SHOW_KEYS: &str = "show_keys";
+const TEXT_SIZE: &str = "text_size";
+const COMPOSE_PLACE: &str = "compose_place";
+const COMPOSE_CORNER: &str = "compose_corner";
+const REPLY_PLACE: &str = "reply_place";
+const NOTIFY_SHOWS: &str = "notify_shows";
+const NOTIFY_MAIL: &str = "notify_mail:";
+const NOTIFY_SOUND: &str = "notify_sound";
+const ICON_NUMBER: &str = "icon_number";
+const QUIET_HOURS: &str = "quiet_hours";
+const QUIET_FROM: &str = "quiet_from";
+const QUIET_TO: &str = "quiet_to";
+const QUIET_WEEKENDS: &str = "quiet_weekends";
+const LOAD_PICTURES: &str = "load_pictures";
+const SENDER_PHOTOS: &str = "sender_photos";
+const COMPANY_LOGOS: &str = "company_logos";
+pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
+/// Not "agents", which a build from before the levels per account reads as every account open.
+const AGENTS: &str = "agents_enabled";
+const AGENTS_EXECUTABLES: &str = "agents_executables";
 
 /// A contact's OpenPGP public key as the store keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,9 +52,23 @@ pub struct KeptKey {
     pub key: Vec<u8>,
     pub origin: KeyOrigin,
     pub acceptance: Acceptance,
+    /// When the user marked `key` verified; `None` when they didn't, imported it so, or did it
+    /// before Merle kept the date.
+    pub checked_at: Option<SystemTime>,
+    /// A different key Autocrypt offered after the user decided on `key`, until they review it.
+    pub pending: Option<Vec<u8>>,
 }
 
-const KEPT_KEY: &str = "SELECT address, key, origin, acceptance FROM public_keys";
+/// The last backup of a secret key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBackup {
+    /// When its file was written.
+    pub at: SystemTime,
+    /// The public key as the file held it: extending the key since changes the one kept, not this.
+    pub held: Vec<u8>,
+}
+
+const KEPT_KEY: &str = "SELECT address, key, origin, acceptance, pending_key, checked_at FROM public_keys";
 
 fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
     let (origin, acceptance): (String, String) = (row.get(2)?, row.get(3)?);
@@ -37,14 +78,26 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
             key: row.get(1)?,
             origin: KeyOrigin::from_key(&origin).unwrap_or(KeyOrigin::Imported),
             acceptance: Acceptance::from_key(&acceptance).unwrap_or_default(),
+            pending: row.get(4)?,
+            checked_at: row
+                .get::<_, Option<u64>>(5)?
+                .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
         },
     ))
+}
+
+fn notify_mail_setting(account: AccountId) -> String {
+    format!("{NOTIFY_MAIL}{}", account.0)
 }
 
 impl Store {
     /// The saved settings; the default for any never saved, or saved by a newer version.
     pub fn settings(&self) -> Result<Settings> {
-        let mut values = self.conn.prepare("SELECT name, value FROM settings")?;
+        Self::settings_on(&self.conn)
+    }
+
+    fn settings_on(conn: &Connection) -> Result<Settings> {
+        let mut values = conn.prepare("SELECT name, value FROM settings")?;
         let values: Vec<(String, String)> = values
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -56,24 +109,54 @@ impl Store {
         };
         let flag = |name: &str, default: bool| value(name).map_or(default, |value| value == "1");
         let defaults = Settings::default();
+        let minutes = |name: &str, default: u16| {
+            value(name)
+                .and_then(|value| value.parse().ok())
+                .filter(|&minutes: &u16| minutes < 24 * 60)
+                .unwrap_or(default)
+        };
+        let mut notify_accounts = NotifyAccounts::default();
+        for (name, mail) in &values {
+            let account = name.strip_prefix(NOTIFY_MAIL).and_then(|id| id.parse().ok());
+            if let (Some(account), Some(mail)) = (account, NotifyMail::from_key(mail)) {
+                notify_accounts.set(AccountId(account), mail);
+            }
+        }
         let mut agents = Agents {
             enabled: flag(AGENTS, defaults.agents.enabled),
-            send_with_approval: flag(AGENTS_SEND, defaults.agents.send_with_approval),
+            executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
-        let mut accounts = self
-            .conn
-            .prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
-        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
-            let (account, hidden, decrypt): (AccountId, bool, bool) = row?;
-            if hidden {
-                agents.hidden_accounts.push(account);
+        let mut accounts = conn
+            .prepare("SELECT account_id, access, decrypt, agreed FROM agent_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| {
+            Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+        })? {
+            let (account, access, decrypt, agreed): (AccountId, String, bool, bool) = row?;
+            if agreed {
+                agents.agreed_accounts.push(account);
+            }
+            let access = AgentAccess::from_key(&access).unwrap_or_default();
+            if access > AgentAccess::Nothing {
+                agents.accounts.push(AccountAccess { account, access });
             }
             if decrypt {
                 agents.decrypt_accounts.push(account);
             }
         }
-        let mut mailboxes = self.conn.prepare(
+        let mut junk = Junk::default();
+        let mut accounts =
+            conn.prepare("SELECT account_id, filter, trust_server FROM junk_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
+            let (account, filter, trusted) = row?;
+            junk.set_filter(account, filter);
+            junk.trust_server(account, trusted);
+        }
+        let categories = Categories {
+            tabs: tabs::kept(conn)?,
+            on_server: flag(CATEGORIES_ON_SERVER, defaults.categories.on_server),
+        };
+        let mut mailboxes = conn.prepare(
             "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
         )?;
         agents.mailboxes = mailboxes
@@ -85,6 +168,17 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut recipients = conn.prepare("SELECT address FROM agent_recipients ORDER BY address")?;
+        agents.recipients = recipients
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut tools = conn.prepare("SELECT account_id, tool FROM agent_tools ORDER BY account_id, tool")?;
+        for row in tools.query_map([], |row| Ok((AccountId(row.get(0)?), row.get::<_, String>(1)?)))? {
+            let (account, tool) = row?;
+            agents
+                .tools
+                .extend(AgentTool::from_key(&tool).map(|tool| ToolAccess { account, tool }));
+        }
         Ok(Settings {
             appearance: value(APPEARANCE)
                 .and_then(Appearance::from_key)
@@ -98,43 +192,163 @@ impl Store {
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
             find_keys: flag(FIND_KEYS, defaults.find_keys),
             compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
+            max_body: value(MAX_BODY)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(defaults.max_body),
+            check_updates: flag(CHECK_UPDATES, defaults.check_updates),
+            update_channel: value(UPDATE_CHANNEL).and_then(UpdateChannel::from_key),
+            list_width: value(LIST_WIDTH)
+                .and_then(|value| value.parse().ok())
+                .map_or(defaults.list_width, |width: u32| {
+                    width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+                }),
+            show_keys: flag(SHOW_KEYS, defaults.show_keys),
+            text_size: value(TEXT_SIZE)
+                .and_then(TextSize::from_key)
+                .unwrap_or(defaults.text_size),
+            compose_place: value(COMPOSE_PLACE)
+                .and_then(ComposePlace::from_key)
+                .unwrap_or(defaults.compose_place),
+            compose_corner: value(COMPOSE_CORNER)
+                .and_then(ComposeCorner::from_key)
+                .unwrap_or(defaults.compose_corner),
+            reply_place: value(REPLY_PLACE)
+                .and_then(ReplyPlace::from_key)
+                .unwrap_or(defaults.reply_place),
+            notify_shows: value(NOTIFY_SHOWS)
+                .and_then(NotifyShows::from_key)
+                .unwrap_or(defaults.notify_shows),
+            notify_accounts,
+            notify_sound: value(NOTIFY_SOUND)
+                .and_then(NotifySound::from_key)
+                .unwrap_or(defaults.notify_sound),
+            icon_number: value(ICON_NUMBER)
+                .and_then(IconNumber::from_key)
+                .unwrap_or(defaults.icon_number),
+            quiet_hours: flag(QUIET_HOURS, defaults.quiet_hours),
+            quiet_from: minutes(QUIET_FROM, defaults.quiet_from),
+            quiet_to: minutes(QUIET_TO, defaults.quiet_to),
+            quiet_weekends: flag(QUIET_WEEKENDS, defaults.quiet_weekends),
+            load_pictures: flag(LOAD_PICTURES, defaults.load_pictures),
+            sender_photos: value(SENDER_PHOTOS)
+                .and_then(SenderPhotos::from_key)
+                .unwrap_or(defaults.sender_photos),
+            company_logos: flag(COMPANY_LOGOS, defaults.company_logos),
+            junk,
+            categories,
             agents,
         })
     }
 
-    /// Replaces the saved settings with `settings`.
+    /// Replaces the saved settings with `settings`. To change the saved ones, use
+    /// [`change_settings`](Self::change_settings): a copy read earlier would undo what another
+    /// process changed since, such as a level the user lowered.
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
+        let tx = self.write()?;
+        Self::save_settings_on(&tx, settings)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Changes the saved settings and returns them, with no other connection writing in between.
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let tx = self.write()?;
+        let mut settings = Self::settings_on(&tx)?;
+        change(&mut settings);
+        Self::save_settings_on(&tx, &settings)?;
+        tx.commit()?;
+        Ok(settings)
+    }
+
+    fn save_settings_on(tx: &Connection, settings: &Settings) -> Result<()> {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
-        let tx = self.write()?;
-        for (name, value) in [
+        let max_body = settings.max_body.to_string();
+        let list_width = settings
+            .list_width
+            .clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+            .to_string();
+        let quiet_from = settings.quiet_from.to_string();
+        let quiet_to = settings.quiet_to.to_string();
+        let values = [
             (APPEARANCE, settings.appearance.key()),
             (DENSITY, settings.density.key()),
             (ACCENT, settings.accent.key()),
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
             (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
+            (MAX_BODY, max_body.as_str()),
+            (CHECK_UPDATES, flag(settings.check_updates)),
+            (
+                UPDATE_CHANNEL,
+                settings.update_channel.map_or("", UpdateChannel::key),
+            ),
+            (LIST_WIDTH, list_width.as_str()),
+            (SHOW_KEYS, flag(settings.show_keys)),
+            (TEXT_SIZE, settings.text_size.key()),
+            (COMPOSE_PLACE, settings.compose_place.key()),
+            (COMPOSE_CORNER, settings.compose_corner.key()),
+            (REPLY_PLACE, settings.reply_place.key()),
+            (NOTIFY_SHOWS, settings.notify_shows.key()),
+            (NOTIFY_SOUND, settings.notify_sound.key()),
+            (ICON_NUMBER, settings.icon_number.key()),
+            (QUIET_HOURS, flag(settings.quiet_hours)),
+            (QUIET_FROM, quiet_from.as_str()),
+            (QUIET_TO, quiet_to.as_str()),
+            (QUIET_WEEKENDS, flag(settings.quiet_weekends)),
+            (LOAD_PICTURES, flag(settings.load_pictures)),
+            (SENDER_PHOTOS, settings.sender_photos.key()),
+            (COMPANY_LOGOS, flag(settings.company_logos)),
             (AGENTS, flag(agents.enabled)),
-            (AGENTS_SEND, flag(agents.send_with_approval)),
-        ] {
+            (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
+            (CATEGORIES_ON_SERVER, flag(settings.categories.on_server)),
+        ];
+        let values = values.map(|(name, value)| (name.to_owned(), value));
+        let notify = &settings.notify_accounts;
+        let by_account = notify.primary_only.iter().chain(&notify.nothing);
+        let by_account =
+            by_account.map(|&account| (notify_mail_setting(account), notify.mail(account).key()));
+        tx.execute(
+            "DELETE FROM settings WHERE name GLOB ?1",
+            [format!("{NOTIFY_MAIL}*")],
+        )?;
+        for (name, value) in values.into_iter().chain(by_account) {
             tx.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = ?2",
                 params![name, value],
             )?;
         }
-        tx.execute("DELETE FROM agent_accounts", [])?;
-        let mut accounts = agents.hidden_accounts.clone();
-        accounts.extend(&agents.decrypt_accounts);
+        tabs::keep(tx, &settings.categories.tabs)?;
+        tx.execute("DELETE FROM junk_accounts", [])?;
+        let mut accounts = settings.junk.unfiltered_accounts.clone();
+        accounts.extend(&settings.junk.trusting_accounts);
         accounts.sort();
         accounts.dedup();
         for account in accounts {
             tx.execute(
-                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, ?2, ?3)",
+                "INSERT INTO junk_accounts (account_id, filter, trust_server) VALUES (?1, ?2, ?3)",
                 params![
                     account.0,
-                    agents.hidden_accounts.contains(&account),
-                    agents.decrypt_accounts.contains(&account)
+                    settings.junk.filters(account),
+                    settings.junk.trusts_server(account)
+                ],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_accounts", [])?;
+        let mut accounts: Vec<_> = agents.accounts.iter().map(|given| given.account).collect();
+        accounts.extend(&agents.decrypt_accounts);
+        accounts.extend(&agents.agreed_accounts);
+        accounts.sort();
+        accounts.dedup();
+        for account in accounts {
+            tx.execute(
+                "INSERT INTO agent_accounts (account_id, access, decrypt, agreed) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    account.0,
+                    agents.access(account).key(),
+                    agents.decrypt_accounts.contains(&account),
+                    agents.agreed_accounts.contains(&account)
                 ],
             )?;
         }
@@ -146,15 +360,33 @@ impl Store {
                 params![access.account.0, access.mailbox, access.visible],
             )?;
         }
-        tx.commit()?;
+        tx.execute("DELETE FROM agent_recipients", [])?;
+        for address in &agents.recipients {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_recipients (address) VALUES (?1)",
+                [address],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_tools", [])?;
+        for access in &agents.tools {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_tools (account_id, tool) VALUES (?1, ?2)",
+                params![access.account.0, access.tool.key()],
+            )?;
+        }
         Ok(())
     }
 
     /// Removes the account with its mailboxes, messages, drafts, queued actions and what agents
     /// may see of it.
     pub fn remove_account(&mut self, account: AccountId) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+        let tx = self.write()?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+        tx.execute(
+            "DELETE FROM settings WHERE name = ?1",
+            [notify_mail_setting(account)],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -172,19 +404,67 @@ impl Store {
 
     /// Keeps an OpenPGP secret key, replacing the one with the same fingerprint.
     pub fn save_secret_key(&mut self, fingerprint: &str, key: &[u8]) -> Result<()> {
+        let root = self.root.clone();
+        let change = self.write()?;
+        let (key, sealed) = SECRET_KEYS.kept(root.as_deref(), fingerprint, key)?;
+        change.execute(
+            "INSERT INTO secret_keys (fingerprint, key, sealed) VALUES (?1, ?2, ?3)
+             ON CONFLICT (fingerprint) DO UPDATE SET key = ?2, sealed = ?3",
+            params![fingerprint, key, sealed],
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Every secret key, oldest first. The caller wipes them.
+    pub fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
+        let mut select = self
+            .conn
+            .prepare("SELECT fingerprint, key, sealed FROM secret_keys ORDER BY rowid")?;
+        let mut keys: Vec<Zeroizing<Vec<u8>>> = Vec::new();
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            keys.push(SECRET_KEYS.opened(self.root.as_deref(), row)?);
+        }
+        Ok(keys.iter_mut().map(|key| std::mem::take(&mut **key)).collect())
+    }
+
+    /// Copies every row that holds a secret key to `fingerprint` as it is, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn copy_secret_keys(&self, fingerprint: &str) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO secret_keys (fingerprint, key) VALUES (?1, ?2)
-             ON CONFLICT (fingerprint) DO UPDATE SET key = ?2",
-            params![fingerprint, key],
+            "INSERT INTO secret_keys (fingerprint, key, sealed) SELECT ?1, key, sealed FROM secret_keys",
+            [fingerprint],
         )?;
         Ok(())
     }
 
-    /// Every secret key, oldest first.
-    pub fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
-        let mut keys = self.conn.prepare("SELECT key FROM secret_keys ORDER BY rowid")?;
-        let keys = keys.query_map([], |row| row.get(0))?;
-        Ok(keys.collect::<rusqlite::Result<_>>()?)
+    /// Records that a backup file of the secret key with `fingerprint` was just written, which held
+    /// it as the public key `held`.
+    pub fn record_key_backup(&mut self, fingerprint: &str, held: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE secret_keys SET backup_at = ?2, backup_key = ?3 WHERE fingerprint = ?1",
+            params![fingerprint, unix_seconds(SystemTime::now()), held],
+        )?;
+        Ok(())
+    }
+
+    /// The last backup of the secret key with `fingerprint`, if one was written.
+    pub fn key_backup(&self, fingerprint: &str) -> Result<Option<KeyBackup>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT backup_at, backup_key FROM secret_keys
+                 WHERE fingerprint = ?1 AND backup_at IS NOT NULL",
+                [fingerprint],
+                |row| {
+                    Ok(KeyBackup {
+                        at: UNIX_EPOCH + Duration::from_secs(row.get(0)?),
+                        held: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Keeps `key` as the OpenPGP public key of `address`, as the user imported it, verified: it
@@ -198,18 +478,50 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered,
-    /// unless the user imported a key for the address, accepted one found for it online, or mail
-    /// sent later offered one. A different key than the one kept is undecided again.
+    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered, in
+    /// place of an undecided key from older mail or found online. A key the user decided on stays:
+    /// a different `key` from newer mail waits beside it as pending, for the user to review.
     pub fn collect_autocrypt_key(&mut self, address: &str, key: &[u8], at: SystemTime) -> Result<()> {
-        self.conn.execute(
+        let (address, at) = (address.to_lowercase(), unix_seconds(at));
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
              VALUES (?1, ?2, ?3, 'autocrypt', 'undecided')
              ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3, origin = 'autocrypt',
-                 acceptance = iif(key = ?2, acceptance, 'undecided')
-             WHERE autocrypt_at < ?3
-                 OR (origin IN ('wkd', 'keyserver') AND acceptance IN ('undecided', 'rejected'))",
-            params![address.to_lowercase(), key, unix_seconds(at)],
+                 pending_key = iif(key = ?2, pending_key, NULL),
+                 pending_at = iif(key = ?2, pending_at, NULL)
+             WHERE (autocrypt_at < ?3 AND (key = ?2 OR acceptance = 'undecided'))
+                 OR (origin IN ('wkd', 'keyserver') AND acceptance = 'undecided')",
+            params![address, key, at],
+        )?;
+        tx.execute(
+            "UPDATE public_keys SET pending_key = ?2, pending_at = ?3
+             WHERE address = ?1 AND key != ?2 AND acceptance != 'undecided'
+                 AND coalesce(autocrypt_at < ?3, TRUE) AND coalesce(pending_at < ?3, TRUE)",
+            params![address, key, at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Uses the key pending for `address` in place of the one kept, accepted.
+    pub fn use_pending_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET key = pending_key, autocrypt_at = pending_at,
+                 origin = 'autocrypt', acceptance = 'accepted', checked_at = NULL,
+                 pending_key = NULL, pending_at = NULL
+             WHERE address = ?1 AND pending_key IS NOT NULL",
+            [address.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the key kept for `address` and drops the one pending; only mail sent later than the
+    /// mail that offered it can offer another.
+    pub fn dismiss_pending_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET pending_key = NULL WHERE address = ?1",
+            [address.to_lowercase()],
         )?;
         Ok(())
     }
@@ -227,11 +539,12 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Records what the user decided about the key kept for `address`.
+    /// Records what the user decided about the key kept for `address`, and when if they verified it.
     pub fn set_acceptance(&mut self, address: &str, acceptance: Acceptance) -> Result<()> {
+        let checked_at = (acceptance == Acceptance::Verified).then(|| unix_seconds(SystemTime::now()));
         self.conn.execute(
-            "UPDATE public_keys SET acceptance = ?2 WHERE address = ?1",
-            params![address.to_lowercase(), acceptance.key()],
+            "UPDATE public_keys SET acceptance = ?2, checked_at = ?3 WHERE address = ?1",
+            params![address.to_lowercase(), acceptance.key(), checked_at],
         )?;
         Ok(())
     }
@@ -279,20 +592,31 @@ impl Store {
     /// Keeps an S/MIME private key and its certificate chain, replacing the one whose
     /// certificate has the same fingerprint.
     pub fn save_smime_identity(&mut self, fingerprint: &str, key: &[u8], chain: &[u8]) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO smime_identities (fingerprint, key, chain) VALUES (?1, ?2, ?3)",
-            params![fingerprint, key, chain],
+        let root = self.root.clone();
+        let change = self.write()?;
+        let (key, sealed) = SMIME_KEYS.kept(root.as_deref(), fingerprint, key)?;
+        change.execute(
+            "INSERT OR REPLACE INTO smime_identities (fingerprint, key, chain, sealed) VALUES (?1, ?2, ?3, ?4)",
+            params![fingerprint, key, chain, sealed],
         )?;
+        change.commit()?;
         Ok(())
     }
 
-    /// Every S/MIME private key with its certificate chain, by fingerprint.
+    /// Every S/MIME private key with its certificate chain, by fingerprint. The caller wipes the keys.
     pub fn smime_identities(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let mut identities = self
+        let mut select = self
             .conn
-            .prepare("SELECT key, chain FROM smime_identities ORDER BY fingerprint")?;
-        let identities = identities.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(identities.collect::<rusqlite::Result<_>>()?)
+            .prepare("SELECT fingerprint, key, sealed, chain FROM smime_identities ORDER BY fingerprint")?;
+        let mut identities: Vec<(Zeroizing<Vec<u8>>, Vec<u8>)> = Vec::new();
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            identities.push((SMIME_KEYS.opened(self.root.as_deref(), row)?, row.get(3)?));
+        }
+        Ok(identities
+            .iter_mut()
+            .map(|(key, chain)| (std::mem::take(&mut **key), std::mem::take(chain)))
+            .collect())
     }
 
     pub fn remove_smime_identity(&mut self, fingerprint: &str) -> Result<()> {
@@ -361,7 +685,7 @@ mod tests {
     #[test]
     fn a_stored_violet_accent_loads_as_the_default() {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .conn
             .execute(

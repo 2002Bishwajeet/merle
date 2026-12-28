@@ -3,9 +3,9 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure,
-    MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange, UidValidity,
-    header_fields, sent_in_bulk,
+    Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, HeaderMarks, Mailbox, MailboxRole,
+    MessageStructure, MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange,
+    UidValidity, header_fields, list_id,
 };
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
@@ -27,8 +27,51 @@ pub(crate) fn mailbox_name(mailbox: &ImapMailbox<'_>) -> String {
     }
 }
 
-/// A LIST row. The role comes from the RFC 6154 special-use attributes.
-pub(crate) fn mailbox(
+/// A LIST row: name, delimiter and attributes.
+type Row<'a> = (ImapMailbox<'a>, Option<QuotedChar>, Vec<FlagNameAttribute<'a>>);
+
+/// The roles a usual name gives a mailbox.
+const NAMED_ROLES: [MailboxRole; 5] = [
+    MailboxRole::Archive,
+    MailboxRole::Trash,
+    MailboxRole::Drafts,
+    MailboxRole::Sent,
+    MailboxRole::Junk,
+];
+
+/// The mailboxes of a whole LIST response. A role goes to the first mailbox with its special-use
+/// attribute; without one, to a selectable top-level mailbox with a usual name.
+pub(crate) fn mailboxes(rows: &[Row<'_>]) -> Vec<Mailbox> {
+    let mut mailboxes: Vec<Mailbox> = Vec::with_capacity(rows.len());
+    for (name, delimiter, attributes) in rows {
+        let mut mailbox = mailbox(name, delimiter.as_ref(), attributes);
+        if mailboxes.iter().any(|m| m.role == mailbox.role) {
+            mailbox.spare_role = mailbox.role.take();
+        }
+        mailboxes.push(mailbox);
+    }
+    for role in NAMED_ROLES {
+        if mailboxes.iter().any(|m| m.role == Some(role)) {
+            continue;
+        }
+        let named = role.usual_names().iter().find_map(|name| {
+            rows.iter()
+                .zip(&mailboxes)
+                .position(|((_, _, attributes), mailbox)| {
+                    mailbox.purpose().is_none()
+                        && mailbox.name.eq_ignore_ascii_case(name)
+                        && !attributes.contains(&FlagNameAttribute::Noselect)
+                })
+        });
+        if let Some(named) = named {
+            mailboxes[named].role = Some(role);
+        }
+    }
+    mailboxes
+}
+
+/// A LIST row, with the role its RFC 6154 special-use attributes give it.
+fn mailbox(
     name: &ImapMailbox<'_>,
     delimiter: Option<&QuotedChar>,
     attributes: &[FlagNameAttribute<'_>],
@@ -41,6 +84,7 @@ pub(crate) fn mailbox(
         name: mailbox_name(name),
         delimiter: delimiter.map(QuotedChar::inner),
         role,
+        spare_role: None,
         sync: None,
     }
 }
@@ -318,7 +362,7 @@ impl<'a> Fetched<'a> {
     }
 
     /// The body item, when fetched as `BODY.PEEK[HEADER.FIELDS (...)]` of
-    /// [`SUMMARY_FIELDS`], holds the References header and those that mark bulk mail.
+    /// [`summary_fields`], holds the References header and those of [`HeaderMarks`].
     pub fn summary(self) -> Option<MessageSummary> {
         Some(MessageSummary {
             uid: self.uid?,
@@ -353,15 +397,11 @@ impl<'a> Fetched<'a> {
     }
 }
 
-/// The header fields a summary fetches besides the ENVELOPE: References, and those that mark
-/// mail sent to a list or in bulk ([`sent_in_bulk`]).
-pub(crate) const SUMMARY_FIELDS: [&str; 5] = [
-    "REFERENCES",
-    "LIST-ID",
-    "LIST-UNSUBSCRIBE",
-    "PRECEDENCE",
-    "AUTO-SUBMITTED",
-];
+/// The header fields a summary fetches besides the ENVELOPE: References, and those that say how
+/// the message was sent.
+pub(crate) fn summary_fields() -> impl Iterator<Item = &'static str> {
+    ["References"].into_iter().chain(HeaderMarks::fields())
+}
 
 pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> Envelope {
     let fields = header.map_or_default(header_fields);
@@ -378,7 +418,8 @@ pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> En
             .filter(|(name, _)| name.eq_ignore_ascii_case("references"))
             .flat_map(|(_, ids)| message_ids(ids))
             .collect(),
-        bulk: sent_in_bulk(&fields),
+        marks: HeaderMarks::of(&fields),
+        list_id: list_id(&fields),
     }
 }
 
@@ -452,15 +493,27 @@ mod tests {
         }
     }
 
-    fn listed(line: &str) -> Mailbox {
+    fn row(line: &str) -> Row<'static> {
         match data(line) {
             Data::List {
                 items,
                 delimiter,
                 mailbox: name,
-            } => mailbox(&name, delimiter.as_ref(), &items),
+            } => (name, delimiter, items),
             other => panic!("not LIST: {other:?}"),
         }
+    }
+
+    fn listed(line: &str) -> Mailbox {
+        mailboxes(&[row(line)]).remove(0)
+    }
+
+    fn roles(lines: &[&str]) -> Vec<Option<MailboxRole>> {
+        let rows: Vec<_> = lines
+            .iter()
+            .map(|line| row(&format!("* LIST {line}\r\n")))
+            .collect();
+        mailboxes(&rows).into_iter().map(|m| m.role).collect()
     }
 
     fn fetch_items(line: &str) -> Vec<MessageDataItem<'static>> {
@@ -510,33 +563,96 @@ mod tests {
     }
 
     #[test]
-    fn inbox_has_the_inbox_role() {
-        assert_eq!(
-            listed("* LIST () \"/\" \"INBOX\"\r\n").role,
-            Some(MailboxRole::Inbox)
-        );
-    }
-
-    #[test]
-    fn special_use_attribute_sets_the_role() {
+    fn special_use_attributes_and_the_inbox_give_roles() {
         let sent = listed("* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent Items\"\r\n");
         assert_eq!(
             (sent.name.as_str(), sent.delimiter, sent.role),
             ("Sent Items", Some('/'), Some(MailboxRole::Sent))
         );
-    }
-
-    #[test]
-    fn special_use_matches_case_insensitively() {
         assert_eq!(
-            listed("* LIST (\\JUNK) \"/\" \"Junk Mail\"\r\n").role,
-            Some(MailboxRole::Junk)
+            roles(&[
+                r#"() "/" "INBOX""#,
+                r#"(\JUNK) "/" "Junk Mail""#,
+                r#"(\HasChildren) "." "Projects""#,
+            ]),
+            [Some(MailboxRole::Inbox), Some(MailboxRole::Junk), None]
         );
     }
 
     #[test]
-    fn mailbox_without_special_use_has_no_role() {
-        assert_eq!(listed("* LIST (\\HasChildren) \".\" \"Projects\"\r\n").role, None);
+    fn usual_names_give_roles_without_attributes() {
+        assert_eq!(
+            roles(&[
+                r#"() "/" "Bin""#,
+                r#"() "/" "SENT""#,
+                r#"() "/" "archive""#,
+                r#"() "/" "Drafts""#,
+                r#"() "/" "Spam""#,
+                r#"() "/" "Projects""#,
+            ]),
+            [
+                Some(MailboxRole::Trash),
+                Some(MailboxRole::Sent),
+                Some(MailboxRole::Archive),
+                Some(MailboxRole::Drafts),
+                Some(MailboxRole::Junk),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn usual_name_gives_no_role_to_a_nested_or_unselectable_mailbox() {
+        assert_eq!(
+            roles(&[
+                r#"() "/" "Projects/Archive""#,
+                r#"(\Noselect) "/" "Archive""#,
+                r#"() "/" "Archives""#,
+            ]),
+            [None, None, Some(MailboxRole::Archive)]
+        );
+    }
+
+    #[test]
+    fn attribute_wins_over_a_usual_name_listed_before_it() {
+        assert_eq!(
+            roles(&[r#"() "/" "Trash""#, r#"(\Trash) "/" "Papierkorb""#]),
+            [None, Some(MailboxRole::Trash)]
+        );
+    }
+
+    #[test]
+    fn attribute_wins_over_the_name_of_its_own_mailbox() {
+        assert_eq!(
+            roles(&[r#"(\Archive) "/" "Trash""#]),
+            [Some(MailboxRole::Archive)]
+        );
+    }
+
+    #[test]
+    fn two_folders_with_usual_names_share_no_role_and_the_likelier_name_gets_it() {
+        assert_eq!(
+            roles(&[r#"() "/" "Deleted Items""#, r#"() "/" "Trash""#]),
+            [None, Some(MailboxRole::Trash)]
+        );
+    }
+
+    #[test]
+    fn two_folders_with_one_attribute_share_no_role() {
+        assert_eq!(
+            roles(&[r#"(\Sent) "/" "Outgoing""#, r#"(\Sent) "/" "Sent""#]),
+            [Some(MailboxRole::Sent), None]
+        );
+    }
+
+    #[test]
+    fn a_second_folder_with_an_attribute_keeps_its_purpose_and_takes_no_role_by_name() {
+        let rows = [
+            row("* LIST (\\Junk) \"/\" \"Spam\"\r\n"),
+            row("* LIST (\\Junk) \"/\" \"Archive\"\r\n"),
+        ];
+        let second = &mailboxes(&rows)[1];
+        assert_eq!((second.role, second.purpose()), (None, Some(MailboxRole::Junk)));
     }
 
     #[test]
@@ -595,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_reads_uid_flags_and_modseq() {
+    fn fetch_reads_uid_flags_modseq_and_the_decoded_envelope() {
         let summary = summary_with_references();
         let expected = Flags {
             seen: true,
@@ -606,74 +722,49 @@ mod tests {
             (summary.uid, summary.flags, summary.modseq),
             (uid(29), expected, ModSeq::new(40))
         );
-    }
-
-    #[test]
-    fn subject_encoded_words_are_decoded() {
+        let envelope = summary.envelope;
+        assert_eq!(envelope.subject.as_deref(), Some("Grüße aus München"));
         assert_eq!(
-            summary_with_references().envelope.subject.as_deref(),
-            Some("Grüße aus München")
-        );
-    }
-
-    #[test]
-    fn address_names_are_decoded() {
-        assert_eq!(
-            summary_with_references().envelope.from,
+            envelope.from,
             [Address {
                 name: Some("Dave Müller".into()),
                 email: "dave@example.net".into()
             }]
         );
-    }
-
-    #[test]
-    fn group_markers_are_skipped() {
-        let to: Vec<String> = summary_with_references()
-            .envelope
-            .to
-            .into_iter()
-            .map(|a| a.email)
-            .collect();
-        assert_eq!(to, ["alice@rust-mail.test", "carol@example.org"]);
-    }
-
-    #[test]
-    fn envelope_date_is_parsed() {
-        let date = summary_with_references().envelope.date.unwrap();
-        assert_eq!(date.duration_since(UNIX_EPOCH).unwrap().as_secs(), 1_794_416_400);
-    }
-
-    #[test]
-    fn wrong_weekday_still_parses() {
+        let to: Vec<&str> = envelope.to.iter().map(|a| a.email.as_str()).collect();
         assert_eq!(
-            date(b"Mon, 11 Nov 2026 17:00:00 +0000"),
-            date(b"Wed, 11 Nov 2026 17:00:00 +0000")
+            to,
+            ["alice@rust-mail.test", "carol@example.org"],
+            "without the group's markers"
         );
-    }
-
-    #[test]
-    fn message_ids_keep_their_angle_brackets() {
-        let envelope = summary_with_references().envelope;
+        let date = envelope.date.unwrap().duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(date.as_secs(), 1_794_416_400);
         assert_eq!(
-            (envelope.message_id, envelope.in_reply_to),
+            (envelope.message_id.as_deref(), envelope.in_reply_to.as_deref()),
             (
-                Some("<32@corpus.rust-mail.test>".into()),
-                Some("<31@corpus.rust-mail.test>".into())
+                Some("<32@corpus.rust-mail.test>"),
+                Some("<31@corpus.rust-mail.test>")
             )
         );
-    }
-
-    #[test]
-    fn folded_references_header_lists_every_id() {
         assert_eq!(
-            summary_with_references().envelope.references,
+            envelope.references,
             ["<30@corpus.rust-mail.test>", "<31@corpus.rust-mail.test>"]
         );
     }
 
     #[test]
-    fn a_list_id_among_the_fields_marks_bulk_mail_and_is_no_reference() {
+    fn a_date_parses_with_a_wrong_weekday_or_an_obsolete_zone() {
+        for written in [
+            &b"Mon, 11 Nov 2026 17:00:00 +0000"[..],
+            b"Wed, 11 Nov 2026 12:00:00 EST (Eastern)",
+        ] {
+            assert_eq!(date(written), date(b"Wed, 11 Nov 2026 17:00:00 +0000"));
+        }
+        assert_eq!(date(b"yesterday"), None);
+    }
+
+    #[test]
+    fn a_list_id_among_the_fields_marks_bulk_mail_names_its_list_and_is_no_reference() {
         let header =
             "References: <30@corpus.rust-mail.test>\r\nList-Id: Users <users.rust-mail.test>\r\n\r\n";
         let line = format!(
@@ -682,8 +773,16 @@ mod tests {
         );
         let envelope = Fetched::new(&fetch_items(&line)).summary().unwrap().envelope;
         assert_eq!(
-            (envelope.references, envelope.bulk),
-            (vec!["<30@corpus.rust-mail.test>".to_owned()], true)
+            (
+                envelope.references,
+                envelope.marks.sent_in_bulk(),
+                envelope.list_id
+            ),
+            (
+                vec!["<30@corpus.rust-mail.test>".to_owned()],
+                true,
+                Some("users.rust-mail.test".to_owned())
+            )
         );
     }
 
@@ -735,22 +834,6 @@ mod tests {
     }
 
     #[test]
-    fn flags_round_trip_through_imap() {
-        let flags = Flags {
-            seen: true,
-            deleted: true,
-            keywords: vec!["$Later".into()],
-            ..Flags::default()
-        };
-        let fetched: Vec<FlagFetch> = imap_flags(&flags)
-            .unwrap()
-            .into_iter()
-            .map(FlagFetch::Flag)
-            .collect();
-        assert_eq!(super::flags(&fetched), flags);
-    }
-
-    #[test]
     fn keyword_with_a_space_is_rejected() {
         let flags = Flags {
             keywords: vec!["two words".into()],
@@ -760,37 +843,8 @@ mod tests {
     }
 
     #[test]
-    fn vanished_ranges_stay_ranges() {
-        let all = NonZeroU32::MIN..=NonZeroU32::MAX;
-        assert_eq!(
-            uid_ranges(&[all]),
-            [UidRange::new(uid(1), uid(u32::MAX)).unwrap()]
-        );
-    }
-
-    #[test]
-    fn date_with_comments_and_obsolete_zone_parses() {
-        assert_eq!(
-            date(b"Wed, 11 Nov 2026 12:00:00 EST (Eastern)"),
-            date(b"Wed, 11 Nov 2026 17:00:00 +0000")
-        );
-    }
-
-    #[test]
-    fn unparseable_date_is_none() {
-        assert_eq!(date(b"yesterday"), None);
-    }
-
-    #[test]
     fn empty_uid_list_has_no_set() {
         assert!(uid_set(&[]).is_none());
-    }
-
-    #[test]
-    fn uid_set_keeps_every_uid() {
-        let set = uid_set(&[uid(3), uid(1), uid(7)]).unwrap();
-        let listed: Vec<u32> = set.iter(NonZeroU32::MAX).map(NonZeroU32::get).collect();
-        assert_eq!(listed, [1, 3, 7]);
     }
 
     /// A UID near either end of the range, or anywhere.

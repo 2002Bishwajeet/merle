@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use engine::MailboxId;
+use engine::{Category, MailboxId};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{WindowExt as _, h_flex};
@@ -15,11 +15,16 @@ use gpui_kit::{
 use crate::inbox::{Inbox, Place, WINDOW_KEY_CONTEXT};
 
 pub(crate) enum Run {
-    /// Dispatched to the message list, as if its key were pressed there.
+    /// Dispatched to the message list, or Settings while they are open, as if its key were
+    /// pressed there.
     Action(Box<dyn Action>),
     Go(Place),
     /// Moves the selected threads there.
     Move(MailboxId),
+    /// Shows the Inbox's mail of that category.
+    Show(Category),
+    /// Files the selected threads under that category.
+    File(Category),
     /// Sets the undo-send window to this many seconds.
     UndoSend(u32),
 }
@@ -38,12 +43,13 @@ impl Entry {
     }
 }
 
-/// Opens the palette over the window. A chosen action goes to `list`, the message list's focus.
+/// Opens the palette over the window. A chosen action goes to `target`: the message list's focus,
+/// or Settings' while they are open.
 pub(crate) fn open(
     placeholder: &'static str,
     entries: Vec<Entry>,
     inbox: WeakEntity<Inbox>,
-    list: FocusHandle,
+    target: FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -52,7 +58,7 @@ pub(crate) fn open(
     let palette = state.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let items: Vec<_> = entries.iter().map(item).collect();
-        let (entries, inbox, list) = (entries.clone(), inbox.clone(), list.clone());
+        let (entries, inbox, target) = (entries.clone(), inbox.clone(), target.clone());
         dialog.close_button(false).child(
             Command::new(&palette)
                 .items(items)
@@ -61,9 +67,9 @@ pub(crate) fn open(
                     window.close_dialog(cx);
                     match entries.get(index.row).map(|entry| &entry.run) {
                         Some(Run::Action(action)) => {
-                            let (action, list) = (action.boxed_clone(), list.clone());
+                            let (action, target) = (action.boxed_clone(), target.clone());
                             window.defer(cx, move |window, cx| {
-                                list.dispatch_action(action.as_ref(), window, cx);
+                                target.dispatch_action(action.as_ref(), window, cx);
                             });
                         }
                         Some(Run::Go(place)) => {
@@ -77,6 +83,22 @@ pub(crate) fn open(
                             window.defer(cx, move |window, cx| {
                                 inbox
                                     .update(cx, |inbox, cx| inbox.move_selection_to(mailbox, window, cx))
+                                    .ok();
+                            });
+                        }
+                        Some(Run::Show(category)) => {
+                            let (category, inbox) = (*category, inbox.clone());
+                            window.defer(cx, move |window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.show_category(category, window, cx))
+                                    .ok();
+                            });
+                        }
+                        Some(Run::File(category)) => {
+                            let (category, inbox) = (*category, inbox.clone());
+                            window.defer(cx, move |window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.file_selection(category, window, cx))
                                     .ok();
                             });
                         }
@@ -102,7 +124,7 @@ fn item(entry: &Entry) -> CommandItem {
     let label = entry.label.clone();
     let action = match &entry.run {
         Run::Action(action) => Some(action.boxed_clone()),
-        Run::Go(_) | Run::Move(_) | Run::UndoSend(_) => None,
+        Run::Go(_) | Run::Move(_) | Run::Show(_) | Run::File(_) | Run::UndoSend(_) => None,
     };
     CommandItem::new().label(label.clone()).child(move |window, _| {
         let key = action

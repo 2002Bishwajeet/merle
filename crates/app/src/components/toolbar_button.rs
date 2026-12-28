@@ -1,15 +1,17 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Placement, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Placement};
 use gpui_kit::{
-    Action, App, ElementId, IntoElement, RenderOnce, SharedString, Window, prelude::FluentBuilder as _,
+    Action, App, ElementId, IntoElement, RenderOnce, SharedString, Styled as _, Window,
+    prelude::FluentBuilder as _,
 };
 
-/// A quiet toolbar command. Clicking it dispatches `action`, and its tooltip shows the label
-/// with the key bound to that action in `key_context` (docs/DESIGN.md, "Keyboard everything").
-/// The tooltip draws in the window's overlay, outside the focused element's key context, so
-/// the context has to be named here for the key to show. The tooltip opens below the button, away
-/// from the window edge a toolbar sits against.
+use super::{Hint, Hinted as _};
+use crate::theme;
+
+/// A quiet 32 px toolbar command. Clicking it dispatches `action`, which has its key in
+/// `key_context`. The icon alone has a tooltip with the label, and while the button is disabled it
+/// says why. The tooltip opens below the button, away from the window edge a toolbar sits against.
 #[derive(IntoElement)]
 pub struct ToolbarButton {
     id: ElementId,
@@ -18,7 +20,7 @@ pub struct ToolbarButton {
     action: Box<dyn Action>,
     key_context: SharedString,
     icon_only: bool,
-    disabled: bool,
+    disabled_because: Option<SharedString>,
 }
 
 impl ToolbarButton {
@@ -36,34 +38,46 @@ impl ToolbarButton {
             action: action.boxed_clone(),
             key_context: key_context.into(),
             icon_only: false,
-            disabled: false,
+            disabled_because: None,
         }
     }
 
     /// Draws the icon alone; the label stays the accessible name and the tooltip.
-    pub fn icon_only(mut self) -> Self {
-        self.icon_only = true;
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Disables the button while `reason` is `Some`, and says why in its tooltip.
+    pub fn disabled_because(mut self, reason: Option<impl Into<SharedString>>) -> Self {
+        self.disabled_because = reason.map(Into::into);
         self
+    }
+
+    fn hint(&self) -> Hint {
+        let hint = match &self.disabled_because {
+            Some(reason) => Hint::new(format!("{} · {reason}", self.label)),
+            None => Hint::new(self.label.clone()).beside_label(!self.icon_only),
+        };
+        hint.key(self.action.as_ref(), self.key_context.clone())
     }
 }
 
 impl RenderOnce for ToolbarButton {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hint = self.hint();
         let action = self.action;
         Button::new(self.id)
             .ghost()
-            .small()
             .icon(Icon::new(self.icon))
-            .when(!self.icon_only, |button| button.label(self.label.clone()))
-            .accessibility_label(self.label.clone())
-            .tooltip_with_action(self.label, action.as_ref(), Some(&self.key_context))
+            .map(|button| match self.icon_only {
+                true => button.size(theme::control_height()),
+                false => button.label(self.label.clone()).h(theme::control_height()),
+            })
+            .accessibility_label(self.label)
+            .hint(hint, cx)
             .tooltip_placement(Placement::Bottom)
-            .disabled(self.disabled)
+            .disabled(self.disabled_because.is_some())
             .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
     }
 }

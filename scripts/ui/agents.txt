@@ -1,11 +1,14 @@
 # Agents (#27) on a demo account, which never syncs: an agent asks to send an email over MCP, and
-# its approval card takes the reader's place with the whole message, Cc included. Reject it and
-# the reader comes back. The agent asks again; approve it and the undo-send toast shows. Then
+# its approval card takes the reader's place with the whole message, Cc included, its Markdown
+# laid out as HTML by a reader of its own (#417). Reject it and
+# the reader comes back. The agent asks again; Approve stays off until the whole message has been
+# shown (ADR-0008), so scroll to its end, then approve it and the undo-send toast shows. Then
 # Settings, Agents lists every call agents made, each with its send. Light and dark at each step.
 seed 30
 wait-idle
 agent-send
 wait-idle
+expect agent-send
 appearance light
 screenshot agents-01-approval-light.png
 appearance dark
@@ -13,23 +16,143 @@ screenshot agents-01-approval-dark.png
 click reject-agent-send
 wait-idle
 wait 500
+expect-gone agent-send
+expect message-body
 screenshot agents-02-rejected-dark.png
 appearance light
 screenshot agents-02-rejected-light.png
 agent-send
 wait-idle
+expect agent-send
+scroll message-body 10000
+wait-idle
 click approve-agent-send
 wait-idle
 wait 500
+expect-gone agent-send
+expect undo
 screenshot agents-03-approved-light.png
 appearance dark
 screenshot agents-03-approved-dark.png
-# The undo toast covers the sidebar's Settings button, so open Settings from the keyboard.
-key ctrl-,
+click open-settings
 wait-idle
-click 0-5
+click settings/Agents
+expect-label settings-title Agents
 scroll agents-enabled 3000
 wait 400
 screenshot agents-04-activity-dark.png
 appearance light
 screenshot agents-04-activity-light.png
+# The page says what agents can do (#687), at 900x700 with one account, none and twelve, light and
+# dark. One account: two people to write to, then a higher level, which waits in the strip until
+# Allow, and asks as well the first time. Its folders, encrypted mail and changes open under it.
+key escape
+resize 900x700
+wait-idle
+key ctrl-,
+click settings/Agents
+click agents-enabled
+expect-label agents-now Agents can't see any of your accounts.
+scroll agents-now 600
+wait 400
+click agents-recipient-address
+type grace@example.org
+click agents-recipient-add
+click agents-recipient-address
+type marek@example.org
+click agents-recipient-add
+scroll agents-recipient-address -3000
+wait 400
+click agents-account-1
+click agents-access-1-send
+wait 400
+expect-label agents-widening Agents will be able to search and read this account, write drafts to 2 people and ask you to send.
+expect-label agents-words-1 Nothing
+screenshot agents-05-widening-900x700-light.png
+appearance dark
+screenshot agents-05-widening-900x700-dark.png
+click agents-allow
+wait 500
+screenshot agents-06-first-time-900x700-dark.png
+appearance light
+screenshot agents-06-first-time-900x700-light.png
+click ok
+# The dialog fades out.
+wait 500
+expect-gone agents-widening
+expect-label agents-now Agents can read your account, write drafts to 2 people and ask you to send.
+click agents-extras-1
+scroll agents-now 420
+wait 400
+click agents-folder-1-Junk
+click agents-tool-1-flag
+wait 400
+screenshot agents-07-extras-900x700-light.png
+appearance dark
+screenshot agents-07-extras-900x700-dark.png
+scroll agents-extras-1 -3000
+wait 2500
+screenshot agents-one-900x700-dark.png
+appearance light
+screenshot agents-one-900x700-light.png
+click settings/Accounts
+click account-menu-1
+click remove-account-1
+wait 500
+key enter
+wait 500
+wait-idle
+click settings/Agents
+expect-label agents-now Agents can't see any of your accounts.
+screenshot agents-none-900x700-light.png
+appearance dark
+screenshot agents-none-900x700-dark.png
+key escape
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+seed 0
+wait-idle
+key ctrl-,
+click settings/Agents
+click agents-account-3
+click agents-access-3-draft
+wait 400
+screenshot agents-08-widening-below-900x700-dark.png
+click agents-allow
+wait 500
+click ok
+wait 500
+click agents-account-3
+wait 2500
+expect-label agents-now Agents can read 1 of 12 accounts and write drafts to 2 people.
+scroll agents-now -3000
+wait 400
+# Saving puts the settings' own appearance back.
+appearance dark
+screenshot agents-twelve-900x700-dark.png
+appearance light
+screenshot agents-twelve-900x700-light.png
+scroll agents-now 3000
+wait 400
+screenshot agents-09-twelve-end-900x700-light.png
+appearance dark
+screenshot agents-09-twelve-end-900x700-dark.png
+resize 1280x800
+wait-idle
+key ctrl-,
+click settings/Agents
+click agents-account-2
+wait 400
+appearance dark
+screenshot agents-10-account-dark.png
+appearance light
+screenshot agents-10-account-light.png

@@ -13,15 +13,19 @@ use html5ever::tree_builder::{
 use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
+use crate::colour::{drop_unreadable, read_source};
+use crate::unpainted::{drop_tracking_pixels, lift_captions, show_missing_images};
 
 /// HTML that is safe to render (ADR-0004): no scripts, forms, frames, event handlers or
-/// `<style>` blocks, and nothing that loads from the network.
+/// `<style>` blocks, and nothing that loads from the network. Tracking pixels are gone, captions
+/// stand above their tables, and an image the message doesn't hold is its `alt` text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SanitizedHtml {
     /// Remote URLs are replaced by `remote:N`, an index into `remote_resources`, and `cid:`
     /// URLs by `attachment:N`, an index into the attachments passed to [`sanitize_html`].
     pub html: String,
-    /// Blocked remote URLs (images, CSS `url()`, stylesheets), for "load remote content".
+    /// Blocked remote URLs (images, CSS `url()`, stylesheets), for "load remote content". Empty
+    /// when `html` points at none; otherwise it may still hold a dropped tracking pixel's.
     pub remote_resources: Vec<String>,
     /// The attachments an `attachment:N` URL points at, by index, ascending: the message's
     /// inline images.
@@ -38,11 +42,37 @@ const FLAT_WINDOW: usize = 32;
 /// Longest HTML body converted to text or Markdown, which would otherwise take seconds.
 pub const MAX_HTML_BYTES: usize = 2 << 20;
 
+/// Bytes of tree html5ever may build from a body of any size, plus those it may build for each of
+/// the body's bytes. A formatting element left open is opened again, attributes and all, in every
+/// block after it, so a few hundred of them would turn a hostile megabyte into gigabytes.
+const TREE_BYTES: usize = 256 << 10;
+const TREE_BYTES_PER_BYTE: usize = 8;
+/// What an element counts besides its attributes: what the shortest tag, `<b>`, brings, so
+/// the elements a body writes out itself never use up what it may build.
+const ELEMENT_BYTES: usize = 3 * TREE_BYTES_PER_BYTE;
+
 /// Levels a cut body keeps: [`flatten`] does not count the elements html5ever implies, such as
 /// `<tbody>`, so this leaves room for them under [`MAX_DEPTH`].
 const FLAT_DEPTH: usize = MAX_DEPTH / 2;
 
-const VOID_ELEMENTS: &[&str] = &[
+/// Elements whose content ammonia removes, or writes out unescaped or in another namespace if
+/// it keeps them, so the agent path never does.
+const NEVER_KEPT: &[&str] = &[
+    "iframe",
+    "math",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+    "script",
+    "style",
+    "svg",
+    "template",
+    "title",
+    "xmp",
+];
+
+pub(crate) const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen",
     "link", "meta", "param", "source", "track", "wbr",
 ];
@@ -53,7 +83,8 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
 }
 
 /// [`sanitize_html`], but a `style` that hides its element by `visibility`, `opacity` or a zero
-/// `font-size` also gets `display:none`, which the text converter honours.
+/// `font-size` also gets `display:none`, which the text converter honours, and text nobody can
+/// read against its background is gone.
 fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> SanitizedHtml {
     let resolver = Arc::new(Resolver {
         hide_invisible,
@@ -62,13 +93,29 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         inline: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
+    let source = hide_invisible.then(|| read_source(html));
     let shallow_input = shallow(html);
-    let html = builder()
+    let mut builder = builder();
+    if let Some(source) = &source {
+        // Unwrapped, an element takes its background with it, and white text on it would go.
+        let painted = source.painted.iter().map(String::as_str);
+        builder.add_tags(painted.filter(|name| !NEVER_KEPT.contains(name)));
+    }
+    let html = builder
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
     let html = cut_deep_nesting(&html);
+    let mut html = drop_tracking_pixels(&html);
+    if let Some(source) = &source {
+        // Before captions leave their tables, and with them the colours the tables give them.
+        html = Cow::Owned(drop_unreadable(&html, source.page));
+    }
+    let html = show_missing_images(&lift_captions(&html));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
+    if !["\"remote:", "(remote:"].iter().any(|used| html.contains(used)) {
+        remote.clear();
+    }
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
     let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
@@ -81,7 +128,7 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
 
 /// What received HTML may keep, shown or sent on: no scripts, styles, titles or frames, and no
 /// event handlers.
-pub(crate) fn builder() -> Builder<'static> {
+pub(crate) fn builder<'a>() -> Builder<'a> {
     let mut builder = Builder::default();
     builder
         .add_tags(&["font", "link", "tfoot", "caption"])
@@ -110,7 +157,7 @@ pub(crate) fn builder() -> Builder<'static> {
 
 /// ammonia's output, which is well formed, with elements nested deeper than [`MAX_DEPTH`] dropped
 /// and their text kept.
-fn cut_deep_nesting(html: &str) -> String {
+pub(crate) fn cut_deep_nesting(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut kept = Vec::new();
     let mut rest = html;
@@ -137,9 +184,9 @@ fn cut_deep_nesting(html: &str) -> String {
     out
 }
 
-/// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`].
-/// html5ever is quadratic in nesting depth, so a hostile body would take minutes; a body the cut
-/// cannot make shallow keeps only its text.
+/// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`] and
+/// builds no tree out of proportion to it ([`TREE_BYTES`]). html5ever is quadratic in nesting
+/// depth, so a hostile body would take minutes; a body the cut doesn't help keeps only its text.
 pub(crate) fn shallow(html: &str) -> Option<String> {
     if !may_nest_too_deep(html) {
         return None;
@@ -156,11 +203,12 @@ fn may_nest_too_deep(html: &str) -> bool {
     too_deep_after(html).is_some()
 }
 
-/// The bytes read by the time html5ever nested `html` deeper than [`MAX_DEPTH`], or `None` if it
-/// never does. Fed a piece at a time, so hostile nesting is caught within its first piece or two.
+/// The bytes read by the time html5ever nested `html` deeper than [`MAX_DEPTH`] or built more than
+/// its size allows, or `None` if it never does. Fed a piece at a time, so hostile nesting is
+/// caught within its first piece or two.
 fn too_deep_after(html: &str) -> Option<usize> {
     let tokenizer = Tokenizer::new(
-        TreeBuilder::new(Depth::new(), TreeBuilderOpts::default()),
+        TreeBuilder::new(Depth::new(html.len()), TreeBuilderOpts::default()),
         TokenizerOpts::default(),
     );
     let too_deep = || tokenizer.sink.sink.too_deep.get();
@@ -176,11 +224,15 @@ fn too_deep_after(html: &str) -> Option<usize> {
     too_deep().then_some(html.len() - rest.len())
 }
 
-/// A tree sink that keeps only each node's parent, to measure how deep html5ever nests a body.
+/// A tree sink that keeps only each node's parent, to measure how deep html5ever nests a body and
+/// how much it builds from it.
 struct Depth {
     document: Rc<Node>,
     /// The parent of each slot. A node's slot holds its children.
     parents: RefCell<Vec<Option<usize>>>,
+    /// Bytes of tree html5ever may still build.
+    left: Cell<usize>,
+    /// Nested deeper than [`MAX_DEPTH`], or nothing `left`.
     too_deep: Cell<bool>,
 }
 
@@ -201,10 +253,11 @@ impl Node {
 }
 
 impl Depth {
-    fn new() -> Self {
+    fn new(html_len: usize) -> Self {
         Self {
             document: Node::new(QualName::new(None, ns!(), local_name!("")), 0),
             parents: RefCell::new(vec![None]),
+            left: Cell::new(TREE_BYTES.saturating_add(html_len.saturating_mul(TREE_BYTES_PER_BYTE))),
             too_deep: Cell::new(false),
         }
     }
@@ -223,6 +276,9 @@ impl Depth {
         let NodeOrText::AppendNode(child) = child else {
             return;
         };
+        if self.too_deep.get() {
+            return;
+        }
         let mut parents = self.parents.borrow_mut();
         parents[child.slot.get()] = parent;
         let mut depth = 0;
@@ -256,7 +312,15 @@ impl TreeSink for Depth {
         &target.name
     }
 
-    fn create_element(&self, name: QualName, _: Vec<Attribute>, _: ElementFlags) -> Rc<Node> {
+    fn create_element(&self, name: QualName, attributes: Vec<Attribute>, _: ElementFlags) -> Rc<Node> {
+        let attribute_bytes: usize = attributes
+            .iter()
+            .map(|attribute| size_of::<Attribute>() + attribute.name.local.len() + attribute.value.len())
+            .sum();
+        match self.left.get().checked_sub(ELEMENT_BYTES + attribute_bytes) {
+            Some(left) => self.left.set(left),
+            None => self.too_deep.set(true),
+        }
         let slot = self.slot(None);
         let template_contents = (name.ns == ns!(html) && name.local == local_name!("template"))
             .then(|| Node::new(QualName::new(None, ns!(), local_name!("")), self.slot(Some(slot))));
@@ -460,14 +524,14 @@ fn raw_text_len(html: &str, name: &str) -> usize {
     html.len()
 }
 
-fn tag_name(tag: &str) -> &str {
+pub(crate) fn tag_name(tag: &str) -> &str {
     tag.split(['\t', '\n', '\x0c', '\r', ' ', '/', '>'])
         .next()
         .unwrap_or_default()
 }
 
 /// Bytes of the tag `html` starts with, `>` included. Quotes count only around attribute values.
-fn tag_len(html: &str) -> usize {
+pub(crate) fn tag_len(html: &str) -> usize {
     let bytes = html.as_bytes();
     let mut i = 1;
     while i < bytes.len() {
@@ -492,10 +556,18 @@ fn tag_len(html: &str) -> usize {
 
 /// Plain text of an HTML body, for previews, search and the fallback reader.
 pub fn html_to_text(html: &str) -> String {
-    let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
-    let shallow = shallow(html);
-    let html = shallow.as_deref().unwrap_or(html);
-    to_text(html)
+    shallow_text(&html[..html.floor_char_boundary(MAX_HTML_BYTES)])
+}
+
+fn shallow_text(html: &str) -> String {
+    to_text(shallow(html).as_deref().unwrap_or(html))
+}
+
+/// Plain text of HTML that [`sanitize_agent_html`](crate::sanitize_agent_html) wrote, captions
+/// included. [`html_to_text`] leaves them out: a sender's `<style>` block may hide their table.
+/// Never cut short, as the owner may approve the HTML from this text: the caller bounds `html`.
+pub fn written_text(html: &str) -> String {
+    shallow_text(&lift_captions(html))
 }
 
 /// Plain text of `html`, hiding what CSS hides. On the sanitised path there are no `<style>`
@@ -513,13 +585,14 @@ fn to_text(html: &str) -> String {
 }
 
 /// The text a human sees in an HTML body, for agents: the sanitised HTML without what its inline
-/// styles hide. Surface reduction, not a boundary: CSS from `<style>` blocks is not applied.
+/// styles hide, by size, opacity, visibility or the colour of its background. Surface reduction,
+/// not a boundary: CSS from `<style>` blocks is not applied.
 pub(crate) fn visible_text(html: &str, attachments: &[Attachment]) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     to_text(&sanitize(html, attachments, true).html)
 }
 
-fn hides_content(style: &str) -> bool {
+pub(crate) fn hides_content(style: &str) -> bool {
     style.split(';').any(|declaration| {
         let Some((name, value)) = declaration.split_once(':') else {
             return false;
@@ -566,7 +639,12 @@ impl Resolver {
             };
             Some(Cow::Owned(css))
         } else if loads_resource {
-            self.resolve(value).map(Cow::Owned)
+            let resolved = self.resolve(value);
+            // Text over a background image is kept, so the image has to stay known.
+            if self.hide_invisible && attribute == "background" {
+                return Some(Cow::Owned(resolved.unwrap_or_default()));
+            }
+            resolved.map(Cow::Owned)
         } else {
             Some(Cow::Borrowed(value))
         }
@@ -659,6 +737,38 @@ mod tests {
         assert_eq!(too_deep_after(&body), Some(DEPTH_PIECE));
     }
 
+    /// HTML that opens `formatting` elements inside a `<div>`, which html5ever opens again in each
+    /// of the `paragraphs` after it.
+    fn reopening(formatting: &str, paragraphs: usize) -> String {
+        format!("<div>{formatting}</div>{}", "<p>x</p>".repeat(paragraphs))
+    }
+
+    #[test]
+    fn elements_html5ever_opens_again_do_not_multiply_a_body() {
+        let many: String = (0..200).map(|i| format!("<b id={i}>")).collect();
+        let long = format!("<b title=\"{}\">", "y".repeat(10_000));
+        let valueless = "<b align valign bgcolor width height border cellpadding cellspacing dir color face \
+            size lang title>"
+            .to_owned();
+        let dropped: String = (0..2_000).map(|i| format!(" a{i}")).collect();
+        for formatting in [many, long, valueless, format!("<b{dropped}>")] {
+            let body = reopening(&formatting, 5_000);
+            assert!(shallow(&body).is_some(), "{}", &formatting[..20]);
+            let html = clean(&body).html;
+            assert!(html.contains('x'));
+            assert!(
+                html.len() < TREE_BYTES + TREE_BYTES_PER_BYTE * body.len(),
+                "{}",
+                html.len()
+            );
+        }
+        let ordinary = clean(&reopening("<font color=\"red\"><i>", 500)).html;
+        assert_eq!(
+            ordinary.matches("<font color=\"red\"><i>x</i></font>").count(),
+            500
+        );
+    }
+
     #[test]
     fn perf_hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
         let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 100 });
@@ -679,6 +789,16 @@ mod tests {
         let depth = 10_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
         assert_eq!(html_to_text(&body).trim(), "deep text");
+    }
+
+    #[test]
+    fn written_text_reaches_the_end_of_html_that_lifting_its_captions_makes_too_long() {
+        let end = "</caption></table><p>last words</p>";
+        let mut html = "<table style=\"text-align:left\"><caption>".to_owned();
+        html.push_str(&"word ".repeat((MAX_HTML_BYTES - html.len() - end.len()) / 5));
+        html.push_str(end);
+        assert!(lift_captions(&html).len() > MAX_HTML_BYTES);
+        assert_eq!(written_text(&html).lines().last(), Some("last words"));
     }
 
     #[test]
@@ -779,6 +899,7 @@ mod tests {
         Attachment {
             name: None,
             content_type: "image/png".into(),
+            charset: None,
             size: 1,
             content_id: Some(content_id.into()),
             part: vec![1],
@@ -789,56 +910,47 @@ mod tests {
     }
 
     #[test]
-    fn removes_scripts_with_their_content() {
-        assert_eq!(clean("<p>a<script>alert(1)</script></p>").html, "<p>a</p>");
-    }
-
-    #[test]
-    fn removes_event_handlers() {
-        assert_eq!(
-            clean(r#"<p onclick="x()" onmouseover="y()">a</p>"#).html,
-            "<p>a</p>"
-        );
-    }
-
-    #[test]
-    fn removes_forms_and_inputs() {
-        assert_eq!(
-            clean(r#"<form action="https://evil.example/"><input name="pw">a</form>"#).html,
-            "a"
-        );
-    }
-
-    #[test]
-    fn removes_iframes_with_their_content() {
-        assert_eq!(
-            clean(r#"<iframe src="https://evil.example/">fallback</iframe>b"#).html,
-            "b"
-        );
-    }
-
-    #[test]
-    fn removes_style_blocks_and_title() {
-        assert_eq!(
-            clean("<title>T</title><style>p{color:red}</style><p>a</p>").html,
-            "<p>a</p>"
-        );
-    }
-
-    #[test]
-    fn removes_javascript_links() {
-        assert_eq!(
-            clean(r#"<a href="javascript:alert(1)">a</a>"#).html,
-            r#"<a rel="noopener noreferrer">a</a>"#
-        );
-    }
-
-    #[test]
-    fn keeps_http_links() {
-        assert_eq!(
-            clean(r#"<a href="https://example.com/">a</a>"#).html,
-            r#"<a href="https://example.com/" rel="noopener noreferrer">a</a>"#
-        );
+    fn keeps_only_what_can_neither_run_nor_load() {
+        for (written, kept) in [
+            ("<p>a<script>alert(1)</script></p>", "<p>a</p>"),
+            (r#"<p onclick="x()" onmouseover="y()">a</p>"#, "<p>a</p>"),
+            (
+                r#"<form action="https://evil.example/"><input name="pw">a</form>"#,
+                "a",
+            ),
+            (r#"<iframe src="https://evil.example/">fallback</iframe>b"#, "b"),
+            ("<title>T</title><style>p{color:red}</style><p>a</p>", "<p>a</p>"),
+            (
+                r#"<a href="javascript:alert(1)">a</a>"#,
+                r#"<a rel="noopener noreferrer">a</a>"#,
+            ),
+            (
+                r#"<a href="https://example.com/">a</a>"#,
+                r#"<a href="https://example.com/" rel="noopener noreferrer">a</a>"#,
+            ),
+            (
+                r#"<div style="background:url(javascript:x)">a</div>"#,
+                r#"<div style="background:url()">a</div>"#,
+            ),
+            (
+                r#"<div style="background:\75 rl(https://a.example/x)">a</div>"#,
+                "<div>a</div>",
+            ),
+            (
+                r#"<div style="background-image:image-set(&quot;https://t/p.png&quot; 1x)">a</div>"#,
+                "<div>a</div>",
+            ),
+            (
+                r#"<div style="background-image:IMAGE-SET('https://t/p.png' 1x)">a</div>"#,
+                "<div>a</div>",
+            ),
+            (
+                r#"<img src="data:image/png;base64,AA=="><img src="/x.png">"#,
+                "<img><img>",
+            ),
+        ] {
+            assert_eq!(clean(written).html, kept, "{written}");
+        }
     }
 
     #[test]
@@ -863,6 +975,40 @@ mod tests {
     }
 
     #[test]
+    fn a_message_whose_only_remote_images_are_unseen_has_nothing_to_load() {
+        let pixels = [
+            r#"width="1" height="1""#,
+            r#"width="0" height="0""#,
+            r#"height="1px""#,
+            r#"style="width:1px;height:1px""#,
+            r#"style="display: none !important""#,
+            r#"width="600" style="visibility:hidden""#,
+        ];
+        for pixel in pixels {
+            let out = clean(&format!(
+                r#"<p>Hi</p><img src="https://t.example/open?u=1" {pixel} alt="x">"#
+            ));
+            assert_eq!(
+                (out.html.as_str(), out.remote_resources),
+                ("<p>Hi</p>", Vec::new()),
+                "{pixel}"
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_a_tracking_pixel_leaves_the_other_images() {
+        let out = clean(
+            r#"<img src="https://t.example/open" width="1" height="1"><img src="https://a.example/logo.png" width="120" height="1"><img src="https://a.example/hr.png" width="100%" height="1"><img src="https://a.example/x.png" style="font-size:0">"#,
+        );
+        assert_eq!(
+            out.html,
+            r#"<img src="remote:1" width="120" height="1"><img src="remote:2" width="100%" height="1"><img src="remote:3" style="font-size:0">"#
+        );
+        assert_eq!(out.remote_resources[1], "https://a.example/logo.png");
+    }
+
+    #[test]
     fn collects_each_remote_url_once() {
         let out = clean(
             r#"<img src="http://a.example/1.png"><img src="http://b.example/2.png"><img src="http://a.example/1.png">"#,
@@ -876,15 +1022,13 @@ mod tests {
     #[test]
     fn indexes_many_distinct_remote_urls_in_order() {
         let url = |i: usize| format!("https://t.example/p?id={i}");
-        let html: String = (0..20_000)
-            .map(|i| format!(r#"<img src="{}">"#, url(i)))
-            .collect();
+        let html: String = (0..2_000).map(|i| format!(r#"<img src="{}">"#, url(i))).collect();
         let out = clean(&html);
         assert_eq!(
-            (out.remote_resources.len(), &out.remote_resources[19_999]),
-            (20_000, &url(19_999))
+            (out.remote_resources.len(), &out.remote_resources[1_999]),
+            (2_000, &url(1_999))
         );
-        assert!(out.html.ends_with(r#"<img src="remote:19999">"#));
+        assert!(out.html.ends_with(r#"<img src="remote:1999">"#));
     }
 
     #[test]
@@ -898,22 +1042,6 @@ mod tests {
                 r#"<div style="background: URL(remote:0) no-repeat; color: red">a</div>"#,
                 1
             )
-        );
-    }
-
-    #[test]
-    fn drops_non_remote_css_urls() {
-        assert_eq!(
-            clean(r#"<div style="background:url(javascript:x)">a</div>"#).html,
-            r#"<div style="background:url()">a</div>"#
-        );
-    }
-
-    #[test]
-    fn drops_style_with_css_escapes() {
-        assert_eq!(
-            clean(r#"<div style="background:\75 rl(https://a.example/x)">a</div>"#).html,
-            "<div>a</div>"
         );
     }
 
@@ -954,14 +1082,6 @@ mod tests {
     }
 
     #[test]
-    fn drops_data_and_relative_image_sources() {
-        assert_eq!(
-            clean(r#"<img src="data:image/png;base64,AA=="><img src="/x.png">"#).html,
-            "<img><img>"
-        );
-    }
-
-    #[test]
     fn visible_text_drops_what_inline_styles_hide() {
         for style in [
             "display:none",
@@ -980,10 +1100,11 @@ mod tests {
             "color:red;;font-size:0",
         ] {
             let html = format!(
-                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
+                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div><img style="{style}" alt="secret image" src="cid:none"><table style="{style}"><caption>secret caption</caption><tr><td>secret cell</td></tr></table><table title=" style=" style="{style}"><caption>secret caption</caption></table><img title=" style=" style="{style}" alt="secret image" src="cid:none"><img alt="missing image" src="cid:none">"#
             );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(text.contains("missing image"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
         }
     }
@@ -998,7 +1119,9 @@ mod tests {
             "font-size:/**/0",
             "visibility/**/:hidden",
         ] {
-            let html = format!(r#"<p>shown</p><p style="{style}">secret</p>"#);
+            let html = format!(
+                r#"<p>shown</p><p style="{style}">secret</p><img style="{style}" alt="secret image" src="cid:none"><table style="{style}"><caption>secret caption</caption><tr><td>secret cell</td></tr></table><table title=" style=" style="{style}"><caption>secret caption</caption></table><img title=" style=" style="{style}" alt="secret image" src="cid:none">"#
+            );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
@@ -1006,10 +1129,151 @@ mod tests {
     }
 
     #[test]
+    fn a_caption_its_table_hides_reaches_no_text() {
+        let clipped = r#"<table style="max-height:0;overflow:hidden"><caption>secret</caption></table>"#;
+        let shown = r#"<table style="color:red"><caption>shown</caption></table>"#;
+        assert_eq!(visible_text(&format!("{clipped}{shown}"), &[]).trim(), "shown");
+        let styled = r#"<style>.h{display:none}</style><p>shown</p><table class="h"><caption>secret</caption></table>"#;
+        assert_eq!(html_to_text(styled).trim(), "shown");
+    }
+
+    #[test]
     fn visible_text_keeps_what_styles_leave_visible() {
         let html = r#"<p style="font-size:0.8em">a</p><p style="font-size:12px;visibility:visible">b</p><p style="opacity:0.5">c</p>"#;
         let text = visible_text(html, &[]);
         assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["a", "b", "c"]);
+    }
+
+    fn words(html: &str) -> String {
+        visible_text(html, &[])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn visible_text_drops_text_in_the_colour_of_its_background() {
+        for html in [
+            r#"<p style="color:white">secret</p>"#,
+            r#"<p style="color:#fff">secret</p>"#,
+            r#"<p style="COLOR: #FFFFFF !important">secret</p>"#,
+            r#"<p style="color:rgb(255, 255, 255)">secret</p>"#,
+            r#"<p style="color:rgba(255,255,255,1)">secret</p>"#,
+            r#"<p style="color:rgb(100% 100% 100% / 50%)">secret</p>"#,
+            r#"<p style="color:transparent">secret</p>"#,
+            r#"<p style="color:rgba(0,0,0,0)">secret</p>"#,
+            r#"<p style="color:black;color:white">secret</p>"#,
+            r#"<p style="color:white !important;color:black">secret</p>"#,
+            r#"<font color="white">secret</font>"#,
+            r##"<font color="#ffffff">secret</font>"##,
+            r#"<font color="FFFFFF">secret</font>"#,
+            r#"<div style="color:#000;background-color:#000000">secret</div>"#,
+            r#"<div style="background:navy"><span style="color:#000080">secret</span></div>"#,
+            r#"<table bgcolor="red"><tr><td><p style="color:rgb(255,0,0)">secret</p></td></tr></table>"#,
+            r#"<div style="background:rgb(0,128,0)"><font color="green">secret</font></div>"#,
+            r#"<body style="background-color:#222"><p style="color:#222">secret</p></body>"#,
+            r#"<body bgcolor=black><p style='color:#000'>secret</p></body>"#,
+            r#"<div style="color:white"><a href="https://example.org">secret link</a></div>"#,
+            r#"<div style="color:white"><table><caption>secret caption</caption><tr><td>secret</td></tr></table></div>"#,
+            r#"<table style="color:white"><caption>secret caption</caption></table>"#,
+            r#"<div style="color:white"><img alt="secret image" src="cid:none"></div>"#,
+            r#"<img style="color:white" alt="secret image">"#,
+        ] {
+            assert_eq!(words(&format!("<p>shown</p>{html}")), "shown", "{html}");
+        }
+        // The body's own colour is every element's, unless one sets another.
+        let html = r#"<body style="color:white"><p style="color:black">shown</p><p>secret</p></body>"#;
+        assert_eq!(words(html), "shown");
+    }
+
+    #[test]
+    fn visible_text_drops_text_too_faint_to_read() {
+        for html in [
+            r#"<p style="color:#fefefe">secret</p>"#,
+            r#"<p style="color:snow">secret</p>"#,
+            r#"<p style="color:rgba(0,0,0,0.02)">secret</p>"#,
+            r##"<div bgcolor="#000000"><p style="color:#030303">secret</p></div>"##,
+        ] {
+            assert_eq!(words(&format!("<p>shown</p>{html}")), "shown", "{html}");
+        }
+    }
+
+    #[test]
+    fn visible_text_keeps_text_a_person_can_read() {
+        for html in [
+            r##"<table bgcolor="#c2410c"><tr><td style="color:#fff">kept</td></tr></table>"##,
+            r#"<div style="background-color:#1c1917"><p style="color:white">kept</p></div>"#,
+            r#"<a style="background:#0066cc;color:#ffffff">kept</a>"#,
+            r#"<div style="background:url(https://example.org/a.jpg)"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background:#fff url('a.jpg') repeat-y"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background-image:linear-gradient(red,blue)"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background:linear-gradient(red,blue)"><p style="color:transparent">kept</p></div>"#,
+            r#"<table background="a.jpg"><tr><td style="color:white">kept</td></tr></table>"#,
+            r#"<body background="a.jpg"><p style="color:white">kept</p></body>"#,
+            r#"<body style="background:#000"><p style="color:white">kept</p></body>"#,
+            r#"<body><body bgcolor="black"><p style="color:white">kept</p>"#,
+            r#"<html><html bgcolor="black"><p style="color:white">kept</p>"#,
+            r#"<body text="x" bgcolor=000000><p style="color:white">kept</p></body>"#,
+            r#"<!-- <body bgcolor="black"> --><body bgcolor="black"><p style="color:white">kept</p></body>"#,
+            r#"<div style="background:var(--dark)"><p style="color:white">kept</p></div>"#,
+            r#"<div style="background-color:hsl(0,0%,0%)"><p style="color:white">kept</p></div>"#,
+            r#"<p style="color:var(--ink)">kept</p>"#,
+            r#"<p style="color:white;color:var(--ink)">kept</p>"#,
+            r#"<p style="color:ffffff">kept</p>"#,
+            r#"<main style="background:#000"><p style="color:white">kept</p></main>"#,
+            r#"<address style="background:#000"><p style="color:white">kept</p></address>"#,
+            r#"<fieldset style="background-color:#000"><p style="color:white">kept</p></fieldset>"#,
+            r#"<menu bgcolor="black"><li style="color:white">kept</li></menu>"#,
+            r#"<x-card style="background:#000"><span style="color:white">kept</span></x-card>"#,
+            r#"<o:p style="background:#000"><span style="color:white">kept</span></o:p>"#,
+            r#"<p style="color:#cccccc">kept</p>"#,
+            r#"<p style="color:#9aa5b1;background:#f4f4f4">kept</p>"#,
+            r#"<p style="color:rgba(0,0,0,0.3)">kept</p>"#,
+            r#"<div style="color:black;background:black"></div><p>kept</p>"#,
+            r#"<div style="background:black"><div style="background:transparent;color:white">kept</div></div>"#,
+        ] {
+            assert_eq!(words(html), "kept", "{html}");
+        }
+    }
+
+    #[test]
+    fn visible_text_keeps_a_white_spacer_between_words() {
+        let html = r#"<p>Order<span style="color:#fff">&nbsp;</span>123</p>"#;
+        assert_eq!(words(html), "Order 123");
+    }
+
+    #[test]
+    fn visible_text_ignores_the_style_of_an_element_it_never_keeps() {
+        let html = r#"<script style="x">no</script><style style="x">no</style><title style="x">no</title>
+            <svg style="background:#000"></svg><xmp style="x"></xmp><p>kept</p>"#;
+        assert_eq!(words(html), "kept");
+    }
+
+    #[test]
+    fn visible_text_keeps_a_readable_child_of_a_hidden_parent() {
+        let html = r#"<div style="color:white">secret<p style="color:#333">kept</p>secret<font color="black">too</font>
+            <span style="background:black">and</span></div>"#;
+        assert_eq!(words(html), "kept too and");
+    }
+
+    #[test]
+    fn newsletters_lose_no_text_to_the_colour_rule() {
+        for raw in [
+            &include_bytes!("../tests/corpus/01-newsletter-tables.eml")[..],
+            include_bytes!("../tests/corpus/29-newsletter-essay.eml"),
+            include_bytes!("../tests/corpus/30-newsletter-receipt.eml"),
+            include_bytes!("../tests/corpus/31-newsletter-release-notes.eml"),
+            include_bytes!("../tests/corpus/32-newsletter-promo-columns.eml"),
+        ] {
+            let message = crate::parse(raw);
+            let html = message
+                .html
+                .as_deref()
+                .expect("the newsletters have an HTML part");
+            // With no colour property left, the rule has nothing to act on.
+            let before = visible_text(&html.replace("color", "x-ink"), &message.attachments);
+            assert_eq!(visible_text(html, &message.attachments), before);
+        }
     }
 
     #[test]

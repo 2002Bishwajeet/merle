@@ -4,7 +4,7 @@
 
 A desktop email client written entirely in Rust. Two promises:
 
-1. **Lowest memory of any real desktop mail client.** Target: under 100 MB RSS idle with a 10,000-message mailbox open, measured by `scripts/rss.sh`. Thunderbird is the comparison.
+1. **Lowest memory of any real desktop mail client.** Targets, with a 10,000-message mailbox on a computer with a GPU: under 100 MB idle with the window open, under 50 MB in the background with the window closed, and almost no CPU in both. Memory is PSS (memory shared with other programs is divided between them), given together with private memory and measured by `scripts/rss.sh`. Thunderbird is the comparison.
 2. **Better to use than Thunderbird.** Instant local search, fully keyboard-driven (command palette, single-key actions), works offline, and encryption that doesn't get in the way.
 
 It is built for humans and agents: a built-in MCP server lets an agent search, read and draft mail through the same engine the UI uses, under permissions the user grants.
@@ -55,7 +55,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ### 3.7 MCP server (ADR-0006)
 - `rust-mail-mcp` (its own binary; the app never links the MCP server) serves MCP over stdio; optional localhost HTTP.
-- Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`; `send` only when the user enables it, and then only after approval in the app.
+- Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`; `send` only for the accounts where the user enables it, and then only after approval in the app.
 - Email content returned to the agent is wrapped in untrusted-content tags.
 - Decrypted content is exposed only for accounts/folders where the user allowed it.
 - Every agent action is logged and visible in the app.
@@ -66,11 +66,11 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ## 4. Non-goals (for now)
 
-JMAP, Gmail/Graph APIs, Exchange/EWS, calendar, contacts sync, web or WASM builds, mobile apps, rich-text compose, mail filters/rules, plugins.
+JMAP, Gmail/Graph APIs, Exchange/EWS, calendar, contacts sync, web or WASM builds, mobile apps, rich-text compose, mail filters/rules, plugins. Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
 
 ## 5. Quality bars
 
-- Idle RSS < 100 MB with 10k messages; cold start to usable inbox < 500 ms from cache.
+- With 10k messages: idle PSS < 100 MB, < 50 MB in the background; idle CPU < 0.2% of one core, < 0.1% in the background; cold start to usable inbox < 500 ms from cache.
 - Scrolling a 10k list never drops below 60 fps on the G14.
 - Every feature has automated tests; UI features have a driver script with screenshots.
 - Accessible: keyboard reachable everything, AccessKit roles and labels.

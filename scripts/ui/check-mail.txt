@@ -1,0 +1,33 @@
+# Check for new mail (#579): its key in the list's menu and in the palette, then the account's sync
+# line from the key press until the sync has caught up. The demo account has no server, so the
+# script says when it syncs.
+seed 5
+resize 1280x800
+wait-idle
+click list-options
+wait 500
+screenshot check-mail-01-menu-light.png
+appearance dark
+screenshot check-mail-01-menu-dark.png
+key escape
+wait 500
+appearance light
+key ctrl-k
+type check for new
+wait 500
+expect dialog
+screenshot check-mail-02-palette-light.png
+appearance dark
+screenshot check-mail-02-palette-dark.png
+key escape
+key escape
+wait 500
+expect-gone sync-line/demo1@example.org
+status syncing
+key ctrl-shift-n
+expect-label sync-line/demo1@example.org Checking for new mail
+screenshot check-mail-03-checking-dark.png
+appearance light
+screenshot check-mail-03-checking-light.png
+synced
+expect-gone sync-line/demo1@example.org

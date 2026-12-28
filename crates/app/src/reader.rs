@@ -24,24 +24,28 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point,
-    Render, RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div,
-    img, list, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyboardButton, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _,
+    Pixels, Point, Render, RenderImage, Rgba, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Window, actions, canvas, div, fill, img, list, point, prelude::FluentBuilder as _, px, relative,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
 
+use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
-use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust};
+use crate::components::{
+    Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
+};
+use crate::inbox::WINDOW_KEY_CONTEXT;
+use crate::launch;
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -50,6 +54,8 @@ actions!(
     [
         ToggleRemoteContent,
         RetryRemoteContent,
+        /// Loads what this message's limits on remote content stopped, under higher ones.
+        LoadAllRemoteContent,
         ToggleSimplified,
         /// Shows or folds away the quoted history at the end of the message.
         ToggleQuoted,
@@ -68,20 +74,60 @@ actions!(
         LineUp,
         LineDown,
         PageUp,
-        PageDown
+        /// Scrolls a page down, or at the end of the message opens the next one.
+        PageDown,
+        ScrollTop,
+        ScrollBottom,
+        /// Opens the next message of the list from the reader.
+        NextMessage,
+        /// Opens the previous message of the list from the reader.
+        PreviousMessage,
+        /// Opens the newest message of the selected thread from the reader.
+        NewestMessage
     ]
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Reader";
+/// GPUI Kit's key context of a text field.
+const FIELD_CONTEXT: &str = "Input";
 
 /// The most bytes of a plain-text body laid out as one piece.
 const PIECE: usize = 4096;
+const TRUNCATED_NOTICE: &str =
+    "This message is too long to show in full. Switch to the simplified text to read all of it.";
 
 /// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
 const OVERSCAN_TILES: u32 = 1;
 
 /// How long the tiles beyond the viewport are kept after the last scroll.
 const IDLE: Duration = Duration::from_secs(5);
+
+/// What the reader says with no message selected (docs/DESIGN.md, "States").
+pub const NO_SELECTION: &str = "Choose a message to read it here.";
+
+/// How much of the body's width each line's bar fills while it loads, a blank line between two
+/// paragraphs.
+const LOADING_LINES: [Option<f32>; 8] = [
+    Some(1.),
+    Some(0.94),
+    Some(0.97),
+    Some(0.62),
+    None,
+    Some(0.96),
+    Some(0.9),
+    Some(0.45),
+];
+
+/// What the reader shows with no message open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placeholder {
+    /// Nothing, when the list's own empty state says it all.
+    Blank,
+    /// No selection: [`NO_SELECTION`].
+    Hint,
+    /// Why the message selected can't open.
+    Notice(SharedString),
+}
 
 /// How often the progress of downloading attachments is drawn.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -101,6 +147,8 @@ pub enum Body {
     Fetching,
     /// Not downloaded, and there's no connection to download it on.
     Offline,
+    /// Over the size limit, so not downloaded until the user asks.
+    TooLarge,
     Failed(SharedString),
     /// Downloaded, and being read.
     Preparing,
@@ -182,7 +230,7 @@ impl Body {
     fn waiting(&self) -> bool {
         matches!(
             self,
-            Body::Fetching | Body::Offline | Body::Failed(_) | Body::Preparing
+            Body::Fetching | Body::Offline | Body::TooLarge | Body::Failed(_) | Body::Preparing
         )
     }
 
@@ -205,6 +253,7 @@ impl Body {
         let notice = match self {
             Body::Fetching => "Downloading the message…".into(),
             Body::Offline => "Not downloaded – you're offline.".into(),
+            Body::TooLarge => "This message is too large to download automatically.".into(),
             Body::Failed(error) => format!("The message didn't download: {error}").into(),
             Body::Empty => "This message has no text.".into(),
             Body::Preparing => "Rendering the message…".into(),
@@ -222,13 +271,24 @@ pub struct OpenMessage {
     /// mailbox, so no other message takes over the body's scroll position.
     pub message: MessageId,
     pub subject: SharedString,
+    /// The sender's name, or their address when they give none.
     pub sender: SharedString,
     pub date: SharedString,
+    /// The mailbox it is in, shown as a chip after the subject; empty where the list says it.
+    pub folder: SharedString,
+    /// Who it went to: "to me" or the recipients.
+    pub recipients: SharedString,
     pub body: Body,
     /// The sender's address, which remote content can be always loaded for.
     pub sender_email: Option<SharedString>,
     /// Whether the sender's remote content loads without asking.
     pub loads_remote_content: bool,
+    /// Whether the user has remote content load in all mail (`Settings::load_pictures`).
+    pub load_pictures: bool,
+    /// It is in Junk or marked junk: its remote content never loads, and a banner says so.
+    pub junk: bool,
+    /// It is in Drafts: it is edited, not answered.
+    pub draft: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// Read with the body, so empty until it is.
     pub attachments: Attachments,
@@ -243,6 +303,22 @@ impl OpenMessage {
     fn id(&self) -> (MailKey, MessageId) {
         (self.key, self.message)
     }
+
+    /// It was encrypted. Decrypting gives no integrity check, so remote content could carry the
+    /// plaintext out (EFAIL): it never loads.
+    fn decrypted(&self) -> bool {
+        self.trust.as_ref().is_some_and(|trust| trust.encrypted)
+    }
+
+    /// Encrypted mail, and junk, whose sender would learn that the address is read.
+    fn never_loads_remote(&self) -> bool {
+        self.junk || self.decrypted()
+    }
+
+    /// Whether its remote content loads without the user asking for it.
+    fn loads_by_itself(&self) -> bool {
+        !self.never_loads_remote() && (self.loads_remote_content || self.load_pictures)
+    }
 }
 
 /// A message of the shown thread, as the reader lists it.
@@ -250,7 +326,10 @@ impl OpenMessage {
 pub struct ThreadEntry {
     pub message: MessageId,
     pub sender: SharedString,
-    pub subject: SharedString,
+    /// The sender's address, which picks the avatar's tint.
+    pub address: SharedString,
+    /// The start of its text, or its subject until that is here.
+    pub snippet: SharedString,
     pub date: SharedString,
     pub unread: bool,
 }
@@ -259,11 +338,23 @@ pub struct ThreadEntry {
 pub enum ReaderEvent {
     /// The user asked to download the shown message again after it failed.
     Retry { account: AccountId, message: MessageId },
+    /// The user asked to download the shown message although it is over the size limit.
+    DownloadAnyway { account: AccountId, message: MessageId },
     /// The user picked another message of the thread to read.
     Open(MessageId),
+    /// The user asked for the next message of the list, or with `next` false the one before it.
+    Step { next: bool },
+    /// The user asked for the selected row again: the newest message of its thread.
+    Newest,
     /// The user asked for mail from `sender` to load its remote content without asking, or with
     /// `load` false to ask again.
     LoadRemoteContentFrom { sender: SharedString, load: bool },
+    /// The user said the shown message isn't junk.
+    NotJunk(MailKey),
+    /// The user asked to review the sender's key, which they haven't verified.
+    ReviewKey,
+    /// The user asked for the setting that loads remote content in all mail.
+    PicturesSetting,
     /// The user asked to leave the mailing list the shown message came from.
     Unsubscribe {
         key: MailKey,
@@ -350,7 +441,7 @@ impl PlainText {
 /// The selected message: its header, the remote content bar and its body.
 pub struct Reader {
     message: Option<OpenMessage>,
-    placeholder: SharedString,
+    placeholder: Placeholder,
     view: BodyView,
     remote: Remote,
     /// Whether the quoted history at the end of the body is shown.
@@ -359,7 +450,13 @@ pub struct Reader {
     page: Option<Page>,
     failure: Option<mail_render::Error>,
     markdown: Option<SharedString>,
+    /// How tall the simplified text was last drawn: nothing while a long one is still parsed.
+    simplified_height: Rc<Cell<Pixels>>,
     plain_text: Option<PlainText>,
+    /// Whether the shown thread is flagged; `None` where a message can't be.
+    flagged: Option<bool>,
+    /// Whether every message of a long thread is listed, rather than its first and last.
+    unfolded: bool,
     older_scroll: ScrollHandle,
     newer_scroll: ScrollHandle,
     markdown_in_flight: bool,
@@ -375,6 +472,8 @@ pub struct Reader {
     /// The find bar's input, kept to notice it was dropped while focused.
     find_focus: Option<FocusHandle>,
     session: Session,
+    /// Whether the user asked for all of the shown message's remote content.
+    load_all: bool,
     /// What the page is painted on, from the theme.
     paper: Paper,
     focus_handle: FocusHandle,
@@ -388,6 +487,8 @@ pub struct Reader {
     showing_progress: bool,
     /// Where opened attachments are written, removed on quit.
     staging: Option<tempfile::TempDir>,
+    /// Whether it shows an email that waits to be sent, which can't be answered.
+    preview: bool,
     _quitting: Subscription,
     _theme: Subscription,
 }
@@ -398,7 +499,7 @@ impl Reader {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             message: None,
-            placeholder: "No message selected.".into(),
+            placeholder: Placeholder::Hint,
             view: BodyView::Original,
             remote: Remote::Blocked,
             quoted: false,
@@ -406,7 +507,10 @@ impl Reader {
             page: None,
             failure: None,
             markdown: None,
+            simplified_height: Rc::default(),
             plain_text: None,
+            flagged: None,
+            unfolded: false,
             older_scroll: ScrollHandle::new(),
             newer_scroll: ScrollHandle::new(),
             markdown_in_flight: false,
@@ -420,6 +524,7 @@ impl Reader {
             find: None,
             find_focus: None,
             session: Session::default(),
+            load_all: false,
             paper: paper(cx),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -429,11 +534,21 @@ impl Reader {
             downloading: HashMap::new(),
             showing_progress: false,
             staging: None,
+            preview: false,
             _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
                 reader.staging.take();
                 async {}
             }),
             _theme: cx.observe_global::<Theme>(Self::theme_changed),
+        }
+    }
+
+    /// A reader for the approval card of an email an agent asks to send, without Reply, Reply all
+    /// and Forward: those answer the message open in the window's own reader.
+    pub(crate) fn preview(cx: &mut Context<Self>) -> Self {
+        Self {
+            preview: true,
+            ..Self::new(cx)
         }
     }
 
@@ -450,9 +565,9 @@ impl Reader {
         self.downloader = Some(downloader);
     }
 
-    /// Shows `message`, with its quoted history folded and its remote content blocked unless its
-    /// sender's always loads. Shown again, its thread is updated, and its body only if that was
-    /// still on its way. A UID names one message only within one
+    /// Shows `message`, with its quoted history folded and its remote content blocked unless it
+    /// loads by itself. Shown again, its thread and whether its remote content loads are updated,
+    /// and its body only if that was still on its way. A UID names one message only within one
     /// UIDVALIDITY, so a message under the same key but with another id is another message.
     pub fn show(&mut self, message: OpenMessage, cx: &mut Context<Self>) {
         if let Some(current) = self
@@ -460,7 +575,12 @@ impl Reader {
             .as_mut()
             .filter(|current| current.id() == message.id())
         {
+            let loaded_by_itself = current.loads_by_itself();
             current.thread = message.thread;
+            current.junk = message.junk;
+            current.load_pictures = message.load_pictures;
+            let loads_by_itself = current.loads_by_itself();
+            let drops_remote = current.junk && self.remote == Remote::Allowed;
             cx.notify();
             if current.body.waiting() {
                 current.body = message.body;
@@ -473,6 +593,11 @@ impl Reader {
             } else {
                 drop_previews(message.attachments, cx);
             }
+            if drops_remote || loads_by_itself != loaded_by_itself {
+                self.start_remote(loads_by_itself);
+                self.restart_session();
+                self.update_body(cx);
+            }
             return;
         }
         if let Some(at) = message
@@ -483,15 +608,17 @@ impl Reader {
             self.older_scroll.scroll_to_item(at.saturating_sub(1));
             self.newer_scroll.scroll_to_item(0);
         }
-        self.remote = if message.loads_remote_content {
-            Remote::Allowed
-        } else {
-            Remote::Blocked
-        };
+        let same_thread = self
+            .message
+            .as_ref()
+            .is_some_and(|shown| message.thread.iter().any(|entry| entry.message == shown.message));
+        self.unfolded = self.unfolded && same_thread;
+        self.start_remote(message.loads_by_itself());
         self.drop_previews(cx);
         self.downloading.clear();
         self.message = Some(message);
         self.quoted = false;
+        self.load_all = false;
         self.restart_session();
         self._render = None;
         self.render_in_flight = None;
@@ -514,6 +641,12 @@ impl Reader {
                 message.body = parsed.body;
                 message.unsubscribe = parsed.unsubscribe;
                 message.trust = parsed.trust;
+                if message.trust.as_ref().is_some_and(|trust| trust.encrypted) {
+                    message.loads_remote_content = false;
+                    self.remote = Remote::Blocked;
+                    self.session.cancel();
+                    self.session = Session::default();
+                }
                 drop_previews(
                     std::mem::replace(&mut message.attachments, parsed.attachments),
                     cx,
@@ -566,11 +699,13 @@ impl Reader {
     }
 
     /// Shows no message, just `placeholder`.
-    pub fn clear(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn clear(&mut self, placeholder: Placeholder, cx: &mut Context<Self>) {
         self.drop_previews(cx);
         self.message = None;
         self.plain_text = None;
-        self.placeholder = placeholder.into();
+        self.load_all = false;
+        self.restart_session();
+        self.placeholder = placeholder;
         self.drop_page(cx);
         self._render = None;
         self.render_in_flight = None;
@@ -621,9 +756,21 @@ impl Reader {
             || self.page.as_ref().is_some_and(|page| page.painting.is_some())
     }
 
-    /// Flips remote content, but only while the remote content bar is on screen to show it.
+    /// Allows remote content when the shown message `loads_by_itself`, else blocks it. It waits for
+    /// the next draw: the row selected in the list of a one-pane window isn't opened yet, and its
+    /// sender mustn't hear that it was.
+    fn start_remote(&mut self, loads_by_itself: bool) {
+        self.remote = if loads_by_itself {
+            self.viewport = None;
+            Remote::Allowed
+        } else {
+            Remote::Blocked
+        };
+    }
+
+    /// Flips remote content, but only while the body that has it is on screen.
     pub fn toggle_remote_content(&mut self, cx: &mut Context<Self>) {
-        if !self.remote_bar_shown() {
+        if !self.has_remote_content() || self.never_loads_remote() {
             return;
         }
         self.remote = match self.remote {
@@ -637,6 +784,9 @@ impl Reader {
     /// Loads remote content in this message and, from now on, in all mail from its sender; or
     /// with `load` false blocks it and asks again for the sender's mail.
     pub fn load_remote_content_from_sender(&mut self, load: bool, cx: &mut Context<Self>) {
+        if load && self.never_loads_remote() {
+            return;
+        }
         let Some(message) = self.message.as_mut() else {
             return;
         };
@@ -685,23 +835,49 @@ impl Reader {
 
     fn restart_session(&mut self) {
         self.session.cancel();
-        self.session = Session::default();
+        self.session = if self.load_all {
+            Session::raised()
+        } else {
+            Session::default()
+        };
     }
 
     /// Fetches the page's remote content again, after some of it failed to load.
     pub fn retry_remote_content(&mut self, cx: &mut Context<Self>) {
-        if self.remote_bar_shown() && self.can_retry() {
-            self.restart_session();
+        if self.has_remote_content() && self.can_retry() {
+            self.session.cancel();
+            self.session = self.session.retrying();
             self.update_body_with(true, cx);
         }
     }
 
-    /// Some remote content failed for a reason other than the message's limits.
-    fn can_retry(&self) -> bool {
-        matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.over_limit < failed.total())
+    /// Loads what the message's limits on remote content stopped, for this message only.
+    pub fn load_all_remote_content(&mut self, cx: &mut Context<Self>) {
+        if self.has_remote_content() && self.can_load_all() {
+            self.load_all = true;
+            self.session.cancel();
+            self.session = self.session.raising();
+            self.update_body_with(true, cx);
+        }
     }
 
-    fn remote_bar_shown(&self) -> bool {
+    /// Some remote content failed in a way that fetching again may mend.
+    fn can_retry(&self) -> bool {
+        matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.retryable() > 0)
+    }
+
+    /// The message's limits stopped some remote content, and they aren't raised yet.
+    fn can_load_all(&self) -> bool {
+        !self.load_all
+            && matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.over_limit > 0)
+    }
+
+    fn never_loads_remote(&self) -> bool {
+        self.message.as_ref().is_some_and(OpenMessage::never_loads_remote)
+    }
+
+    /// Whether the body as it is shown has remote content, loaded or not.
+    fn has_remote_content(&self) -> bool {
         self.view == BodyView::Original
             && self.failure.is_none()
             && self.html().is_some_and(|html| !html.remote_resources.is_empty())
@@ -725,6 +901,12 @@ impl Reader {
             }
             (Remote::Allowed, Some(_)) => RemoteState::Loaded,
         }
+    }
+
+    /// Whether the thread shown is flagged, for the star after its subject.
+    pub(crate) fn set_flagged(&mut self, flagged: bool, cx: &mut Context<Self>) {
+        self.flagged = Some(flagged);
+        cx.notify();
     }
 
     pub fn toggle_simplified(&mut self, cx: &mut Context<Self>) {
@@ -751,16 +933,79 @@ impl Reader {
     /// The sentence shown in place of the body, while there is no body to show.
     pub fn notice(&self) -> Option<SharedString> {
         let Some(message) = &self.message else {
-            return Some(self.placeholder.clone());
+            return match &self.placeholder {
+                Placeholder::Blank => None,
+                Placeholder::Hint => Some(NO_SELECTION.into()),
+                Placeholder::Notice(notice) => Some(notice.clone()),
+            };
         };
         match &message.body {
-            Body::Html { .. }
-                if self.page.is_none() && self.view == BodyView::Original && self.failure.is_none() =>
-            {
-                Body::Preparing.notice()
-            }
+            Body::Html { .. } if self.laying_out() => Body::Preparing.notice(),
             body => body.notice(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn body_html(&self) -> Option<&str> {
+        match &self.message.as_ref()?.body {
+            Body::Html { html, .. } => Some(&html.html),
+            _ => None,
+        }
+    }
+
+    /// Whether the HTML body of `message`, quoted history included, is on screen down to its end, or
+    /// to where a page too long to lay out ends: laid out, painted and scrolled there, or without any
+    /// text.
+    pub(crate) fn shows_end(&self, message: MessageId) -> bool {
+        let Some(shown) = self.message.as_ref().filter(|shown| shown.message == message) else {
+            return false;
+        };
+        if matches!(shown.body, Body::Empty) {
+            return true;
+        }
+        if self.notice().is_some() || (shown.body.quotes() && !self.quoted) {
+            return false;
+        }
+        let (height, range) = (self.scroll.bounds().size.height, self.scroll.max_offset().y);
+        let drawn = match &self.page {
+            Some(page) if self.shows_page() => {
+                let last = page.layout.tiles().saturating_sub(1);
+                self.scroll_covers(page.layout.height)
+                    && self.target() == Some(page.target)
+                    && page
+                        .visible
+                        .clone()
+                        .chain([last])
+                        .all(|tile| page.tiles.contains_key(&tile))
+            }
+            _ => self.markdown.is_some(),
+        };
+        drawn && height > Pixels::ZERO && seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
+    }
+
+    /// Whether the page on screen cuts part of the message off at its side, where no scrolling
+    /// brings it into view.
+    pub(crate) fn clips(&self) -> bool {
+        self.shows_page() && self.page.as_ref().is_some_and(|page| page.layout.clipped)
+    }
+
+    /// Whether the page on screen is too long to lay out, and ends before the message does.
+    pub(crate) fn truncates(&self) -> bool {
+        self.shows_page() && self.page.as_ref().is_some_and(|page| page.layout.truncated)
+    }
+
+    /// Whether the original layout of an HTML body is still to come.
+    fn laying_out(&self) -> bool {
+        self.page.is_none() && self.view == BodyView::Original && self.failure.is_none()
+    }
+
+    /// Whether the body is on its way: downloading, being read or being laid out.
+    fn loading(&self) -> bool {
+        self.message.as_ref().is_some_and(|message| match &message.body {
+            Body::Fetching | Body::Preparing => true,
+            Body::Html { .. } => self.laying_out(),
+            _ => false,
+        })
     }
 
     /// The HTML on screen: without its quoted history unless that is shown.
@@ -808,6 +1053,7 @@ impl Reader {
     }
 
     fn update_body_with(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.simplified_height.set(Pixels::ZERO);
         cx.notify();
         if self.plain_text.is_none()
             && let Some(text) = self.text()
@@ -916,6 +1162,92 @@ impl Reader {
                 let offset = self.scroll.offset();
                 self.scroll.set_offset(point(offset.x, offset.y - delta));
             }
+        }
+        cx.notify();
+    }
+
+    /// Whether the body is scrolled to its last line, or has nothing to scroll. Not while it loads.
+    fn at_end(&self) -> bool {
+        let Some(message) = &self.message else {
+            return true;
+        };
+        if self.loading() {
+            return false;
+        }
+        if let Some(plain_text) = &self.plain_text {
+            let list = &plain_text.list;
+            let last = list.item_count().saturating_sub(1);
+            let bottom = list.viewport_bounds().bottom();
+            return list
+                .bounds_for_item(last)
+                .is_some_and(|item| f32::from(item.bottom() - bottom) <= 0.5);
+        }
+        let drawn = match &self.page {
+            Some(page) if self.shows_page() => self.scroll_covers(page.layout.height),
+            _ => !matches!(message.body, Body::Html { .. }) || self.simplified_drawn(),
+        };
+        let range = self.scroll.max_offset().y;
+        drawn && seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
+    }
+
+    /// Whether the simplified text is converted and on screen. Without a letter or digit there may
+    /// be nothing to draw.
+    fn simplified_drawn(&self) -> bool {
+        self.markdown.as_ref().is_some_and(|markdown| {
+            self.simplified_height.get() > Pixels::ZERO || !markdown.contains(char::is_alphanumeric)
+        })
+    }
+
+    /// Whether the scroll range takes in a page this tall. It is stale until the page's first frame.
+    fn scroll_covers(&self, height: f32) -> bool {
+        f32::from(self.scroll.max_offset().y + self.scroll.bounds().size.height) + 1. >= height
+    }
+
+    /// The focus and the keys that work whether or not a message is shown.
+    fn reading<E: InteractiveElement>(&self, element: E, cx: &mut Context<Self>) -> E {
+        element
+            .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|_, _: &NextMessage, _, cx| {
+                cx.emit(ReaderEvent::Step { next: true });
+            }))
+            .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
+                cx.emit(ReaderEvent::Step { next: false });
+            }))
+            .on_action(cx.listener(|this, _: &NewestMessage, window, cx| {
+                if this.focus_handle.is_focused(window) {
+                    cx.emit(ReaderEvent::Newest);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
+    }
+
+    fn page_down(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.at_end() {
+            cx.emit(ReaderEvent::Step { next: true });
+        } else {
+            self.scroll_by(self.page_height(window), cx);
+        }
+    }
+
+    fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        match &self.plain_text {
+            Some(plain_text) => plain_text.list.scroll_to(ListOffset::default()),
+            None => self
+                .scroll
+                .set_offset(point(self.scroll.offset().x, Pixels::ZERO)),
+        }
+        cx.notify();
+    }
+
+    fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        match &self.plain_text {
+            Some(plain_text) => plain_text.list.scroll_to_end(),
+            None => self
+                .scroll
+                .set_offset(point(self.scroll.offset().x, -self.scroll.max_offset().y)),
         }
         cx.notify();
     }
@@ -1365,7 +1697,7 @@ impl Reader {
                 }
                 match written {
                     _ if transfer.cancelled() => {}
-                    Ok(()) if open => cx.open_with_system(&to),
+                    Ok(()) if open => launch::file(&to, cx),
                     Ok(()) => window.push_notification(format!("Saved {name}."), cx),
                     Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
                 }
@@ -1399,74 +1731,141 @@ impl Reader {
     }
 
     fn render_header(&self, message: &OpenMessage, cx: &Context<Self>) -> impl IntoElement {
-        let simplified = self.view == BodyView::Simplified;
         let space = cx.theme().spacing_tokens();
-        h_flex()
-            .flex_wrap()
-            .items_start()
-            .gap(space.sm)
-            .px(space.xl)
-            .pt(space.xl)
-            .pb(space.md)
-            .child(
-                div().flex_1().min_w(theme::reader_wrap_width()).child(
-                    ReaderHeader::new(
-                        message.subject.clone(),
-                        message.sender.clone(),
-                        message.date.clone(),
-                    )
-                    .when_some(message.trust.clone(), ReaderHeader::trust),
-                ),
-            )
-            .when(message.body.quotes(), |row| {
-                row.child(
-                    Button::new("toggle-quoted")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::TextQuote))
-                        .label("Quoted text")
-                        .selected(self.quoted)
-                        .toggled(self.quoted)
-                        .tooltip_with_action(
-                            "Show the quoted messages",
-                            &ToggleQuoted,
-                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx))),
+        let star = self.flagged.map(|flagged| {
+            let (icon, label) = match flagged {
+                true => (IconName::StarFill, "Unflag"),
+                false => (IconName::Star, "Flag"),
+            };
+            Button::new("flag-thread")
+                .ghost()
+                .size(theme::control_height())
+                .mr(-space.sm)
+                .icon(Icon::new(icon))
+                .accessibility_label(label)
+                .toggled(flagged)
+                .hint(
+                    Hint::new(label).key(&crate::inbox::ToggleFlag, WINDOW_KEY_CONTEXT),
+                    cx,
                 )
-            })
-            .when(matches!(message.body, Body::Html { .. }), |row| {
-                row.child(
-                    Button::new("toggle-simplified")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::FileText))
-                        .label("Simplified")
-                        .selected(simplified)
-                        .toggled(simplified)
-                        .tooltip_with_action(
-                            "Show the message as simplified text",
-                            &ToggleSimplified,
-                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_simplified(cx))),
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::inbox::ToggleFlag), cx))
+        });
+        let header = ReaderHeader::new(
+            message.subject.clone(),
+            message.sender.clone(),
+            message.date.clone(),
+        )
+        .address(message.sender_email.clone().unwrap_or_default())
+        .recipients(message.recipients.clone())
+        .on_review_key(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::ReviewKey)))
+        .when(!message.folder.is_empty(), |header| {
+            header.folder(message.folder.clone())
+        })
+        .when_some(star, ReaderHeader::controls)
+        .when_some(self.render_collapsed(message, true, cx), ReaderHeader::earlier)
+        .when_some(message.trust.clone(), ReaderHeader::trust)
+        .when(message.unsubscribe.is_some(), |header| {
+            header.on_unsubscribe(cx.listener(|this, _, _, cx| this.unsubscribe(cx)))
+        });
+        column()
+            .id("reader-header")
+            .test_support()
+            .pt(space.lg + space.xs)
+            .pb(space.xl)
+            .child(header)
+    }
+
+    /// The line over the body (docs/DESIGN.md, "Reader"): what became of its remote images, and
+    /// at the end how the body is shown.
+    fn render_note_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let remote = self.render_remote_bar(message, cx);
+        let laid_out = matches!(message.body, Body::Html { .. });
+        if remote.is_none() && !laid_out && !message.body.quotes() {
+            return None;
+        }
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let beside_note = remote.is_some();
+        let view = |id: &'static str, label: &'static str, view: BodyView, hint: &'static str| {
+            let shown = self.view == view;
+            Button::new(id)
+                .ghost()
+                .small()
+                .rounded(theme::chip_radius())
+                .label(label)
+                .text_color(theme.muted_foreground)
+                .when(shown, |button| {
+                    button.text_color(theme.foreground).bg(match theme.is_dark() {
+                        true => theme.border,
+                        false => theme.background,
+                    })
+                })
+                .selected(shown)
+                .toggled(shown)
+                .hint(
+                    Hint::new(hint)
+                        .key(&ToggleSimplified, WINDOW_KEY_CONTEXT)
+                        .beside_label(true),
+                    cx,
                 )
-            })
-            .when(message.unsubscribe.is_some(), |row| {
-                row.child(
-                    Button::new("unsubscribe")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::MailX))
-                        .label("Unsubscribe")
-                        .tooltip_with_action(
-                            "Leave this mailing list",
-                            &Unsubscribe,
-                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.unsubscribe(cx))),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.view != view {
+                        this.toggle_simplified(cx);
+                    }
+                }))
+        };
+        let quoted = message.body.quotes().then(|| {
+            Button::new("toggle-quoted")
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::TextQuote))
+                .accessibility_label("Quoted text")
+                .when(!beside_note, |button| button.label("Quoted text"))
+                .selected(self.quoted)
+                .toggled(self.quoted)
+                .hint(
+                    Hint::new("Show the quoted messages")
+                        .key(&ToggleQuoted, WINDOW_KEY_CONTEXT)
+                        .beside_label(!beside_note),
+                    cx,
                 )
-            })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx)))
+        });
+        let views = laid_out.then(|| {
+            h_flex()
+                .id("body-view")
+                .test_support()
+                .role(Role::Group)
+                .aria_label("How the message is shown")
+                .flex_shrink_0()
+                .p(theme::segment_inset())
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .child(view(
+                    "show-original",
+                    "Original",
+                    BodyView::Original,
+                    "Show the message as its sender laid it out",
+                ))
+                .child(view(
+                    "show-simplified",
+                    "Simplified",
+                    BodyView::Simplified,
+                    "Show the message as simplified text",
+                ))
+        });
+        Some(
+            column().pb(space.lg).child(
+                h_flex()
+                    .id("note-bar")
+                    .test_support()
+                    .h(theme::remote_bar_height())
+                    .gap(space.sm)
+                    .child(h_flex().flex_1().min_w_0().children(remote))
+                    .children(quoted)
+                    .children(views),
+            ),
+        )
     }
 
     /// The image previews in a row that scrolls sideways and the other attachments wrapped below,
@@ -1490,12 +1889,13 @@ impl Reader {
             let name = file.name();
             let previewed = file.preview.is_some();
             let transfer = self.downloading.get(&index);
-            let button = |id: &'static str, icon: IconName, tooltip: String| {
+            let button = |id: &'static str, icon: IconName, name: String| {
                 Button::new(SharedString::from(format!("{id}-{index}")))
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(icon))
-                    .tooltip(tooltip)
+                    .accessibility_label(name.clone())
+                    .hint(Hint::new(name), cx)
             };
             let actions = match transfer {
                 Some(_) => vec![
@@ -1563,7 +1963,9 @@ impl Reader {
             v_flex()
                 .id(("attachments", id))
                 .test_support()
-                .px(space.xl)
+                .w_full()
+                .max_w(theme::reader_column_width())
+                .px(theme::reader_inset())
                 .pb(space.md)
                 .gap(space.xs)
                 .children(row("attachment-previews", previews))
@@ -1571,44 +1973,46 @@ impl Reader {
         )
     }
 
-    /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
-    /// line each that opens it.
-    fn render_collapsed(
-        &self,
-        message: &OpenMessage,
-        older: bool,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
+    /// The thread's other messages before the shown one (`older`) or after it, folded to a line
+    /// each that opens it; the middle of a long thread is one line that lists it.
+    fn render_collapsed(&self, message: &OpenMessage, older: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let at = message
             .thread
             .iter()
             .position(|entry| entry.message == message.message)?;
-        let (entries, id, scroll) = if older {
-            (&message.thread[..at], "older-messages", &self.older_scroll)
+        let (side, id, scroll) = if older {
+            (0..at, "older-messages", &self.older_scroll)
         } else {
-            (&message.thread[at + 1..], "newer-messages", &self.newer_scroll)
+            (at + 1..message.thread.len(), "newer-messages", &self.newer_scroll)
         };
-        if entries.is_empty() {
+        if side.is_empty() {
             return None;
         }
+        let hidden = match self.unfolded {
+            true => 0..0,
+            false => folded_away(message.thread.len(), &side),
+        };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let rows = entries.iter().map(|entry| {
-            let id = entry.message;
-            MessageRow::new(entry.sender.clone(), entry.subject.clone(), entry.date.clone())
-                .unread(entry.unread)
-                .density(Density::Compact)
-                .list_item(("thread-message", id.0), cx)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
-        });
+        let line = || div().mx(space.md).border_b_1().border_color(theme.border);
+        let rows = side
+            .filter(|at| *at == hidden.start || !hidden.contains(at))
+            .map(|at| {
+                let row = match hidden.contains(&at) {
+                    true => self.render_more(hidden.len(), cx).into_any_element(),
+                    false => render_fold(&message.thread[at], cx).into_any_element(),
+                };
+                v_flex()
+                    .flex_shrink_0()
+                    .when(!older, |stack| stack.child(line()))
+                    .child(row)
+                    .when(older, |stack| stack.child(line()))
+            });
         Some(
             div()
                 .relative()
                 .flex_shrink_0()
-                .mx(space.xl)
-                .when(older, |stack| stack.mt(space.md).border_b_1())
-                .when(!older, |stack| stack.mb(space.md).border_t_1())
-                .border_color(theme.border)
+                .mx(-space.md)
                 .child(
                     v_flex()
                         .id(id)
@@ -1623,8 +2027,38 @@ impl Reader {
                         .track_scroll(scroll)
                         .children(rows),
                 )
-                .vertical_scrollbar(scroll),
+                .vertical_scrollbar(scroll)
+                .into_any_element(),
         )
+    }
+
+    fn render_more(&self, hidden: usize, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Button::new("more-messages")
+            .ghost()
+            .w_full()
+            .h(theme::form_control_height())
+            .px(space.md)
+            .rounded(theme.radius_lg)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(space.lg)
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .w(theme::avatar_size())
+                            .justify_center()
+                            .child(Icon::new(IconName::Ellipsis).small()),
+                    )
+                    .child(format!("{hidden} more messages")),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.unfolded = true;
+                cx.notify();
+            }))
     }
 
     /// Notes where the page is drawn, and asks for the tiles the viewport has moved onto.
@@ -1676,7 +2110,9 @@ impl Reader {
             h_flex()
                 .id("find-bar")
                 .test_support()
-                .mx(space.xl)
+                .w_full()
+                .max_w(theme::reader_column_width())
+                .px(theme::reader_inset())
                 .mb(space.md)
                 .gap(space.sm)
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
@@ -1701,124 +2137,286 @@ impl Reader {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Close))
-                        .tooltip("Close find (Esc)")
+                        .accessibility_label("Close find")
+                        .hint(Hint::new("Close find").key(&Escape, FIELD_CONTEXT), cx)
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
     }
 
+    /// The line over junk mail (docs/DESIGN.md, "Junk banner"): "This looks like junk · Not junk".
+    fn render_junk_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if !message.junk {
+            return None;
+        }
+        let key = message.key;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Some(
+            column().pb(space.md).child(
+                h_flex()
+                    .id("junk-bar")
+                    .test_support()
+                    .h(theme::remote_bar_height())
+                    .px(space.sm)
+                    .gap(space.xs)
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_role(TextRole::Chrome)
+                    .text_color(theme.foreground)
+                    .child(Icon::new(IconName::OctagonAlert).small())
+                    .child(div().min_w_0().truncate().child("This looks like junk"))
+                    .child(div().flex_shrink_0().child("·"))
+                    .child(
+                        Button::new("not-junk-banner")
+                            .ghost()
+                            .small()
+                            .label("Not junk")
+                            .hint(
+                                Hint::new("Mark as not junk")
+                                    .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
+                                    .beside_label(true),
+                                cx,
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
+                    ),
+            ),
+        )
+    }
+
+    /// What the note bar says of remote images (docs/DESIGN.md, "Remote-content bar"): "Images
+    /// blocked · Load · Always for this sender". Nothing while they load in all mail, unless some
+    /// were blocked or failed.
     fn render_remote_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
-        if !self.remote_bar_shown() {
+        if !self.has_remote_content() {
             return None;
         }
         let state = self.remote_content_state();
+        let in_all_mail = message.load_pictures;
+        if in_all_mail && matches!(state, RemoteState::Loading | RemoteState::Loaded) {
+            return None;
+        }
         let sender = message.sender_email.clone();
-        let always = message.loads_remote_content && self.remote == Remote::Allowed;
+        let decrypted = message.decrypted();
+        let never = message.never_loads_remote();
+        let always = message.loads_remote_content && !in_all_mail && self.remote == Remote::Allowed;
         let text: Cow<str> = match (&state, &sender) {
-            (RemoteState::Blocked, _) => "Remote images and styles are blocked.".into(),
-            (RemoteState::Loading, _) => "Loading remote content…".into(),
+            (RemoteState::Blocked, _) if decrypted => "Images never load in encrypted mail".into(),
+            (RemoteState::Blocked, _) if never => "Images never load in junk mail".into(),
+            (RemoteState::Blocked, _) => "Images blocked".into(),
+            (RemoteState::Loading, _) => "Loading images…".into(),
             (RemoteState::Loaded, Some(sender)) if always => {
-                format!("Remote images and styles from {sender} always load.").into()
+                format!("Images from {sender} always load").into()
             }
-            (RemoteState::Loaded, _) => "Remote images and styles are loaded.".into(),
+            (RemoteState::Loaded, _) => "Images loaded".into(),
             (RemoteState::Failed(failed), _) => failed_text(*failed).into(),
+        };
+        let why = match (decrypted, never) {
+            (true, _) => Some("A tampered message could use remote images and styles to leak what it says."),
+            (false, true) => Some("Loading them tells the sender that you read this."),
+            (false, false) => None,
         };
         let blocked = matches!(state, RemoteState::Blocked);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let button = |id: &'static str, label: SharedString| Button::new(id).ghost().small().label(label);
+        let dot = || div().flex_shrink_0().child("·");
+        let button = |id: &'static str, label: &'static str, name: &'static str| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(label)
+                .accessibility_label(name)
+        };
+        let key = |name: &'static str, action: &dyn gpui_kit::Action| {
+            Hint::new(name).key(action, WINDOW_KEY_CONTEXT).beside_label(true)
+        };
         Some(
             h_flex()
-                .flex_wrap()
-                .mx(space.xl)
-                .mb(space.md)
-                .pl(space.md)
-                .pr(space.xs)
-                .py(space.xs)
-                .gap(space.sm)
-                .rounded(theme.radius)
-                .bg(theme.muted)
+                .id("remote-bar")
+                .test_support()
+                .min_w_0()
+                .h(theme::remote_bar_height())
+                .gap(space.xs)
+                .overflow_hidden()
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::ImageOff).small())
-                .child(div().flex_1().min_w(theme::reader_wrap_width()).child(text))
+                .child(
+                    div()
+                        .id("remote-bar-text")
+                        .test_support()
+                        .min_w_0()
+                        .pr(space.sm)
+                        .truncate()
+                        .child(text)
+                        .when_some(why, |text, why| text.tooltip(Hint::new(why).view())),
+                )
                 .when(self.can_retry(), |bar| {
-                    bar.child(
-                        button("retry-remote-content", "Retry".into())
-                            .tooltip_with_action(
-                                "Retry loading remote content",
-                                &RetryRemoteContent,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                            )
+                    let name = "Retry loading remote content";
+                    bar.child(dot()).child(
+                        button("retry-remote-content", "Retry", name)
+                            .hint(key(name, &RetryRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
-                .when(!always, |bar| {
-                    let action = if blocked {
-                        "Load remote content"
+                .when(self.can_load_all(), |bar| {
+                    let name = "Load all remote content in this message";
+                    bar.child(dot()).child(
+                        button("load-all-remote-content", "Load all", name)
+                            .hint(key(name, &LoadAllRemoteContent), cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_all_remote_content(cx))),
+                    )
+                })
+                .when(!always && !never, |bar| {
+                    let (label, name) = if blocked {
+                        ("Load", "Load remote content")
                     } else {
-                        "Block remote content"
+                        ("Block", "Block remote content")
                     };
-                    bar.child(
-                        button("toggle-remote-content", action.into())
-                            .tooltip_with_action(
-                                action,
-                                &ToggleRemoteContent,
-                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                            )
+                    bar.child(dot()).child(
+                        button("toggle-remote-content", label, name)
+                            .hint(key(name, &ToggleRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
                 })
-                .when_some(sender.filter(|_| blocked), |bar, sender| {
-                    bar.child(
-                        button(
-                            "always-load-remote-content",
-                            format!("Always load from {sender}").into(),
-                        )
-                        .tooltip_with_action(
-                            "Always load remote content from this sender",
-                            &AlwaysLoadRemoteContent,
-                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.load_remote_content_from_sender(true, cx);
-                        })),
+                .when(sender.is_some() && blocked && !never && !in_all_mail, |bar| {
+                    let name = "Always for this sender";
+                    let shortened = message.body.quotes();
+                    let label = if shortened { "Always" } else { name };
+                    bar.child(dot()).child(
+                        button("always-load-remote-content", label, name)
+                            .hint(
+                                Hint::new(name)
+                                    .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
+                                    .beside_label(!shortened),
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_remote_content_from_sender(true, cx);
+                            })),
                     )
                 })
                 .when(always, |bar| {
-                    bar.child(
-                        button("ask-remote-content", "Ask every time".into())
-                            .tooltip("Block remote content from this sender until you load it")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                    bar.child(dot()).child(
+                        button("ask-remote-content", "Ask every time", "Ask every time").on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.load_remote_content_from_sender(false, cx);
-                            })),
+                            }),
+                        ),
+                    )
+                })
+                .when(!never && !self.preview, |bar| {
+                    let leads = "Choose for all mail in Settings";
+                    bar.child(
+                        Button::new("pictures-setting")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Settings))
+                            .accessibility_label(leads)
+                            .hint(Hint::new(leads), cx)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::PicturesSetting))),
                     )
                 }),
         )
+    }
+
+    /// The bar at the reader's foot: Reply, Reply all and Forward, or Edit for a draft
+    /// (docs/DESIGN.md, "Reply"), each dispatching the window's action. A line parts it from the message only while more of that
+    /// is beneath.
+    fn render_reply(&self, draft: bool, cx: &Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
+        let button =
+            |id: &'static str, icon: IconName, label: &'static str, action: &dyn gpui_kit::Action| {
+                let action = action.boxed_clone();
+                Button::new(id)
+                    .icon(Icon::new(icon))
+                    .label(label)
+                    .h(theme::control_height())
+                    .hint(
+                        Hint::new(label)
+                            .key(action.as_ref(), WINDOW_KEY_CONTEXT)
+                            .beside_label(true),
+                        cx,
+                    )
+                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+            };
+        let row = h_flex().id("reply-actions").test_support().gap(space.sm);
+        let row = match draft {
+            true => row.child(
+                button(
+                    "edit-draft",
+                    IconName::SquarePen,
+                    "Edit draft",
+                    &crate::inbox::EditDraft,
+                )
+                .outline(),
+            ),
+            false => row
+                .child(button("reply", IconName::Reply, "Reply", &crate::inbox::Reply).outline())
+                .child(
+                    button(
+                        "reply-all",
+                        IconName::ReplyAll,
+                        "Reply all",
+                        &crate::inbox::ReplyAll,
+                    )
+                    .ghost(),
+                )
+                .child(button("forward", IconName::Forward, "Forward", &crate::inbox::Forward).ghost()),
+        };
+        let (line, body, lines) = (
+            cx.theme().border,
+            self.scroll.clone(),
+            self.plain_text.as_ref().map(|text| text.list.clone()),
+        );
+        // Read as it is painted, once the body above has been laid out.
+        let edge = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let (offset, end) = match &lines {
+                    Some(list) => (
+                        list.scroll_px_offset_for_scrollbar().y,
+                        list.max_offset_for_scrollbar().y,
+                    ),
+                    None => (body.offset().y, body.max_offset().y),
+                };
+                if end + offset >= theme::hairline() {
+                    window.paint_quad(fill(bounds, line));
+                }
+            },
+        );
+        v_flex()
+            .flex_shrink_0()
+            .h(theme::reader_footer_height())
+            .child(edge.w_full().h(theme::hairline()))
+            .child(column().flex_1().flex().items_center().child(row))
     }
 
     fn render_body(&self, message: &OpenMessage, window: &Window, cx: &Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let space = cx.theme().spacing_tokens();
         let id = message.message.0;
+        if self.loading() {
+            return self.render_loading(id, cx).into_any_element();
+        }
         if let Some(notice) = self.notice() {
             let notice = BodyNotice::new(("body-notice", id), notice);
-            if !matches!(message.body, Body::Failed(_)) {
+            if !matches!(message.body, Body::TooLarge) {
                 return notice.into_any_element();
             }
-            let retry = ReaderEvent::Retry {
+            let download = ReaderEvent::DownloadAnyway {
                 account: message.key.account,
                 message: message.message,
             };
             return notice
-                .on_retry(cx.listener(move |_, _, _, cx| cx.emit(retry.clone())))
+                .on_download(cx.listener(move |_, _, _, cx| cx.emit(download.clone())))
                 .into_any_element();
         }
         if let (BodyView::Simplified, _) | (_, Some(_)) = (self.view, &self.failure) {
             let markdown = self.markdown.clone().unwrap_or_default();
+            let height = self.simplified_height.clone();
             return v_flex()
                 .w_full()
-                .max_w(theme::reader_text_width())
                 .gap(space.md)
                 .when(self.failure.is_some(), |body| {
                     body.child(
@@ -1831,12 +2429,22 @@ impl Reader {
                 .child(
                     div()
                         .id(("simplified-text", id))
+                        .relative()
                         .child(
                             TextView::markdown(("markdown", id), markdown)
                                 .selectable(true)
+                                .on_link_click(|url, event, _, cx| launch::link(url, event, cx))
                                 .link(|link, _| {
                                     mail_render::opens_externally(&link.url).then(|| link.clone())
                                 }),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| height.set(bounds.size.height),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         )
                         .test_support(),
                 )
@@ -1847,23 +2455,60 @@ impl Reader {
                 .gap(space.md)
                 .child(
                     render_page_element(page, id, &self.link_focus, window, cx)
+                        .when(page.layout.own_colours, |page| page.mb(space.md))
                         .child(self.tile_probe(page, cx))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
                         .on_mouse_move(cx.listener(|this, event, _, cx| this.drag(event, cx))),
                 )
-                .when(page.layout.truncated, |body| {
+                .when(page.layout.truncated && !self.preview, |body| {
                     body.child(
                         div()
                             .id(("truncated-notice", id))
                             .text_role(TextRole::Chrome)
                             .text_color(muted)
-                            .child("This message is too long to show in full. Switch to the simplified text (V) to read all of it.")
+                            .aria_label(TRUNCATED_NOTICE)
+                            .child(TRUNCATED_NOTICE)
                             .test_support(),
                     )
                 })
                 .into_any_element(),
             None => div().into_any_element(),
         }
+    }
+}
+
+impl Reader {
+    /// The body's final layout with each line a flat bar at the body's text size, the element
+    /// `("body-loading", id)` labelled with what it waits for.
+    fn render_loading(&self, id: u64, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .id(("body-loading", id))
+            .test_support()
+            .aria_label(self.notice().unwrap_or_default())
+            .w_full()
+            .max_w(theme::reader_text_width())
+            .children(LOADING_LINES.iter().enumerate().map(|(index, share)| {
+                h_flex()
+                    .id(("body-loading-line", index))
+                    .test_support()
+                    .w_full()
+                    .h(TextRole::Reader.line_height())
+                    .children(share.map(|share| loading_bar(TextRole::Reader, theme).w(relative(share))))
+            }))
+    }
+
+    /// A body that didn't download, in place of the body, with Retry.
+    fn render_failed(&self, message: &OpenMessage, cx: &Context<Self>) -> EmptyState {
+        let retry = ReaderEvent::Retry {
+            account: message.key.account,
+            message: message.message,
+        };
+        EmptyState::error(
+            self.notice().unwrap_or_default(),
+            "retry-download",
+            cx.listener(move |_, _, _, cx| cx.emit(retry.clone())),
+        )
     }
 }
 
@@ -1877,13 +2522,16 @@ impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refocus_body_if_focus_hidden(window, cx);
         let Some(message) = self.message.clone() else {
-            return v_flex()
+            return self
+                .reading(v_flex(), cx)
                 .flex_1()
                 .min_w_0()
-                .track_focus(&self.focus_handle)
-                .child(EmptyState::new(self.placeholder.clone()));
+                .children(match &self.placeholder {
+                    Placeholder::Blank => None,
+                    Placeholder::Hint => Some(EmptyState::quiet(NO_SELECTION)),
+                    Placeholder::Notice(notice) => Some(EmptyState::empty(notice.clone())),
+                });
         };
-        let space = cx.theme().spacing_tokens();
         let reader = cx.entity().downgrade();
         let viewport = self.viewport;
         let width_probe = canvas(
@@ -1906,17 +2554,14 @@ impl Render for Reader {
         .size_full();
         let id = message.message.0;
         self.reveal_focused_link(window);
-        let body_focus_visible = self.focus_handle.is_focused(window) && window.last_input_was_keyboard();
         let body = div()
             .id(("message-body", id))
             .test_support()
-            .track_focus(&self.focus_handle)
-            .key_context(KEY_CONTEXT)
             .role(Role::Document)
             .aria_label(message.subject.clone())
             .when(self.shows_page(), |body| {
                 body.aria_description(
-                    "The message is shown as its sender laid it out. Press V for the simplified text, which a screen reader reads in order.",
+                    "The message is shown as its sender laid it out. Press Shift-V for the simplified text, which a screen reader reads in order.",
                 )
             })
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
@@ -1929,18 +2574,21 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &PageUp, window, cx| {
                 this.scroll_by(-this.page_height(window), cx);
             }))
-            .on_action(cx.listener(|this, _: &PageDown, window, cx| {
-                this.scroll_by(this.page_height(window), cx);
-            }))
+            .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_to_top(cx)))
+            .on_action(cx.listener(|this, _: &ScrollBottom, _, cx| this.scroll_to_bottom(cx)))
             .size_full();
-        let body = match &self.plain_text {
-            Some(plain_text) => body.child(render_plain_text(plain_text, id, cx)),
-            None => body.overflow_y_scroll().track_scroll(&self.scroll).child(
-                div().px(space.xl).pb(space.xl).child(
+        let body = self.reading(body, cx);
+        let body = match (&message.body, &self.plain_text) {
+            (Body::Failed(_), _) => body.child(self.render_failed(&message, cx)),
+            (_, Some(plain_text)) => body.child(render_plain_text(plain_text, id, cx)),
+            (_, None) => body.overflow_y_scroll().track_scroll(&self.scroll).child(
+                column().pb(cx.theme().spacing_tokens().xl).child(
                     div()
                         .id(("message-content", id))
                         .relative()
                         .w_full()
+                        .max_w(theme::reader_text_width())
+                        .text_role(TextRole::Reader)
                         .child(width_probe)
                         .child(self.render_body(&message, window, cx))
                         .test_support(),
@@ -1952,10 +2600,10 @@ impl Render for Reader {
             .h_full()
             .min_w_0()
             .min_h_0()
-            .children(self.render_collapsed(&message, true, cx))
             .child(self.render_header(&message, cx))
+            .children(self.render_junk_bar(&message, cx))
+            .children(self.render_note_bar(&message, cx))
             .children(self.render_attachments(&message, cx))
-            .children(self.render_remote_bar(&message, cx))
             .children(self.render_find_bar(cx))
             .child(
                 v_flex()
@@ -1963,21 +2611,85 @@ impl Render for Reader {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .when(body_focus_visible, |frame| {
-                        frame.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_1()
-                                .border_color(cx.theme().ring),
-                        )
-                    })
                     .when(self.plain_text.is_none(), |frame| {
                         frame.vertical_scrollbar(&self.scroll)
                     }),
             )
-            .children(self.render_collapsed(&message, false, cx))
+            .children(
+                self.render_collapsed(&message, false, cx)
+                    .map(|newer| column().flex_shrink_0().child(newer)),
+            )
+            .when(!self.preview, |reader| {
+                reader.child(self.render_reply(message.draft, cx))
+            })
     }
+}
+
+/// A block of the reader: inset from the pane's sides, so the header, the bars, the body and the
+/// reply buttons share one column at most [`theme::reader_column_width`] wide.
+fn column() -> Div {
+    div()
+        .w_full()
+        .max_w(theme::reader_column_width())
+        .px(theme::reader_inset())
+}
+
+/// Which messages on the `side` of the one open a thread of `len` hides behind one line: over
+/// four, all but its first and its last two, unless that is a single message.
+fn folded_away(len: usize, side: &Range<usize>) -> Range<usize> {
+    let middle = side.start.max(1)..side.end.min(len.saturating_sub(2));
+    match len > 4 && middle.len() > 1 {
+        true => middle,
+        false => 0..0,
+    }
+}
+
+/// A folded message of the thread: who wrote it, how it starts and when. A click opens it.
+fn render_fold(entry: &ThreadEntry, cx: &Context<Reader>) -> impl IntoElement {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let id = entry.message;
+    Button::new(("thread-message", id.0))
+        .ghost()
+        .w_full()
+        .h(theme::fold_height())
+        .px(space.md)
+        .rounded(theme.radius_lg)
+        .accessibility_label(format!("{}, {}", entry.sender, entry.date))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(space.lg)
+                .child(Avatar::new(&entry.sender, &entry.address))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.5))
+                        .truncate()
+                        .font_weight(match entry.unread {
+                            true => FontWeight::SEMIBOLD,
+                            false => FontWeight::MEDIUM,
+                        })
+                        .child(entry.sender.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(entry.snippet.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_role(TextRole::Meta)
+                        .text_color(theme.muted_foreground)
+                        .child(entry.date.clone()),
+                ),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
 }
 
 fn render_plain_text(plain_text: &PlainText, id: u64, cx: &App) -> impl IntoElement {
@@ -1985,17 +2697,16 @@ fn render_plain_text(plain_text: &PlainText, id: u64, cx: &App) -> impl IntoElem
     let (text, pieces) = (plain_text.text.clone(), plain_text.pieces.clone());
     let lines = list(plain_text.list.clone(), move |index, _, _| {
         let piece = pieces.get(index).cloned().unwrap_or_default();
-        div()
+        let text = div()
             .id(("text-piece", index))
-            .w_full()
-            .max_w(theme::reader_text_width())
             .text_role(TextRole::Reader)
             .child(SharedString::from(text[piece].to_owned()))
-            .test_support()
+            .test_support();
+        column()
+            .child(div().max_w(theme::reader_text_width()).child(text))
             .into_any_element()
     })
     .size_full()
-    .px(space.xl)
     .pb(space.xl);
     div()
         .id(("plain-text", id))
@@ -2064,7 +2775,6 @@ fn render_page_element(
         .enumerate()
         .map(|(index, (link, focus, focus_visible, rect))| {
             let href = link.href.clone();
-            let tooltip = SharedString::from(link.href.clone());
             let label = if link.text.is_empty() {
                 link.href.clone()
             } else {
@@ -2083,25 +2793,37 @@ fn render_page_element(
                 .role(Role::Link)
                 .aria_label(label)
                 .when(focus_visible, |hotspot| hotspot.focus_ring_style(window, cx))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .tooltip(Hint::new(link.href.clone()).view())
                 .on_click(move |event, _, cx| {
                     if !matches!(event, ClickEvent::Keyboard(click) if click.button == KeyboardButton::Space)
                     {
-                        cx.open_url(&href);
+                        launch::url(&href, cx);
                     }
                 })
         });
     let scale = layout.scale;
+    let theme = cx.theme();
     div()
         .relative()
         .w(px(layout.width))
         .h(px(layout.height))
+        .when(layout.own_colours, |page| {
+            let around = theme.spacing_tokens().md;
+            page.mt(around).child(
+                div()
+                    .absolute()
+                    .inset(-around)
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme::paper()),
+            )
+        })
         .child(
             div()
                 .id(("page", id))
                 .relative()
                 .size_full()
-                .rounded(cx.theme().radius)
                 .overflow_hidden()
                 .children(page.tiles.iter().map(|(&index, image)| {
                     img(image.clone())
@@ -2129,34 +2851,48 @@ fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
 
 fn failed_text(failed: FailedRemote) -> String {
     let total = failed.total();
-    let items = match total {
-        1 => "1 remote item".to_owned(),
-        _ => format!("{total} remote items"),
+    let (images, werent, theyre) = match total {
+        1 => ("1 image".to_owned(), "wasn't", "it's"),
+        _ => (format!("{total} images"), "weren't", "they're"),
     };
-    let were = if total == 1 { "was" } else { "were" };
     match failed {
         FailedRemote { unreachable, .. } if unreachable == total => {
-            format!("{items} could not be reached. Check your connection, then retry.")
+            format!("{images} could not be reached. Check your connection, then retry.")
         }
-        FailedRemote { refused, .. } if refused == total => format!("The server refused {items}."),
+        FailedRemote { timed_out, .. } if timed_out == total => {
+            format!("{images} took too long to load. Retry in a moment.")
+        }
+        FailedRemote { refused, .. } if refused == total => format!("The image host refused {images}."),
+        FailedRemote { unavailable, .. } if unavailable == total => {
+            format!("The image host couldn't send {images}. Retry in a moment.")
+        }
         FailedRemote { over_limit, .. } if over_limit == total => {
-            format!("{items} {were} over this message's limits and {were} not loaded.")
+            format!("{images} {werent} loaded because this message has too many.")
+        }
+        FailedRemote { too_large, .. } if too_large == total => {
+            format!("{images} {werent} loaded because {theyre} too large.")
         }
         FailedRemote {
             unreachable,
+            timed_out,
             refused,
+            unavailable,
             over_limit,
+            too_large,
         } => {
             let reasons: Vec<String> = [
                 (unreachable, "unreachable"),
-                (refused, "refused"),
-                (over_limit, "over the limits"),
+                (timed_out, "took too long"),
+                (refused, "refused by the image host"),
+                (unavailable, "failed at the image host"),
+                (over_limit, "over the message's limit"),
+                (too_large, "too large"),
             ]
             .into_iter()
             .filter(|&(count, _)| count > 0)
             .map(|(count, why)| format!("{count} {why}"))
             .collect();
-            format!("{items} did not load: {}.", reasons.join(", "))
+            format!("{images} did not load: {}.", reasons.join(", "))
         }
     }
 }
@@ -2202,12 +2938,61 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    fn entry(uid: u32, unread: bool) -> ThreadEntry {
+        ThreadEntry {
+            message: MessageId(uid.into()),
+            sender: "Ada Lovelace".into(),
+            address: "ada@example.org".into(),
+            snippet: "Noon at the usual place?".into(),
+            date: "12:00".into(),
+            unread,
+        }
+    }
+
+    #[test]
+    fn a_long_thread_folds_to_its_first_its_last_two_and_the_open_message() {
+        let hidden =
+            |len: usize, open: usize| [folded_away(len, &(0..open)), folded_away(len, &(open + 1..len))];
+        assert_eq!(
+            [hidden(4, 3), hidden(6, 5), hidden(9, 4), hidden(5, 0)],
+            [[0..0, 0..0], [1..4, 0..0], [1..4, 5..7], [0..0, 1..3]]
+        );
+    }
+
+    mod too_large {
+        use super::*;
+
+        #[gpui_kit::test]
+        async fn a_too_large_message_is_downloaded_when_the_user_asks(cx: &mut TestAppContext) {
+            cx.update(gpui_kit::init);
+            let (window, reader) = open_reader(cx, message(3, Body::TooLarge)).await;
+            let asked = Rc::new(Cell::new(None));
+            cx.update(|cx| {
+                let asked = asked.clone();
+                cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                    asked.set(Some(event.clone()));
+                })
+                .detach();
+            });
+            cx.update_window(window, |_, window, cx| window.click("download-anyway", cx))
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                asked.take(),
+                Some(ReaderEvent::DownloadAnyway {
+                    account: AccountId(1),
+                    message: MessageId(3)
+                })
+            );
+        }
+    }
+
     use engine::{MailboxId, Uid};
     use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext,
-        WindowBounds, WindowOptions, point,
+        AnyWindowHandle, Bounds, Entity, InputEvent as _, KeyContext, OperatingSystem, ScrollDelta,
+        ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point,
     };
 
     use super::*;
@@ -2265,7 +3050,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
+    async fn switching_appearance_draws_the_open_message_again(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
         let reader = reader_showing(cx, "<p>Hello</p>");
         let light = painted_on(cx, &reader);
@@ -2299,9 +3084,14 @@ mod tests {
             subject: "Weekly Digest".into(),
             sender: "Example News".into(),
             date: "18:00".into(),
+            folder: "Inbox".into(),
+            recipients: "to me".into(),
             body,
             sender_email: Some("news@example.com".into()),
             loads_remote_content: false,
+            load_pictures: false,
+            junk: false,
+            draft: false,
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
@@ -2332,7 +3122,20 @@ mod tests {
         )
     }
 
+    /// A message with `count` remote images, each its own URL under `url`.
+    fn many_images(uid: u32, url: &str, count: usize) -> OpenMessage {
+        let images: String = (0..count)
+            .map(|n| format!(r#"<img src="remote:{n}" width="4" height="4">"#))
+            .collect();
+        html(uid, &images, (0..count).map(|n| format!("{url}?{n}")).collect())
+    }
+
     fn missing_image_server() -> (String, Arc<AtomicUsize>) {
+        answering_image_server("404 Not Found", &[])
+    }
+
+    /// Answers every request with `status` and `body`.
+    fn answering_image_server(status: &'static str, body: &'static [u8]) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/pixel.png", listener.local_addr().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));
@@ -2341,8 +3144,12 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 count.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.read(&mut [0; 4096]);
-                let _ = stream
-                    .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
             }
         });
         (url, requests)
@@ -2403,17 +3210,16 @@ mod tests {
     impl InboxWindow {
         /// The demo Inbox, its reader showing a message whose one remote image fails to load.
         async fn open(cx: &mut TestAppContext) -> InboxWindow {
+            Self::showing(cx, "503 Service Unavailable", 1).await
+        }
+
+        /// The demo Inbox, its reader showing a message with `images` remote images, each
+        /// answered with `status`.
+        async fn showing(cx: &mut TestAppContext, status: &'static str, images: usize) -> InboxWindow {
             let (directory, window, reader) = open_inbox(cx, WindowOptions::default()).await;
-            let (url, requests) = missing_image_server();
+            let (url, requests) = answering_image_server(status, b"not an image");
             reader.update(cx, |reader, cx| {
-                reader.show(
-                    html(
-                        999_999,
-                        r#"<img src="remote:0" width="40" height="40">"#,
-                        vec![url],
-                    ),
-                    cx,
-                );
+                reader.show(many_images(999_999, &url, images), cx);
             });
             InboxWindow {
                 _directory: directory,
@@ -2421,6 +3227,21 @@ mod tests {
                 reader,
                 requests,
             }
+        }
+
+        fn failed(&self, cx: &mut TestAppContext) -> Option<FailedRemote> {
+            cx.update(|cx| match self.reader.read(cx).remote_content_state() {
+                RemoteState::Failed(failed) => Some(failed),
+                _ => None,
+            })
+        }
+
+        fn offers(&self, id: &'static str, cx: &mut TestAppContext) -> bool {
+            cx.update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).is_some()
+            })
+            .unwrap()
         }
 
         fn press(&self, key: &str, cx: &mut TestAppContext) -> Remote {
@@ -2435,22 +3256,372 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn pressing_i_toggles_remote_content_when_the_bar_is_shown(cx: &mut TestAppContext) {
-        let inbox = InboxWindow::open(cx).await;
-        let allowed = inbox.press("i", cx);
-        let blocked = inbox.press("i", cx);
-        assert_eq!((allowed, blocked), (Remote::Allowed, Remote::Blocked));
+    async fn a_decrypted_message_loads_nothing_even_from_a_sender_that_always_loads(cx: &mut TestAppContext) {
+        let (url, requests) = missing_image_server();
+        let (shown, parsed) = decrypted_from_always_sender(url);
+        themed(ThemeMode::Light, cx);
+        let (_window, reader) = open_reader(cx, shown).await;
+        let (arrived, asked, saved) = reader.update(cx, |reader, cx| {
+            reader.set_body(key(1), MessageId(1), parsed, cx);
+            let arrived = reader.remote();
+            reader.toggle_remote_content(cx);
+            reader.load_remote_content_from_sender(true, cx);
+            let saved = reader
+                .message
+                .as_ref()
+                .map(|message| message.loads_remote_content);
+            (arrived, reader.remote(), saved)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            (arrived, asked, saved, requests.load(Ordering::SeqCst)),
+            (Remote::Blocked, Remote::Blocked, Some(false), 0)
+        );
     }
 
     #[gpui_kit::test]
-    async fn pressing_shift_i_retries_remote_content_that_failed(cx: &mut TestAppContext) {
-        let inbox = InboxWindow::open(cx).await;
-        inbox.press("i", cx);
-        let failed = inbox.requests.load(Ordering::SeqCst);
-        let remote = inbox.press("shift-i", cx);
+    async fn junk_never_loads_remote_content(cx: &mut TestAppContext) {
+        let (url, requests) = missing_image_server();
+        themed(ThemeMode::Light, cx);
+        let shown = |junk| OpenMessage {
+            junk,
+            loads_remote_content: true,
+            ..html(
+                1,
+                r#"<img src="remote:0" width="40" height="40">"#,
+                vec![url.clone()],
+            )
+        };
+        let (_window, reader) = open_reader(cx, shown(true)).await;
+        let opened = cx.update(|cx| reader.read(cx).remote());
+        let asked = reader.update(cx, |reader, cx| {
+            reader.toggle_remote_content(cx);
+            let toggled = reader.remote();
+            reader.load_remote_content_from_sender(true, cx);
+            [toggled, reader.remote()]
+        });
+        cx.run_until_parked();
         assert_eq!(
-            (failed, inbox.requests.load(Ordering::SeqCst), remote),
-            (1, 2, Remote::Allowed)
+            (opened, asked, requests.load(Ordering::SeqCst)),
+            (Remote::Blocked, [Remote::Blocked; 2], 0)
+        );
+        let marked = [false, true].map(|junk| {
+            reader.update(cx, |reader, cx| reader.show(shown(junk), cx));
+            cx.run_until_parked();
+            cx.update(|cx| reader.read(cx).remote())
+        });
+        assert_eq!(
+            marked,
+            [Remote::Allowed, Remote::Blocked],
+            "marked while it is shown"
+        );
+    }
+
+    /// A message with one remote image, in the reader of a user who has pictures load in all mail.
+    fn always_loaded(uid: u32, url: String) -> OpenMessage {
+        OpenMessage {
+            load_pictures: true,
+            ..html(uid, r#"<img src="remote:0" width="40" height="40">"#, vec![url])
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn always_loading_pictures_shows_no_bar_until_something_is_blocked_or_fails(
+        cx: &mut TestAppContext,
+    ) {
+        themed(ThemeMode::Light, cx);
+        let (url, requests) = answering_image_server("200 OK", b"not an image");
+        let (window, reader) = open_reader(cx, always_loaded(1, url)).await;
+        let offers = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                [
+                    "remote-bar",
+                    "toggle-remote-content",
+                    "always-load-remote-content",
+                    "retry-remote-content",
+                ]
+                .map(|id| window.try_find(id).is_some())
+            })
+            .unwrap()
+        };
+        let loaded = (
+            cx.update(|cx| reader.read(cx).remote()),
+            requests.load(Ordering::SeqCst),
+            offers(cx),
+        );
+        reader.update(cx, super::Reader::toggle_remote_content);
+        let blocked = (cx.update(|cx| reader.read(cx).remote()), offers(cx));
+        let (url, _) = answering_image_server("503 Service Unavailable", &[]);
+        reader.update(cx, |reader, cx| reader.show(always_loaded(2, url), cx));
+        offers(cx);
+        let failed = offers(cx);
+        assert_eq!(loaded, (Remote::Allowed, 1, [false; 4]));
+        assert_eq!(blocked, (Remote::Blocked, [true, true, false, false]));
+        assert_eq!(failed, [true, true, false, true]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_quoted_text_toggle_leaves_the_remote_content_bar_its_words(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let raw = "Content-Type: text/html\r\n\r\n<p>Hello</p>\
+                   <img src=\"http://127.0.0.1:9/a.png\" width=\"40\" height=\"40\">\
+                   <div class=\"gmail_quote\"><div class=\"gmail_attr\">Ada wrote:</div>\
+                   <blockquote>Hi</blockquote></div>\r\n";
+        let reply = message(1, Body::parse(raw.as_bytes()).body);
+        let (window, _reader) = open_reader(cx, reply).await;
+        let words = |cx: &mut TestAppContext, share: f32| {
+            let mut size = theme::window_size();
+            size.width *= share;
+            cx.simulate_window_resize(window, size);
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("toggle-quoted").is_some());
+                window.find("remote-bar-text").bounds().size.width
+            })
+            .unwrap()
+        };
+        let uncut = words(cx, 0.8);
+        // What the sidebar and the list leave the reader of a new window.
+        assert_eq!(words(cx, 0.498), uncut);
+    }
+
+    #[gpui_kit::test]
+    async fn tracking_pixels_stay_dropped_whether_merle_asks_or_always_loads(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        for load_pictures in [false, true] {
+            let (pixel, tracked) = answering_image_server("200 OK", b"not an image");
+            let (picture, loaded) = answering_image_server("200 OK", b"not an image");
+            let raw = format!(
+                "Content-Type: text/html\r\n\r\n<p>Hello</p><img src=\"{picture}\" width=\"40\" height=\"40\">\
+                 <img src=\"{pixel}\" width=\"1\" height=\"1\">\r\n"
+            );
+            let shown = OpenMessage {
+                load_pictures,
+                ..message(1, Body::parse(raw.as_bytes()).body)
+            };
+            let (_window, reader) = open_reader(cx, shown).await;
+            if !load_pictures {
+                reader.update(cx, super::Reader::toggle_remote_content);
+            }
+            cx.run_until_parked();
+            assert_eq!(
+                (tracked.load(Ordering::SeqCst), loaded.load(Ordering::SeqCst)),
+                (0, 1),
+                "load_pictures: {load_pictures}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn junk_and_encrypted_mail_load_nothing_with_pictures_always_loaded(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let (url, requests) = missing_image_server();
+        let marked = |junk| OpenMessage {
+            junk,
+            ..always_loaded(2, url.clone())
+        };
+        let (_window, reader) = open_reader(cx, marked(true)).await;
+        let remote = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| reader.read(cx).remote())
+        };
+        let in_junk = remote(cx);
+        let (preparing, parsed) = decrypted_from_always_sender(url.clone());
+        let encrypted = |load_pictures| OpenMessage {
+            load_pictures,
+            loads_remote_content: false,
+            ..preparing.clone()
+        };
+        reader.update(cx, |reader, cx| {
+            reader.show(encrypted(true), cx);
+            reader.set_body(key(1), MessageId(1), parsed, cx);
+        });
+        let decrypted = remote(cx);
+        for load_pictures in [false, true] {
+            reader.update(cx, |reader, cx| reader.show(encrypted(load_pictures), cx));
+        }
+        let turned_on = remote(cx);
+        let asked = requests.load(Ordering::SeqCst);
+        assert_eq!(
+            (in_junk, decrypted, turned_on, asked),
+            (Remote::Blocked, Remote::Blocked, Remote::Blocked, 0)
+        );
+        reader.update(cx, |reader, cx| reader.show(marked(false), cx));
+        let before = remote(cx);
+        reader.update(cx, |reader, cx| reader.show(marked(true), cx));
+        assert_eq!((before, remote(cx)), (Remote::Allowed, Remote::Blocked));
+    }
+
+    #[gpui_kit::test]
+    async fn pictures_load_by_themselves_only_once_the_message_is_drawn(cx: &mut TestAppContext) {
+        let (url, requests) = missing_image_server();
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(html(1, "<p>Hello</p>", Vec::new()), cx);
+            reader.set_viewport(VIEWPORT, cx);
+            reader.show(always_loaded(2, url), cx);
+        });
+        cx.run_until_parked();
+        let selected = requests.load(Ordering::SeqCst);
+        reader.update(cx, |reader, cx| reader.set_viewport(VIEWPORT, cx));
+        cx.run_until_parked();
+        assert_eq!((selected, requests.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    #[gpui_kit::test]
+    async fn junk_shows_a_banner_whose_button_says_it_is_not(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let plain = |junk| OpenMessage {
+            junk,
+            ..html(1, "<p>You won a prize</p>", Vec::new())
+        };
+        let (window, reader) = open_reader(cx, plain(false)).await;
+        let banner = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("junk-bar").is_some()
+            })
+            .unwrap()
+        };
+        let on_good = banner(cx);
+        reader.update(cx, |reader, cx| reader.show(plain(true), cx));
+        let on_junk = banner(cx);
+        let asked = Rc::new(std::cell::Cell::new(None));
+        let heard = asked.clone();
+        let _listening = cx.update(|cx| {
+            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                if let ReaderEvent::NotJunk(key) = event {
+                    heard.set(Some(*key));
+                }
+            })
+        });
+        cx.update_window(window, |_, window, cx| window.click("not-junk-banner", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!((on_good, on_junk, asked.get()), (false, true, Some(key(1))));
+    }
+
+    /// A message from a sender set to always load remote content, whose body arrives decrypted.
+    fn decrypted_from_always_sender(url: String) -> (OpenMessage, Parsed) {
+        let mut shown = message(1, Body::Preparing);
+        shown.loads_remote_content = true;
+        let arrived = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
+        let parsed = Parsed {
+            trust: Some(Trust {
+                encrypted: true,
+                ..Trust::default()
+            }),
+            ..arrived.body.into()
+        };
+        (shown, parsed)
+    }
+
+    #[gpui_kit::test]
+    async fn pressing_i_toggles_remote_content_and_shift_i_retries_what_failed(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::open(cx).await;
+        let pressed =
+            ["i", "shift-i", "i"].map(|key| (inbox.press(key, cx), inbox.requests.load(Ordering::SeqCst)));
+        assert_eq!(
+            pressed,
+            [(Remote::Allowed, 1), (Remote::Allowed, 2), (Remote::Blocked, 2)]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn retry_is_offered_only_for_failures_worth_retrying(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "410 Gone", 1).await;
+        inbox.press("i", cx);
+        let gone = inbox.offers("retry-remote-content", cx);
+        inbox.press("shift-i", cx);
+        let asked = inbox.requests.load(Ordering::SeqCst);
+        let (url, _) = answering_image_server("429 Too Many Requests", &[]);
+        inbox.reader.update(cx, |reader, cx| {
+            reader.show(many_images(999_998, &url, 1), cx);
+        });
+        cx.run_until_parked();
+        inbox.press("i", cx);
+        let busy = inbox.offers("retry-remote-content", cx);
+        assert_eq!((gone, asked, busy), (false, 1, true));
+    }
+
+    #[gpui_kit::test]
+    async fn load_all_loads_what_the_message_caps_stopped_for_this_message_only(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 70).await;
+        inbox.press("i", cx);
+        let capped = (
+            inbox.failed(cx).map(|failed| failed.over_limit),
+            inbox.offers("load-all-remote-content", cx),
+        );
+        inbox.press("shift-l", cx);
+        let raised = (inbox.failed(cx), inbox.offers("load-all-remote-content", cx));
+        let requests = inbox.requests.load(Ordering::SeqCst);
+        assert_eq!(requests, 70, "no served image is asked for again");
+        let (url, _) = answering_image_server("200 OK", b"not an image");
+        inbox.reader.update(cx, |reader, cx| {
+            reader.show(many_images(999_998, &url, 70), cx);
+        });
+        cx.run_until_parked();
+        inbox.press("i", cx);
+        let next = inbox.failed(cx).map(|failed| failed.over_limit);
+        assert_eq!((capped, raised, next), ((Some(6), true), (None, false), Some(6)));
+
+        inbox.press(crate::keys::PALETTE, cx);
+        cx.update_window(inbox.window, |_, window, cx| window.input("Load all remote", cx))
+            .unwrap();
+        cx.run_until_parked();
+        inbox.press("enter", cx);
+        assert_eq!(inbox.failed(cx), None, "loaded from the command palette");
+
+        let (before, after, load_all) = inbox.reader.update(cx, |reader, cx| {
+            let before = reader.session.clone();
+            reader.clear(Placeholder::Blank, cx);
+            (before, reader.session.clone(), reader.load_all)
+        });
+        let html = SanitizedHtml::default();
+        let cancelled = [before, after].map(|session| {
+            let renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &session);
+            matches!(renders, Ok(None))
+        });
+        assert_eq!(
+            (cancelled, load_all),
+            ([true, false], false),
+            "clearing the reader releases its session"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn load_all_lasts_when_the_user_goes_back_to_asking_and_to_always_again(cx: &mut TestAppContext) {
+        let inbox = InboxWindow::showing(cx, "200 OK", 0).await;
+        let (url, _) = answering_image_server("200 OK", b"not an image");
+        let show = |load_pictures, cx: &mut TestAppContext| {
+            inbox.reader.update(cx, |reader, cx| {
+                let shown = OpenMessage {
+                    load_pictures,
+                    ..many_images(999_998, &url, 70)
+                };
+                reader.show(shown, cx);
+            });
+            inbox.offers("remote-bar", cx);
+            cx.run_until_parked();
+            let failed = inbox.failed(cx).map(|failed| failed.over_limit);
+            (cx.update(|cx| inbox.reader.read(cx).remote()), failed)
+        };
+        let capped = show(true, cx);
+        inbox.press("shift-l", cx);
+        let raised = inbox.failed(cx);
+        let asking = show(false, cx);
+        let always = show(true, cx);
+        let loaded = cx.update(|cx| {
+            let state = inbox.reader.read(cx).remote_content_state();
+            matches!(state, RemoteState::Loaded)
+        });
+        assert_eq!((capped, raised), ((Remote::Allowed, Some(6)), None));
+        assert_eq!(
+            (asking.0, always.0, loaded),
+            (Remote::Blocked, Remote::Allowed, true)
         );
     }
 
@@ -2502,23 +3673,15 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_link_keeps_the_scroll_position() {
-        assert_eq!(revealed(100., 500., 200., 220.), 100.);
-    }
-
-    #[test]
-    fn a_link_above_the_viewport_scrolls_to_its_top() {
-        assert_eq!(revealed(100., 500., 40., 60.), 40.);
-    }
-
-    #[test]
-    fn a_link_below_the_viewport_scrolls_until_its_bottom_shows() {
-        assert_eq!(revealed(100., 500., 900., 920.), 420.);
-    }
-
-    #[test]
-    fn a_link_taller_than_the_viewport_shows_its_top() {
-        assert_eq!(revealed(0., 500., 900., 1600.), 900.);
+    fn a_focused_link_is_scrolled_to_only_as_far_as_it_takes_to_show_it() {
+        for (name, revealed, expected) in [
+            ("visible", revealed(100., 500., 200., 220.), 100.),
+            ("above", revealed(100., 500., 40., 60.), 40.),
+            ("below", revealed(100., 500., 900., 920.), 420.),
+            ("taller than the view", revealed(0., 500., 900., 1600.), 900.),
+        ] {
+            assert_eq!(revealed, expected, "{name}");
+        }
     }
 
     const FAR_APART_LINKS: &str = r#"<p><a href="https://example.com/near">Near</a></p>
@@ -2577,37 +3740,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_truncated_page_shows_a_notice(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+    async fn a_screen_reader_hears_the_key_of_simplified_view_and_the_notice_names_none(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
         let (window, _) =
             open_reader(cx, html(1, r#"<div style="height:300000px"></div>"#, Vec::new())).await;
-        let notice = cx
+        let (key, notice, hint) = cx
             .update_window(window, |_, window, _| {
-                window.try_find(("truncated-notice", 1u64)).is_some()
+                let context = KeyContext::parse(crate::inbox::WINDOW_KEY_CONTEXT).unwrap();
+                let binding = window
+                    .highest_precedence_binding_for_action_in_context(&ToggleSimplified, context)
+                    .expect("Simplified view has a key");
+                (
+                    binding.keystrokes()[0].inner().unparse(OperatingSystem::Linux),
+                    window.find(("truncated-notice", 1u64)).label().map(str::to_owned),
+                    window
+                        .find(("message-body", 1u64))
+                        .description()
+                        .map(str::to_owned),
+                )
             })
             .unwrap();
-        assert!(notice);
-    }
-
-    #[gpui_kit::test]
-    async fn plain_text_messages_show_their_text(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSee you on Thursday.\r\n";
-        let (window, _) = open_reader(cx, message(7, Body::parse(raw).body)).await;
-        let text = cx
-            .update_window(window, |_, window, _| {
-                window.try_find(("plain-text", 7u64)).is_some()
-            })
-            .unwrap();
-        assert!(text);
-    }
-
-    #[test]
-    fn a_message_with_html_is_read_as_html() {
-        assert!(matches!(
-            Body::parse(crate::demo::NEWSLETTERS[0]).body,
-            Body::Html { .. }
-        ));
+        let (notice, hint) = (notice.unwrap().to_lowercase(), hint.unwrap().to_lowercase());
+        assert!(!notice.contains(&key), "{key}: {notice}");
+        assert!(hint.contains(&format!("press {key} ")), "{key}: {hint}");
     }
 
     #[test]
@@ -2626,6 +3786,7 @@ mod tests {
             Body::Failed("timed out".into()),
             Body::Preparing,
             Body::Empty,
+            Body::TooLarge,
         ];
         for (uid, body) in (1..).zip(bodies) {
             reader.update(cx, |reader, cx| reader.show(message(uid, body), cx));
@@ -2639,18 +3800,9 @@ mod tests {
                 "The message didn't download: timed out",
                 "Rendering the message…",
                 "This message has no text.",
+                "This message is too large to download automatically.",
             ]
         );
-    }
-
-    #[gpui_kit::test]
-    async fn a_body_that_arrives_replaces_the_waiting_state(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::Fetching), cx);
-            reader.show(message(1, Body::text("Hello")), cx);
-        });
-        assert_eq!(cx.update(|cx| reader.read(cx).notice()), None);
     }
 
     #[gpui_kit::test]
@@ -2662,9 +3814,12 @@ mod tests {
             let arrived = reader.notice();
             reader.set_body(key(1), MessageId(1), Body::Empty.into(), cx);
             reader.set_body(key(2), MessageId(2), Body::Empty.into(), cx);
-            (arrived, reader.notice())
+            let kept = reader.notice();
+            reader.show(message(3, Body::Fetching), cx);
+            reader.show(message(3, Body::text("Hello")), cx);
+            [arrived, kept, reader.notice()]
         });
-        assert_eq!(notices, (None, None));
+        assert_eq!(notices, [None, None, None]);
     }
 
     /// After a UIDVALIDITY change the server may give its UIDs to other messages.
@@ -2731,8 +3886,8 @@ mod tests {
 
     #[gpui_kit::test]
     async fn every_attachment_can_be_saved_and_all_but_a_program_opened(cx: &mut TestAppContext) {
-        let (window, _, _) = photos(cx).await;
-        let found = [
+        let (window, reader, _) = photos(cx).await;
+        let offered = [
             "save-attachment-0",
             "open-attachment-0",
             "save-attachment-1",
@@ -2740,7 +3895,22 @@ mod tests {
             "open-attachment-4",
         ]
         .map(|id| found(cx, window, id));
-        assert_eq!(found, [true, true, true, true, false]);
+        assert_eq!(offered, [true, true, true, true, false]);
+
+        let laid_out = found(cx, window, "save-attachment-5");
+        reader.update(cx, super::Reader::toggle_simplified);
+        cx.run_until_parked();
+        let previewed = cx.update(|cx| {
+            reader
+                .read(cx)
+                .file(5)
+                .is_some_and(|file| file.inline.is_some() && file.preview.is_some())
+        });
+        assert_eq!(
+            (laid_out, found(cx, window, "save-attachment-5"), previewed),
+            (false, true, true),
+            "the inline banner, listed only while the body is simplified"
+        );
     }
 
     #[gpui_kit::test]
@@ -2766,24 +3936,6 @@ mod tests {
         assert!(matches!(body, Body::Html { .. }));
         assert!(attachments.images[0].is_some());
         cx.update(|cx| drop_previews(attachments, cx));
-    }
-
-    #[gpui_kit::test]
-    async fn the_inline_banner_is_listed_while_the_body_is_simplified(cx: &mut TestAppContext) {
-        let (window, reader, _) = photos(cx).await;
-        let laid_out = found(cx, window, "save-attachment-5");
-        reader.update(cx, super::Reader::toggle_simplified);
-        cx.run_until_parked();
-        let previewed = cx.update(|cx| {
-            reader
-                .read(cx)
-                .file(5)
-                .is_some_and(|file| file.inline.is_some() && file.preview.is_some())
-        });
-        assert_eq!(
-            (laid_out, found(cx, window, "save-attachment-5"), previewed),
-            (false, true, true)
-        );
     }
 
     #[gpui_kit::test]
@@ -2895,21 +4047,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
-        let (window, reader, _) = stalled(cx).await;
+    async fn a_download_on_its_way_can_be_stopped(cx: &mut TestAppContext) {
+        let (window, reader, transfers) = stalled(cx).await;
         click(cx, window, "open-attachment-3");
         cx.update_window(window, |_, window, cx| {
             reader.update(cx, |reader, cx| reader.open(3, window, cx));
         })
         .unwrap();
         let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
-        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 1);
-    }
-
-    #[gpui_kit::test]
-    async fn a_download_on_its_way_can_be_stopped(cx: &mut TestAppContext) {
-        let (window, reader, transfers) = stalled(cx).await;
-        click(cx, window, "open-attachment-3");
+        let staged = std::fs::read_dir(staging).unwrap().count();
+        assert_eq!(staged, 1, "opening again mid-download");
         let stoppable = found(cx, window, "cancel-attachment-3");
         click(cx, window, "cancel-attachment-3");
         let downloading = cx.update(|cx| reader.read(cx).downloading.contains_key(&3));
@@ -2963,16 +4110,6 @@ mod tests {
         assert!(waiting);
     }
 
-    fn entry(uid: u32, unread: bool) -> ThreadEntry {
-        ThreadEntry {
-            message: MessageId(uid.into()),
-            sender: "Ada Lovelace".into(),
-            subject: "Lunch".into(),
-            date: "12:00".into(),
-            unread,
-        }
-    }
-
     #[gpui_kit::test]
     async fn the_thread_is_listed_and_kept_up_to_date_while_its_message_is_shown(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -2992,26 +4129,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!((thread, listed), ((false, false), true));
-    }
-
-    #[gpui_kit::test]
-    async fn clicking_a_message_of_the_thread_asks_to_open_it(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let mut shown = message(2, Body::text("Hello"));
-        shown.thread = vec![entry(1, true), entry(2, false)];
-        let (window, reader) = open_reader(cx, shown).await;
-        let opened = Rc::new(Cell::new(None));
-        cx.update(|cx| {
-            let opened = opened.clone();
-            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                opened.set(Some(event.clone()));
-            })
-            .detach();
-        });
-        cx.update_window(window, |_, window, cx| window.click(("thread-message", 1u64), cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(opened.take(), Some(ReaderEvent::Open(MessageId(1))));
     }
 
     #[gpui_kit::test]
@@ -3111,41 +4228,17 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_multi_megabyte_body_is_converted_in_the_background_and_cut_off(cx: &mut TestAppContext) {
-        let huge = html(1, &"<p>filler text</p>".repeat(400_000), Vec::new());
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(huge, cx);
-            reader.toggle_simplified(cx);
-        });
-        let before = markdown(cx, &reader);
-        cx.run_until_parked();
-        let after = markdown(cx, &reader).unwrap_or_default();
-        assert!(before.is_none() && after.ends_with("*Message truncated.*") && after.len() < 4 << 20);
-    }
-
-    #[gpui_kit::test]
     async fn switching_messages_mid_conversion_converts_the_new_one(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(message(1, deep_html("first")), cx);
-            reader.toggle_simplified(cx);
-            reader.show(message(2, deep_html("second")), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(markdown(cx, &reader).as_deref(), Some("second"));
-    }
-
-    #[gpui_kit::test]
-    async fn another_message_under_the_same_uid_mid_conversion_converts_the_new_one(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(renumbered(1, 10, "First", deep_html("first")), cx);
-            reader.toggle_simplified(cx);
-            reader.show(renumbered(1, 11, "Second", deep_html("second")), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(markdown(cx, &reader).as_deref(), Some("second"));
+        for (name, uid) in [("another UID", 2), ("the same UID, renumbered", 1)] {
+            let reader = cx.new(Reader::new);
+            reader.update(cx, |reader, cx| {
+                reader.show(renumbered(1, 10, "First", deep_html("first")), cx);
+                reader.toggle_simplified(cx);
+                reader.show(renumbered(uid, 11, "Second", deep_html("second")), cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(markdown(cx, &reader).as_deref(), Some("second"), "{name}");
+        }
     }
 
     #[gpui_kit::test]
@@ -3263,6 +4356,159 @@ mod tests {
         assert_eq!((scrolled < unscrolled, top(cx)), (true, unscrolled));
     }
 
+    /// `shown` alone in a window the app's size, with the focus in the reader and the app's keys
+    /// bound.
+    async fn open_reading(cx: &mut TestAppContext, shown: OpenMessage) -> (AnyWindowHandle, Entity<Reader>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let reader = cx.new(|cx| {
+            let mut reader = Reader::new(cx);
+            reader.show(shown, cx);
+            reader
+        });
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Default::default(),
+                theme::window_size(),
+            ))),
+            ..Default::default()
+        };
+        let pane = reader.clone();
+        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Pane(pane))));
+        let (window, _) = opening.await.expect("open the reader window");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            reader.focus_handle(cx).focus(window, cx);
+        })
+        .unwrap();
+        (window, reader)
+    }
+
+    fn long_text() -> OpenMessage {
+        message(1, Body::text("A line of the message\n".repeat(400)))
+    }
+
+    /// Presses `key`, then answers with the line at the top of the plain text, as its piece and
+    /// how far that is scrolled, and where the last piece ends once it is laid out.
+    fn text_after(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        reader: &Entity<Reader>,
+        key: &str,
+    ) -> ((usize, Pixels), Option<Pixels>) {
+        cx.update_window(window, |_, window, cx| {
+            window.press(key, cx);
+            window.render_frame(cx);
+            let list = &reader.read(cx).plain_text.as_ref().unwrap().list;
+            let top = list.logical_scroll_top();
+            let last = list.bounds_for_item(list.item_count() - 1);
+            (
+                (top.item_ix, top.offset_in_item),
+                last.map(|last| last.bottom().round()),
+            )
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn home_returns_a_plain_text_body_from_its_end_to_its_top(cx: &mut TestAppContext) {
+        let (window, reader) = open_reading(cx, long_text()).await;
+        let (end, _) = text_after(cx, window, &reader, "end");
+        let (home, _) = text_after(cx, window, &reader, "home");
+        let top = (0, Pixels::ZERO);
+        assert_eq!((end > top, home), (true, top));
+    }
+
+    #[gpui_kit::test]
+    async fn space_reads_a_plain_text_body_to_its_end_before_the_next_message(cx: &mut TestAppContext) {
+        let (window, reader) = open_reading(cx, long_text()).await;
+        let events = events(cx, &reader);
+        let (_, end) = text_after(cx, window, &reader, "end");
+        text_after(cx, window, &reader, "home");
+        let mut read_to = None;
+        for _ in 0..100 {
+            let (_, now) = text_after(cx, window, &reader, "space");
+            if !events.borrow().is_empty() {
+                break;
+            }
+            read_to = now;
+        }
+        assert!(end.is_some());
+        assert_eq!(
+            (events.take(), read_to),
+            (vec![ReaderEvent::Step { next: true }], end)
+        );
+    }
+
+    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    /// Whether `key` asks for the next message, pressed without running the work in progress.
+    fn leaves(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        events: &RefCell<Vec<ReaderEvent>>,
+        key: &str,
+    ) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.press(key, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        events.take().contains(&ReaderEvent::Step { next: true })
+    }
+
+    #[gpui_kit::test]
+    async fn space_leaves_an_html_message_only_at_its_end_in_either_view(cx: &mut TestAppContext) {
+        let long = |uid| html(uid, &"<p>A line of the message</p>".repeat(400), Vec::new());
+        let (window, reader) = open_reading(cx, long(1)).await;
+        let events = events(cx, &reader);
+        let read = |cx: &mut TestAppContext| {
+            settle(cx, window);
+            ["space", "end", "space"].map(|key| leaves(cx, window, &events, key))
+        };
+        let original = read(cx);
+
+        reader.update(cx, |reader, cx| {
+            reader.toggle_simplified(cx);
+            reader.show(long(2), cx);
+        });
+        let unconverted = leaves(cx, window, &events, "space");
+        while cx.update(|cx| reader.read(cx).markdown.is_none()) {
+            assert!(cx.executor().tick(), "the conversion never ends");
+        }
+        let undrawn = cx.update(|cx| reader.read(cx).simplified_height.get()) == Pixels::ZERO;
+        let unparsed = leaves(cx, window, &events, "space");
+        let simplified = read(cx);
+
+        assert_eq!((unconverted, undrawn, unparsed), (false, true, false));
+        assert_eq!([original, simplified], [[false, false, true]; 2]);
+    }
+
+    #[gpui_kit::test]
+    async fn space_leaves_a_simplified_message_without_any_text(cx: &mut TestAppContext) {
+        let (window, reader) = open_reading(cx, long_text()).await;
+        let events = events(cx, &reader);
+        reader.update(cx, super::Reader::toggle_simplified);
+        let left = [
+            (2, r#"<a href="https://example.com/"><img src="remote:0"></a>"#),
+            (3, "<h1><img></h1>"),
+        ]
+        .map(|(uid, body)| {
+            reader.update(cx, |reader, cx| reader.show(html(uid, body, Vec::new()), cx));
+            settle(cx, window);
+            leaves(cx, window, &events, "space")
+        });
+        assert_eq!(left, [true, true]);
+    }
+
     #[gpui_kit::test]
     async fn a_long_plain_text_body_lays_out_only_the_lines_on_screen(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -3375,7 +4621,7 @@ mod tests {
     }
 
     fn reader_with_remote_image(cx: &mut TestAppContext) -> (Entity<Reader>, Arc<AtomicUsize>) {
-        let (url, requests) = missing_image_server();
+        let (url, requests) = answering_image_server("503 Service Unavailable", &[]);
         let message = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
@@ -3394,7 +4640,10 @@ mod tests {
             requests.load(Ordering::SeqCst),
         );
         reader.update(cx, super::Reader::toggle_remote_content);
+        let loading = |cx: &App| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading);
+        assert!(cx.update(|cx| loading(cx)));
         cx.run_until_parked();
+        assert!(!cx.update(|cx| loading(cx)));
         let allowed = (
             shown(cx, &reader).map(|target| target.remote),
             requests.load(Ordering::SeqCst),
@@ -3432,21 +4681,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_bar_says_loading_until_the_remote_page_is_rendered(cx: &mut TestAppContext) {
-        let (reader, _) = reader_with_remote_image(cx);
-        reader.update(cx, super::Reader::toggle_remote_content);
-        let loading = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
-        cx.run_until_parked();
-        let done = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
-        assert_eq!((loading, done), (true, false));
-    }
-
-    #[gpui_kit::test]
-    async fn the_bar_counts_remote_items_that_failed_and_retry_fetches_them_again(cx: &mut TestAppContext) {
+    async fn retry_fetches_again_what_the_image_host_could_not_send(cx: &mut TestAppContext) {
         let (reader, requests) = reader_with_remote_image(cx);
         reader.update(cx, super::Reader::toggle_remote_content);
         cx.run_until_parked();
-        let failed = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Failed(failed) if failed.refused == 1));
+        let failed = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Failed(failed) if failed.unavailable == 1));
         let first = requests.load(Ordering::SeqCst);
         reader.update(cx, super::Reader::retry_remote_content);
         let page_kept = cx.update(|cx| reader.read(cx).page.is_some());
@@ -3755,7 +4994,7 @@ mod tests {
         for leave in [
             (|reader, cx| reader.show(message(2, Body::text("Another")), cx))
                 as fn(&mut Reader, &mut Context<Reader>),
-            |reader, cx| reader.clear("No message selected.", cx),
+            |reader, cx| reader.clear(Placeholder::Hint, cx),
         ] {
             let (window, reader) = selected_page(cx, "<p>An apple.</p>").await;
             let focused = cx
@@ -3848,21 +5087,47 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_says_why_remote_content_did_not_load() {
-        let failed = |unreachable, refused, over_limit| {
-            failed_text(FailedRemote {
-                unreachable,
-                refused,
-                over_limit,
-            })
-        };
+    fn the_bar_says_what_happened_to_images_in_plain_words() {
+        let none = FailedRemote::default;
+        let texts = [
+            FailedRemote {
+                unreachable: 1,
+                ..none()
+            },
+            FailedRemote {
+                timed_out: 2,
+                ..none()
+            },
+            FailedRemote { refused: 2, ..none() },
+            FailedRemote {
+                unavailable: 1,
+                ..none()
+            },
+            FailedRemote {
+                over_limit: 16,
+                ..none()
+            },
+            FailedRemote {
+                too_large: 1,
+                ..none()
+            },
+            FailedRemote {
+                timed_out: 1,
+                refused: 2,
+                ..none()
+            },
+        ]
+        .map(failed_text);
         assert_eq!(
-            [failed(1, 0, 0), failed(0, 2, 0), failed(0, 0, 3), failed(1, 2, 0)],
+            texts,
             [
-                "1 remote item could not be reached. Check your connection, then retry.",
-                "The server refused 2 remote items.",
-                "3 remote items were over this message's limits and were not loaded.",
-                "3 remote items did not load: 1 unreachable, 2 refused."
+                "1 image could not be reached. Check your connection, then retry.",
+                "2 images took too long to load. Retry in a moment.",
+                "The image host refused 2 images.",
+                "The image host couldn't send 1 image. Retry in a moment.",
+                "16 images weren't loaded because this message has too many.",
+                "1 image wasn't loaded because it's too large.",
+                "3 images did not load: 1 took too long, 2 refused by the image host."
             ]
         );
     }

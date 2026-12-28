@@ -40,17 +40,23 @@ screenshot rich-compose-02-image-light.png
 appearance dark
 screenshot rich-compose-02-image-dark.png
 key ctrl-enter
+wait 500
+expect undo
+send-now
 wait-idle 60000
 key ctrl-k
 type Sent – alice
 key enter
 wait-idle 60000
+expect-label row:0 Agenda for Friday
 # The newest message, at the top: down one row and back up opens it.
 key j
 key k
 wait-idle 60000
 # The undo-send and sent notifications fade out.
 wait 6000
+expect-label message-body Agenda for Friday
+expect-gone undo
 screenshot rich-compose-03-sent-dark.png
 appearance light
 screenshot rich-compose-03-sent-light.png

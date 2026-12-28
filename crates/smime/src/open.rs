@@ -19,7 +19,7 @@ use const_oid::db::rfc5912::{
 };
 use der::asn1::OctetString;
 use der::{Any, Decode, Encode, Reader, SliceReader, Tag, TagNumber, Tagged};
-use mail_mime::{ParsedMessage, SmimePayload, parse, smime_payload};
+use mail_mime::{ParsedMessage, SmimePayload, cms_content_type, parse, smime_payload};
 use rsa::pkcs1::RsaOaepParams;
 use rsa::{Oaep, Pkcs1v15Encrypt};
 use sha2::{Sha256, Sha384, Sha512};
@@ -38,6 +38,9 @@ pub struct Opened {
     pub encrypted: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
+    /// The signature covers the Subject shown: the signed content carries protected headers
+    /// (RFC 9788) whose Subject is the message's.
+    pub subject_signed: bool,
     /// The entity `message` was read from: the decrypted one, or the signed one. The part
     /// numbers of its attachments count within it. `None` when `message` is the raw message.
     pub entity: Option<Vec<u8>>,
@@ -80,22 +83,22 @@ const BROKEN: SignatureCheck = SignatureCheck {
 /// neither encrypted nor signed. The errors are all about encrypted data it can't open.
 pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: SystemTime) -> Result<Opened> {
     let outer = parse(raw);
-    let Some(payload) = smime_payload(raw) else {
+    let opened = match smime_payload(raw) {
+        Some(payload) => open_payload(payload, identities, roots, now, true)?,
+        None => None,
+    };
+    let Some(mut opened) = opened else {
         return Ok(Opened {
             message: outer,
             encrypted: false,
             signature: None,
+            subject_signed: false,
             entity: None,
         });
     };
-    let Some(mut opened) = open_payload(payload, identities, roots, now, true)? else {
-        return Ok(Opened {
-            message: outer,
-            encrypted: false,
-            signature: None,
-            entity: None,
-        });
-    };
+    opened.subject_signed = opened.signature.is_some()
+        && opened.message.protected_headers
+        && opened.message.envelope.subject == outer.envelope.subject;
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
     opened.message.unsubscribe = outer.unsubscribe;
@@ -154,6 +157,7 @@ fn open_payload(
         message: parse(&entity),
         encrypted: false,
         signature: Some(check),
+        subject_signed: false,
         entity: Some(entity),
     }))
 }
@@ -174,6 +178,7 @@ fn open_enveloped(
             message: parse(&entity),
             encrypted: false,
             signature: matches!(shown_as_it_is, Some(Err(_))).then_some(BROKEN),
+            subject_signed: false,
             entity: Some(entity),
         },
     };
@@ -188,16 +193,7 @@ fn encrypted(content_type: ObjectIdentifier) -> bool {
 /// The content type a CMS object starts with, read from its first bytes, so even from what is
 /// left of a truncated object.
 fn leading_content_type(cms: &[u8]) -> Option<ObjectIdentifier> {
-    let (&0x30, rest) = cms.split_first()? else {
-        return None;
-    };
-    let (&length, rest) = rest.split_first()?;
-    let skipped = match length {
-        0..=0x80 => 0,
-        long => usize::from(long & 0x7f),
-    };
-    let mut reader = SliceReader::new(rest.get(skipped..)?).ok()?;
-    ObjectIdentifier::decode(&mut reader).ok()
+    ObjectIdentifier::from_bytes(cms_content_type(cms)?).ok()
 }
 
 /// Checks the first signature of the signed data in `info` over `detached`, or over the

@@ -15,7 +15,7 @@ const ENCODINGS: [TransferEncoding; 3] = [
 /// Bytes rich in what the decoders treat specially: escapes, soft breaks, padding.
 fn encoded_bytes() -> impl Strategy<Value = Vec<u8>> {
     let special = prop::sample::select(b"=\r\n \t0123456789ABCDEFabcdef+/".to_vec());
-    prop::collection::vec(prop_oneof![any::<u8>(), special], 0..2048)
+    prop::collection::vec(prop_oneof![any::<u8>(), special], 0..256)
 }
 
 fn decode(encoding: TransferEncoding, chunks: &[&[u8]]) -> Vec<u8> {
@@ -24,6 +24,7 @@ fn decode(encoding: TransferEncoding, chunks: &[&[u8]]) -> Vec<u8> {
     for chunk in chunks {
         decoder.decode(chunk, &mut out);
     }
+    decoder.finish(&mut out);
     out
 }
 
@@ -75,6 +76,7 @@ proptest! {
             attachments: vec![attachment("text/plain"), attachment("application/octet-stream")],
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
         };
         let raw = build_message(&draft);

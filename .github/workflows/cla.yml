@@ -28,6 +28,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-signatures: signatures/cla.json
-          path-to-document: https://github.com/2002Bishwajeet/rust-mail/blob/main/CLA.md
+          path-to-document: https://github.com/2002Bishwajeet/merle/blob/main/CLA.md
           branch: cla-signatures
           allowlist: 2002Bishwajeet,dependabot[bot],github-actions[bot]

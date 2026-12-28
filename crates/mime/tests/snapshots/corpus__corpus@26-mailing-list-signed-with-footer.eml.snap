@@ -12,7 +12,8 @@ date: 1734264000
 message-id: list@example.org
 in-reply-to: -
 references: 
-pgp: Some(MimeSigned)
+pgp: None
+protected part: Signed
 attachments:
   - signature.asc | application/pgp-signature | 64 bytes | cid -
 --- text ---
