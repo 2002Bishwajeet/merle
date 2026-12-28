@@ -68,12 +68,15 @@ pub struct ThreadRow {
 fn rows_sql(threads: usize) -> String {
     let placeholders = vec!["?"; threads].join(", ");
     // SQLite fills the bare columns of an aggregate query with exactly one max() from the row
-    // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
+    // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message, and of
+    // those as new, the one with the lowest UID, one with none first.
+    // CROSS JOIN keeps `messages` outermost, so a page costs its threads and not the mailbox.
     format!(
-        "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
+        "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date,
+         max(printf('%020d %010d', coalesce(m.date, -1) + 1, 4294967295 - coalesce(c.uid, 0))),
          count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet,
          m.recipients, m.cc
-         FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+         FROM messages m CROSS JOIN mailbox_messages c ON c.message_id = m.id
          WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
          GROUP BY m.thread_id"
     )
@@ -576,17 +579,15 @@ mod tests {
     }
 
     #[test]
-    fn paging_rows_reads_the_mailbox_index_without_scanning_messages() {
+    fn paging_rows_reads_the_threads_messages_and_not_the_mailbox() {
         let (_dir, store) = store();
-        // The temp B-tree groups the mailbox's copies by thread: no index is in that order.
         assert_eq!(
             query_plan(&store, &rows_sql(64), [1u64; 66]),
             [
-                "SEARCH c USING INDEX sqlite_autoindex_mailbox_messages_1 (mailbox_id=?)",
+                "SEARCH m USING INDEX messages_by_thread (thread_id=?)",
+                "SEARCH c USING INDEX mailbox_messages_by_message (message_id=?)",
                 "CORRELATED SCALAR SUBQUERY 1",
                 "SEARCH s USING PRIMARY KEY (message_id=? AND mailbox_id=?)",
-                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
-                "USE TEMP B-TREE FOR GROUP BY",
             ]
         );
     }
