@@ -13,7 +13,13 @@ path = "src/main.rs"
 # Scripted headless runs that end in screenshots: GPUI_KIT_DRIVER=stdin (src/driver.rs). Driver
 # builds keep their profile in $RUST_MAIL_HOME or a temporary directory, know the local
 # fixture's passwords and trust its self-signed certificate.
-driver = ["gpui-kit/test-support", "dep:fixture", "mail-smtp/testing"]
+driver = [
+    "gpui-kit/test-support",
+    "dep:fixture",
+    "mail-pgp/testing",
+    "mail-smime/testing",
+    "mail-smtp/testing",
+]
 
 [dependencies]
 # Tray and notification threads hand their events to the UI thread.

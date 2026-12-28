@@ -270,17 +270,25 @@ pub(crate) fn rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -
 /// One that [`opens`](Self::opens) ends in a chevron and shows its body under it while it is open.
 #[derive(IntoElement)]
 pub(crate) struct Row {
-    avatar: Option<AnyElement>,
+    lead: Option<AnyElement>,
     name: SharedString,
     note: Option<AnyElement>,
+    state: Option<Standing>,
     control: Option<AnyElement>,
     cells: Option<AnyElement>,
-    aside: Option<AnyElement>,
     failed: Option<AnyElement>,
     disabled: bool,
     height: Rems,
     spoken: Option<SharedString>,
     opens: Option<Opens>,
+}
+
+/// How it stands with what a row is about, in words beside its chevron.
+pub(crate) struct Standing {
+    pub(crate) icon: Option<IconName>,
+    pub(crate) words: SharedString,
+    /// Whether it asks something of the user, so the words are in `ink` rather than `mute`.
+    pub(crate) needs: bool,
 }
 
 struct Opens {
@@ -293,12 +301,12 @@ struct Opens {
 impl Row {
     pub(crate) fn new(name: impl Into<SharedString>) -> Self {
         Self {
-            avatar: None,
+            lead: None,
             name: name.into(),
             note: None,
+            state: None,
             control: None,
             cells: None,
-            aside: None,
             failed: None,
             disabled: false,
             height: theme::settings_row_height(),
@@ -320,9 +328,9 @@ impl Row {
         self
     }
 
-    /// What there is to know at its end, which isn't a control: a click on it opens the row too.
-    pub(crate) fn aside(mut self, aside: impl IntoElement) -> Self {
-        self.aside = Some(aside.into_any_element());
+    /// Whose row it is, drawn before its name.
+    pub(crate) fn lead(mut self, lead: impl IntoElement) -> Self {
+        self.lead = Some(lead.into_any_element());
         self
     }
 
@@ -331,14 +339,13 @@ impl Row {
         self
     }
 
-    pub(crate) fn control(mut self, control: impl IntoElement) -> Self {
-        self.control = Some(control.into_any_element());
+    pub(crate) fn state(mut self, state: Standing) -> Self {
+        self.state = Some(state);
         self
     }
 
-    /// Before the name.
-    pub(crate) fn avatar(mut self, avatar: impl IntoElement) -> Self {
-        self.avatar = Some(avatar.into_any_element());
+    pub(crate) fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
         self
     }
 
@@ -394,9 +401,13 @@ impl RenderOnce for Row {
             .map(|opens| SharedString::from(format!("{}/line", opens.id)));
         let (button, body) = match self.opens {
             Some(opens) => {
+                let spoken = self.spoken.unwrap_or_else(|| match &self.state {
+                    Some(state) => format!("{}, {}", self.name, state.words).into(),
+                    None => self.name.clone(),
+                });
                 let button = open_button(
                     (opens.id, opens.focus),
-                    self.spoken.unwrap_or_else(|| self.name.clone()),
+                    spoken,
                     opens.body.is_some(),
                     self.disabled,
                     opens.on_toggle,
@@ -420,6 +431,23 @@ impl RenderOnce for Row {
             true => address_line(&self.name),
             false => div().truncate().child(self.name),
         };
+        let state = self.state.map(|state| {
+            h_flex()
+                .flex_none()
+                .gap(space.xs)
+                .text_role(TextRole::List)
+                .text_color(match state.needs {
+                    true => theme.foreground,
+                    false => theme.muted_foreground,
+                })
+                .children(state.icon.map(Icon::new))
+                .child(
+                    div()
+                        .max_w(theme::accounts::row_state_width())
+                        .truncate()
+                        .child(state.words),
+                )
+        });
         let words = v_flex()
             .flex_1()
             .min_w_0()
@@ -446,11 +474,11 @@ impl RenderOnce for Row {
                         .flex_1()
                         .min_w_0()
                         .gap(space.md)
-                        .children(self.avatar)
+                        .children(self.lead)
                         .child(words),
                 )
                 .children(self.cells)
-                .children(self.aside)
+                .children(state)
                 .children(
                     self.control
                         .map(|control| div().flex_none().block_mouse_except_scroll().child(control)),
@@ -811,9 +839,18 @@ pub(super) fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// A fingerprint in monospace, grouped in fours, five groups to a line as OpenPGP tools show one.
 pub(crate) fn fingerprint(fingerprint: &str, cx: &App) -> Div {
+    v_flex().children(
+        fingerprint_lines(fingerprint)
+            .into_iter()
+            .map(|line| mono(line, cx)),
+    )
+}
+
+/// The lines [`fingerprint`] shows one on.
+pub(super) fn fingerprint_lines(fingerprint: &str) -> Vec<String> {
     let spaced = spaced(fingerprint);
     let groups: Vec<&str> = spaced.split(' ').collect();
-    v_flex().children(groups.chunks(5).map(|line| mono(line.join(" "), cx)))
+    groups.chunks(5).map(|line| line.join(" ")).collect()
 }
 
 /// A fingerprint in groups of four, as people read them out.

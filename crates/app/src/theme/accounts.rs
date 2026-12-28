@@ -173,8 +173,8 @@ pub fn name_field_width() -> Rems {
     rems(360. / REM_SIZE)
 }
 
-/// The most room an account's row gives to when it was last updated.
-pub fn account_status_width() -> Rems {
+/// The most room a settings row gives to the words of its state.
+pub fn row_state_width() -> Rems {
     rems(260. / REM_SIZE)
 }
 

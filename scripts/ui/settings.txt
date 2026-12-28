@@ -86,6 +86,7 @@ screenshot settings-05-encryption-light.png
 appearance dark
 screenshot settings-05-encryption-dark.png
 # Find a contact's key online: it is kept undecided, then accepted.
+click key-row-demo1@example.org
 click find-key-address
 type alice@example.org
 click find-key
@@ -98,6 +99,8 @@ appearance light
 screenshot settings-05-accepted-key-light.png
 appearance dark
 click import-key
+scroll settings-view/Encryption 400
+wait 300
 expect cancel-import
 screenshot settings-06-import-dark.png
 appearance light

@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 
-use super::controls::{Group, Row, labelled, reveal, rows};
+use super::controls::{Group, Row, Standing, labelled, reveal, rows};
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, error_line, initial, muted_line, page_field, small_button};
@@ -136,14 +136,14 @@ impl SettingsScreen {
                         ),
                     )
                 }
-                None => row.aside(
-                    muted_line(status, cx)
-                        .max_w(theme::accounts::account_status_width())
-                        .truncate(),
-                ),
+                None => row.state(Standing {
+                    icon: None,
+                    words: status.into(),
+                    needs: false,
+                }),
             })
             .when(open.is_none(), |row| {
-                row.avatar(
+                row.lead(
                     Avatar::new(&title, &email)
                         .photo(state.photo.clone())
                         .large(theme::accounts::settings_avatar(), TextRole::PaneTitle),
@@ -395,12 +395,11 @@ impl SettingsScreen {
             )
             .failed(failed)
             .map(|row| match found {
-                true => row.aside(
-                    h_flex()
-                        .gap(cx.theme().spacing_tokens().sm)
-                        .child(Icon::new(IconName::CircleCheck).text_color(cx.theme().success))
-                        .child(muted_line("On", cx)),
-                ),
+                true => row.state(Standing {
+                    icon: Some(IconName::CircleCheck),
+                    words: "On".into(),
+                    needs: false,
+                }),
                 false => {
                     let looking = matches!(lookup, Some(Check::Running));
                     let label = match looking {
