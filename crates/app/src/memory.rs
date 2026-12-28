@@ -8,6 +8,9 @@ use gpui_kit::App;
 /// closed their store connections, so the pages those cached go too.
 pub(crate) const QUIET: Duration = mail_service::IDLE_STORE.saturating_add(Duration::from_secs(2));
 
+/// How long an open window goes unused before the program's code is given back.
+pub(crate) const REST: Duration = Duration::from_secs(60);
+
 /// Has glibc hand large buffers back as they are freed. By itself it raises the size it does that from
 /// each time one is freed, up to 32 MB, and keeps twice as much free at the end of every thread's heap,
 /// which [`give_back`] can't reach: `malloc_trim` cuts the end of the main heap only. Call early in
@@ -218,7 +221,11 @@ pub(crate) fn given_back() -> usize {
 #[cfg(test)]
 mod tests {
     use engine::{AccountId, SyncEvent};
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point,
+    };
 
     use super::*;
     use crate::{Mail, Profile};
@@ -410,6 +417,126 @@ mod tests {
         cx.update(give_back_soon);
         given_back_after(cx, QUIET);
         assert_eq!([coming, open, code_given_back()], [0, 0, 0]);
+    }
+
+    /// An open window, drawn once so that it listens for the pointer.
+    fn open_window(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
+        cx.update(|cx| crate::open_inbox(None, cx));
+        cx.run_until_parked();
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        window
+    }
+
+    #[gpui_kit::test]
+    fn code_is_given_back_once_an_open_window_has_rested(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account) = in_tray(cx);
+        let window = open_window(cx);
+        let mut visual = VisualTestContext::from_window(window, cx);
+        let after = |cx: &mut TestAppContext, time| {
+            given_back_after(cx, time);
+            code_given_back()
+        };
+        let second = Duration::from_secs(1);
+        // Opening the window counts as use.
+        let opened = [after(cx, REST - second), after(cx, second)];
+        let rested = after(cx, 10 * REST);
+        assert_eq!([opened[0], opened[1], rested], [0, 1, 1]);
+        let pointer = Point::<Pixels>::default();
+        let uses: [&dyn Fn(&mut VisualTestContext); 4] = [
+            &|window| window.simulate_keystrokes("f12"),
+            &|window| window.simulate_mouse_move(pointer, None, Modifiers::default()),
+            &|window| window.simulate_click(pointer, Modifiers::default()),
+            &|window| {
+                window.simulate_event(ScrollEvent {
+                    position: pointer,
+                    delta: ScrollDelta::Lines(point(0., -1.)),
+                    ..Default::default()
+                });
+            },
+        ];
+        for (given, used) in (1..).zip(uses) {
+            used(&mut visual);
+            // Used again halfway, which starts the minute again.
+            let halfway = after(cx, REST / 2);
+            used(&mut visual);
+            let not_yet = after(cx, REST - second);
+            let at_rest = after(cx, second);
+            assert_eq!([halfway, not_yet, at_rest], [given, given, given + 1]);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn code_is_kept_while_a_sync_a_send_or_an_import_is_under_way(cx: &mut TestAppContext) {
+        let (_directory, mail, account) = in_tray(cx);
+        open_window(cx);
+        let after = |cx: &mut TestAppContext, time| {
+            given_back_after(cx, time);
+            code_given_back()
+        };
+        let importing = mail.read_with(cx, |mail, _| mail.importing());
+        let during_import = after(cx, 2 * REST);
+        drop(importing);
+        let watching = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
+        };
+        mail.update(cx, |mail, cx| {
+            let done = SyncEvent::Progress {
+                mailbox: "INBOX".into(),
+                done: 1,
+                total: 2,
+            };
+            mail.report_sync(account, done, cx);
+        });
+        let during_sync = after(cx, 2 * REST);
+        watching(cx);
+        let just_in_step = after(cx, QUIET / 2);
+        // In step already, so only the report itself holds the next check back.
+        watching(cx);
+        let not_quiet_yet = after(cx, QUIET / 2);
+        let quiet = after(cx, 2 * QUIET);
+        let synced = [during_import, during_sync, just_in_step, not_quiet_yet, quiet];
+        assert_eq!(synced, [0, 0, 0, 0, 1]);
+
+        cx.executor().allow_parking();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        mail.update(cx, |mail, _| mail.sync_with(&server));
+        watching(cx);
+        let draft = |id| engine::LocalDraft {
+            to: vec![engine::Address {
+                name: None,
+                email: "grace@example.org".into(),
+            }],
+            ..engine::LocalDraft::new(
+                id,
+                account,
+                engine::Address {
+                    name: None,
+                    email: "ada@example.org".into(),
+                },
+            )
+        };
+        mail.update(cx, |mail, cx| {
+            mail.window_used(cx);
+            mail.send(draft(1), cx).unwrap();
+        });
+        let during_send = after(cx, 2 * REST);
+        mail.update(cx, |mail, cx| {
+            mail.sent_or_not(account, 1, mail_service::Sending::Sent, cx);
+        });
+        let sent = after(cx, 2 * QUIET);
+        // Already due, and the window's `sending` never hears of it.
+        mail.update(cx, |mail, cx| {
+            mail.unsend(1, cx).unwrap();
+            mail.window_used(cx);
+            let due = std::time::SystemTime::now() - REST;
+            mail.schedule(draft(2), due, cx).unwrap();
+        });
+        let during_scheduled = after(cx, 2 * REST);
+        mail.update(cx, |mail, cx| mail.unsend(2, cx)).unwrap();
+        let taken_back = after(cx, 2 * QUIET);
+        assert_eq!([during_send, sent, during_scheduled, taken_back], [1, 2, 2, 3]);
     }
 
     #[test]

@@ -184,11 +184,19 @@ pub trait LocalStore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncEvent {
-    /// `done` of the `total` messages of `mailbox` being fetched are stored, newest first:
-    /// either its new mail, or its history, the mail it held when sync first saw it.
+    /// `done` of the `total` messages of new mail being fetched for `mailbox` are stored, newest
+    /// first.
     Progress {
         mailbox: String,
         done: usize,
+        total: usize,
+    },
+    /// Another batch of the history of `mailbox`, the mail it held when sync first saw it, is
+    /// stored: with it the store holds `stored` of the `total` messages the server has there,
+    /// new mail included, whichever connection fetched them.
+    HistoryProgress {
+        mailbox: String,
+        stored: usize,
         total: usize,
     },
     /// `mailbox` could not be synced and was skipped.
@@ -200,6 +208,10 @@ pub enum SyncEvent {
         error: Error,
         summary: String,
     },
+    /// The Inbox watcher is in step with the server except for history, which it fetches now, new
+    /// mail between its batches. Sent at most once per connection, and not when no history is
+    /// left: [`SyncEvent::Watching`] then says so at once.
+    Live,
     /// The Inbox watcher is in step with the server, history included, and waits for news.
     Watching,
     /// The Inbox watcher lost its connection, or could not open one, and tries again `after`.
@@ -465,8 +477,6 @@ struct History {
     id: MailboxId,
     uid_validity: UidValidity,
     newest_first: VecDeque<UidRange>,
-    done: usize,
-    total: usize,
 }
 
 impl History {
@@ -488,7 +498,8 @@ impl History {
         };
         let last = Uid::new(below.get() - 1).map_or(range.last(), |last| last.min(range.last()));
         let range = UidRange::new(range.first(), last).unwrap_or(range);
-        if imap.select(&self.mailbox).await?.uid_validity != self.uid_validity {
+        let selected = imap.select(&self.mailbox).await?;
+        if selected.uid_validity != self.uid_validity {
             self.newest_first.clear();
             return Ok(());
         }
@@ -500,11 +511,11 @@ impl History {
             _ => None,
         };
         store.set_history_below(self.id, below)?;
-        self.done += batch.len();
-        on_event(SyncEvent::Progress {
+        let total = usize::try_from(selected.message_count).unwrap_or(usize::MAX);
+        on_event(SyncEvent::HistoryProgress {
             mailbox: self.mailbox.clone(),
-            done: self.done,
-            total: self.total,
+            stored: store.known_uids(self.id)?.len().min(total),
+            total,
         });
         Ok(())
     }
@@ -589,9 +600,7 @@ async fn plan(
         mailbox: mailbox.name,
         id,
         uid_validity: sync.uid_validity,
-        total: missing_from(&local, &server).len(),
         newest_first,
-        done: 0,
     }))
 }
 
@@ -668,7 +677,7 @@ fn new_uid_batches(from: Uid, until: Uid) -> Vec<UidRange> {
 /// mailboxes stay current during a long history, every 10th batch also opens the mailboxes whose
 /// STATUS changed and compares the Inbox, and every mailbox is still opened 15 minutes after it
 /// last was. The history of the mailbox a wake names comes next. History a failed batch left is
-/// fetched again after the next wait.
+/// fetched again after the next wait. [`SyncEvent::Live`] says when only history is left to fetch.
 ///
 /// A failed connection is retried after the pause `pacing` sets for the failure, and pauses
 /// start over once a batch of history, IDLE or a poll has run. Returns only when the server
@@ -741,7 +750,7 @@ where
 {
     let (mut pass, mut inbox_changed, mut sweep_at) = (0_u32, false, Clock::now() + SWEEP_INTERVAL);
     let (mut history, mut backfilling, mut woke, mut batches) = (Vec::new(), false, None, 0_u32);
-    let mut sweeps = 0_u32;
+    let (mut sweeps, mut live) = (0_u32, false);
     loop {
         let (retry_at, relist) = replay_reporting(imap, store, account, on_event).await?;
         let opened = match &woke {
@@ -776,6 +785,10 @@ where
         };
         if history.is_empty() {
             history = plan_history(imap, store, account, on_event).await?;
+        }
+        if !live && !history.is_empty() {
+            on_event(SyncEvent::Live);
+            live = true;
         }
         backfilling = backfill(imap, store, &mut history, on_event).await?;
         update_stored(imap, store, account, INBOX, inbox, on_event).await?;

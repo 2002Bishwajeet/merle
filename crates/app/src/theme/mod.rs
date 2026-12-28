@@ -752,6 +752,11 @@ pub fn segment_inset() -> Pixels {
     px(2.)
 }
 
+/// The width of the calendar leaf that says the day of a meeting.
+pub fn leaf_width() -> Rems {
+    rems(48. / REM_SIZE)
+}
+
 /// The height of the bar at the reader's foot that holds Reply.
 pub fn reader_footer_height() -> Rems {
     rems(60. / REM_SIZE)

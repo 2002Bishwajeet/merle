@@ -43,7 +43,6 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 - Mark read/unread, flag, archive, move, delete (to Trash), with keyboard shortcuts.
 - Compose, reply, reply-all, forward. Plain-text compose is MVP; rich text is post-MVP. Drafts saved to the server's Drafts mailbox.
 - Send via SMTP; the sent copy is appended to Sent unless the server does it.
-- Rules (#163), per account and in order: conditions on From, To or Cc, Subject, a header, size and attachments lead to move, copy, mark read, flag, tag, delete (to Trash) or stop. They run on this computer, once on each new Inbox message after sync, and on a folder on demand. What they do syncs to the server like any other action, and a run on demand can be undone. Server-side Sieve is later.
 
 ### 3.5 Search
 - Local full-text search (FTS5) over from, to, subject and body text, results as you type (< 50 ms on 10,000 messages).
@@ -67,7 +66,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ## 4. Non-goals (for now)
 
-JMAP, Gmail/Graph APIs, Exchange/EWS, a calendar (views, CalDAV, reminders), contacts sync, web or WASM builds, mobile apps, rich-text compose, plugins. Answering meeting invitations (#825) comes after the Core milestone, before the full launch (owner, 28 Dec 2026). Inbox tabs with rules of the user's own are not mail rules (3.4): they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
+JMAP, Gmail/Graph APIs, Exchange/EWS, a calendar (views, CalDAV, reminders), contacts sync, web or WASM builds, mobile apps, rich-text compose, plugins. Mail rules (#163) and answering meeting invitations (#825) come first after the Core milestone, before the full launch (owner, 28 Dec 2026). Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
 
 ## 5. Quality bars
 

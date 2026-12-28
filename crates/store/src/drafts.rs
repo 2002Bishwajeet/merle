@@ -335,6 +335,19 @@ impl Store {
         )?)
     }
 
+    /// Whether a draft of `account` is on its way at `now`: the sender took it, or its hold is over. One
+    /// that waits for the server to be tried again isn't.
+    pub fn any_draft_going_out(&self, account: AccountId, now: SystemTime) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM drafts WHERE account_id = ?1 AND (sending = {TAKEN}
+                 OR (sending = {HELD} AND (send_at IS NULL OR send_at <= ?2))))"
+            ),
+            params![account.0, unix_seconds(now)],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The drafts of `account` for the sender to send at `now`, oldest first: it takes those
     /// whose hold ([`Store::hand_over`]) is over, so they can no longer be unsent, along with the
     /// ones it took before. Drafts that may have gone out ([`Store::uncertain_drafts`]) aren't
@@ -1299,6 +1312,24 @@ pub(crate) mod tests {
             ),
             (vec![2], vec![1, 2])
         );
+    }
+
+    #[test]
+    fn a_draft_is_on_its_way_once_due_and_until_it_waits_to_be_tried_again() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let account = AccountId(1);
+        handed_over(&mut store, 1, Some(HOLD));
+        let now = SystemTime::now();
+        let due = now + HOLD + Duration::from_secs(1);
+        let going = |store: &Store, at| store.any_draft_going_out(account, at).unwrap();
+        let held = going(&store, now);
+        let came_due = going(&store, due);
+        store.take_drafts_due(account, due).unwrap();
+        let taken = going(&store, now);
+        store.leave_waiting(account).unwrap();
+        let waiting = going(&store, due);
+        assert_eq!([held, came_due, taken, waiting], [false, true, true, false]);
     }
 
     #[test]

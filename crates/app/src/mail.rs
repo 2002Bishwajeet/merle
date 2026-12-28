@@ -13,14 +13,14 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
-    Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, UidValidity,
-    Undo, Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, AttachedFile, Attendance, Category, Credential, Error,
+    IconNumber, Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
+    Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
+    TlsMode, UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, Subscription, Task};
 use image::RgbaImage;
-use mail_mime::Attachment;
+use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Worker, draft_save, kept, put_in_place, run_rules_now, runtime,
@@ -28,7 +28,7 @@ use mail_service::{
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
-use mail_store::{AgentSend, FormerCategory, Holder, Key, PasswordError, Store, SyncLock};
+use mail_store::{AgentSend, FormerCategory, Holder, Key, Meeting, PasswordError, Store, SyncLock};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -50,8 +50,8 @@ const SUGGESTIONS: usize = 8;
 const OPENED_AGAIN: Duration = Duration::from_secs(5);
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
-/// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
-const SNIPPETS_PER_BATCH: usize = 50;
+/// How many older bodies [`Mail::read_older_bodies`] parses between its writes to the store.
+const BODIES_PER_BATCH: usize = 50;
 /// How often the store is checked for what agents did over MCP, which runs in its own process:
 /// every [`AGENT_CHECK`] for [`AGENT_AWAKE`] after the last activity seen, else every
 /// [`AGENT_IDLE_CHECK`].
@@ -66,7 +66,8 @@ pub(crate) const REPORTS_APART: Duration = Duration::from_millis(400);
 /// stopped before it answered.
 pub type ServerPage = Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>;
 
-/// How far the fetch under way has got, as the last [`SyncEvent::Progress`] said.
+/// How far the fetch under way has got, as the last [`SyncEvent::Progress`] or
+/// [`SyncEvent::HistoryProgress`] said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncProgress {
     pub mailbox: String,
@@ -473,6 +474,12 @@ pub struct Mail {
     giving_back: Option<Task<()>>,
     /// A window closed to the tray and the program's code wasn't handed back for it yet.
     pub(crate) code_unused: bool,
+    /// When a window was last used.
+    used_at: Instant,
+    /// Gives the program's code back once the open window has rested.
+    resting: Option<Task<()>>,
+    /// Held by each key import while it runs.
+    importing: Arc<()>,
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
@@ -542,6 +549,9 @@ impl Mail {
                 waking: None,
                 giving_back: None,
                 code_unused: false,
+                used_at: cx.background_executor().now(),
+                resting: None,
+                importing: Arc::default(),
                 announced_report: None,
                 owes_report: false,
                 agent_log_end: 0,
@@ -558,7 +568,7 @@ impl Mail {
             if let Err(error) = mail.store.forget_trashed_drafts() {
                 log::warn!("drafts moved to Trash weren't removed: {error}");
             }
-            mail.fill_owed_snippets(cx);
+            mail.read_older_bodies(cx);
             mail.save_owed_drafts(cx);
             mail.wake_snoozed(cx);
             mail.check_agents(cx);
@@ -870,7 +880,9 @@ impl Mail {
             });
         }
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
         cx.background_spawn(async move {
+            let _importing = importing;
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
             openpgp::import_public_key(&mut store, &armored)
         })
@@ -886,7 +898,9 @@ impl Mail {
         cx: &App,
     ) -> Task<Result<PublicKey, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
         cx.background_spawn(async move {
+            let _importing = importing;
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
             mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
                 "Couldn't import the key. Check its passphrase, and that it is an armored secret key."
@@ -911,7 +925,9 @@ impl Mail {
     /// store connection of its own.
     pub fn import_pkcs12(&self, path: PathBuf, password: String, cx: &App) -> Task<Result<String, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
         cx.background_spawn(async move {
+            let _importing = importing;
             let pkcs12 = std::fs::read(&path).map_err(|error| format!("Couldn't read the file: {error}."))?;
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
             smime::import_pkcs12(&mut store, &pkcs12, &password)
@@ -968,6 +984,12 @@ impl Mail {
             || !self.removing.is_empty()
             || self.ruling.is_some()
             || self.owes_report
+    }
+
+    /// A key import's hold on the mail until it is done, so that nothing counts it as at rest.
+    #[cfg(test)]
+    pub(crate) fn importing(&self) -> Arc<()> {
+        self.importing.clone()
     }
 
     /// Picks up accounts saved in the store since it was opened.
@@ -1299,11 +1321,12 @@ impl Mail {
         })
     }
 
-    /// Fills, off the UI thread and on a connection of its own so the reader never waits for it,
-    /// the snippets of bodies stored before messages had one; then lists them. It pauses after
+    /// Reads, off the UI thread and on a connection of its own so the reader never waits for it, what bodies stored by
+    /// older versions still owe: the meetings they invite to, then their snippets. Then it shows them. It pauses after
     /// each batch to let the UI thread's writes in.
-    fn fill_owed_snippets(&self, cx: &mut Context<Self>) {
-        if !self.store.owes_snippets().unwrap_or(false) {
+    fn read_older_bodies(&self, cx: &mut Context<Self>) {
+        let owes = [self.store.owes_meetings(), self.store.owes_snippets()];
+        if !owes.into_iter().any(|owes| owes.unwrap_or(false)) {
             return;
         }
         let bodies = self.bodies.clone();
@@ -1313,25 +1336,28 @@ impl Mail {
             let mut store = match bodies.own_store() {
                 Ok(store) => store,
                 Err(error) => {
-                    log::warn!("snippets of older mail weren't filled: {error}");
+                    log::warn!("older mail wasn't read: {error}");
                     return filled;
                 }
             };
-            loop {
-                match store.fill_owed_snippets(SNIPPETS_PER_BATCH) {
-                    Ok(count) => {
-                        filled |= count > 0;
-                        if count < SNIPPETS_PER_BATCH {
-                            return filled;
+            for read in [Store::note_owed_meetings, Store::fill_owed_snippets] {
+                loop {
+                    match read(&mut store, BODIES_PER_BATCH) {
+                        Ok(count) => {
+                            filled |= count > 0;
+                            if count < BODIES_PER_BATCH {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!("older mail wasn't read: {error}");
+                            break;
                         }
                     }
-                    Err(error) => {
-                        log::warn!("snippets of older mail weren't filled: {error}");
-                        return filled;
-                    }
+                    timers.timer(BATCH_PAUSE).await;
                 }
-                timers.timer(BATCH_PAUSE).await;
             }
+            filled
         });
         cx.spawn(async move |this, cx| {
             if filling.await {
@@ -1543,6 +1569,62 @@ impl Mail {
         }));
     }
 
+    /// Someone used the window, or it opened: once nobody has for [`memory::REST`] and the mail is
+    /// quiet, the program's code is given back, once until the window is used again.
+    pub(crate) fn window_used(&mut self, cx: &mut Context<Self>) {
+        // Only Linux has code to give back; elsewhere nothing needs to wake for it.
+        if !cfg!(any(all(target_os = "linux", target_env = "gnu"), test)) {
+            return;
+        }
+        self.used_at = cx.background_executor().now();
+        if self.resting.is_some() {
+            return;
+        }
+        self.resting = Some(cx.spawn(async move |this, cx| {
+            let mut wait = memory::REST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                match this.update(cx, Mail::rest) {
+                    Ok(Some(longer)) => wait = longer,
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    /// Gives the code back if the window has rested and the mail is quiet, or else says when to ask again.
+    fn rest(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let unused = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(self.used_at);
+        if unused < memory::REST {
+            return Some(memory::REST - unused);
+        }
+        let reported_lately = self.giving_back.is_some();
+        let importing = Arc::strong_count(&self.importing) > 1;
+        // A scheduled or held draft comes due without passing through `sending`.
+        let going_out = self.accounts.iter().any(|state| {
+            state.worker.is_some()
+                && self
+                    .store
+                    .any_draft_going_out(state.account.id, SystemTime::now())
+                    .unwrap_or_default()
+        });
+        if self.busy() || reported_lately || importing || going_out {
+            return Some(memory::QUIET);
+        }
+        self.resting = None;
+        // With no window left, closing it gave the code back.
+        if !cx.windows().is_empty() {
+            cx.background_spawn(async {
+                memory::give_code_back();
+            })
+            .detach();
+        }
+        None
+    }
+
     /// Has the agent watcher check at once, rather than when it next would.
     pub(crate) fn look_for_agents(&self) {
         let _ = self.look_for_agents.try_send(());
@@ -1717,6 +1799,47 @@ impl Mail {
         self.store
             .set_undo_send_seconds(seconds)
             .map_err(|error| error.to_string())
+    }
+
+    /// What is known of the meeting that `invitation`, which message `id` holds, is to.
+    pub(crate) fn meeting(&self, id: MessageId, invitation: &Invitation) -> Meeting {
+        self.store
+            .meeting(id, invitation)
+            .inspect_err(|error| log::warn!("what became of a meeting can't be read: {error}"))
+            .unwrap_or_default()
+    }
+
+    /// Notes what `invitation` says of its meeting, as it was only read now that message `id` was opened.
+    pub(crate) fn note_meeting(&mut self, id: MessageId, invitation: &Invitation) {
+        if let Err(error) = self.store.note_meeting(id, invitation) {
+            log::warn!("a meeting wasn't noted: {error}");
+        }
+    }
+
+    /// Sends `draft` as [`Mail::send`] does, with `calendar`, which says the user's `answer` to the `invitation`
+    /// message `id` holds, and remembers it.
+    pub(crate) fn send_attendance(
+        &mut self,
+        mut draft: LocalDraft,
+        calendar: &NewAttachment,
+        (id, invitation): (MessageId, &Invitation),
+        answer: Attendance,
+        cx: &mut Context<Self>,
+    ) -> Result<Duration, String> {
+        let kept = self
+            .store
+            .keep_file(&calendar.content_type, calendar.data.as_slice())
+            .map_err(|error| error.to_string())?;
+        draft.attachments = vec![AttachedFile {
+            path: String::new(),
+            name: calendar.name.clone(),
+            size: calendar.data.len() as u64,
+            kept: Some(kept),
+        }];
+        self.store
+            .answer_meeting(id, invitation, answer, draft.id)
+            .map_err(|error| error.to_string())?;
+        self.send(draft, cx)
     }
 
     /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or
@@ -2618,9 +2741,15 @@ impl Mail {
                     let mut progress = None;
                     let status = Status::after(&event, self.is_pop3(account));
                     match event {
-                        SyncEvent::Progress { mailbox, done, total } => {
+                        SyncEvent::Progress { mailbox, done, total }
+                        | SyncEvent::HistoryProgress {
+                            mailbox,
+                            stored: done,
+                            total,
+                        } => {
                             progress = Some(self.counted(account, SyncProgress { mailbox, done, total }));
                         }
+                        SyncEvent::Live => self.set_failing_since(account, None),
                         SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
                         SyncEvent::Refused { summary, .. } => {
                             cx.emit(MailEvent::Problem(summary));
@@ -2790,10 +2919,9 @@ impl Mail {
     /// How much of `mailbox` is here while sync has older mail of it left to fetch. A total of 0
     /// means the server hasn't said how much it holds.
     ///
-    /// Sync reports a fetch it takes up again from 0 of what was missing then, and new mail on its
-    /// own, so the mailbox's count is the larger of what is `reported` and what the store holds.
-    /// It never goes back, even when mail is deleted meanwhile, unless it was full: then the
-    /// server holds more than it had said.
+    /// Sync reports new mail on its own, so the mailbox's count is the larger of what is `reported`
+    /// and what the store holds. It never goes back, even when mail is deleted meanwhile, unless it
+    /// was full: then the server holds more than it had said.
     pub(crate) fn history(
         &mut self,
         account: AccountId,
@@ -3247,6 +3375,39 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_account_back_online_syncs_while_its_older_mail_arrives(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let (states, counted) = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 15).unwrap();
+            mail.reload(cx);
+            let lost = SyncEvent::Retrying {
+                after: Duration::from_secs(1),
+                error: Error::Network("reset".into()),
+            };
+            let older = SyncEvent::HistoryProgress {
+                mailbox: "INBOX".into(),
+                stored: 12_000,
+                total: 80_000,
+            };
+            let states = [lost, SyncEvent::Live, older].map(|event| {
+                mail.report_sync(account, event, cx);
+                let state = &mail.accounts[0];
+                (state.status.clone(), state.failing_since.is_some())
+            });
+            (states, mail.accounts[0].progress.as_ref().map(SyncProgress::line))
+        });
+        assert_eq!(
+            states,
+            [
+                (Status::Offline, true),
+                (Status::Syncing, false),
+                (Status::Syncing, false)
+            ]
+        );
+        assert_eq!(counted.as_deref(), Some("Fetching Inbox · 12,000 of 80,000"));
+    }
+
+    #[gpui_kit::test]
     fn a_pop3_inboxs_count_never_goes_back_between_sessions(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3685,7 +3846,7 @@ pub(crate) mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
         let mut store = Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
+        crate::demo::seed(&mut store, BODIES_PER_BATCH + 10).unwrap();
         store.forget_snippets().unwrap();
         drop(store);
         let snippets = |mail: &Mail| {

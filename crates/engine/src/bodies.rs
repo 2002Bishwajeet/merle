@@ -763,13 +763,13 @@ fn without_mime_fields(header: &[u8]) -> Vec<u8> {
 
 /// A part left on the server, `header` being its MIME header: that header, with the size the
 /// part has decoded as the RFC 2183 `size` parameter of its Content-Disposition, and an empty
-/// body.
+/// body. The size is at least 1, as a part said to have 0 bytes reads as empty, not as left out.
 fn left_out(header: &[u8], part: &BodyPart) -> Vec<u8> {
     let fields = fields(header);
     let field = |name| fields.iter().find(|f| is_named(f, name));
     let base64 = field("Content-Transfer-Encoding")
         .is_some_and(|f| f.to_ascii_lowercase().windows(6).any(|w| w == b"base64"));
-    let size = if base64 { part.size / 4 * 3 } else { part.size };
+    let size = if base64 { part.size / 4 * 3 } else { part.size }.max(1);
     let mut out = Vec::new();
     if field("Content-Type").is_none() {
         out.extend_from_slice(format!("Content-Type: {}\r\n", part.content_type).as_bytes());
@@ -1231,6 +1231,15 @@ mod tests {
             left,
             b"Content-Type: image/png\r\nContent-Disposition: inline; size=9\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn left_out_part_the_server_gives_no_size_is_not_announced_as_empty() {
+        let encoded = b"Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        for (header, size) in [(&b""[..], 0), (encoded, 0), (encoded, 3)] {
+            let left = String::from_utf8(left_out(header, &leaf("image/png", size))).unwrap();
+            assert!(left.contains("inline; size=1\r\n"), "{size}: {left}");
+        }
     }
 
     #[test]

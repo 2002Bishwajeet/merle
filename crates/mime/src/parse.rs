@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{Address, Envelope, HeaderMarks, header_fields, list_id};
 use mail_parser::{AddressList, Charset, Encoding, Message, MessageParser, MessagePart, PartKind};
 
+use crate::invitation::{Invitation, MAX_CALENDAR_BYTES};
 use crate::rich::escape_html;
 use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
@@ -32,6 +33,8 @@ pub struct ParsedMessage {
     pub protected_headers: bool,
     /// How to leave the mailing list it came from, when its header says.
     pub unsubscribe: Option<Unsubscribe>,
+    /// The meeting it invites to, changes or cancels. Its calendar part is among the attachments too.
+    pub invitation: Option<Box<Invitation>>,
 }
 
 impl ParsedMessage {
@@ -114,6 +117,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     let root = message.root_part();
     let pgp = pgp_mime(&root).or_else(|| text.as_deref().and_then(inline_pgp));
     let fields = header_fields(raw);
+    let invitation = attachments.iter().find_map(invitation).map(Box::new);
     ParsedMessage {
         envelope: Envelope {
             from: addresses(message.from()),
@@ -145,6 +149,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         protected_part: protected_part(root),
         protected_headers: root.content_type().is_some_and(|ct| ct.attribute("hp").is_some()),
         unsubscribe: Unsubscribe::from_fields(&fields),
+        invitation,
     }
 }
 
@@ -259,9 +264,19 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
             Encoding::QuotedPrintable => TransferEncoding::QuotedPrintable,
             Encoding::None => TransferEncoding::Plain,
         },
-        stored: decoded > 0 || announced.is_none(),
+        stored: decoded > 0 || announced.is_none_or(|size| size == 0),
         body: offset(part.offset_body())..offset(part.offset_end()),
     }
+}
+
+/// The invitation a `text/calendar` part holds (RFC 6047 §2.4).
+fn invitation(part: &MessagePart<'_>) -> Option<Invitation> {
+    if !part.is_content_type("text", "calendar") || part.decoded_len() > MAX_CALENDAR_BYTES {
+        return None;
+    }
+    let parameter = |name| part.content_type().and_then(|ct| ct.attribute(name));
+    let text = decode_text(parameter("charset"), &content(part));
+    Invitation::read(&text, parameter("method"), path(part))
 }
 
 fn offset(at: impl TryInto<usize>) -> usize {
@@ -344,9 +359,11 @@ fn drops_final_equals(part: &MessagePart<'_>) -> bool {
             == 1
 }
 
-/// The RFC 2183 `size` parameter of the part's Content-Disposition.
+/// The RFC 2183 `size` parameter of the part's Content-Disposition: the last of several, as the
+/// engine adds its own after the sender's to a part it leaves on the server.
 fn announced_size(part: &MessagePart<'_>) -> Option<usize> {
-    let size = part.content_disposition()?.attribute("size")?;
+    let mut parameters = part.content_disposition()?.attributes();
+    let (_, size) = parameters.rfind(|(name, _)| *name == "size")?;
     size.trim().parse().ok()
 }
 
@@ -903,6 +920,43 @@ mod tests {
         ]));
         let sizes: Vec<_> = msg.attachments.iter().map(|a| (a.size, a.stored)).collect();
         assert_eq!(sizes, [(3_145_728, false)]);
+    }
+
+    #[test]
+    fn attachment_is_stored_only_when_the_message_holds_its_content() {
+        let stored = |disposition: &str, content: &str| {
+            let msg = parse(&crlf(&[
+                "Content-Type: multipart/mixed; boundary=b",
+                "",
+                "--b",
+                "Content-Type: application/pdf",
+                &format!("Content-Disposition: attachment{disposition}"),
+                "",
+                content,
+                "--b--",
+            ]));
+            (msg.attachments[0].size, msg.attachments[0].stored)
+        };
+        assert_eq!(
+            [
+                stored("", "%PDF"),
+                stored("; size=900", "%PDF"),
+                stored("; size=900", ""),
+                stored("; size=unknown;\r\n size=900", ""),
+                stored("; size=0;\r\n size=900", ""),
+                stored("", ""),
+                stored("; size=0", ""),
+            ],
+            [
+                (4, true),
+                (4, true),
+                (900, false),
+                (900, false),
+                (900, false),
+                (0, true),
+                (0, true),
+            ]
+        );
     }
 
     #[test]

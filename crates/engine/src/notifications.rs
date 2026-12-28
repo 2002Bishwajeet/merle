@@ -1334,7 +1334,7 @@ mod tests {
             }
         };
         let on_event = |event: SyncEvent| match event {
-            SyncEvent::Progress { done: 200, .. } => {
+            SyncEvent::HistoryProgress { stored: 200, .. } => {
                 server.deliver("INBOX", LUNCH).unwrap();
             }
             SyncEvent::Watching => server.fail_next("idle", Error::Network("reset".into())),

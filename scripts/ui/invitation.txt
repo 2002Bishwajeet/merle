@@ -1,0 +1,59 @@
+# A meeting invitation as Google sends one: the card over the body says what, when, where and who, and whom an
+# answer goes to. Accepted, it can be undone for ten seconds, and the undo leaves nothing behind. Then the
+# organiser moves the meeting: the first invitation shows the new time and offers no answer, the newest does. Then
+# it is cancelled, and none does. Light and dark, and in a window of one pane.
+resize 1280x800
+seed 1
+synced
+deliver invitation
+wait-idle
+key k
+wait-idle
+expect-label message-body Invitation: Rehearsal for the spring concert @ Tue 12 Jan 2027
+expect invitation
+expect-label answer-goes-to Your answer goes to marek@choir.example
+expect-gone open-attachment-0
+appearance light
+screenshot invitation-01-asked-light.png
+appearance dark
+screenshot invitation-01-asked-dark.png
+resize 900x700
+wait-idle
+key enter
+wait-idle
+expect answer-accept
+appearance dark
+screenshot invitation-01-asked-900x700-dark.png
+appearance light
+screenshot invitation-01-asked-900x700-light.png
+resize 1280x800
+wait-idle
+appearance dark
+click answer-accept
+wait 300
+expect-label answer-goes-to You accepted. A new answer goes to marek@choir.example
+screenshot invitation-02-accepted-dark.png
+appearance light
+screenshot invitation-02-accepted-light.png
+click undo
+wait 500
+expect-label answer-goes-to Your answer goes to marek@choir.example
+deliver invitation-update
+wait-idle
+expect-gone answer-accept
+expect-gone open-in-calendar
+screenshot invitation-03-superseded-light.png
+appearance dark
+screenshot invitation-03-superseded-dark.png
+key k
+wait-idle
+expect answer-accept
+deliver invitation-cancel
+wait-idle
+key k
+wait-idle
+expect invitation
+expect-gone answer-accept
+screenshot invitation-04-cancelled-dark.png
+appearance light
+screenshot invitation-04-cancelled-light.png
