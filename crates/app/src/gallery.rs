@@ -299,16 +299,16 @@ impl Gallery {
                         error_line("Not saved: the disk is full", cx).into_any_element(),
                     )),
                 Row::new("One of a few").control(choice_menu(
-                    menu_button("part-menu", "One of a few", MENU[parts.menu], cx),
+                    menu_button("part-menu", &"One of a few".into(), MENU[parts.menu], cx),
                     MENU.iter()
                         .map(|&name| (format!("part-menu-{name}").to_lowercase().into(), name.into()))
                         .collect(),
                     Some(parts.menu),
                     Self::choose(|parts, at| parts.menu = at, cx),
                 )),
-                Row::new("One of a few, not now")
-                    .disabled(true)
-                    .control(menu_button("part-menu-disabled", "Not now", MENU[0], cx).disabled(true)),
+                Row::new("One of a few, not now").disabled(true).control(
+                    menu_button("part-menu-disabled", &"Not now".into(), MENU[0], cx).disabled(true),
+                ),
             ],
             cx,
         );
@@ -352,7 +352,7 @@ impl Gallery {
         v_flex()
             .w_full()
             .gap(space.xl)
-            .child(view_title("A settings view", true, cx))
+            .child(view_title("A settings view".into(), true, cx))
             .child(
                 h_flex()
                     .w_full()

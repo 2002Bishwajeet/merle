@@ -146,7 +146,7 @@ pub(crate) fn account_button(
     let button = Button::new("account")
         .ghost()
         .track_focus(focus)
-        .accessibility_label("Accounts");
+        .accessibility_label(text!("accounts.title"));
     let button = match &head {
         Some(card) => {
             let urgent = card.trouble.as_ref().filter(|trouble| trouble.urgent);
@@ -188,7 +188,7 @@ pub(crate) fn account_button(
         }
         None => button
             .icon(Icon::new(IconName::CircleUser))
-            .hint(Hint::new("Accounts"), cx),
+            .hint(Hint::new(text!("accounts.title")), cx),
     };
     button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
         let show = |card: &Card| {
@@ -269,7 +269,7 @@ fn photo_item(account: AccountId, inbox: &WeakEntity<Inbox>) -> PopupMenuItem {
     settings::item(
         "account-photo".to_owned(),
         IconName::Image,
-        "Your photo\u{2026}",
+        text!("accounts.your_photo"),
         false,
     )
     .on_click(move |_, window, cx| {
@@ -292,8 +292,12 @@ fn add_item() -> PopupMenuItem {
             .rounded(theme.radius_full())
             .bg(theme.muted)
             .child(Icon::new(IconName::Plus));
-        menu_row(plus, div().text_role(TextRole::List).child("Add account"), cx)
+        menu_row(
+            plus,
+            div().text_role(TextRole::List).child(text!("accounts.add")),
+            cx,
+        )
     })
-    .accessibility_label("Add account")
+    .accessibility_label(text!("accounts.add"))
     .action(Box::new(AddAccount))
 }

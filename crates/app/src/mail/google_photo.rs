@@ -236,7 +236,7 @@ impl Mail {
             let png = middle_png(picture)?;
             self.store
                 .set_google_photo(account, &png, true)
-                .map_err(|error| error.to_string())?;
+                .map_err(crate::reasons::said)?;
             self.show_photo(account, Photo::decode(&png), cx);
         }
         Ok(())

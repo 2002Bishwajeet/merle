@@ -22,7 +22,7 @@ use super::controls::{Group, Row, Standing, labelled, reveal, rows};
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, error_line, initial, muted_line, page_field, small_button};
-use crate::dates;
+use crate::format;
 use crate::gravatar::Missing;
 use crate::mail::{AccountState, Status};
 use crate::photo::Photo;
@@ -74,7 +74,7 @@ impl SettingsScreen {
             .h(theme::accounts::settings_add_height())
             .px(space.sm)
             .rounded(theme::accounts::control_radius())
-            .accessibility_label("Add account")
+            .accessibility_label(text!("accounts.add"))
             .child(
                 h_flex()
                     .gap(space.md)
@@ -89,7 +89,7 @@ impl SettingsScreen {
                             .bg(theme.muted)
                             .child(Icon::new(IconName::Plus)),
                     )
-                    .child(div().text_role(TextRole::Label).child("Add account")),
+                    .child(div().text_role(TextRole::Label).child(text!("accounts.add"))),
             )
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::AddAccount)));
         h_flex().child(button).into_any_element()
@@ -110,10 +110,12 @@ impl SettingsScreen {
         let status = match (&trouble, state.synced_at) {
             (Some(trouble), _) => trouble.text.to_string(),
             (None, Some(at)) if state.status == Status::UpToDate => {
-                let at = dates::short(at, SystemTime::now(), &TimeZone::system());
-                format!("Updated {at}")
+                let at = format::short(at, SystemTime::now(), &TimeZone::system());
+                text!("accounts.updated", at = at).into()
             }
-            _ => state.status_line().unwrap_or_else(|| "Up to date".to_owned()),
+            _ => state
+                .status_line()
+                .unwrap_or_else(|| text!("accounts.up_to_date").to_string()),
         };
         let named = title != email;
         let spoken = match named {
@@ -336,8 +338,8 @@ impl SettingsScreen {
                     .child(Icon::new(IconName::Camera)),
             );
         let failed = self.failed(&account_id(id), cx);
-        let label = "Name others see";
-        let field = page_field(&open.name, false, failed.is_some(), window, cx).aria_label(label);
+        let label = text!("accounts.name_others_see");
+        let field = page_field(&open.name, false, failed.is_some(), window, cx).aria_label(label.clone());
         let name = div()
             .id("account-name")
             .test_support()
@@ -357,9 +359,13 @@ impl SettingsScreen {
                 .gap(space.md)
                 .child(labelled(label, name, cx).children(failed))
                 .child(
-                    small_button(format!("photo-account-{}", id.0), "Change photo\u{2026}", cx)
-                        .track_focus(&open.photo)
-                        .on_click(cx.listener(|this, _, window, cx| this.change_photo(window, cx))),
+                    small_button(
+                        format!("photo-account-{}", id.0),
+                        text!("accounts.change_photo"),
+                        cx,
+                    )
+                    .track_focus(&open.photo)
+                    .on_click(cx.listener(|this, _, window, cx| this.change_photo(window, cx))),
                 ),
         )
     }
@@ -368,12 +374,9 @@ impl SettingsScreen {
     fn on_gravatar(&self, state: &AccountState, cx: &Context<Self>) -> Row {
         let id = state.account.id;
         let (found, line) = match state.on_gravatar().map(|answered| answered.photo.is_some()) {
-            Some(true) => (true, "Found for this address. Change it at gravatar.com."),
-            Some(false) => (false, "Not found."),
-            None => (
-                false,
-                "Not looked up yet. Looking sends a code made from this address to gravatar.com.",
-            ),
+            Some(true) => (true, text!("accounts.gravatar_found")),
+            Some(false) => (false, text!("accounts.gravatar_none")),
+            None => (false, text!("accounts.gravatar_not_asked")),
         };
         let lookup = self.lookups.get(&id);
         let failed = match lookup {
@@ -386,26 +389,26 @@ impl SettingsScreen {
             ),
             _ => None,
         };
-        Row::new("On Gravatar")
+        Row::new(text!("accounts.on_gravatar"))
             .note(
                 div()
                     .id(SharedString::from(format!("on-gravatar-{}", id.0)))
                     .test_support()
-                    .aria_label(line)
+                    .aria_label(line.clone())
                     .child(line),
             )
             .failed(failed)
             .map(|row| match found {
                 true => row.state(Standing {
                     icon: Some(IconName::CircleCheck),
-                    words: "On".into(),
+                    words: text!("accounts.gravatar_on"),
                     needs: false,
                 }),
                 false => {
                     let looking = matches!(lookup, Some(Check::Running));
                     let label = match looking {
-                        true => "Looking\u{2026}",
-                        false => "Look now",
+                        true => text!("accounts.looking"),
+                        false => text!("accounts.look_now"),
                     };
                     let email = state.email();
                     row.control(
@@ -454,15 +457,11 @@ impl SettingsScreen {
             .w_full()
             .gap(space.sm)
             .child(
-                small_button(
-                    format!("edit-account-{}", id.0),
-                    "Servers and password\u{2026}",
-                    cx,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::EditAccount(id)))),
+                small_button(format!("edit-account-{}", id.0), text!("accounts.servers"), cx)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::EditAccount(id)))),
             )
             .child(
-                small_button(format!("test-account-{}", id.0), "Test the connection", cx)
+                small_button(format!("test-account-{}", id.0), text!("accounts.test"), cx)
                     .disabled(testing)
                     .on_click(cx.listener(move |this, _, _, cx| this.check(id, cx))),
             )
@@ -474,7 +473,7 @@ impl SettingsScreen {
                     .px(space.sm)
                     .mr(-space.sm)
                     .rounded(theme::accounts::small_radius())
-                    .label("Remove\u{2026}")
+                    .label(text!("accounts.remove"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The dialog gives the focus back, and this button may be gone by then.
                         this.focus.focus(window, cx);
@@ -487,11 +486,8 @@ impl SettingsScreen {
     fn check_line(&self, account: AccountId, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
         let (line, colour): (SharedString, _) = match self.checks.get(&account)? {
-            Check::Running => ("Connecting\u{2026}".into(), theme.muted_foreground),
-            Check::Passed => (
-                "Connected. The server accepted the login.".into(),
-                theme.muted_foreground,
-            ),
+            Check::Running => (text!("accounts.connecting"), theme.muted_foreground),
+            Check::Passed => (text!("accounts.connected"), theme.muted_foreground),
             Check::Failed(error) => (error.clone(), theme.danger),
         };
         Some(
@@ -511,15 +507,15 @@ fn seen_by(state: &AccountState, cx: &App) -> Div {
     let space = theme.spacing_tokens();
     let (seen_as, email) = (state.seen_as(), state.email());
     let letter = initial(&seen_as);
-    let sees = |key: &str, who: &'static str, photo: Option<Photo>| {
+    let sees = |key: &str, who: SharedString, photo: Option<Photo>| {
         let sight = match photo {
-            Some(_) => "See your photo".to_owned(),
-            None => format!("See \u{201c}{letter}\u{201d}"),
+            Some(_) => text!("accounts.sees_photo"),
+            None => text!("accounts.sees_letter", letter = letter),
         };
         h_flex()
             .id(SharedString::from(format!("seen-by-{key}")))
             .test_support()
-            .aria_label(format!("{who}: {sight}"))
+            .aria_label(text!("accounts.who_sees", who = who, sight = sight))
             .flex_1()
             .min_w_0()
             .gap(space.md)
@@ -548,18 +544,15 @@ fn seen_by(state: &AccountState, cx: &App) -> Div {
         .py(space.lg)
         .rounded(theme.radius_lg)
         .bg(theme.muted)
-        .child(muted_line(
-            "Email carries no photo, so each person's app looks for one.",
-            cx,
-        ))
+        .child(muted_line(text!("accounts.no_photo_in_mail"), cx))
         .child(
             h_flex()
                 .w_full()
                 .items_start()
                 .gap(space.lg)
-                .child(sees("gravatar", "Apps that ask Gravatar", on_gravatar))
-                .child(sees("key", "People with your key", None))
-                .child(sees("others", "Everyone else", None)),
+                .child(sees("gravatar", text!("accounts.apps_ask_gravatar"), on_gravatar))
+                .child(sees("key", text!("accounts.people_with_key"), None))
+                .child(sees("others", text!("accounts.everyone_else"), None)),
         )
 }
 
@@ -569,8 +562,8 @@ fn account_id(account: AccountId) -> SharedString {
 }
 
 /// A menu item found by `id`, in `error` when it destroys something.
-pub(crate) fn item(id: String, icon: IconName, label: &'static str, destroys: bool) -> PopupMenuItem {
-    let id = SharedString::from(id);
+pub(crate) fn item(id: String, icon: IconName, label: SharedString, destroys: bool) -> PopupMenuItem {
+    let (id, shown) = (SharedString::from(id), label.clone());
     PopupMenuItem::element(move |_, cx| {
         let theme = cx.theme();
         h_flex()
@@ -580,7 +573,7 @@ pub(crate) fn item(id: String, icon: IconName, label: &'static str, destroys: bo
             .gap(theme.spacing_tokens().sm)
             .when(destroys, |item| item.text_color(theme.danger))
             .child(Icon::new(icon))
-            .child(label)
+            .child(shown.clone())
     })
     .accessibility_label(label)
 }

@@ -13,7 +13,7 @@ use jiff::civil::{Time, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{RoundMode, ToSpan as _, Unit, ZonedDateTimeRound};
 
-use crate::dates;
+use crate::format;
 use crate::theme::{StyledText as _, TextRole};
 
 const CUSTOM: &str = "Pick a date and time\u{2026}";
@@ -26,7 +26,7 @@ type OnPick = Rc<dyn Fn(SystemTime, &mut Window, &mut App)>;
 /// to the hour, while that is still today; tomorrow morning; and next week, the Monday after
 /// tomorrow, in the morning.
 pub(crate) fn presets(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, SystemTime)> {
-    let Some(now) = dates::local(now, zone) else {
+    let Some(now) = format::local(now, zone) else {
         return Vec::new();
     };
     let on_the_hour = ZonedDateTimeRound::new()
@@ -72,7 +72,7 @@ pub(crate) fn pick(
     window.open_dialog(cx, move |dialog, _, _| {
         let items: Vec<_> = presets
             .iter()
-            .map(|&(label, at)| item(label, dates::when(at, now, &zone)))
+            .map(|&(label, at)| item(label, format::when(at, now, &zone)))
             .chain([item(CUSTOM, String::new())])
             .collect();
         let (presets, on_pick) = (presets.clone(), on_pick.clone());
@@ -110,7 +110,7 @@ fn item(label: &'static str, when: String) -> CommandItem {
 /// A day on a calendar, from today on, and a time, tomorrow morning to start with.
 fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut Window, cx: &mut App) {
     let zone = TimeZone::system();
-    let Some(today) = dates::local(SystemTime::now(), &zone).map(|now| now.date()) else {
+    let Some(today) = format::local(SystemTime::now(), &zone).map(|now| now.date()) else {
         return;
     };
     let calendar = cx.new(|cx| {
@@ -122,7 +122,7 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
         calendar
     });
     let time = cx.new(|cx| {
-        let mut time = TimeFieldState::new(window, cx);
+        let mut time = TimeFieldState::new(window, cx).hour_cycle(format::hour_cycle());
         time.set_time(MORNING, window, cx);
         time
     });
@@ -188,8 +188,8 @@ mod tests {
         presets(now, zone)
             .into_iter()
             .filter_map(|(label, at)| {
-                let at = dates::local(at, zone)?;
-                Some((label, at.strftime("%b %-d, %Y, %H:%M").to_string()))
+                let at = format::local(at, zone)?;
+                Some((label, at.datetime().to_string()))
             })
             .collect()
     }
@@ -199,9 +199,9 @@ mod tests {
         assert_eq!(
             shown(thursday(10, 20), &TimeZone::UTC),
             [
-                ("Later today", "Dec 10, 2026, 14:00".into()),
-                ("Tomorrow", "Dec 11, 2026, 08:00".into()),
-                ("Next week", "Dec 14, 2026, 08:00".into()),
+                ("Later today", "2026-12-10T14:00:00".into()),
+                ("Tomorrow", "2026-12-11T08:00:00".into()),
+                ("Next week", "2026-12-14T08:00:00".into()),
             ]
         );
     }
@@ -229,7 +229,7 @@ mod tests {
         let india = TimeZone::fixed(Offset::from_seconds(5 * 3600 + 1800).unwrap());
         assert_eq!(
             shown(thursday(17, 0), &india)[0],
-            ("Tomorrow", "Dec 11, 2026, 08:00".into())
+            ("Tomorrow", "2026-12-11T08:00:00".into())
         );
     }
 }

@@ -197,12 +197,8 @@ pub enum SyncEvent {
     /// `mailbox` could not be synced and was skipped.
     Failed { mailbox: String, error: Error },
     /// The server refused a queued action, or turned it away for now too often, and it was given
-    /// up ([`LocalStore::give_up`]). `summary` says so for the user ([`Action::refusal`]).
-    Refused {
-        action: Action,
-        error: Error,
-        summary: String,
-    },
+    /// up ([`LocalStore::give_up`]). [`Refusal::of`](crate::Refusal::of) the error says why.
+    Refused { action: Action, error: Error },
     /// The Inbox watcher is in step with the server except for history, which it fetches now, new
     /// mail between its batches. Sent at most once per connection, and not when no history is
     /// left: [`SyncEvent::Watching`] then says so at once.
@@ -923,12 +919,7 @@ async fn replay_reporting(
 ) -> Result<(Option<SystemTime>, bool)> {
     let replayed = replay(imap, store, account).await;
     for (action, error) in replayed.refused {
-        let summary = action.refusal(&error);
-        on_event(SyncEvent::Refused {
-            action,
-            error,
-            summary,
-        });
+        on_event(SyncEvent::Refused { action, error });
     }
     if let Some(error) = replayed.stopped {
         return Err(error);

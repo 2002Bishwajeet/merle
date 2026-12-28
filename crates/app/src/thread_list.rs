@@ -28,7 +28,7 @@ use crate::components::{Hint, Hinted as _, LoadingRows, MessageRow, ROW_GROUP, c
 use crate::mail::Mail;
 use crate::quiet::Quiet;
 use crate::theme::{self, StyledText as _, TextRole};
-use crate::{dates, labels};
+use crate::{format, labels};
 
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
@@ -91,7 +91,7 @@ pub(crate) fn days(dates: impl IntoIterator<Item = Option<SystemTime>>, zone: &T
         if same_day {
             continue;
         }
-        let local = date.and_then(|date| dates::local(date, zone));
+        let local = date.and_then(|date| format::local(date, zone));
         start = local
             .as_ref()
             .and_then(|local| local.start_of_day().ok())
@@ -608,7 +608,7 @@ impl ThreadList {
     fn closing_row(&self, leaving: &Leaving, left: Pixels, cx: &App) -> Div {
         let density = crate::settings::density(cx);
         let date = leaving.row.date;
-        let date = date.map_or_default(|date| dates::time(date, &self.zone));
+        let date = date.map_or_default(|date| format::time(date, &self.zone));
         div().w_full().h(left).overflow_hidden().child(
             div()
                 .h(theme::message_row_height(density))
@@ -875,7 +875,7 @@ impl ListDelegate for ThreadList {
         let day = self.days.get(section)?;
         let label = day.date.map_or_else(
             || "No date".to_owned(),
-            |date| dates::day(date, self.now, &self.zone),
+            |date| format::day(date, self.now, &self.zone),
         );
         let moved = self
             .leaving
@@ -927,7 +927,7 @@ impl ListDelegate for ThreadList {
             let envelope = &hit.summary.envelope;
             let date = envelope
                 .date
-                .map_or_default(|date| dates::short(date, now, &zone));
+                .map_or_default(|date| format::short(date, now, &zone));
             let id = format!(
                 "server/{}/{}/{}",
                 hit.account.0,
@@ -947,10 +947,10 @@ impl ListDelegate for ThreadList {
         if let Some((draft, state)) = self.draft(at) {
             let to = || draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
             let (id, date) = match state {
-                DraftState::KeptHere(saved) => ("kept-here", dates::time(saved, &zone)),
+                DraftState::KeptHere(saved) => ("kept-here", format::time(saved, &zone)),
                 DraftState::Goes(departure) => {
                     let goes = match departure {
-                        Departure::At(at) => dates::when(at, now, &zone),
+                        Departure::At(at) => format::when(at, now, &zone),
                         Departure::WhenOnline => "When online".to_owned(),
                         Departure::OnItsWay => "Sending".to_owned(),
                     };
@@ -989,9 +989,9 @@ impl ListDelegate for ThreadList {
         let date = match &self.rows {
             Rows::Snoozed(rows) => rows
                 .get(at)
-                .map_or_default(|(_, until)| dates::when(*until, now, &zone)),
-            Rows::Threads(_) | Rows::Drafts(_) => row.date.map_or_default(|date| dates::time(date, &zone)),
-            _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
+                .map_or_default(|(_, until)| format::when(*until, now, &zone)),
+            Rows::Threads(_) | Rows::Drafts(_) => row.date.map_or_default(|date| format::time(date, &zone)),
+            _ => row.date.map_or_default(|date| format::short(date, now, &zone)),
         };
         let id = row.message.0;
         let (above, below) = self.marked_beside(at);

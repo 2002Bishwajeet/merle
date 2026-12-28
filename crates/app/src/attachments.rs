@@ -12,7 +12,7 @@ use image::{Frame, RgbaImage};
 use mail_mime::{Attachment, ParsedMessage, SanitizedHtml, TransferDecoder, TransferEncoding};
 use mail_render::Bytes;
 
-use crate::compose::format_size;
+use crate::format;
 use crate::thumbnail::thumbnail;
 
 /// The side, in physical pixels, a preview is decoded to fit: a reader tile at scale 2.
@@ -57,7 +57,7 @@ impl File {
             .as_deref()
             .and_then(|name| Path::new(name).extension()?.to_str())
             .map_or_else(|| self.attachment.content_type.clone(), str::to_ascii_uppercase);
-        format!("{kind} · {}", format_size(self.attachment.size as u64))
+        format!("{kind} · {}", format::size(self.attachment.size as u64))
     }
 
     pub fn icon(&self) -> IconName {

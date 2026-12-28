@@ -1595,7 +1595,7 @@ async fn watcher_replays_the_queue_once_back_online() {
 }
 
 #[tokio::test]
-async fn watcher_reports_refused_actions_in_words() {
+async fn watcher_reports_refused_actions() {
     let server = server();
     deliver(&server, "INBOX", [1]);
     let mut store = open().store;
@@ -1628,7 +1628,6 @@ async fn watcher_reports_refused_actions_in_words() {
     let refused = SyncEvent::Refused {
         action: archive(&[1]),
         error: read_only,
-        summary: "Couldn't move 1 message to Archive: no permission".into(),
     };
     assert_eq!(events.first(), Some(&refused));
 }

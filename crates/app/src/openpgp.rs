@@ -20,6 +20,7 @@ use mail_service::{put_in_place, staged};
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
+use crate::reasons::said;
 use crate::smime;
 
 /// A downloaded message as the reader shows it: decrypted and checked when it is protected.
@@ -98,14 +99,11 @@ fn collect_autocrypt(
         return;
     };
     let sent = date.map_or_else(SystemTime::now, |date| date.min(SystemTime::now()));
-    let kept = key
-        .to_bytes()
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            store
-                .collect_autocrypt_key(&from.email, &bytes, sent)
-                .map_err(|error| error.to_string())
-        });
+    let kept = key.to_bytes().map_err(said).and_then(|bytes| {
+        store
+            .collect_autocrypt_key(&from.email, &bytes, sent)
+            .map_err(said)
+    });
     if let Err(error) = kept {
         log::warn!("a sender's Autocrypt key wasn't kept: {error}");
     }
@@ -169,12 +167,12 @@ pub(crate) fn usable(key: &PublicKey, does: fn(&PublicKey, &str, SystemTime) -> 
 }
 
 /// Where a key came from, as the trust line and Settings say it.
-pub fn origin_label(origin: KeyOrigin) -> &'static str {
+pub fn origin_label(origin: KeyOrigin) -> SharedString {
     match origin {
-        KeyOrigin::Imported => "imported",
-        KeyOrigin::Autocrypt => "Autocrypt",
-        KeyOrigin::Wkd => "Web Key Directory",
-        KeyOrigin::Keyserver => "keys.openpgp.org",
+        KeyOrigin::Imported => text!("keys.origin.imported"),
+        KeyOrigin::Autocrypt => "Autocrypt".into(),
+        KeyOrigin::Wkd => "Web Key Directory".into(),
+        KeyOrigin::Keyserver => "keys.openpgp.org".into(),
     }
 }
 
@@ -195,7 +193,7 @@ pub struct ContactKey {
 /// Every contact's key. Reads and checks each one, and Autocrypt adds one for every sender that
 /// offers a key: call it off the UI thread.
 pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
-    let keys = store.public_keys().map_err(|error| error.to_string())?;
+    let keys = store.public_keys().map_err(said)?;
     Ok(keys
         .into_iter()
         .filter_map(|(email, kept)| {
@@ -215,8 +213,9 @@ pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
 
 /// The key kept for a contact's `email`, armored.
 pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String> {
-    let contact = contact_key(store, email).ok_or_else(|| format!("No key is kept for {email}."))?;
-    contact.key.to_armored().map_err(|error| error.to_string())
+    let contact =
+        contact_key(store, email).ok_or_else(|| text!("keys.none_kept", email = email).to_string())?;
+    contact.key.to_armored().map_err(said)
 }
 
 /// Looks up `email`'s key online (WKD, then keys.openpgp.org) and keeps what it finds, undecided
@@ -225,62 +224,63 @@ pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String>
 pub fn find_key(store: &mut Store, client: &dyn KeyClient, email: &str) -> Result<String, String> {
     let typed = email.trim();
     let email = typed.to_lowercase();
-    let found =
-        mail_pgp::find_key(typed, client).map_err(|error| format!("Couldn't look up {email}: {error}"))?;
+    let found = mail_pgp::find_key(typed, client)
+        .map_err(|error| text!("keys.lookup_failed", email = email, error = said(error)).to_string())?;
     let Some((key, origin)) = found else {
-        return Ok(format!("No key found for {email}."));
+        return Ok(text!("keys.none_found", email = email).into());
     };
-    let bytes = key.to_bytes().map_err(|error| error.to_string())?;
-    let kept = store
-        .keep_found_key(&email, &bytes, origin)
-        .map_err(|error| error.to_string())?;
+    let bytes = key.to_bytes().map_err(said)?;
+    let kept = store.keep_found_key(&email, &bytes, origin).map_err(said)?;
     let from = origin_label(origin);
     if kept {
-        return Ok(format!(
-            "Found a key for {email} ({from}). Accept it to encrypt to them."
-        ));
+        return Ok(text!("keys.found", email = email, from = from).into());
     }
-    let had = store
+    let undecided = store
         .public_key(&email)
-        .map_err(|error| error.to_string())?
-        .filter(|had| had.acceptance == Acceptance::Undecided)
-        .map_or_else(
-            || "the one you already decided on".to_owned(),
-            |had| format!("the {} key you already have", origin_label(had.origin)),
-        );
-    Ok(format!("Found a key for {email} ({from}), but kept {had}."))
+        .map_err(said)?
+        .filter(|had| had.acceptance == Acceptance::Undecided);
+    Ok(match undecided {
+        Some(had) => text!(
+            "keys.found_kept_other",
+            email = email,
+            from = from,
+            had = origin_label(had.origin)
+        ),
+        None => text!("keys.found_decided", email = email, from = from),
+    }
+    .into())
 }
 
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
 /// any address in a user ID, so a key naming several is kept only for those without another key;
 /// a key naming one address replaces that address's key.
 pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, String> {
-    let key = PublicKey::from_armored(armored).map_err(|_| "That isn't an armored public key.".to_owned())?;
+    let key = PublicKey::from_armored(armored).map_err(|_| text!("keys.not_a_public_key").to_string())?;
     let emails = key.emails();
     if emails.is_empty() {
-        return Err("The key names no email address.".into());
+        return Err(text!("keys.names_nobody").into());
     }
     let (imported, kept): (Vec<String>, Vec<String>) = emails.iter().cloned().partition(|email| {
         emails.len() == 1
             || contact_key(store, email).is_none_or(|other| other.key.fingerprint() == key.fingerprint())
     });
     if imported.is_empty() {
-        return Err(format!(
-            "Nothing imported: {} already have other keys.",
-            kept.join(", ")
-        ));
+        return Err(text!("keys.nothing_imported", addresses = kept.join(", ")).into());
     }
-    let bytes = key.to_bytes().map_err(|error| error.to_string())?;
+    let bytes = key.to_bytes().map_err(said)?;
     for email in &imported {
-        store
-            .import_public_key(email, &bytes)
-            .map_err(|error| error.to_string())?;
+        store.import_public_key(email, &bytes).map_err(said)?;
     }
-    let note = format!("Imported the key for {}.", imported.join(", "));
-    if kept.is_empty() {
-        return Ok(note);
+    let imported = imported.join(", ");
+    Ok(match kept.is_empty() {
+        true => text!("keys.imported", addresses = imported),
+        false => text!(
+            "keys.imported_some",
+            addresses = imported,
+            others = kept.join(", ")
+        ),
     }
-    Ok(format!("{note} Kept the other keys of {}.", kept.join(", ")))
+    .into())
 }
 
 /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
@@ -292,13 +292,11 @@ pub fn back_up(
     passphrase: &str,
     to: &Path,
 ) -> Result<(), String> {
-    let keys = ReadOnlyKeys(store.secret_keys().map_err(|error| error.to_string())?);
-    let armored =
-        mail_pgp::export_secret_key(fingerprint, passphrase, &keys).map_err(|error| error.to_string())?;
-    let mut file = staged(to).map_err(|error| error.to_string())?;
-    file.write_all(armored.as_bytes())
-        .map_err(|error| error.to_string())?;
-    put_in_place(file, to).map_err(|error| error.to_string())?;
+    let keys = ReadOnlyKeys(store.secret_keys().map_err(said)?);
+    let armored = mail_pgp::export_secret_key(fingerprint, passphrase, &keys).map_err(said)?;
+    let mut file = staged(to).map_err(said)?;
+    file.write_all(armored.as_bytes()).map_err(said)?;
+    put_in_place(file, to).map_err(said)?;
     if let Err(error) = record_backup(store, fingerprint, &keys) {
         log::warn!("a key's backup was written, but its date wasn't kept: {error}");
     }
@@ -307,14 +305,12 @@ pub fn back_up(
 
 fn record_backup(store: &mut Store, fingerprint: &Fingerprint, keys: &ReadOnlyKeys) -> Result<(), String> {
     let held = mail_pgp::public_keys(keys)
-        .map_err(|error| error.to_string())?
+        .map_err(said)?
         .into_iter()
         .find(|key| key.fingerprint() == *fingerprint)
-        .ok_or("the key is gone")?;
-    let held = held.to_bytes().map_err(|error| error.to_string())?;
-    store
-        .record_key_backup(&fingerprint.0, &held)
-        .map_err(|error| error.to_string())
+        .ok_or(text!("keys.gone"))?;
+    let held = held.to_bytes().map_err(said)?;
+    store.record_key_backup(&fingerprint.0, &held).map_err(said)
 }
 
 /// How long before a key expires its owner is asked to extend it.

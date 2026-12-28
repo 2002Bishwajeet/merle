@@ -133,75 +133,63 @@ impl Action {
             | Self::DeleteMailbox { .. } => Vec::new(),
         }
     }
-
-    /// What to tell the user when the server refused the action for `error`, such as
-    /// "Couldn't move 3 messages to Archive: mailbox is over quota".
-    pub fn refusal(&self, error: &Error) -> String {
-        let what = match self {
-            Self::Flag {
-                messages,
-                mode,
-                flags,
-            } => {
-                let n = counted_messages(messages.uids.len());
-                match (mode, flags.seen, flags.flagged) {
-                    (StoreMode::Add, true, false) => format!("mark {n} as read"),
-                    (StoreMode::Remove, true, false) => format!("mark {n} as unread"),
-                    (StoreMode::Add, false, true) => format!("star {n}"),
-                    (StoreMode::Remove, false, true) => format!("unstar {n}"),
-                    _ => format!("change the flags of {n}"),
-                }
-            }
-            Self::Move { messages, to } => format!("move {} to {to}", counted_messages(messages.uids.len())),
-            Self::MoveBack { message_ids, to, .. } => {
-                format!("move {} back to {to}", counted_messages(message_ids.len()))
-            }
-            Self::Delete { messages } => format!("delete {}", counted_messages(messages.uids.len())),
-            Self::Trash { messages } => format!("move {} to Trash", counted_messages(messages.uids.len())),
-            Self::Archive { messages } => format!("archive {}", counted_messages(messages.uids.len())),
-            Self::Junk { messages, junk } => {
-                let kind = if *junk { "junk" } else { "not junk" };
-                format!("mark {} as {kind}", counted_messages(messages.uids.len()))
-            }
-            Self::AppendDraft { .. } => "save the draft".to_owned(),
-            Self::CreateMailbox { name } => format!("create the folder {name}"),
-            Self::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
-            Self::DeleteMailbox { name } => format!("delete the folder {name}"),
-        };
-        format!("Couldn't {what}: {}", reason(error))
-    }
 }
 
 /// "1 message", or "3 messages".
-pub fn counted_messages(count: usize) -> String {
+fn counted_messages(count: usize) -> String {
     match count {
         1 => "1 message".to_owned(),
         n => format!("{n} messages"),
     }
 }
 
-/// The RFC 5530 response codes a refusal names, in words.
-const REASONS: [(&str, &str); 9] = [
-    ("[ALREADYEXISTS]", "a folder with that name exists"),
-    ("[CANNOT]", "the server doesn't allow that name"),
-    ("[OVERQUOTA]", "mailbox is over quota"),
-    ("[NOPERM]", "no permission"),
-    ("[INUSE]", "mailbox is in use"),
-    ("[UNAVAILABLE]", "mailbox is unavailable"),
-    ("[TRYCREATE]", "mailbox doesn't exist"),
-    ("[NONEXISTENT]", "mailbox doesn't exist"),
-    ("[LIMIT]", "a server limit was reached"),
+/// Why the server refused an action, for the app to put in words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A mailbox with that name exists.
+    NameTaken,
+    /// The server doesn't allow that mailbox name.
+    NameNotAllowed,
+    OverQuota,
+    NoPermission,
+    InUse,
+    Unavailable,
+    NoMailbox,
+    /// A limit of the server was reached.
+    Limit,
+    /// The mailbox changed on the server since the action was queued.
+    Changed,
+    /// What the action is for isn't on the server.
+    NotFound,
+    /// The server didn't say why.
+    Unexplained,
+}
+
+/// The RFC 5530 response codes a refusal names.
+const REFUSALS: [(&str, Refusal); 9] = [
+    ("[ALREADYEXISTS]", Refusal::NameTaken),
+    ("[CANNOT]", Refusal::NameNotAllowed),
+    ("[OVERQUOTA]", Refusal::OverQuota),
+    ("[NOPERM]", Refusal::NoPermission),
+    ("[INUSE]", Refusal::InUse),
+    ("[UNAVAILABLE]", Refusal::Unavailable),
+    ("[TRYCREATE]", Refusal::NoMailbox),
+    ("[NONEXISTENT]", Refusal::NoMailbox),
+    ("[LIMIT]", Refusal::Limit),
 ];
 
-fn reason(error: &Error) -> &'static str {
-    let text = error.to_string().to_ascii_uppercase();
-    if let Some((_, reason)) = REASONS.iter().find(|(code, _)| text.contains(code)) {
-        return reason;
-    }
-    match error {
-        Error::UidValidityChanged { .. } => "the mailbox changed on the server",
-        Error::NotFound(_) => "not found on the server",
-        _ => "the server refused",
+impl Refusal {
+    /// The reason in the `error` an action failed with.
+    pub fn of(error: &Error) -> Self {
+        let text = error.to_string().to_ascii_uppercase();
+        if let Some((_, reason)) = REFUSALS.iter().find(|(code, _)| text.contains(code)) {
+            return *reason;
+        }
+        match error {
+            Error::UidValidityChanged { .. } => Self::Changed,
+            Error::NotFound(_) => Self::NotFound,
+            _ => Self::Unexplained,
+        }
     }
 }
 
@@ -654,32 +642,22 @@ mod tests {
     }
 
     #[test]
-    fn refused_archive_says_how_many_messages_and_why() {
-        let archive = Action::Move {
-            messages: inbox(&[1, 2, 3]),
-            to: "Archive".into(),
-        };
-        let over_quota = Error::Deferred("[OVERQUOTA] IMAP MOVE failed: NO mailbox full".into());
+    fn a_refusal_is_a_reason_the_app_can_put_in_words() {
+        let deferred = |text: &str| Error::Deferred(text.into());
+        let refused = [
+            deferred("[OVERQUOTA] IMAP MOVE failed: NO mailbox full"),
+            Error::Protocol("[noperm] IMAP STORE failed: NO read-only".into()),
+            Error::NotFound("1 message in Archive".into()),
+            Error::Protocol("IMAP APPEND failed: NO nope".into()),
+        ];
         assert_eq!(
-            archive.refusal(&over_quota),
-            "Couldn't move 3 messages to Archive: mailbox is over quota"
-        );
-    }
-
-    #[test]
-    fn refused_mark_as_read_of_one_message_says_so() {
-        let read = Action::Flag {
-            messages: inbox(&[1]),
-            mode: StoreMode::Add,
-            flags: Flags {
-                seen: true,
-                ..Flags::default()
-            },
-        };
-        let refused = Error::Protocol("[NOPERM] IMAP STORE failed: NO read-only".into());
-        assert_eq!(
-            read.refusal(&refused),
-            "Couldn't mark 1 message as read: no permission"
+            refused.map(|error| Refusal::of(&error)),
+            [
+                Refusal::OverQuota,
+                Refusal::NoPermission,
+                Refusal::NotFound,
+                Refusal::Unexplained
+            ]
         );
     }
 
@@ -831,27 +809,5 @@ mod tests {
         };
         run(&server, &back).await.unwrap();
         assert_eq!(keywords_in(&server, "INBOX").await, [[NOT_JUNK.to_owned()]]);
-    }
-
-    #[test]
-    fn junk_refused_says_what_was_refused() {
-        assert_eq!(
-            mark("INBOX", true).refusal(&Error::Deferred("[OVERQUOTA] NO".into())),
-            "Couldn't mark 1 message as junk: mailbox is over quota"
-        );
-    }
-
-    #[test]
-    fn refused_draft_save_without_a_known_code_says_the_server_refused() {
-        let save = Action::AppendDraft {
-            draft: 1,
-            message: Vec::new(),
-            replaces: Vec::new(),
-        };
-        let refused = Error::Protocol("IMAP APPEND failed: NO nope".into());
-        assert_eq!(
-            save.refusal(&refused),
-            "Couldn't save the draft: the server refused"
-        );
     }
 }

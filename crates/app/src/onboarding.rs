@@ -1314,7 +1314,7 @@ impl Render for FirstSync {
                         .children(densities.map(|(value, label)| {
                             segment(
                                 format!("first-sync-density-{}", value.key()),
-                                label,
+                                label.into(),
                                 value == density,
                                 cx,
                             )

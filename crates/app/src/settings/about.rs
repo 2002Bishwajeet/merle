@@ -28,15 +28,7 @@ use crate::theme::{self, StyledText as _, TextRole};
 use crate::update::{self, Offer, Updates, channel, channel_switched, check_now, restart};
 
 const CHANNEL: &str = "update-channel";
-const TAGLINE: &str = "Open code. Sealed letters. Agents by invitation.";
 const SOURCE: &str = "https://github.com/2002Bishwajeet/merle";
-/// What Merle is, before and after the link to its source code.
-const LICENCE: [&str; 2] = [
-    "Merle is French for blackbird. It is free software under AGPL-3.0-or-later, and its",
-    "is public.",
-];
-const CREDIT: &str = "Print: Charles Meryon, Le Pont-au-Change, 1854. The other etchings are from The Met, the \
-                      Rijksmuseum and the Art Institute of Chicago. All public domain.";
 
 /// What the page keeps while it shows.
 pub(super) struct About {
@@ -124,7 +116,7 @@ impl SettingsScreen {
                     .pt(space.lg)
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(muted_line(CREDIT, cx)),
+                    .child(muted_line(text!("about.credit"), cx)),
             );
         div()
             .relative()
@@ -200,7 +192,7 @@ impl SettingsScreen {
                             .test_support()
                             .max_w_full()
                             .text_role(TextRole::SectionTitle)
-                            .child(TAGLINE),
+                            .child(text!("about.tagline")),
                     ),
             )
     }
@@ -211,35 +203,44 @@ impl SettingsScreen {
         let database = self.mail.read(cx).database();
         let profile = database.parent().unwrap_or(database);
         let home = dirs::home_dir();
-        let kept = |id: &'static str, words: &'static str, path: &Path| {
-            kept_in(id, words, with_tilde(path, home.as_deref()), cx)
+        let kept = |id: &'static str, words: SharedString, path: &Path| {
+            kept_in(id, &words, with_tilde(path, home.as_deref()), cx)
         };
         let source = Button::new("about-source")
             .link()
             .h(TextRole::Chrome.line_height())
             .text_color(theme.foreground)
-            .accessibility_label("source code, on GitHub")
+            .accessibility_label(text!("about.source_on_github"))
             .child(
                 h_flex()
                     .gap(space.xs)
                     .text_role(TextRole::Chrome)
-                    .child(div().underline().child("source code"))
+                    .child(div().underline().child(text!("about.source")))
                     .child(Icon::new(IconName::ExternalLink).size(TextRole::Meta.size())),
             )
             .on_click(|_, _, cx| crate::launch::url(SOURCE, cx));
         // Word by word, so that the text wraps around the link.
-        let [before, after] = LICENCE.map(|part| part.split(' ').map(|word| muted_line(word, cx)));
+        let licence = around(&text!("about.licence"), "%{source}");
+        let words = |part: &str| -> Vec<Div> {
+            let words = part.split_whitespace();
+            words.map(|word| muted_line(word.to_owned(), cx)).collect()
+        };
+        let [before, after] = licence.map(|part| words(&part));
         let copied = self.about.as_ref().is_some_and(|about| about.copied.is_some());
         v_flex()
             .gap(space.sm)
             .child(
                 v_flex()
                     .gap(space.xs)
-                    .child(div().text_role(TextRole::SectionTitle).child("About Merle"))
+                    .child(
+                        div()
+                            .text_role(TextRole::SectionTitle)
+                            .child(text!("about.merle")),
+                    )
                     .child(
                         h_flex()
                             .id("about-licence")
-                            .aria_label(LICENCE.join(" source code "))
+                            .aria_label(text!("about.licence", source = text!("about.source")))
                             .flex_wrap()
                             .gap_x(space.xs)
                             .children(before)
@@ -250,11 +251,11 @@ impl SettingsScreen {
             .child(
                 v_flex()
                     .gap(space.xs)
-                    .child(kept("about-mail", "Your mail is encrypted in", database))
-                    .child(kept("about-logs", "Merle's log is in", &profile.join("logs")))
+                    .child(kept("about-mail", text!("about.mail_in"), database))
+                    .child(kept("about-logs", text!("about.log_in"), &profile.join("logs")))
                     .child(kept(
                         "about-crashes",
-                        "Crash reports are in",
+                        text!("about.crashes_in"),
                         &profile.join("crashes"),
                     )),
             )
@@ -263,11 +264,11 @@ impl SettingsScreen {
                     .pt(space.sm)
                     .gap(space.md)
                     .child(
-                        small_button("copy-details", "Copy details for a report", cx)
+                        small_button("copy-details", text!("about.copy_details"), cx)
                             .icon(Icon::new(IconName::Copy))
                             .on_click(cx.listener(|this, _, window, cx| this.copy_details(window, cx))),
                     )
-                    .children(copied.then(|| done("about-copied", "Copied", cx))),
+                    .children(copied.then(|| done("about-copied", text!("about.copied"), cx))),
             )
     }
 
@@ -317,7 +318,7 @@ impl SettingsScreen {
             .child(
                 v_flex()
                     .gap(space.md)
-                    .child(div().text_role(TextRole::Label).child("Which versions you get"))
+                    .child(div().text_role(TextRole::Label).child(text!("about.versions")))
                     .child(self.channels(cx))
                     .children(self.failed(CHANNEL, cx)),
             )
@@ -325,15 +326,15 @@ impl SettingsScreen {
                 div().border_t_1().border_color(theme.border).child(
                     self.switch_row(
                         "check-updates",
-                        "Update by itself",
+                        text!("about.update_by_itself"),
                         checks_updates(cx),
                         true,
                         |settings, on| settings.check_updates = on,
                         cx,
                     )
                     .note(match cx.has_global::<Updates>() {
-                        true => "Checks GitHub once a day.",
-                        false => "An installed Merle checks GitHub once a day.",
+                        true => text!("about.checks_daily"),
+                        false => text!("about.installed_checks_daily"),
                     }),
                 ),
             )
@@ -342,13 +343,25 @@ impl SettingsScreen {
     fn channels(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let followed = channel(cx);
         let channels = [
-            (UpdateChannel::Stable, "Stable", "Finished versions"),
-            (UpdateChannel::Beta, "Beta", "Early, picked for testers"),
-            (UpdateChannel::Alpha, "Alpha", "Every change, within hours"),
+            (
+                UpdateChannel::Stable,
+                text!("about.stable"),
+                text!("about.stable_line"),
+            ),
+            (UpdateChannel::Beta, text!("about.beta"), text!("about.beta_line")),
+            (
+                UpdateChannel::Alpha,
+                text!("about.alpha"),
+                text!("about.alpha_line"),
+            ),
         ];
+        let values = channels.each_ref().map(|(value, ..)| *value);
+        let chosen = values.iter().position(|&value| value == followed);
+        let choices =
+            channels.map(|(value, name, line)| Choice::new(format!("{CHANNEL}-{}", value.key()), name, line));
         let this = cx.weak_entity();
         let choose: Choose = Rc::new(move |at, _, cx| {
-            let (value, ..) = channels[at];
+            let value = values[at];
             this.update(cx, |this, cx| {
                 let saved = this.save(CHANNEL, |settings| settings.update_channel = Some(value), cx);
                 if saved && value != followed {
@@ -357,13 +370,7 @@ impl SettingsScreen {
             })
             .ok();
         });
-        radios(
-            CHANNEL,
-            channels.map(|(value, name, line)| Choice::new(format!("{CHANNEL}-{}", value.key()), name, line)),
-            channels.iter().position(|(value, ..)| *value == followed),
-            choose,
-            cx,
-        )
+        radios(CHANNEL, choices, chosen, choose, cx)
     }
 }
 
@@ -372,7 +379,7 @@ fn updates(cx: &App) -> Div {
     let space = cx.theme().spacing_tokens();
     let state = cx.try_global::<Updates>().map(|updates| &updates.state);
     let report = update::report(state, SystemTime::now(), &TimeZone::system());
-    let words = SharedString::from(report.words);
+    let words = report.words;
     let line = match report.offer {
         Some(Offer::TryAgain) => error_line(words.clone(), cx),
         _ => muted_line(words.clone(), cx),
@@ -402,23 +409,32 @@ fn updates(cx: &App) -> Div {
         .children(button)
 }
 
-/// `words` and the path they are about, on the next line where it doesn't fit.
-fn kept_in(id: &'static str, words: &'static str, path: String, cx: &App) -> impl IntoElement + use<> {
+/// The words of `text` before and after its placeholder `gap`.
+fn around(text: &str, gap: &str) -> [String; 2] {
+    let (before, after) = text.split_once(gap).unwrap_or((text, ""));
+    [before, after].map(|part| part.trim().to_owned())
+}
+
+/// `words` with `path` in the place of their `%{path}`, on the next line where it doesn't fit.
+fn kept_in(id: &'static str, words: &str, path: String, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
+    let [before, after] = around(words, "%{path}");
+    let line = |part: String| (!part.is_empty()).then(|| muted_line(part, cx));
     h_flex()
         .id(id)
         .test_support()
-        .aria_label(format!("{words} {path}"))
+        .aria_label(words.replace("%{path}", &path))
         .flex_wrap()
         .items_baseline()
         .gap_x(theme.spacing_tokens().xs)
-        .child(muted_line(words, cx))
+        .children(line(before))
         .child(
             mono(path, cx)
                 .max_w_full()
                 .text_role(TextRole::Meta)
                 .text_color(theme.muted_foreground),
         )
+        .children(line(after))
 }
 
 /// `path` with the user's `home` as `~`.

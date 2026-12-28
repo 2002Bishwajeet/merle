@@ -2339,7 +2339,7 @@ async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut Tes
     resize(cx, *window, 900., 700.);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx, *window);
-    for area in app::settings::Area::ALL.map(app::settings::Area::label) {
+    for area in app::settings::Area::ALL.map(app::settings::Area::key) {
         click_area(cx, *window, area);
         let sheet = bounds_of(cx, *window, "sheet");
         let column = bounds_of(cx, *window, "settings-column");

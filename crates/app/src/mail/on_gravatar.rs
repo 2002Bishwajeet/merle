@@ -10,6 +10,7 @@ use mail_store::GravatarAnswer;
 use super::{AccountState, Mail, MailEvent};
 use crate::gravatar::Missing;
 use crate::photo::{Photo, Picture};
+use crate::reasons::said;
 
 /// What gravatar.com last answered about `address`: the picture it has, or none.
 pub(crate) struct OnGravatar {
@@ -61,11 +62,7 @@ impl Mail {
                 Err(missing) => return (Err(missing), None),
             };
             let answer = GravatarAnswer { address, png };
-            let kept = store.with_store(|store| {
-                store
-                    .set_gravatar_answer(account, &answer)
-                    .map_err(|error| error.to_string())
-            });
+            let kept = store.with_store(|store| store.set_gravatar_answer(account, &answer).map_err(said));
             if let Err(error) = kept {
                 log::warn!("what gravatar.com answered wasn't kept: {error}");
             }

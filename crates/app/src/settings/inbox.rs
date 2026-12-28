@@ -1,7 +1,7 @@
 //! Settings › Inbox: the categories of Inbox mail, whether pictures load, how junk is told from good
 //! mail, and what waits before it is downloaded.
 
-use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Settings};
+use engine::{Categories, Category, DEFAULT_MAX_BODY, LEARN_FROM, Settings};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -13,6 +13,7 @@ use super::SettingsScreen;
 use super::controls::{Group, Row, labelled, rows};
 use crate::components::{muted_line, page_field};
 use crate::mail::AccountState;
+use crate::reasons::said;
 use crate::theme;
 
 const MIB: u64 = 1024 * 1024;
@@ -30,20 +31,15 @@ impl SettingsScreen {
     /// Whether remote content loads by itself in the reader.
     fn pictures(&self, cx: &Context<Self>) -> Group {
         self.radio_setting(
-            ("pictures", "Pictures in mail"),
+            ("pictures", text!("pictures.title")),
             self.mail.read(cx).settings().load_pictures,
             &[
-                (
-                    false,
-                    "ask",
-                    "Ask for each message",
-                    "Senders can't see that you opened their mail. This is how Merle comes.",
-                ),
+                (false, "ask", text!("pictures.ask"), text!("pictures.ask_line")),
                 (
                     true,
                     "always",
-                    "Always load",
-                    "Senders can see when you open their mail, and your IP address.",
+                    text!("pictures.always"),
+                    text!("pictures.always_line"),
                 ),
             ],
             |settings, load| settings.load_pictures = load,
@@ -54,13 +50,13 @@ impl SettingsScreen {
     fn downloads(&self, cx: &Context<Self>) -> Row {
         let limit = self.mail.read(cx).settings().max_body;
         self.menu_setting(
-            ("max-body", "Wait before downloading"),
+            ("max-body", text!("downloads.title")),
             (limit, over(limit)),
             &SIZES.map(|bytes| (bytes, bytes.to_string(), over(bytes))),
             |settings, bytes| settings.max_body = bytes,
             cx,
         )
-        .note("A bigger message waits in the reader until you ask for it.")
+        .note(text!("downloads.note"))
     }
 
     /// The categories of Inbox mail: whether each has a tab, and what it is called.
@@ -72,7 +68,7 @@ impl SettingsScreen {
             let open = self.opened.as_ref() == Some(&id);
             let body = open.then(|| self.category_name(category, name, window, cx));
             let (this, opening) = (cx.weak_entity(), id.clone());
-            let row = Row::new(categories.name(category).to_owned())
+            let row = Row::new(category_name(categories, category))
                 .note(takes(category))
                 .opens(id, body, move |open, _, _, cx| {
                     this.update(cx, |this, cx| {
@@ -93,24 +89,21 @@ impl SettingsScreen {
                     move |settings, on| settings.categories.turn_on(category, on),
                     cx,
                 )
-                .accessibility_label(format!("Show {}", category.label())),
+                .accessibility_label(text!("categories.show", category = category_label(category))),
             )
         });
         let on_server = self
             .switch_row(
                 "categories-on-server",
-                "Write categories to the server",
+                text!("categories.on_server"),
                 categories.on_server,
                 true,
                 |settings, on| settings.categories.on_server = on,
                 cx,
             )
-            .note("Adds a keyword to mail Merle sorts from now on, for your other mail apps.");
-        Group::new("Categories")
-            .note(
-                "Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category you \
-                 turn off is listed in Primary.",
-            )
+            .note(text!("categories.on_server_note"));
+        Group::new(text!("categories.title"))
+            .note(text!("categories.note"))
             .child(rows(listed.chain([on_server]), cx))
     }
 
@@ -125,9 +118,9 @@ impl SettingsScreen {
         let id = category_name_id(category);
         let failed = self.failed(&id, cx);
         let field = page_field(name, false, failed.is_some(), window, cx)
-            .aria_label(format!("Name of {}", category.label()));
+            .aria_label(text!("categories.name_of", category = category_label(category)));
         labelled(
-            "Name",
+            text!("categories.name"),
             div()
                 .id(id)
                 .test_support()
@@ -146,37 +139,48 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = input.read(cx).value().to_string();
+        let typed = input.read(cx).value();
+        let name = match category_label(category) == typed.trim() {
+            true => category.label(),
+            false => &typed,
+        };
         let id = category_name_id(category);
         let mut refused = Ok(());
-        let rename = |settings: &mut Settings| refused = settings.categories.rename(category, &name);
+        let rename = |settings: &mut Settings| refused = settings.categories.rename(category, name);
         let saved = self.save(id.clone(), rename, cx);
         if let (true, Err(refused)) = (saved, refused) {
-            self.report(id, Err(refused.to_string()), cx);
+            self.report(id, Err(said(refused)), cx);
         }
         if !saved {
             let settings = self.mail.read(cx).settings();
-            let kept = settings.categories.name(category).to_owned();
+            let kept = category_name(&settings.categories, category);
             input.update(cx, |input, cx| input.set_value(kept, window, cx));
+        }
+    }
+
+    /// Writes the categories' names in the fields that change them, in the language in use.
+    pub(super) fn name_categories(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let categories = self.mail.read(cx).settings().categories.clone();
+        for (category, input) in &self.category_names {
+            input.update(cx, |input, cx| {
+                input.set_placeholder(category_label(*category), window, cx);
+                input.set_value(category_name(&categories, *category), window, cx);
+            });
         }
     }
 
     /// How each account tells junk from good mail.
     fn junk(&self, cx: &Context<Self>) -> Option<Group> {
         let accounts = self.mail.read(cx).accounts();
-        let group = Group::new("Junk mail");
-        let learns = format!(
-            "Merle learns from what you mark, after {LEARN_FROM} messages of each kind. It never moves mail from \
-             people you wrote to."
-        );
+        let group = Group::new(text!("junk.title"));
+        let examples = usize::try_from(LEARN_FROM).unwrap_or(usize::MAX);
         Some(match accounts {
             [] => return None,
-            [state] => group.note(learns).child(self.junk_rows(state, cx)),
+            [state] => group
+                .note(plural!("junk.learns", examples))
+                .child(self.junk_rows(state, cx)),
             several => group
-                .note(format!(
-                    "{learns} Trust a server's verdict only if that server filters junk: a sender can fake the \
-                     headers."
-                ))
+                .note(plural!("junk.learns_or_trusts", examples))
                 .child(self.junk_table(several, cx)),
         })
     }
@@ -184,14 +188,13 @@ impl SettingsScreen {
     /// The junk switches of the only account.
     fn junk_rows(&self, state: &AccountState, cx: &Context<Self>) -> Div {
         let [moves, trusts] = self.junk_switches(state, cx);
-        let row = |name: &'static str, (id, switch): (SharedString, AnyElement)| {
+        let row = |name: SharedString, (id, switch): (SharedString, AnyElement)| {
             Row::new(name).control(switch).failed(self.failed(&id, cx))
         };
         rows(
             [
-                row("Move junk out of the Inbox", moves),
-                row("Trust the server's verdict", trusts)
-                    .note("Only if your mail server filters junk itself: a sender can fake the headers."),
+                row(text!("junk.moves"), moves),
+                row(text!("junk.trusts"), trusts).note(text!("junk.trusts_note")),
             ],
             cx,
         )
@@ -214,7 +217,7 @@ impl SettingsScreen {
                 move |settings, on| settings.junk.set_filter(id, on),
                 cx,
             )
-            .accessibility_label(format!("Move junk for {}", state.label()));
+            .accessibility_label(text!("junk.moves_for", account = state.label()));
         let trust = self
             .toggle(
                 trusts.clone(),
@@ -223,7 +226,7 @@ impl SettingsScreen {
                 move |settings, on| settings.junk.trust_server(id, on),
                 cx,
             )
-            .accessibility_label(format!("Trust the server for {}", state.label()));
+            .accessibility_label(text!("junk.trusts_for", account = state.label()));
         [
             (moves, filter.into_any_element()),
             (trusts, trust.into_any_element()),
@@ -240,7 +243,8 @@ impl SettingsScreen {
                     .child(cell)
             }))
         };
-        let titles = ["Move junk", "Trust the server"].map(|title| muted_line(title, cx).into_any_element());
+        let titles = [text!("junk.moves_short"), text!("junk.trusts_short")]
+            .map(|title| muted_line(title, cx).min_w_0().text_right().into_any_element());
         let listed = accounts.iter().map(|state| {
             let [(moves, filter), (trusts, trust)] = self.junk_switches(state, cx);
             Row::new(state.label())
@@ -257,20 +261,40 @@ impl SettingsScreen {
 /// What the size `bytes` is called: over it a message waits.
 fn over(bytes: u64) -> SharedString {
     match bytes {
-        u64::MAX => "Never".into(),
-        bytes => format!("Over {} MB", bytes / MIB).into(),
+        u64::MAX => text!("downloads.never"),
+        bytes => text!("downloads.over", megabytes = bytes / MIB),
+    }
+}
+
+/// The name `category` comes with, in the language in use.
+pub(super) fn category_label(category: Category) -> SharedString {
+    match category {
+        Category::Primary => text!("category.primary"),
+        Category::Updates => text!("category.updates"),
+        Category::Promotions => text!("category.promotions"),
+        Category::Social => text!("category.social"),
+        Category::Forums => text!("category.forums"),
+        Category::Own(_) => category.label().into(),
+    }
+}
+
+/// What the user calls `category`, or the name it comes with.
+pub(crate) fn category_name(categories: &Categories, category: Category) -> SharedString {
+    match categories.name(category) {
+        name if name == category.label() => category_label(category),
+        name => name.to_owned().into(),
     }
 }
 
 /// What Merle files under `category`.
-fn takes(category: Category) -> &'static str {
+fn takes(category: Category) -> SharedString {
     match category {
-        Category::Primary => "Everything no other category takes",
-        Category::Updates => "Receipts, bookings, codes and notices",
-        Category::Promotions => "Offers and newsletters",
-        Category::Social => "Mail from social networks",
-        Category::Forums => "Mailing lists you can answer",
-        Category::Own(_) => "What its rules say",
+        Category::Primary => text!("categories.primary_takes"),
+        Category::Updates => text!("categories.updates_takes"),
+        Category::Promotions => text!("categories.promotions_takes"),
+        Category::Social => text!("categories.social_takes"),
+        Category::Forums => text!("categories.forums_takes"),
+        Category::Own(_) => text!("categories.own_takes"),
     }
 }
 

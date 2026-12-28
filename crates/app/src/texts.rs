@@ -1,0 +1,472 @@
+//! The texts Merle shows, in the language in use. `locales/<tag>.json` has a language's texts by key;
+//! `locales/en.json` has them all, and stands in for what another language lacks. A count has a text for
+//! each plural form of the language: `.one`, `.few`, `.many`, `.other`.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, PoisonError, RwLock, RwLockReadGuard};
+
+use gpui_kit::SharedString;
+use icu_locale_core::Locale;
+use icu_plurals::{PluralCategory, PluralRules, PluralRulesOptions};
+use rust_i18n::Backend;
+
+/// The text of a key, with its placeholders filled in from the names and values after it.
+macro_rules! text {
+    ($key:literal $(, $name:ident = $value:expr)* $(,)?) => {
+        gpui_kit::SharedString::from(rust_i18n::t!($key $(, $name = $value)*))
+    };
+}
+
+/// The text of a key in the form its count takes, which fills in `%{count}`.
+macro_rules! plural {
+    ($key:literal, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {{
+        let count: usize = $count;
+        gpui_kit::SharedString::from(rust_i18n::t!(
+            $crate::texts::form($key, count),
+            count = $crate::format::number(count)
+            $(, $name = $value)*
+        ))
+    }};
+}
+
+/// A language Merle has texts in.
+pub(crate) struct Language {
+    /// Its BCP 47 tag, as in "pt-BR".
+    pub(crate) tag: &'static str,
+    /// What it calls itself.
+    pub(crate) name: &'static str,
+    texts: Texts,
+}
+
+#[derive(Clone, Copy)]
+enum Texts {
+    /// A catalogue: a JSON object of keys and texts, without escapes, so that it is read in place.
+    Catalogue(&'static str),
+    /// [`lengthened`] English.
+    #[cfg(any(test, feature = "driver"))]
+    Lengthened,
+}
+
+const ENGLISH_TEXTS: &str = include_str!("../locales/en.json");
+
+const ENGLISH: Language = Language {
+    tag: "en",
+    name: "English",
+    texts: Texts::Catalogue(ENGLISH_TEXTS),
+};
+
+/// Every language Settings offers.
+pub(crate) const LANGUAGES: &[Language] = &[
+    ENGLISH,
+    #[cfg(any(test, feature = "driver"))]
+    TEST_LANGUAGE,
+];
+
+/// The made-up language that shows which texts don't come from the catalogue, and which have no room to
+/// grow: accented English a third longer, in brackets.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) const TEST_LANGUAGE: Language = Language {
+    tag: "en-XA",
+    name: "[Ţéšţ ļåñĝüåĝé]",
+    texts: Texts::Lengthened,
+};
+
+/// The texts held in memory: those of the language in use, and the English ones it lacks.
+struct Held {
+    tag: &'static str,
+    texts: HashMap<&'static str, Cow<'static, str>>,
+    english: HashMap<&'static str, &'static str>,
+    /// Whose plural rules its counts follow.
+    locale: Locale,
+}
+
+static HELD: LazyLock<RwLock<Held>> = LazyLock::new(|| RwLock::new(Held::new(&ENGLISH)));
+
+fn held() -> RwLockReadGuard<'static, Held> {
+    HELD.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read(catalogue: &'static str) -> HashMap<&'static str, &'static str> {
+    serde_json::from_str(catalogue).unwrap_or_else(|error| {
+        log::error!("can't read a catalogue of texts: {error}");
+        HashMap::new()
+    })
+}
+
+impl Held {
+    fn new(language: &Language) -> Self {
+        let borrowed = |(key, text)| (key, Cow::Borrowed(text));
+        let texts: HashMap<_, _> = match language.texts {
+            Texts::Catalogue(catalogue) => read(catalogue).into_iter().map(borrowed).collect(),
+            #[cfg(any(test, feature = "driver"))]
+            Texts::Lengthened => {
+                let long = |(key, text)| (key, Cow::Owned(lengthened(text)));
+                read(ENGLISH_TEXTS).into_iter().map(long).collect()
+            }
+        };
+        let english = match language.tag == ENGLISH.tag {
+            true => HashMap::new(),
+            false => read(ENGLISH_TEXTS)
+                .into_iter()
+                .filter(|(key, _)| !texts.contains_key(key))
+                .collect(),
+        };
+        Self {
+            tag: language.tag,
+            texts,
+            english,
+            locale: language.tag.parse().unwrap_or(Locale::UNKNOWN),
+        }
+    }
+
+    fn form(&self, count: usize) -> &'static str {
+        let rules = PluralRules::try_new((&self.locale).into(), PluralRulesOptions::default());
+        match rules.map_or(PluralCategory::Other, |rules| rules.category_for(count)) {
+            PluralCategory::Zero => "zero",
+            PluralCategory::One => "one",
+            PluralCategory::Two => "two",
+            PluralCategory::Few => "few",
+            PluralCategory::Many => "many",
+            PluralCategory::Other => "other",
+        }
+    }
+}
+
+/// Where `rust_i18n::t!` finds Merle's texts. It holds one language at a time, whichever it is asked for.
+pub(crate) struct InUse;
+
+impl Backend for InUse {
+    fn available_locales(&self) -> Vec<Cow<'_, str>> {
+        vec![held().tag.into()]
+    }
+
+    fn translate(&self, _: &str, key: &str) -> Option<Cow<'_, str>> {
+        let held = held();
+        let english = || held.english.get(key).map(|text| Cow::Borrowed(*text));
+        held.texts.get(key).cloned().or_else(english)
+    }
+
+    fn messages_for_locale(&self, _: &str) -> Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> {
+        None
+    }
+}
+
+/// Shows Merle and GPUI Kit's own texts in the language with the tag `chosen`, or, for `None` and a
+/// language Merle doesn't have, in the system's.
+pub(crate) fn speak(chosen: Option<&str>) {
+    let language = chosen
+        .and_then(|tag| LANGUAGES.iter().find(|language| language.tag == tag))
+        .or_else(|| first_of(sys_locale::get_locales(), LANGUAGES))
+        .unwrap_or(&ENGLISH);
+    if held().tag != language.tag {
+        switch_to(language);
+    }
+}
+
+fn switch_to(language: &Language) {
+    #[cfg(any(test, feature = "driver"))]
+    if matches!(language.texts, Texts::Lengthened) {
+        lengthen_library();
+    }
+    *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
+    gpui_kit::component::set_locale(language.tag);
+}
+
+/// The first of the `wanted` languages among `languages`, in whatever country it is spoken.
+fn first_of(wanted: impl IntoIterator<Item = String>, languages: &[Language]) -> Option<&Language> {
+    let spoken = |tag: &str| tag.split('-').next().map(str::to_ascii_lowercase);
+    let real = |language: &&Language| matches!(language.texts, Texts::Catalogue(_));
+    wanted.into_iter().find_map(|wanted| {
+        // Linux writes them as "de_AT", and "C" for none.
+        let wanted = wanted.replace('_', "-");
+        let mut real = languages.iter().filter(real);
+        real.clone()
+            .find(|language| language.tag.eq_ignore_ascii_case(&wanted))
+            .or_else(|| real.find(|language| spoken(language.tag) == spoken(&wanted)))
+    })
+}
+
+/// The key of the form of `key` for `count`. A language that lacks it gets the English one, by the English
+/// rule.
+pub(crate) fn form(key: &str, count: usize) -> String {
+    let held = held();
+    let english = if count == 1 { "one" } else { "other" };
+    [held.form(count), "other"]
+        .map(|form| format!("{key}.{form}"))
+        .into_iter()
+        .find(|key| held.texts.contains_key(key.as_str()))
+        .unwrap_or_else(|| format!("{key}.{english}"))
+}
+
+/// One of the numbered texts under `key`, such as the name of a month.
+pub(crate) fn numbered(key: &str, number: i8) -> SharedString {
+    rust_i18n::t!(format!("{key}.{number}")).into()
+}
+
+/// GPUI Kit's own texts in [`TEST_LANGUAGE`].
+#[cfg(any(test, feature = "driver"))]
+fn lengthen_library() {
+    use gpui_kit::component;
+
+    struct Library;
+
+    impl Backend for Library {
+        fn available_locales(&self) -> Vec<Cow<'_, str>> {
+            Vec::new()
+        }
+
+        fn translate(&self, locale: &str, key: &str) -> Option<Cow<'_, str>> {
+            let key = key.strip_prefix("component.")?;
+            let english = (locale == TEST_LANGUAGE.tag)
+                .then(|| component::_rust_i18n_backend().translate(ENGLISH.tag, key))?;
+            english.map(|text| lengthened(&text).into())
+        }
+
+        fn messages_for_locale(&self, _: &str) -> Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> {
+            None
+        }
+    }
+
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| component::_rust_i18n_extend(&Library, "component"));
+}
+
+/// `text` about a third longer, in accented letters and brackets, with its placeholders as they are.
+#[cfg(any(test, feature = "driver"))]
+fn lengthened(text: &str) -> String {
+    let mut long = String::from("[");
+    let mut rest = text;
+    while let Some(start) = rest.find("%{") {
+        let end = rest[start..].find('}').map_or(rest.len(), |end| start + end + 1);
+        accent(&rest[..start], &mut long);
+        long.push_str(&rest[start..end]);
+        rest = &rest[end..];
+    }
+    accent(rest, &mut long);
+    long.push(']');
+    long
+}
+
+#[cfg(any(test, feature = "driver"))]
+fn accent(text: &str, long: &mut String) {
+    const PLAIN: &str = "AEIOUYCDGKLNRSTZaeiouycdgklnrstz";
+    const ACCENTED: &str = "ÅÉÎÖÛÝÇÐĜĶĻÑŔŠŢŽåéîöûýçðĝķļñŕšţž";
+    for letter in text.chars() {
+        let accented = PLAIN.chars().position(|plain| plain == letter);
+        let shown = accented.and_then(|at| ACCENTED.chars().nth(at)).unwrap_or(letter);
+        long.push(shown);
+        if "aeiou".contains(letter) {
+            long.push(shown);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use super::*;
+
+    /// A few texts in Russian, whose counts have three forms, and none of the rest.
+    const RUSSIAN: Language = Language {
+        tag: "ru",
+        name: "Русский",
+        texts: Texts::Catalogue(include_str!("../tests/locales/ru.json")),
+    };
+
+    pub(crate) fn in_russian() {
+        switch_to(&RUSSIAN);
+    }
+
+    pub(crate) fn in_the_test_language() {
+        switch_to(&TEST_LANGUAGE);
+    }
+
+    fn catalogue(language: &Language) -> BTreeMap<&'static str, &'static str> {
+        let Texts::Catalogue(catalogue) = language.texts else {
+            return BTreeMap::new();
+        };
+        serde_json::from_str(catalogue).expect("a flat object of texts without escapes")
+    }
+
+    /// The key without its plural form.
+    fn stem(key: &str) -> &str {
+        ["zero", "one", "two", "few", "many", "other"]
+            .iter()
+            .find_map(|form| key.strip_suffix(form)?.strip_suffix('.'))
+            .unwrap_or(key)
+    }
+
+    fn placeholders(text: &str) -> BTreeSet<&str> {
+        text.split("%{")
+            .skip(1)
+            .filter_map(|rest| rest.split('}').next())
+            .collect()
+    }
+
+    #[test]
+    fn each_catalogue_holds_only_english_keys_and_keeps_their_placeholders() {
+        let english = catalogue(&ENGLISH);
+        let holds: BTreeMap<&str, BTreeSet<&str>> = english
+            .iter()
+            .map(|(key, text)| (stem(key), placeholders(text)))
+            .collect();
+        assert!(english.len() > 100, "{} English texts", english.len());
+        for language in LANGUAGES.iter().chain([&RUSSIAN]) {
+            for (key, text) in catalogue(language) {
+                assert!(!text.trim().is_empty(), "{} has nothing for {key}", language.tag);
+                assert_eq!(
+                    holds.get(stem(key)),
+                    Some(&placeholders(text)),
+                    "{} in {}",
+                    key,
+                    language.tag
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_text_the_code_asks_for_is_in_the_english_catalogue() {
+        fn sources(directory: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else {
+                    found.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let english = catalogue(&ENGLISH);
+        let mut asked = 0;
+        for file in &files {
+            for (call, plural) in [("text!", false), ("plural!", true)] {
+                for after in file.split(call).skip(1) {
+                    let Some(key) = after
+                        .strip_prefix('(')
+                        .and_then(|asked| asked.trim_start().strip_prefix('"')?.split('"').next())
+                    else {
+                        continue;
+                    };
+                    let there = match plural {
+                        true => ["one", "other"]
+                            .iter()
+                            .all(|form| english.contains_key(format!("{key}.{form}").as_str())),
+                        false => english.contains_key(key),
+                    };
+                    assert!(there, "no English text for {key}");
+                    asked += 1;
+                }
+            }
+        }
+        assert!(asked > 100, "only {asked} texts found in the code");
+    }
+
+    /// One of GPUI Kit's own, on the button of its dialogs.
+    fn library_ok() -> String {
+        gpui_kit::component::_rust_i18n_translate(&rust_i18n::locale(), "Dialog.ok").into_owned()
+    }
+
+    #[test]
+    fn the_librarys_texts_change_with_ours() {
+        let shown = || (text!("dialog.cancel").to_string(), library_ok());
+        let english = shown();
+        in_russian();
+        let russian = shown();
+        in_the_test_language();
+        assert_eq!(
+            [english, russian, shown()],
+            [
+                ("Cancel".to_owned(), "OK".to_owned()),
+                ("Отмена".to_owned(), "ОК".to_owned()),
+                ("[Çååñçééļ]".to_owned(), "[ÖĶ]".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_system_language_is_the_first_one_merle_has() {
+        let languages = [ENGLISH, RUSSIAN, TEST_LANGUAGE];
+        let first = |wanted: &[&str]| {
+            let wanted = wanted.iter().map(|&tag| tag.to_owned());
+            first_of(wanted, &languages).map(|language| language.tag)
+        };
+        assert_eq!(
+            [
+                first(&["de_AT", "ru_RU", "en_GB"]),
+                first(&["RU"]),
+                first(&["en-XA", "ru"]),
+                first(&["C"]),
+                first(&[]),
+            ],
+            [Some("ru"), Some("ru"), Some("en"), None, None]
+        );
+    }
+
+    #[test]
+    fn a_text_missing_in_the_language_shows_in_english_never_as_a_key() {
+        in_russian();
+        assert_eq!(
+            [
+                text!("dialog.cancel"),
+                text!("settings.back"),
+                plural!("size.bytes", 5),
+                plural!("size.bytes", 1),
+            ],
+            ["Отмена", "Back to mail", "5 bytes", "1 byte"]
+        );
+    }
+
+    #[test]
+    fn a_count_takes_the_form_its_language_has_for_it() {
+        let shown = |count: usize| plural!("messages", count).to_string();
+        let english = [1, 2, 5_040].map(shown);
+        in_russian();
+        assert_eq!(
+            (english, [1, 2, 5, 11, 21, 22, 25].map(shown)),
+            (
+                ["1 message", "2 messages", "5,040 messages"].map(str::to_owned),
+                [
+                    "1 письмо",
+                    "2 письма",
+                    "5 писем",
+                    "11 писем",
+                    "21 письмо",
+                    "22 письма",
+                    "25 писем"
+                ]
+                .map(str::to_owned)
+            )
+        );
+    }
+
+    #[test]
+    fn the_test_language_is_longer_accented_and_keeps_placeholders() {
+        let text = "Up to date, checked %{when}";
+        let long = lengthened(text);
+        assert_eq!(long, "[Ûp ţöö ðååţéé, çhééçķééð %{when}]");
+        assert!(long.chars().count() * 4 >= text.len() * 5);
+    }
+
+    #[test]
+    fn only_the_language_in_use_is_held() {
+        let english = catalogue(&ENGLISH);
+        let held = || {
+            let held = held();
+            (held.tag, held.texts.len(), held.english.len())
+        };
+        speak(Some("en"));
+        assert_eq!(held(), ("en", english.len(), 0));
+        in_russian();
+        let own = catalogue(&RUSSIAN);
+        let lacks = english.keys().filter(|key| !own.contains_key(*key)).count();
+        assert_eq!(held(), ("ru", own.len(), lacks));
+        speak(Some("tlh"));
+        assert_eq!(held(), ("en", english.len(), 0));
+    }
+}
