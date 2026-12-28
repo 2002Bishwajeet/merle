@@ -69,6 +69,19 @@ fn a_mailbox_another_app_reads_is_in_use_over_pop3_and_offline_over_imap() {
 }
 
 #[test]
+fn an_account_syncs_until_its_older_mail_is_here() {
+    let older = SyncEvent::HistoryProgress {
+        mailbox: "INBOX".into(),
+        stored: 12_000,
+        total: 80_000,
+    };
+    assert_eq!(
+        [SyncEvent::Live, older, SyncEvent::Watching].map(|event| Status::after(&event, false)),
+        [Status::Syncing, Status::Syncing, Status::UpToDate].map(Some)
+    );
+}
+
+#[test]
 fn an_account_fails_since_its_first_failure_until_it_is_up_to_date() {
     let first = Some(SystemTime::now() - Duration::from_secs(60));
     assert_eq!(

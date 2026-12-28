@@ -781,6 +781,23 @@ impl<C: Connect> MailServer<C> {
         }
         let body = body.unwrap_or_default();
         let (text, truncated) = cut(body.text, max_chars);
+        let attachments = parsed
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(index, a)| {
+                let downloaded = message.complete
+                    || a.stored
+                    || store.has_cached_part(message.id, &a.part).map_err(store_failed)?;
+                Ok(json!({
+                    "index": index,
+                    "name": a.name.as_deref().map(one_line),
+                    "content_type": one_line(&a.content_type),
+                    "size": a.size,
+                    "downloaded": downloaded,
+                }))
+            })
+            .collect::<Result<Vec<Value>, String>>()?;
         Ok(json!({
             "id": message.id.0,
             "thread": message.thread.0,
@@ -804,12 +821,7 @@ impl<C: Connect> MailServer<C> {
             "body_truncated": truncated,
             "parts_diverge": body.parts_diverge,
             "hidden_characters_stripped": body.stripped,
-            "attachments": parsed.attachments.iter().enumerate().map(|(index, a)| json!({
-                "index": index,
-                "name": a.name.as_deref().map(one_line),
-                "content_type": one_line(&a.content_type),
-                "size": a.size,
-            })).collect::<Vec<_>>(),
+            "attachments": attachments,
         }))
     }
 
@@ -1553,7 +1565,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "One message: its headers (Message-ID, In-Reply-To, References, From, Reply-To, To, Cc, Subject, Date) and its body as plain text. HTML is converted to text and nothing remote is loaded. Hidden text and invisible characters are dropped as surface reduction, not a security boundary; parts_diverge is informational. Attachments are listed by index, name, type and size; read_attachment reads them. Reading does not mark it read.",
+        description = "One message: its headers (Message-ID, In-Reply-To, References, From, Reply-To, To, Cc, Subject, Date) and its body as plain text. HTML is converted to text and nothing remote is loaded. Hidden text and invisible characters are dropped as surface reduction, not a security boundary; parts_diverge is informational. Attachments are listed by index, name, type and size; one with downloaded false is still on the mail server only. read_attachment reads them, downloading what it needs. Reading does not mark it read.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_message(&self, Parameters(args): Parameters<MessageArgs>) -> Reply {

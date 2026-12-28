@@ -378,6 +378,76 @@ async fn large_message_keeps_the_images_its_html_shows() {
 }
 
 #[tokio::test]
+async fn attachment_is_stored_only_once_its_content_is_fetched() {
+    let sender_size = |raw: Vec<u8>, size: &str| {
+        let raw = String::from_utf8(raw).unwrap();
+        let named = "filename=\"report.pdf\"";
+        raw.replace(named, &format!("{named}; size={size}")).into_bytes()
+    };
+    for raw in [
+        report(1),
+        sender_size(report(1), "unknown"),
+        sender_size(report(1), "0"),
+    ] {
+        let (server, mut store) = synced(&[raw]).await;
+        fetch_all(&server, &mut store, SystemTime::now()).await;
+        let message = id(&store, 1);
+        let stored = |store: &mut Store| {
+            let body = store.body(message).unwrap().unwrap();
+            let place = store.attachment_place(message, 0).unwrap().unwrap();
+            (
+                mail_mime::parse(&body).attachments[0].stored,
+                place.body.is_some(),
+            )
+        };
+        let left_out = stored(&mut store);
+        fetch_source(&mut session(&server).await, &mut store, message)
+            .await
+            .unwrap();
+        assert_eq!((left_out, stored(&mut store)), ((false, false), (true, true)));
+    }
+}
+
+#[tokio::test]
+async fn stored_message_says_how_much_of_its_body_is_here() {
+    let (server, mut store) = synced(&[report(1), small(2)]).await;
+    let here = |store: &Store, n| {
+        let message = store.message(id(store, n)).unwrap().unwrap();
+        (message.body_fetched, message.complete)
+    };
+    let headers = [here(&store, 1), here(&store, 2)];
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let bodies = [here(&store, 1), here(&store, 2)];
+    let report = id(&store, 1);
+    fetch_source(&mut session(&server).await, &mut store, report)
+        .await
+        .unwrap();
+    assert_eq!(
+        (headers, bodies, here(&store, 1)),
+        ([(false, false); 2], [(true, false), (true, true)], (true, true))
+    );
+}
+
+#[tokio::test]
+async fn stored_message_says_how_often_its_body_failed_and_when_it_is_tried_again() {
+    let (_server, mut store) = synced(&[small(1)]).await;
+    let message = id(&store, 1);
+    let retry_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let failed = |store: &Store| {
+        let message = store.message(message).unwrap().unwrap();
+        (message.body_failures, message.body_retry_at)
+    };
+    let before = failed(&store);
+    store.body_failed(message, 3, retry_at).unwrap();
+    let after = failed(&store);
+    store.save_body(message, &small(1)).unwrap();
+    assert_eq!(
+        (before, after, failed(&store)),
+        ((0, None), (3, Some(retry_at)), (0, None))
+    );
+}
+
+#[tokio::test]
 async fn source_of_a_large_message_is_fetched_whole_and_kept() {
     let (server, mut store) = synced(&[report(1)]).await;
     fetch_all(&server, &mut store, SystemTime::now()).await;

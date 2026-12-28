@@ -68,6 +68,16 @@ impl Store {
         Ok(size)
     }
 
+    /// Whether `part` of `message` is kept, without counting as a use of it.
+    pub fn has_cached_part(&self, message: MessageId, part: &[u32]) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT 1 FROM cached_parts WHERE message_id = ?1 AND part = ?2 AND size IS NOT NULL",
+            )?
+            .exists(params![message.0, section(part)])?)
+    }
+
     /// Hands the kept `part` of `message` to `write` a chunk at a time; false when none is kept.
     pub fn cached_part<E: From<Error>>(
         &mut self,

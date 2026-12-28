@@ -182,7 +182,11 @@ async fn first_sync_stores_every_mailbox_and_message_with_progress_events() {
     let mut progress: Vec<(String, usize, usize)> = events
         .into_iter()
         .filter_map(|event| match event {
-            SyncEvent::Progress { mailbox, done, total } => Some((mailbox, done, total)),
+            SyncEvent::HistoryProgress {
+                mailbox,
+                stored,
+                total,
+            } => Some((mailbox, stored, total)),
             _ => None,
         })
         .collect();
@@ -643,7 +647,8 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync() 
     let mut backfilled = 0;
     let mut waited = Duration::MAX;
     watching(BOB, &mut store, async |events, _| {
-        let progress = |e: &SyncEvent| matches!(e, SyncEvent::Progress { .. });
+        let progress =
+            |e: &SyncEvent| matches!(e, SyncEvent::Progress { .. } | SyncEvent::HistoryProgress { .. });
         wait_for(events, progress).await;
         let mut writer = login(BOB).await.unwrap();
         writer
@@ -651,11 +656,8 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync() 
             .await
             .unwrap();
         let delivered = Instant::now();
-        while let SyncEvent::Progress {
-            done, total: HISTORY, ..
-        } = wait_for(events, progress).await
-        {
-            backfilled = done;
+        while let SyncEvent::HistoryProgress { stored, .. } = wait_for(events, progress).await {
+            backfilled = stored;
         }
         waited = delivered.elapsed();
     })
