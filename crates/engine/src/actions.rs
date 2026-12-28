@@ -61,8 +61,9 @@ pub enum Action {
         flags: Flags,
     },
     /// Moves the messages with these Message-IDs from `from` to `to`: undoes a move the server
-    /// made, whose UIDs in `from` aren't known until it syncs. Refused with [`Error::NotFound`]
-    /// when one is among the newest messages of neither mailbox.
+    /// made, whose UIDs in `from` aren't known until it syncs. Of several copies of a message, as many
+    /// move as it is named times, the newest first. Refused with [`Error::NotFound`] when one is among
+    /// the newest messages of neither mailbox.
     MoveBack {
         from: String,
         message_ids: Vec<String>,
@@ -391,6 +392,10 @@ async fn replay_into(
         };
         match (action, made) {
             (Action::Copy { .. }, Some(Made::Copies(copies))) => store.copied(id, &copies)?,
+            (Action::MoveBack { from, .. }, Some(Made::LeftCopies)) => {
+                forget_sync_state(store, account, &from)?;
+                store.dequeue(id)?;
+            }
             (Action::AppendDraft { draft, .. }, Some(Made::Draft(saved))) => {
                 let orphans = store.draft_saved(account, id, draft, &saved.versions())?;
                 if let Err(error) = delete_all(imap, store, account, draft, orphans).await {
@@ -446,6 +451,9 @@ async fn delete_all(
 enum Made {
     Draft(DraftSave),
     Copies(Messages),
+    /// A move back left other copies of its messages where they were. The store may have taken one of
+    /// them for the copy that moved, so that mailbox needs a full compare.
+    LeftCopies,
 }
 
 async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay) -> Result<Option<Made>> {
@@ -497,7 +505,16 @@ async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay
             restored,
         } => {
             imap.select(from).await?;
-            let found = find(imap, message_ids).await?;
+            let mut found = find(imap, message_ids).await?;
+            let copies = found.len();
+            let mut wanted: Vec<&String> = message_ids.iter().collect();
+            found.sort_unstable();
+            found.reverse();
+            found.retain(|(_, id)| {
+                let at = wanted.iter().position(|wanted| *wanted == id);
+                at.map(|at| wanted.swap_remove(at)).is_some()
+            });
+            let left = (copies > found.len()).then_some(Made::LeftCopies);
             if !found.is_empty() {
                 let uids: Vec<Uid> = found.iter().map(|(uid, _)| *uid).collect();
                 if let Some(keyword) = keyword {
@@ -515,7 +532,7 @@ async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay
                 .cloned()
                 .collect();
             if missing.is_empty() {
-                return Ok(None);
+                return Ok(left);
             }
             imap.select(to).await?;
             if find(imap, &missing).await?.len() < missing.len() {
@@ -524,7 +541,7 @@ async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay
                     counted_messages(missing.len())
                 )));
             }
-            Ok(())
+            return Ok(left);
         }
         Action::Delete { messages } => {
             select(imap, messages).await?;

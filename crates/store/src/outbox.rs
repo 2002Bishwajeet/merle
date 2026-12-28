@@ -1345,8 +1345,9 @@ pub(crate) fn header_ids(tx: &Transaction, messages: &[Changed]) -> Result<Optio
     Ok(Some(ids))
 }
 
-/// Moves the copies in `from` of the messages with `message_ids` to `to`, without a UID until
-/// `to` syncs, and returns those messages. A message `to` holds already just leaves `from`.
+/// Moves a copy in `from` of the message with each of `message_ids` to `to`, without a UID until
+/// `to` syncs, and returns those messages. Of several copies the last to come goes first: one a move
+/// put there ahead of the server, then the highest UID. A message `to` holds already just leaves `from`.
 fn move_found(
     tx: &Transaction,
     account: AccountId,
@@ -1354,32 +1355,32 @@ fn move_found(
     message_ids: &[String],
 ) -> Result<Vec<Changed>> {
     let mut find = tx.prepare_cached(
-        "SELECT c.message_id, EXISTS (SELECT 1 FROM mailbox_messages t
+        "SELECT c.rowid, c.message_id, EXISTS (SELECT 1 FROM mailbox_messages t
              WHERE t.mailbox_id = ?2 AND t.message_id = c.message_id)
          FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-         WHERE c.mailbox_id = ?1 AND m.account_id = ?3 AND m.message_id = ?4",
+         WHERE c.mailbox_id = ?1 AND m.account_id = ?3 AND m.message_id = ?4
+         ORDER BY c.uid IS NULL DESC, c.uid DESC LIMIT 1",
     )?;
     let mut move_copy = tx.prepare_cached(
-        "UPDATE mailbox_messages SET mailbox_id = ?2, uid = NULL, modseq = NULL
-         WHERE mailbox_id = ?1 AND message_id = ?3",
+        "UPDATE mailbox_messages SET mailbox_id = ?2, uid = NULL, modseq = NULL WHERE rowid = ?1",
     )?;
-    let mut leave =
-        tx.prepare_cached("DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2")?;
+    let mut leave = tx.prepare_cached("DELETE FROM mailbox_messages WHERE rowid = ?1")?;
     let mut moved = Vec::new();
     for id in message_ids {
-        let found: Vec<(u64, bool)> = find
-            .query_map(params![from.0, to.0, account.0, id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        for (message, there) in found {
-            if there {
-                leave.execute(params![from.0, message])?;
-            } else {
-                move_copy.execute(params![from.0, to.0, message])?;
-            }
-            moved.push((None, message));
+        let found: Option<(i64, u64, bool)> = find
+            .query_row(params![from.0, to.0, account.0, id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        let Some((copy, message, there)) = found else {
+            continue;
+        };
+        if there {
+            leave.execute([copy])?;
+        } else {
+            move_copy.execute(params![copy, to.0])?;
         }
+        moved.push((None, message));
     }
     Ok(moved)
 }

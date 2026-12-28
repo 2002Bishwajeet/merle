@@ -344,7 +344,7 @@ async fn update(
     let owed = store.full_compare_owed(id)?;
     let compare = if owed { Compare::All } else { compare };
     let cached = mailbox.sync;
-    let (state, vanished) = match cached.and_then(|c| Some((c.uid_validity, c.highest_modseq?))) {
+    let (mut state, vanished) = match cached.and_then(|c| Some((c.uid_validity, c.highest_modseq?))) {
         Some((uid_validity, modseq)) => imap.select_qresync(&mailbox.name, uid_validity, modseq).await?,
         None => (imap.select(&mailbox.name).await?, None),
     };
@@ -380,6 +380,7 @@ async fn update(
             let arrived = state.uid_next.get().saturating_sub(uid_next.get()) as usize;
             let new = if arrived > NEW_UIDS_UNLISTED {
                 let mut server = imap.list_uids().await?;
+                include_late(&mut state, &server);
                 server.retain(|&uid| uid >= uid_next);
                 unstored_batches(&server, &local)
             } else {
@@ -389,6 +390,7 @@ async fn update(
         }
         _ => {
             let server = imap.list_uids().await?;
+            include_late(&mut state, &server);
             let gone = missing_from(&server, &local);
             let history_below = store.history_below(id)?;
             let above = history_below.map_or(0, |below| server.partition_point(|&uid| uid < below));
@@ -446,6 +448,16 @@ async fn update(
         store.set_full_compare_owed(id, false)?;
     }
     store.settle_moves(id)
+}
+
+/// Brings `state`, from a SELECT, up to the UIDs in `listed` after it: mail that came in between is
+/// stored with the rest, so UIDNEXT must be past it.
+fn include_late(state: &mut SyncState, listed: &[Uid]) {
+    let Some(&last) = listed.last().filter(|&&last| last >= state.uid_next) else {
+        return;
+    };
+    state.uid_next = last.get().checked_add(1).and_then(Uid::new).unwrap_or(last);
+    state.message_count = u32::try_from(listed.len()).unwrap_or(u32::MAX);
 }
 
 struct History {

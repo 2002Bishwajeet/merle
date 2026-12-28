@@ -50,6 +50,7 @@ CREATE TABLE copies_made (
     uids TEXT NOT NULL,
     made_at INTEGER NOT NULL
 );
+CREATE INDEX copies_made_by_account ON copies_made (account_id);
 
 -- The id of the copy that an 'uncopy' takes back.
 ALTER TABLE outbox ADD COLUMN undoes INTEGER;

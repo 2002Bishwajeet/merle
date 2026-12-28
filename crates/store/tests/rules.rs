@@ -345,6 +345,145 @@ async fn two_copies_of_a_message_put_back_in_the_inbox_are_not_ruled_again() {
     assert_eq!((back.changed, on_server(&server, "INBOX").await.len()), (0, 2));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_move_leaves_the_copy_filed_before() {
+    for synced in [false, true] {
+        let (server, mut fixture) = ready(vec![rule(subject("bill"), &[to("Bills")])]).await;
+        let store = &mut fixture.store;
+        arrives(&server, store, &[raw("1", "bill")]).await;
+        server.deliver("INBOX", &raw("1", "bill")).unwrap();
+        sync(&server, store).await;
+        let second = run(&server, store, RuleScope::NewMail).await;
+        if synced {
+            sync(&server, store).await;
+        } else {
+            replay(&mut session(&server).await, store, ACCOUNT).await;
+        }
+        store.undo(&second.undo[0]).unwrap();
+        sync(&server, store).await;
+        assert_eq!(
+            places(&server, store, "bill").await,
+            both(&["Bills", "INBOX"]),
+            "synced: {synced}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_and_a_move_to_one_folder_are_both_undone() {
+    for synced in [false, true] {
+        let copy = rule(subject("bill"), &[RuleAction::Copy("Bills".into())]);
+        let (server, mut fixture) = ready(vec![copy, rule(subject("bill"), &[to("Bills")])]).await;
+        let store = &mut fixture.store;
+        server.deliver("INBOX", &raw("1", "bill")).unwrap();
+        sync(&server, store).await;
+        let run = run(&server, store, RuleScope::NewMail).await;
+        if synced {
+            sync(&server, store).await;
+        } else {
+            replay(&mut session(&server).await, store, ACCOUNT).await;
+        }
+        for undo in &run.undo {
+            store.undo(undo).unwrap();
+        }
+        sync(&server, store).await;
+        assert_eq!(
+            places(&server, store, "bill").await,
+            both(&["INBOX"]),
+            "synced: {synced}"
+        );
+    }
+}
+
+/// Mail with a small image its HTML shows, which has no file name.
+fn with_inline_image() -> Vec<u8> {
+    b"From: Ann <ann@shop.example>\r\nSubject: news\r\nMessage-ID: <news@example.org>\r\n\
+      MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\n\
+      Content-Type: text/html\r\n\r\n<img src=\"cid:logo\">\r\n--b\r\nContent-Type: image/png\r\n\
+      Content-ID: <logo>\r\nContent-Disposition: inline\r\n\r\nPNG\r\n--b--\r\n"
+        .to_vec()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_attachment_is_the_same_whether_or_not_the_body_is_stored() {
+    for stored in [false, true] {
+        let without = rule(Condition::Attachment(false), &[RuleAction::Flag]);
+        let with = rule(Condition::Attachment(true), &[to("Bills")]);
+        let (server, mut fixture) = ready(vec![without, with]).await;
+        let store = &mut fixture.store;
+        let uid = server.deliver("INBOX", &with_inline_image()).unwrap();
+        sync(&server, store).await;
+        if stored {
+            let message = store.message_at(mailbox(store, "INBOX"), uid).unwrap().unwrap();
+            store.save_body(message.id, &with_inline_image()).unwrap();
+        }
+        run(&server, store, RuleScope::NewMail).await;
+        sync(&server, store).await;
+        let flagged = Flags {
+            flagged: true,
+            ..Flags::default()
+        };
+        assert_eq!(
+            on_server(&server, "INBOX").await,
+            [("news".to_owned(), flagged)],
+            "stored: {stored}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rule_waits_for_what_the_server_turns_away_for_now() {
+    let kind = text(TextField::Header("X-Kind".into()), Operator::Is, "bill");
+    for (condition, command) in [
+        (kind, "fetch_sections"),
+        (Condition::LargerThan(1), "fetch_structures"),
+    ] {
+        let (server, mut fixture) = ready(vec![rule(condition, &[to("Bills")])]).await;
+        let store = &mut fixture.store;
+        server.deliver("INBOX", &raw("1", "bill")).unwrap();
+        sync(&server, store).await;
+        let refusal = engine::Error::Deferred("[LIMIT] NO later".into());
+        server.fail_next(command, refusal.clone());
+        let mut refused = RuleRun::default();
+        let connect = async || Ok(session(&server).await);
+        let scope = RuleScope::NewMail;
+        let ended = run_rules(Some(connect), store, ACCOUNT, scope, &mut refused, async |_| {}).await;
+        let again = run(&server, store, scope).await;
+        assert_eq!(
+            (ended, refused.changed, again.changed),
+            (Err(refusal), 0, 1),
+            "{command}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_message_the_server_cannot_send_leaves_the_others_to_the_rules() {
+    let kind = text(TextField::Header("X-Kind".into()), Operator::Is, "bill");
+    for condition in [kind, Condition::LargerThan(1)] {
+        let (server, mut fixture) = ready(vec![rule(condition.clone(), &[to("Bills")])]).await;
+        let mail = ["1", "2", "3"].map(|id| raw(id, "bill"));
+        server.break_message("INBOX", Uid::new(2).unwrap());
+        let run = arrives(&server, &mut fixture.store, &mail).await;
+        assert_eq!(run.changed, 2, "{condition:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mail_that_comes_in_while_the_inbox_syncs_is_ruled_with_the_rest() {
+    let (server, mut fixture) = ready(vec![rule(subject("bill"), &[to("Bills")])]).await;
+    server.without_condstore();
+    let store = &mut fixture.store;
+    server.deliver("INBOX", &raw("1", "bill")).unwrap();
+    let late = server.clone();
+    server.after_next("select", move || {
+        late.deliver("INBOX", &raw("2", "bill")).unwrap();
+    });
+    sync(&server, store).await;
+    let run = run(&server, store, RuleScope::NewMail).await;
+    assert_eq!(run.changed, 2);
+}
+
 /// An account whose rule has queued a copy of new mail to Work. When `filed`, the server holds that mail
 /// there already, which the store doesn't know yet.
 async fn copied_to_work(filed: bool) -> (FakeServer, Fixture, RuleRun) {

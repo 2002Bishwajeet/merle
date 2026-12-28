@@ -5,6 +5,7 @@ use engine::{
     RuleBatch, RuleId, RuleMail, RuleNeeds, RuleRefused, RuleScope, RuleStore, StoreMode, TextField, Uid,
     UidRange, Undo, header_fields,
 };
+use mail_mime::has_attachment;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -348,7 +349,7 @@ fn next_batch(
             ..RuleMail::default()
         };
         if message.body_fetched && (needs.header || needs.structure) {
-            read_body(conn, message.id, &mut due)?;
+            read_body(conn, message.id, needs, &mut due)?;
         }
         mail.push((uid, due));
     }
@@ -362,22 +363,22 @@ fn next_batch(
     }))
 }
 
-/// Fills in what the stored body of `message` tells: its header, and when all of it is stored its size
-/// and whether it has an attachment. One that can't be read tells nothing.
-fn read_body(conn: &Connection, message: MessageId, mail: &mut RuleMail) -> Result<()> {
+/// Fills in what the stored body of `message` tells: its header, and when all of it is stored and `needs`
+/// has the structure, its size and whether it has an attachment. One that can't be read tells nothing.
+fn read_body(conn: &Connection, message: MessageId, needs: RuleNeeds, mail: &mut RuleMail) -> Result<()> {
     let Ok(Some(raw)) = inflated_body(conn, message) else {
         return Ok(());
     };
     mail.header = Some(header_fields(&raw));
-    let (complete, attached) = conn
-        .prepare_cached(
-            "SELECT complete, EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = b.message_id)
-             FROM bodies b WHERE b.message_id = ?1",
-        )?
-        .query_row([message.0], |row| Ok((row.get::<_, bool>(0)?, row.get(1)?)))?;
+    if !needs.structure {
+        return Ok(());
+    }
+    let complete: bool = conn
+        .prepare_cached("SELECT complete FROM bodies WHERE message_id = ?1")?
+        .query_row([message.0], |row| row.get(0))?;
     if complete {
         mail.size = u64::try_from(raw.len()).ok();
-        mail.attachment = Some(attached);
+        mail.attachment = Some(has_attachment(&raw));
     }
     Ok(())
 }

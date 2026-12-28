@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::actions::select;
+use crate::bodies::Isolating;
 use crate::{
     AccountId, Action, Address, BodyPart, Envelope, Flags, ImapSession, LocalStore, Mailbox, MailboxId,
     MailboxRole, Messages, Result, Section, StoreMode, Uid, UidRange, UidValidity, Undo, header_fields,
@@ -432,9 +433,9 @@ impl RuleBatch {
         actions
     }
 
-    /// Fetches the parts of `needs` that aren't stored. One the server doesn't give stays unknown; only
-    /// a lost connection, a refused login or a busy server is an error, or a mailbox that can't be
-    /// opened any more.
+    /// Fetches the parts of `needs` that aren't stored. One the server can't give stays unknown. An
+    /// error that may pass, such as a lost connection or a FETCH turned away for now, is returned, as
+    /// is a mailbox that can't be opened any more.
     async fn fetch(&mut self, imap: &mut impl ImapSession, needs: RuleNeeds) -> Result<()> {
         let Some(messages) = self.messages(self.mail.iter().map(|(uid, _)| *uid)) else {
             return Ok(());
@@ -446,18 +447,26 @@ impl RuleBatch {
         };
         if needs.header {
             let uids = lacking(&self.mail, |mail| mail.header.is_none());
-            for (uid, sections) in given(imap.fetch_sections(&uids, &[Section::Header]).await)? {
-                if let Some(mail) = self.at(uid) {
-                    mail.header = sections.first().map(|raw| header_fields(raw));
+            let mut isolating = Isolating::new(&uids);
+            while let Some(part) = isolating.next_batch() {
+                let fetched = imap.fetch_sections(part, &[Section::Header]).await;
+                for (uid, sections) in given(isolating.found(part, fetched))? {
+                    if let Some(mail) = self.at(uid) {
+                        mail.header = sections.first().map(|raw| header_fields(raw));
+                    }
                 }
             }
         }
         if needs.structure {
             let uids = lacking(&self.mail, |mail| mail.size.is_none());
-            for structure in given(imap.fetch_structures(&uids).await)? {
-                if let Some(mail) = self.at(structure.uid) {
-                    mail.size = Some(structure.size);
-                    mail.attachment = Some(has_attachment(&structure.body));
+            let mut isolating = Isolating::new(&uids);
+            while let Some(part) = isolating.next_batch() {
+                let fetched = imap.fetch_structures(part).await;
+                for structure in given(isolating.found(part, fetched))? {
+                    if let Some(mail) = self.at(structure.uid) {
+                        mail.size = Some(structure.size);
+                        mail.attachment = Some(has_attachment(&structure.body));
+                    }
                 }
             }
         }
@@ -476,9 +485,10 @@ impl RuleBatch {
     }
 }
 
+/// `fetched`, or nothing for an error that a later attempt meets too.
 fn given<T: Default>(fetched: Result<T>) -> Result<T> {
     match fetched {
-        Err(error) if error.ends_session() => Err(error),
+        Err(error) if error.is_retried() => Err(error),
         fetched => Ok(fetched.unwrap_or_default()),
     }
 }
