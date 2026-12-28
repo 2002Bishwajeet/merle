@@ -5,7 +5,8 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, App, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    Anchor, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
 
@@ -112,8 +113,40 @@ pub fn with_offer(
     })
 }
 
-fn sentence(message: &SharedString) -> Div {
-    div().text_role(TextRole::List).truncate().child(message.clone())
+/// A toast's message that changes while the toast is up, as a countdown does.
+pub struct ToastMessage(SharedString);
+
+impl ToastMessage {
+    pub fn new(message: impl Into<SharedString>) -> Self {
+        Self(message.into())
+    }
+
+    pub fn say(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.0 = message.into();
+        cx.notify();
+    }
+}
+
+impl Render for ToastMessage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        sentence(&self.0)
+    }
+}
+
+/// `toast`, saying `message` whatever that says next: a toast pushed again would come in again.
+pub fn with_message(toast: Notification, message: Entity<ToastMessage>) -> Notification {
+    toast.content(move |_, _, _| message.clone().into_any_element())
+}
+
+/// The element `toast-message`, labelled with `message`.
+fn sentence(message: &SharedString) -> impl IntoElement + use<> {
+    div()
+        .id("toast-message")
+        .test_support()
+        .aria_label(message.clone())
+        .text_role(TextRole::List)
+        .truncate()
+        .child(message.clone())
 }
 
 /// Closes the undo toast, once what it offers to undo was undone or can no longer be.

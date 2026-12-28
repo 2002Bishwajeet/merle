@@ -11,8 +11,8 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Background, Bounds, Context, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels, TestAppContext, Window, WindowBounds,
-    WindowOptions, actions,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScaledPixels, Styled as _, TestAppContext,
+    Window, WindowBounds, WindowOptions, actions, px,
 };
 
 actions!(bench, [Archive, Delete]);
@@ -224,6 +224,40 @@ async fn a_new_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!((notification_count(cx, window), shown), (1, offered));
     }
+}
+
+/// An error over a pane of this width.
+struct Pane(Pixels, &'static str);
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(self.0)
+            .h_full()
+            .child(EmptyState::error(self.1, "retry", |_, _, _| {}))
+    }
+}
+
+#[gpui_kit::test]
+async fn a_long_sentence_wraps_inside_a_narrow_pane(cx: &mut TestAppContext) {
+    init(cx);
+    let width = px(400.);
+    let opening = cx
+        .update(|cx| gpui_kit::open_window(options(), cx, move |_, cx| cx.new(|_| Pane(width, "Not here."))));
+    let (window, pane) = opening.await.expect("open the pane");
+    let block = |cx: &mut TestAppContext| {
+        render(cx, window);
+        part(cx, window, "empty-state").bounds()
+    };
+    let short = block(cx);
+    pane.update(cx, |pane, cx| {
+        pane.1 =
+            "The message didn't download: network error: connection reset (mail last synced Today, 14:02)";
+        cx.notify();
+    });
+    let long = block(cx);
+    assert!(long.left() >= px(0.) && long.right() <= width, "{long:?}");
+    assert!(long.size.height > short.size.height, "{long:?} over {short:?}");
 }
 
 async fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {

@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
 
@@ -73,30 +73,33 @@ impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        // Text straight in a row never wraps: it takes its whole width there.
+        let message = div().min_w_0().child(self.message.clone());
         let sentence = match self.variant {
             Variant::Quiet => h_flex()
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
-                .child(self.message.clone()),
+                .child(message),
             Variant::Empty => h_flex()
                 .text_role(TextRole::List)
                 .text_color(theme.foreground)
-                .child(self.message.clone()),
+                .child(message),
             Variant::Error => h_flex()
                 .gap(space.sm)
                 .text_role(TextRole::List)
                 .text_color(theme.foreground)
                 .child(Icon::new(IconName::CircleAlert).small().text_color(theme.danger))
-                .child(self.message.clone()),
+                .child(message),
         };
         let block = v_flex()
             .id("empty-state")
             .test_support()
             .aria_label(self.message)
+            .max_w_full()
             .items_center()
             .text_center()
             .gap(space.xs)
-            .child(sentence)
+            .child(sentence.max_w_full())
             .when_some(self.action, |block, (id, label, handler)| {
                 block.child(
                     Button::new(id)

@@ -128,7 +128,11 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
             desktop::ask_permission(cx);
         }
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
-        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent | MailEvent::Queued => {}
+        MailEvent::Body(_)
+        | MailEvent::Problem(_)
+        | MailEvent::Sent(_)
+        | MailEvent::Queued(_)
+        | MailEvent::NotSent(..) => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));

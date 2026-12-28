@@ -364,7 +364,7 @@ Code and issues use **role names only**. A palette is one table of values for th
   - The headline is `ViewTitle` at 56 px from the left and 64 px from the top ("Nothing half-written."). One `mute` line 8 px below says what lands there or how to put it there, at most 340 px wide and broken by hand.
   - One object cut out of an etching by Meryon stands at the right, in `cta`: its middle 266 px from the right and 346 px from the top. Below 1000 px wide it draws at 85%, 206 and 350 px in. Snoozed and Scheduled share the clock tower; Sent has the bridge's arch, Drafts the unfinished tracery, Archive two towers, Junk the chimera, Trash the smoke (sources in `docs/brand/BRAND.md`).
   - One of the user's own folders says "Nothing in Receipts." and has no line and no picture. So does a server folder called Outbox: it is not Merle's own send queue.
-  - A folder never fetched says "Not fetched yet.", not that it is empty.
+  - A folder never fetched, or one without mail here whose older mail is still to come, says "Not fetched yet.", not that it is empty. So do the Inbox and a category of it, whose tabs stay.
   - The words live in `crates/app/src/quiet.rs`. Each must stay true of what the app does, and names the action, not its key ("Archive a letter to keep it here.").
 - **No selection.** The reader is blank apart from a `mute` line, "Choose a message to read it here."
 - **Empty Inbox.** The sidebar, list and reader stay as they are, as mail is about to land in them. "No mail waiting." sits where a subject would be in the reader, over "What you kept is in Archive." when Archive holds mail, with a small flock of birds below. With one pane the same goes under the list header. No confetti.
