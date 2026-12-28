@@ -263,8 +263,8 @@ jobs:
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@../comment.md >/dev/null
           else gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file ../comment.md; fi
 
-  # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. Not a required check yet
-  # (gate.ci_jobs), so a red platform job shows up on the PR without blocking the lander, until the platform epic lands.
+  # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. A red job stops the lander,
+  # which merges only when every check is green.
   platforms:
     name: platforms (${{ matrix.os }})
     strategy:
@@ -304,14 +304,10 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           tool: cargo-nextest
-      # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and
-      # main's status ignore it. Drop the continue-on-error once #271 lands.
       - name: Build the app
         if: steps.scope.outputs.run == 'true'
-        continue-on-error: ${{ matrix.os == 'windows-2025' }}
         run: cargo build -p app --locked
       - name: Test the platform-neutral crates
         if: steps.scope.outputs.run == 'true'
-        continue-on-error: ${{ matrix.os == 'windows-2025' }}
         # perf_* budgets are set for the Linux test job; shared macOS and Windows runners miss them without a regression.
         run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp -E 'not test(/(^|::)perf_/)'
