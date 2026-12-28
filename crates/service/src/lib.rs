@@ -18,6 +18,7 @@ mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
 pub use fetch::{NotFetched, fetch_missing, stream_part};
+pub use inbox::run_rules_now;
 pub use outbox::{Sending, SmtpLogin, draft_save, wait_for_rounds};
 #[cfg(feature = "testing")]
 pub use worker::next_page;

@@ -90,7 +90,7 @@ async fn ready(rules: Vec<Rule>) -> (FakeServer, Fixture) {
 async fn run(server: &FakeServer, store: &mut Store, scope: RuleScope) -> RuleRun {
     let mut run = RuleRun::default();
     let connect = async || Ok(session(server).await);
-    run_rules(Some(connect), store, ACCOUNT, scope, &mut run)
+    run_rules(Some(connect), store, ACCOUNT, scope, &mut run, async |_| {})
         .await
         .unwrap();
     run
@@ -475,7 +475,14 @@ fn rules_run_and_are_undone_on_a_pop3_account() {
     let ruled = |store: &mut Store| {
         let mut run = RuleRun::default();
         let offline = None::<fn() -> std::future::Ready<engine::Result<FakeSession>>>;
-        let running = run_rules(offline, store, account.id, RuleScope::NewMail, &mut run);
+        let running = run_rules(
+            offline,
+            store,
+            account.id,
+            RuleScope::NewMail,
+            &mut run,
+            async |_| {},
+        );
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
         runtime.block_on(running).unwrap();
         run

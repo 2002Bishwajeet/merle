@@ -79,9 +79,16 @@ async fn arrive(rules: Vec<Rule>, mail: &[Vec<u8>]) -> RuleRun {
     sync(&mut imap, &mut store).await;
     let mut run = RuleRun::default();
     let connect = async || Ok(login().await);
-    run_rules(Some(connect), &mut store, ACCOUNT, RuleScope::NewMail, &mut run)
-        .await
-        .unwrap();
+    run_rules(
+        Some(connect),
+        &mut store,
+        ACCOUNT,
+        RuleScope::NewMail,
+        &mut run,
+        async |_| {},
+    )
+    .await
+    .unwrap();
     sync(&mut imap, &mut store).await;
     run
 }

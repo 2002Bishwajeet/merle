@@ -529,13 +529,15 @@ pub struct RuleRun {
 /// `connect` opens; without one, as for a POP3 account, whose mail is stored whole, it stays unknown.
 ///
 /// Adds what it did to `run`, which holds it even when an error stops it. New mail it didn't get to
-/// stays for the next run.
+/// stays for the next run. Between batches it waits for `pause`, told whether the last one changed any
+/// mail, so that a folder of any size leaves the thread and the store to others.
 pub async fn run_rules<S: ImapSession, C: Future<Output = Result<S>>>(
     connect: Option<impl Fn() -> C>,
     store: &mut impl RuleStore,
     account: AccountId,
     scope: RuleScope,
     run: &mut RuleRun,
+    pause: impl AsyncFn(bool),
 ) -> Result<()> {
     let rules = store.rules_to_run(account)?;
     if rules.is_empty() && scope != RuleScope::NewMail {
@@ -554,12 +556,18 @@ pub async fn run_rules<S: ImapSession, C: Future<Output = Result<S>>>(
             batch.fetch(imap, needs).await?;
         }
         let actions = batch.actions(&rules);
-        if let Some(undo) = store.apply_rules(account, scope, &batch, &actions)? {
+        let applied = match actions.is_empty() && scope != RuleScope::NewMail {
+            true => None,
+            false => store.apply_rules(account, scope, &batch, &actions)?,
+        };
+        let wrote = applied.as_ref().is_some_and(|undo| !undo.is_empty());
+        if let Some(undo) = applied {
             let changed = actions.iter().filter_map(Action::messages);
             let changed: BTreeSet<Uid> = changed.flat_map(|messages| &messages.uids).copied().collect();
             run.changed += changed.len();
             run.undo.splice(0..0, undo.into_iter().rev());
         }
+        pause(wrote).await;
         after = Some(batch.span.last());
     }
     Ok(())
