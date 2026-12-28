@@ -1,0 +1,10 @@
+#!/bin/sh
+# Makes the user the unit runs as. It starts nothing: only a server that already runs starts again, after an upgrade.
+set -e
+[ "$1" = configure ] || exit 0
+systemd-sysusers merle-server.conf
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    [ -z "$2" ] || systemctl try-restart merle-server.service ||
+        echo "merle-server did not start again: journalctl -u merle-server says why" >&2
+fi
