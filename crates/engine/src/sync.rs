@@ -658,7 +658,8 @@ fn new_uid_batches(from: Uid, until: Uid) -> Vec<UidRange> {
 /// refuses the login, with [`Pacing::needs_password`] on: retrying a refused password risks a
 /// lockout. Called again, it first waits out the pause `pacing` still holds. A wake during a
 /// pause is a manual check ([`Check::Manual`]): it reconnects at once after a network failure,
-/// and otherwise waits out the rest of the pause.
+/// and otherwise waits out the rest of the pause, answering each wake with
+/// [`SyncEvent::Retrying`] and the time left.
 pub async fn watch_inbox<S, C, Z, W>(
     mut connect: impl FnMut() -> C,
     mut sleep: impl FnMut(Duration) -> Z,
@@ -675,7 +676,7 @@ where
     W: Future<Output = Wake> + Send,
 {
     if let Some(pause) = pacing.wait(Instant::now(), Check::Background) {
-        wait_out(pause, pacing, &mut sleep, &mut wake).await;
+        wait_out(pause, pacing, &mut sleep, &mut wake, |_| {}).await;
     }
     loop {
         let error = match connect().await {
@@ -699,8 +700,12 @@ where
         if matches!(error, Error::Auth(_)) {
             return error;
         }
-        on_event(SyncEvent::Retrying { after, error });
-        wait_out(after, pacing, &mut sleep, &mut wake).await;
+        let mut report = |after| {
+            let error = error.clone();
+            on_event(SyncEvent::Retrying { after, error });
+        };
+        report(after);
+        wait_out(after, pacing, &mut sleep, &mut wake, report).await;
     }
 }
 
@@ -813,28 +818,52 @@ async fn update_stored(
     report_failure(result, name.to_owned(), on_event)
 }
 
+/// Waits out `pause`, which a wake cuts short after a network failure. While the server must still be
+/// left alone, calls `answer` at each wake with the time left.
 pub(crate) async fn wait_out<Z, W>(
     pause: Duration,
     pacing: &Pacing,
     sleep: &mut impl FnMut(Duration) -> Z,
     wake: &mut impl FnMut() -> W,
+    mut answer: impl FnMut(Duration),
 ) where
     Z: Future<Output = ()>,
     W: Future,
 {
-    let slept = async {
-        sleep(pause).await;
-        false
-    };
-    let woken = async {
-        wake().await;
-        true
-    };
-    if first_of(slept, woken).await
+    if first_of(slept(sleep(pause)), woken(wake)).await
         && let Some(left) = pacing.wait(Instant::now(), Check::Manual)
     {
-        sleep(left).await;
+        let woken_at = Instant::now();
+        answer(left);
+        let again = || answer(left.saturating_sub(woken_at.elapsed()));
+        sleep_through(sleep(left), wake, again).await;
     }
+}
+
+/// Waits until `sleeping` ends, which no wake cuts short, calls `answer` at each wake and says
+/// whether there was one.
+pub(crate) async fn sleep_through<W: Future>(
+    sleeping: impl Future<Output = ()>,
+    wake: &mut impl FnMut() -> W,
+    mut answer: impl FnMut(),
+) -> bool {
+    let mut sleeping = pin!(slept(sleeping));
+    let mut asked = false;
+    while first_of(sleeping.as_mut(), woken(wake)).await {
+        asked = true;
+        answer();
+    }
+    asked
+}
+
+pub(crate) async fn slept(sleeping: impl Future<Output = ()>) -> bool {
+    sleeping.await;
+    false
+}
+
+pub(crate) async fn woken<W: Future>(wake: &mut impl FnMut() -> W) -> bool {
+    wake().await;
+    true
 }
 
 async fn sync_changed(
