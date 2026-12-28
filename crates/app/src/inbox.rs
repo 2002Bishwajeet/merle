@@ -5906,9 +5906,10 @@ mod tests {
                 gained(&[Some(0), Some(6), Some(7)]),
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
+                gained(&[Some(0), Some(1), Some(7), Some(8), Some(9)]),
                 rows_gained_above(20, &[Some(0), Some(1), Some(22), Some(23)]),
             ),
-            (2., -2., 0., 0., 0., 0.)
+            (2., -2., 0., 0., 0., 0., 0.)
         );
     }
 
