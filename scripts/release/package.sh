@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds Merle in release and packages it for the host OS with cargo-packager: an AppImage and a .deb on Linux,
-# a .app and a .dmg (by dmgbuild) on macOS, an NSIS installer on Windows. The config is [package.metadata.packager] in
+# a .app and a .dmg (by dmgbuild) on macOS, an NSIS installer on Windows. On Linux package-server.sh adds the server's
+# own .deb and archive, and CI tests them. The config is [package.metadata.packager] in
 # crates/app/Cargo.toml, with the workspace version. On macOS it signs with APPLE_SIGNING_IDENTITY and notarises
 # when the APPLE_* variables in docs/RELEASING.md are set, and builds unsigned when they are not.
 #   scripts/release/package.sh [out-dir]    default dist/
@@ -9,7 +10,7 @@ cd "$(git rev-parse --show-toplevel)"
 out=${1:-dist}
 os=$(uname -s)
 case $os in
-  Linux) formats=deb,appimage ;;
+  Linux) formats=deb,appimage tools=dpkg-deb ;;
   Darwin) formats=app ;;
   MINGW* | MSYS* | CYGWIN*)
     formats=nsis
@@ -18,7 +19,7 @@ case $os in
     ;;
   *) echo "package.sh: no installer formats for $os" >&2; exit 2 ;;
 esac
-for tool in cargo-packager jq; do
+for tool in cargo-packager jq ${tools:-}; do
   command -v "$tool" >/dev/null || { echo "package.sh: $tool is missing (docs/RELEASING.md lists the tools)" >&2; exit 2; }
 done
 
@@ -48,6 +49,10 @@ fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 (cd crates/app && cargo packager --config "$config" --formats "$formats" --out-dir "$out")
+if [ "$os" = Linux ]; then
+  scripts/release/package-server.sh "$out"
+  [ -z "${CI:-}" ] || scripts/release/package-server-test.sh "$out"
+fi
 [ "$os" = Darwin ] || exit 0
 
 # cargo-packager lays its .dmg's window out by scripting Finder, which it skips on CI, so dmgbuild makes the .dmg: it

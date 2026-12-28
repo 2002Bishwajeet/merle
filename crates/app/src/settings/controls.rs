@@ -1,9 +1,10 @@
 //! What every settings view is built from (docs/DESIGN.md, "Settings"): groups of rows in one column,
 //! the controls that save themselves, inline forms and fingerprints. The `gallery` shows each part.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use engine::Settings;
+use engine::{Settings, is_valid_email};
 use gpui_kit::assets::IconName;
 use gpui_kit::base;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,13 +16,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, Axis, ClickEvent, Context, Div, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    canvas, div, point, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
-use crate::components::{error_line, muted_line, small_button};
+use crate::components::{address_line, error_line, muted_line, small_button};
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// What picking the choice at an index does.
@@ -277,6 +278,8 @@ pub(crate) struct Row {
     cells: Option<AnyElement>,
     failed: Option<AnyElement>,
     disabled: bool,
+    height: Rems,
+    spoken: Option<SharedString>,
     opens: Option<Opens>,
 }
 
@@ -306,8 +309,23 @@ impl Row {
             cells: None,
             failed: None,
             disabled: false,
+            height: theme::settings_row_height(),
+            spoken: None,
             opens: None,
         }
+    }
+
+    /// Its least height, unless it has the usual one.
+    pub(crate) fn height(mut self, height: Rems) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// What a screen reader says for the button of a row that [`opens`](Self::opens), in place of the name
+    /// alone.
+    pub(crate) fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
+        self.spoken = Some(spoken.into());
+        self
     }
 
     /// Whose row it is, drawn before its name.
@@ -334,7 +352,7 @@ impl Row {
     /// Makes it a row of a table: its columns after the name. A click on them opens the row too.
     pub(crate) fn cells(mut self, cells: impl IntoElement) -> Self {
         self.cells = Some(cells.into_any_element());
-        self
+        self.height(theme::agents_row_height())
     }
 
     /// Why the last change wasn't saved, from [`SettingsScreen::failed`].
@@ -383,10 +401,10 @@ impl RenderOnce for Row {
             .map(|opens| SharedString::from(format!("{}/line", opens.id)));
         let (button, body) = match self.opens {
             Some(opens) => {
-                let spoken = match &self.state {
+                let spoken = self.spoken.unwrap_or_else(|| match &self.state {
                     Some(state) => format!("{}, {}", self.name, state.words).into(),
                     None => self.name.clone(),
-                };
+                });
                 let button = open_button(
                     (opens.id, opens.focus),
                     spoken,
@@ -409,6 +427,10 @@ impl RenderOnce for Row {
             };
             Icon::new(icon).flex_shrink_0().text_color(theme.muted_foreground)
         });
+        let name = match is_valid_email(&self.name) {
+            true => address_line(&self.name),
+            false => div().truncate().child(self.name),
+        };
         let state = self.state.map(|state| {
             h_flex()
                 .flex_none()
@@ -419,17 +441,19 @@ impl RenderOnce for Row {
                     false => theme.muted_foreground,
                 })
                 .children(state.icon.map(Icon::new))
-                .child(state.words)
+                .child(
+                    div()
+                        .max_w(theme::accounts::row_state_width())
+                        .truncate()
+                        .child(state.words),
+                )
         });
         let words = v_flex()
             .flex_1()
             .min_w_0()
             .child(
-                div()
-                    .truncate()
-                    .text_role(TextRole::Label)
-                    .when(self.disabled, |name| name.text_color(theme.muted_foreground))
-                    .child(self.name),
+                name.text_role(TextRole::Label)
+                    .when(self.disabled, |name| name.text_color(theme.muted_foreground)),
             )
             .children(self.note.map(|note| {
                 div()
@@ -439,14 +463,10 @@ impl RenderOnce for Row {
             }))
             .children(self.failed);
         // The button lies under the words, so the control beside them isn't inside it.
-        let height = match self.cells {
-            Some(_) => theme::agents_row_height(),
-            None => theme::settings_row_height(),
-        };
         let line = div().relative().w_full().children(button).child(
             h_flex()
                 .w_full()
-                .min_h(height)
+                .min_h(self.height)
                 .py(space.sm)
                 .gap(space.lg)
                 .child(
@@ -742,6 +762,36 @@ pub(super) fn on_screen(
         })
         .ok();
     }
+}
+
+/// Scrolls `view` once, when what this covers is first drawn, until all of it is in view with the
+/// `head` over it.
+pub(super) fn reveal(
+    view: &ScrollHandle,
+    in_view: &Rc<Cell<bool>>,
+    head: Rems,
+    cx: &App,
+) -> impl IntoElement {
+    let (view, in_view) = (view.clone(), in_view.clone());
+    let margin = cx.theme().spacing_tokens().lg;
+    canvas(
+        move |covered, window, _| {
+            if in_view.replace(true) {
+                return;
+            }
+            let shown = view.bounds();
+            let above = covered.top() - head.to_pixels(window.rem_size()) - shown.top();
+            let below = covered.bottom() + margin - shown.bottom();
+            let by = below.max(Pixels::ZERO).min(above);
+            if by != Pixels::ZERO {
+                view.set_offset(view.offset() - point(Pixels::ZERO, by));
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// `control` under its 14/500 label, 8 px above it.
