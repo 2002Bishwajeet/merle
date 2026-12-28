@@ -23,17 +23,10 @@ tests=("${scope[@]}")
 if [ "${scope[0]:-}" = --workspace ]; then
   members=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]))') || exit 1
   tests=(); for p in $members; do tests+=(-p "$p"); done
-  redgreen=("${tests[@]}")
-  for d in third_party/*/; do
-    [ -d "$d" ] || continue
-    tests+=(-p "$(basename "$d")")
-    # A copy brings the tests it was published with. They pass on a base that takes the crate from crates.io too, so
-    # red/green asks only about the copies with a test target of ours.
-    if grep -q '^\[\[test\]\]' "$d/Cargo.toml"; then redgreen+=(-p "$(basename "$d")"); fi
-  done
+  for d in third_party/*/; do [ -d "$d" ] && tests+=(-p "$(basename "$d")"); done
 fi
 # Red/green (the diff guard's redgreen.command) builds only these crates, on the branch and on the base commit.
-export GATE_SCOPE="${redgreen[*]:-${tests[*]}}"
+export GATE_SCOPE="${tests[*]}"
 mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
