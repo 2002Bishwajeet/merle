@@ -2337,7 +2337,9 @@ impl Mail {
                 .map_err(|error| error.to_string())?
                 .map_err(|error| AccountError::from(error.to_string()))
         });
+        let cancel = AbortOnDrop(check.abort_handle());
         cx.spawn(async move |this, cx| {
+            let _cancel = cancel;
             let password = check.await.map_err(|error| error.to_string())??;
             let closed = |_| "The window closed.".to_owned();
             if moved && let Some(worker) = this.update(cx, |mail, _| mail.stop(account.id)).map_err(closed)? {
@@ -3176,6 +3178,16 @@ struct CancelOnDrop(oauth::CancelSignIn);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
+    }
+}
+
+/// Ends an account check, before it writes to the keyring, when the task waiting on it is dropped:
+/// cancelled, or its window closed.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -4402,6 +4414,40 @@ pub(crate) mod tests {
                 true
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_cancelled_edit_ends_its_account_check_and_keeps_the_password(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let editing = mail.update(cx, |mail, cx| {
+            mail.profile
+                .passwords
+                .set(&account.host, &account.username, "secret")
+                .unwrap();
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            // Its worker goes, so the check's is the one connection to the server.
+            mail.stop(account.id);
+            mail.runtime = None;
+            server.set_nonblocking(true).unwrap();
+            while server.accept().is_ok() {}
+            server.set_nonblocking(false).unwrap();
+            mail.edit_account(account.id, edited(&account, "ada", "new"), cx)
+        });
+        let (mut checking, _) = server.accept().unwrap();
+        drop(editing);
+        cx.run_until_parked();
+        checking.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let ended = std::io::Read::read_to_end(&mut checking, &mut Vec::new()).map_err(|error| error.kind());
+        let kept = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            exposed(mail.profile.passwords.get(&account.host, "ada").unwrap())
+        });
+        drop(server);
+        assert!(ended.is_ok(), "the check still waits for the server: {ended:?}");
+        assert_eq!(kept, Some("secret".into()));
     }
 
     #[gpui_kit::test]
