@@ -55,6 +55,8 @@ UI changes are verified headlessly:
 
 On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), and so does one whose window is open but has had no key, pointer or scroll for a minute while its mail is quiet, once per rest (#834). Its PSS then is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
+On every system, a window that was minimised for 10 seconds gives back its drawing buffers, the images on the GPU, the painted message and the list rows it read, as soon as no sync, send or import runs (#843). The first frame after it is back makes them again. No check in CI reads the memory of a minimised window: the numbers are in that PR.
+
 ### Memory
 
 `scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it four times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:

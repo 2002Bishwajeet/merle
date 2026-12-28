@@ -1601,17 +1601,7 @@ impl Mail {
         if unused < memory::REST {
             return Some(memory::REST - unused);
         }
-        let reported_lately = self.giving_back.is_some();
-        let importing = Arc::strong_count(&self.importing) > 1;
-        // A scheduled or held draft comes due without passing through `sending`.
-        let going_out = self.accounts.iter().any(|state| {
-            state.worker.is_some()
-                && self
-                    .store
-                    .any_draft_going_out(state.account.id, SystemTime::now())
-                    .unwrap_or_default()
-        });
-        if self.busy() || reported_lately || importing || going_out {
+        if !self.at_rest() {
             return Some(memory::QUIET);
         }
         self.resting = None;
@@ -1623,6 +1613,21 @@ impl Mail {
             .detach();
         }
         None
+    }
+
+    /// Whether no sync, send or import is under way, and nothing was reported for [`memory::QUIET`].
+    pub(crate) fn at_rest(&self) -> bool {
+        let reported_lately = self.giving_back.is_some();
+        let importing = Arc::strong_count(&self.importing) > 1;
+        // A scheduled or held draft comes due without passing through `sending`.
+        let going_out = self.accounts.iter().any(|state| {
+            state.worker.is_some()
+                && self
+                    .store
+                    .any_draft_going_out(state.account.id, SystemTime::now())
+                    .unwrap_or_default()
+        });
+        !(self.busy() || reported_lately || importing || going_out)
     }
 
     /// Has the agent watcher check at once, rather than when it next would.

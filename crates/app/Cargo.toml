@@ -64,6 +64,9 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# GPUI's own window and renderer crates, here and for the other systems below, to let go of what a
+# minimised window draws with: our copies in third_party/, as GPUI has no call for it.
+gpui-pre-linux = { version = "0.3", default-features = false }
 # `async-io`, not ksni's default `tokio`: that would switch zbus to tokio for GPUI's accesskit and
 # notify-rust too, which then panic on threads without a tokio runtime (Aviary, Cargo.toml).
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
@@ -76,6 +79,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # The pipe a second launch opens to bring up the running instance's window.
 tokio = { version = "1", features = ["net"] }
+gpui-pre-d3d11 = "0.3"
 # The notification-area icon and its menu (muda, re-exported).
 tray-icon = { version = "0.28", default-features = false }
 # Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds.
@@ -91,6 +95,7 @@ notify-rust = "4.19"
 # The system's About panel, the Dock badge and the permission to show it, with the bindings GPUI
 # already builds.
 block2 = "0.6"
+gpui-pre-apple = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSError", "NSString"] }
@@ -119,8 +124,9 @@ skrifa = { version = "0.50", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["io-util", "rt"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# Empty off a Mac. Cargo can test our copy in third_party/ on Linux only when something here depends on it.
+# Empty off their system. Cargo can test our copies in third_party/ on Linux only when something here depends on them.
 gpui-pre-apple = "0.3"
+gpui-pre-d3d11 = "0.3"
 
 [lints]
 workspace = true

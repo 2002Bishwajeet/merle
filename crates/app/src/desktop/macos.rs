@@ -116,6 +116,14 @@ pub(super) fn show_badge(badge: Option<&str>) {
         .setBadgeLabel(badge.as_deref());
 }
 
+/// Whether a window is in the Dock.
+pub(crate) fn any_window_miniaturized() -> bool {
+    MainThreadMarker::new().is_some_and(|main_thread| {
+        let windows = NSApplication::sharedApplication(main_thread).windows();
+        windows.to_vec().iter().any(|window| window.isMiniaturized())
+    })
+}
+
 /// Runs `command` on the key window when that isn't the main window, which GPUI's always are: a
 /// panel such as About takes the keys and leaves the window behind it main. Says whether it did.
 pub(crate) fn panel_takes(command: WindowCommand) -> bool {

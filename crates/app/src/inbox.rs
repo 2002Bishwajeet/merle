@@ -37,8 +37,8 @@ use gpui_kit::{
     FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
     ListSizingBehavior, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ParentElement as _, Pixels,
     Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, actions, canvas, div, list, point,
-    prelude::FluentBuilder as _, uniform_list,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowVisibility, actions, canvas, div,
+    list, point, prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Departure, FormerCategory, Order, Store, StoredMessage, ThreadRow};
@@ -57,6 +57,7 @@ use crate::components::{
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::meeting::{self, Card};
+use crate::memory;
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
@@ -446,6 +447,8 @@ pub struct Inbox {
     /// the drop saves it.
     dragging_list: Option<u32>,
     account_button: FocusHandle,
+    /// Gives back what the window draws with, while it is hidden.
+    hidden: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -540,6 +543,7 @@ impl Inbox {
                 cx.notify();
             }),
             theme::follow_system_appearance(window, cx),
+            cx.observe_window_visibility(window, Self::on_visibility),
             cx.observe_window_activation(window, |inbox, window, cx| {
                 if window.is_window_active() {
                     // So a send that waits for approval is there when the user looks.
@@ -590,6 +594,7 @@ impl Inbox {
             one_pane: false,
             dragging_list: None,
             account_button: cx.focus_handle(),
+            hidden: None,
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
@@ -598,6 +603,43 @@ impl Inbox {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
         inbox
+    }
+
+    /// Gives back what the window draws with once it has been minimised for [`memory::MINIMISED`] and
+    /// the mail is at rest. Shown again before that, it keeps everything.
+    fn on_visibility(&mut self, visibility: WindowVisibility, window: &mut Window, cx: &mut Context<Self>) {
+        if visibility.is_visible() {
+            self.hidden = None;
+            self.reader.update(cx, Reader::restore_tiles);
+            return;
+        }
+        self.hidden = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut wait = memory::MINIMISED;
+            loop {
+                cx.background_executor().timer(wait).await;
+                match this.update_in(cx, Self::give_drawing_back) {
+                    Ok(Some(longer)) => wait = longer,
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    /// Gives back what the window draws with if it is minimised and the mail at rest, or else says when
+    /// to ask again.
+    fn give_drawing_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
+        if !memory::minimised(window) {
+            return Some(memory::REST);
+        }
+        if !self.mail.read(cx).at_rest() {
+            return Some(memory::QUIET);
+        }
+        self.list.update(cx, |list, _| list.delegate_mut().drop_pages());
+        self.reader.update(cx, Reader::drop_tiles);
+        memory::give_graphics_back();
+        window.refresh();
+        self.mail.update(cx, Mail::give_memory_back_soon);
+        None
     }
 
     pub fn mail(&self) -> &Entity<Mail> {
@@ -8721,6 +8763,54 @@ mod tests {
         inbox.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(0)), window, cx);
         });
+    }
+
+    #[gpui_kit::test]
+    async fn a_minimised_window_lets_go_of_its_rows_and_page_and_has_the_page_back_unscrolled(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 200).await;
+        demo.run(cx, &|inbox, window, cx| {
+            select_first(inbox, window, cx);
+            inbox.show_selected(cx);
+        });
+        // By the end the message is marked read, the mail at rest and only the tiles in view are left.
+        for _ in 0..4 {
+            settle_card(cx, demo.window);
+            cx.executor().advance_clock(memory::QUIET);
+        }
+        settle_card(cx, demo.window);
+        demo.run(cx, &|inbox, _, cx| {
+            for row in [60, 120] {
+                assert!(inbox.message_at_row(row, cx).is_some());
+            }
+        });
+        let held = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let (visible, tiles) = inbox.reader.read(cx).tiles_held().expect("a page");
+                (inbox.list.read(cx).delegate().pages_held(), visible, tiles)
+            })
+        };
+        let second = Duration::from_secs(1);
+        cx.simulate_window_visibility_change(demo.window, WindowVisibility::Hidden);
+        cx.executor().advance_clock(memory::MINIMISED - second);
+        cx.run_until_parked();
+        let (pages, visible, tiles) = held(cx);
+        let in_view: Vec<u32> = visible.clone().collect();
+        assert!(!in_view.is_empty());
+        assert_eq!((pages, tiles), (vec![0, 1, 2], in_view), "before its time");
+
+        cx.executor().advance_clock(second);
+        cx.run_until_parked();
+        // Tests draw a hidden window too, which reads the rows in view again.
+        assert_eq!(held(cx), (vec![0], visible.clone(), Vec::new()), "minimised");
+
+        cx.simulate_window_visibility_change(demo.window, WindowVisibility::Visible);
+        settle_card(cx, demo.window);
+        let (_, shown, tiles) = held(cx);
+        assert_eq!(shown, visible);
+        assert!(visible.into_iter().all(|tile| tiles.contains(&tile)), "{tiles:?}");
     }
 
     #[gpui_kit::test]
