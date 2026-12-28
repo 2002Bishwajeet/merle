@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use common::{key, open, search};
 use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
-    AccountId, Action, Address, Check, Error, Flags, ImapSession, InboxChange, InboxChanges, LocalDraft,
-    LocalStore, MailKey, MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft,
-    StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake, cancel_draft, fetch_body, fetch_source, replay,
-    save_draft, sync_account, sync_mailbox, watch_inbox,
+    AccountId, Action, Address, CategoryStore as _, Check, Error, Flags, ImapSession, InboxChange,
+    InboxChanges, LocalDraft, LocalStore, MailKey, MailboxId, MailboxRole, MessageId, Messages, Pacing,
+    Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake, cancel_draft,
+    fetch_body, fetch_source, replay, save_draft, sync_account, sync_mailbox, watch_inbox,
 };
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
@@ -1320,7 +1320,10 @@ async fn new_password_is_tried_at_once() {
     assert_eq!(pauses, []);
 }
 
-async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -> Vec<Duration> {
+async fn woken_during_the_first_pause(
+    failures: &[Error],
+    pacing: &mut Pacing,
+) -> (Vec<Duration>, Vec<SyncEvent>) {
     let server = server();
     let mut store = open().store;
     let mut attempts = 0;
@@ -1331,7 +1334,7 @@ async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -
         attempts += 1;
         connection(server.clone(), attempts, failures.len())
     };
-    let mut pauses = Vec::new();
+    let (mut pauses, mut events) = (Vec::new(), Vec::new());
     let sleep = |pause| {
         pauses.push(pause);
         let first = pauses.len() == 1;
@@ -1348,16 +1351,16 @@ async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -
         pacing,
         &mut store,
         ACCOUNT,
-        drop,
+        |event| events.push(event),
     )
     .await;
-    pauses
+    (pauses, events)
 }
 
 #[tokio::test]
 async fn woken_watcher_skips_a_network_backoff() {
     let lost = Error::Network("connection refused".into());
-    let pauses = woken_during_the_first_pause(&[lost], &mut Pacing::default()).await;
+    let (pauses, _) = woken_during_the_first_pause(&[lost], &mut Pacing::default()).await;
     assert!(within_jitter(&pauses, &[SECOND]), "{pauses:?}");
 }
 
@@ -1375,10 +1378,17 @@ async fn woken_watcher_still_waits_out_a_busy_server_and_a_refused_password() {
         (vec![throttled], Pacing::default()),
         (vec![], password_refused),
     ] {
-        let pauses = woken_during_the_first_pause(&failures, &mut pacing).await;
+        let (pauses, _) = woken_during_the_first_pause(&failures, &mut pacing).await;
         let waited_out = pauses.len() == 2 && (pauses[0] - SECOND..=pauses[0]).contains(&pauses[1]);
         assert!(waited_out, "{failures:?}: {pauses:?}");
     }
+}
+
+#[tokio::test]
+async fn woken_while_a_busy_server_is_left_alone_the_watcher_says_so_again() {
+    let (_, events) = woken_during_the_first_pause(&[unavailable()], &mut Pacing::default()).await;
+    let told = |event: &&SyncEvent| matches!(event, SyncEvent::Retrying { after, error: Error::Busy { .. } } if *after > MINUTE - SECOND);
+    assert_eq!(events.iter().filter(told).count(), 2, "{events:?}");
 }
 
 #[tokio::test]
@@ -4419,4 +4429,103 @@ async fn trashed_drafts_are_forgotten_and_those_brought_back_are_not() {
         kept.push(being_written(&store).is_some());
     }
     assert_eq!(kept, [false, true]);
+}
+
+/// Adds the pages `work` reads on `store` to `read`, as `part` of what opening a message takes.
+fn counting<T>(
+    read: &mut Vec<(&'static str, i32)>,
+    part: &'static str,
+    store: &mut Store,
+    work: impl FnOnce(&mut Store) -> T,
+) -> T {
+    let before = store.pages_read();
+    let done = work(store);
+    read.push((part, store.pages_read() - before));
+    done
+}
+
+/// Counts what the app reads for each stored message opened, unread and more than
+/// `service::IDLE_STORE` after the one before: to show it, to list it as read, to tell the server, and
+/// to list the mail again once that worker has written, which empties the other connections' caches.
+#[tokio::test]
+async fn opening_a_stored_message_reads_few_pages() {
+    const BUDGET: i32 = 320;
+    let server = server();
+    deliver(&server, "INBOX", 1..=10_000);
+    let mut fixture = open();
+    let syncing = &mut fixture.store;
+    sync(&server, syncing).await;
+    let inbox = mailbox(syncing, "INBOX");
+    for n in [9_999, 10_000] {
+        let id = at(syncing, "INBOX", n).id;
+        syncing.save_body(id, &raw(n)).unwrap();
+    }
+    common::database_at(&fixture.path)
+        .execute("UPDATE messages SET category_due = 0", [])
+        .unwrap();
+
+    let mut window = Store::open_with_large_cache(&fixture.path, &key()).unwrap();
+    let mut bodies = Store::open(&fixture.path, &key()).unwrap();
+    let show = |window: &mut Store, read: &mut Vec<_>, n| {
+        let shown = counting(read, "message_at", window, |store| {
+            store.message_at(inbox, uid(n)).unwrap().unwrap()
+        });
+        counting(read, "message", window, |store| store.message(shown.id).unwrap());
+        counting(read, "thread_messages", window, |store| {
+            store.thread_messages(inbox, shown.thread).unwrap()
+        });
+        counting(read, "loads_remote_content", window, |store| {
+            store.loads_remote_content("bob@example.org").unwrap()
+        });
+        shown.id
+    };
+    let list = |window: &mut Store, read: &mut Vec<_>| {
+        counting(read, "mailboxes_with_unread", window, |store| {
+            store.mailboxes_with_unread(ACCOUNT).unwrap()
+        });
+        let threads = counting(read, "threads", window, |store| store.threads(inbox).unwrap());
+        counting(read, "thread_rows", window, |store| {
+            store.thread_rows(inbox, &threads[..50]).unwrap()
+        });
+    };
+    let mut imap = session(&server).await;
+    let mut read = Vec::new();
+    // The first one fills the caches.
+    for n in [10_000, 9_999] {
+        read.clear();
+        let id = show(&mut window, &mut read, n);
+        counting(&mut read, "bodies: message", &mut bodies, |store| {
+            store.body(id).unwrap().unwrap();
+            store.message(id).unwrap();
+            store.secret_keys().unwrap();
+            store.public_key("bob@example.org").unwrap();
+        });
+        let read_it = Action::Flag {
+            messages: inbox_messages(&[n]),
+            mode: StoreMode::Add,
+            flags: seen(),
+        };
+        counting(&mut read, "queue", &mut window, |store| {
+            store.queue(ACCOUNT, &read_it).unwrap()
+        });
+        list(&mut window, &mut read);
+        show(&mut window, &mut read, n);
+
+        let before = syncing.pages_read();
+        assert_eq!(replay(&mut imap, syncing, ACCOUNT).await.stopped, None);
+        sync_mailbox(&mut imap, syncing, ACCOUNT, "INBOX", drop)
+            .await
+            .unwrap();
+        read.push(("sync: replay and update", syncing.pages_read() - before));
+        let mut filing = Store::open(&fixture.path, &key()).unwrap();
+        read.push(("categories: a new connection", filing.pages_read()));
+        counting(&mut read, "categories: file_due", &mut filing, |store| {
+            store.file_due(ACCOUNT, 50).unwrap()
+        });
+        list(&mut window, &mut read);
+        show(&mut window, &mut read, n);
+    }
+    assert!(at(syncing, "INBOX", 9_999).flags.seen);
+    let pages: i32 = read.iter().map(|(_, pages)| pages).sum();
+    assert!(pages <= BUDGET, "{pages} pages, budget {BUDGET}: {read:#?}");
 }

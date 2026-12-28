@@ -258,15 +258,17 @@ pub enum MailEvent {
     Body(MessageId),
     /// Sync stored new mail in an Inbox, or saw Inbox mail read, moved or deleted.
     Inbox(InboxChange),
-    /// The server refused a change, which is undone at the next sync, a mailbox didn't sync, or
-    /// a message wasn't sent: a sentence saying which and why.
+    /// The server refused a change, which is undone at the next sync, or a mailbox didn't sync: a
+    /// sentence saying which and why.
     Problem(String),
     /// [`Mail::run_rules`] ended: what the rules did, and why they didn't get to all of the mail.
     RulesRan(RuleRun, Option<String>),
-    /// The SMTP server accepted a message.
-    Sent,
-    /// A message can't go now: it waits for the server to be back.
-    Queued,
+    /// The SMTP server accepted the message written as this draft.
+    Sent(u64),
+    /// This draft can't go now: it waits for the server to be back.
+    Queued(u64),
+    /// This draft wasn't sent: a sentence saying why.
+    NotSent(u64, String),
 }
 
 /// A message body, or why it isn't here yet.
@@ -1086,7 +1088,7 @@ impl Mail {
     }
 
     /// Whether a worker has `draft` and will report on it with [`MailEvent::Sent`], `Queued` or
-    /// `Problem`; without one it just waits in the store.
+    /// `NotSent`; without one it just waits in the store.
     pub fn is_sending(&self, draft: u64) -> bool {
         self.sending.contains(&draft)
     }
@@ -2829,11 +2831,11 @@ impl Mail {
             Sending::Sent => {
                 self.announced_waiting.remove(&draft);
                 self.delete_saved_draft(account, draft, cx);
-                cx.emit(MailEvent::Sent);
+                cx.emit(MailEvent::Sent(draft));
             }
             Sending::Waiting => {
                 if self.announced_waiting.insert(draft) {
-                    cx.emit(MailEvent::Queued);
+                    cx.emit(MailEvent::Queued(draft));
                 }
             }
             Sending::Failed(problem) => {
@@ -2841,7 +2843,7 @@ impl Mail {
                 if let Ok(Some(back)) = self.store.draft(draft) {
                     self.save_draft_to_server(back, cx);
                 }
-                cx.emit(MailEvent::Problem(problem));
+                cx.emit(MailEvent::NotSent(draft, problem));
             }
         }
     }

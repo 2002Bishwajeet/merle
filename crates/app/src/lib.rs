@@ -133,8 +133,9 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
         MailEvent::Body(_)
         | MailEvent::Problem(_)
         | MailEvent::RulesRan(..)
-        | MailEvent::Sent
-        | MailEvent::Queued => {}
+        | MailEvent::Sent(_)
+        | MailEvent::Queued(_)
+        | MailEvent::NotSent(..) => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));

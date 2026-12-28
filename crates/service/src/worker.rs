@@ -419,7 +419,10 @@ async fn run(
         };
         let mut pacing = Pacing::default();
         let on_event = |event| {
-            due.notify_one();
+            // A failure brings no mail, and filing would sign in to the server that sync leaves alone.
+            if !matches!(event, SyncEvent::Retrying { .. }) {
+                due.notify_one();
+            }
             drop(reports.send(Report::Sync(account, event)));
         };
         let error = match login.account.protocol {
