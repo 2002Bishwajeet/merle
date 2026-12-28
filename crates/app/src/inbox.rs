@@ -33,11 +33,12 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, FocusHandle,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
-    ListSizingBehavior, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity,
-    Window, actions, canvas, div, list, point, prelude::FluentBuilder as _, uniform_list,
+    Anchor, AnyElement, App, AppContext as _, Axis, Context, DispatchPhase, DragMoveEvent, ElementId, Entity,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
+    ListSizingBehavior, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ParentElement as _, Pixels,
+    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, actions, canvas, div, list, point,
+    prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Departure, FormerCategory, Order, Store, StoredMessage, ThreadRow};
@@ -516,7 +517,13 @@ impl Inbox {
             reader
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
+        let used = mail.downgrade();
+        let typed = cx.intercept_keystrokes(move |_, _, cx| {
+            used.update(cx, Mail::window_used).ok();
+        });
+        mail.update(cx, Mail::window_used);
         let subscriptions = vec![
+            typed,
             cx.subscribe_in(&mail, window, Self::on_mail_event),
             cx.observe(&mail, |inbox, _, cx| inbox.follow_sync(cx)),
             cx.subscribe_in(&list, window, Self::on_list_event),
@@ -5402,6 +5409,7 @@ impl Render for Inbox {
                 .bg(background)
                 .text_color(foreground)
                 .relative()
+                .child(use_probe(self.mail.downgrade()))
                 .children(onboarding)
                 .children(strip.map(|strip| strip.absolute().top_0().left_0().w_full()))
                 .into_any_element();
@@ -5448,6 +5456,7 @@ impl Render for Inbox {
         });
         v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
+            .child(use_probe(self.mail.downgrade()))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
@@ -5659,6 +5668,27 @@ impl Inbox {
                 .child(self.reader.clone()),
         }
     }
+}
+
+/// Tells the mail that the window is in use, for each pointer move, click and scroll in it, wherever it
+/// lands: a zero-size element that listens to the whole window. Keys are heard in [`Inbox::new`].
+fn use_probe(mail: WeakEntity<Mail>) -> impl IntoElement {
+    fn hear<E: MouseEvent>(mail: WeakEntity<Mail>, window: &mut Window) {
+        window.on_mouse_event(move |_: &E, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                mail.update(cx, Mail::window_used).ok();
+            }
+        });
+    }
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            hear::<MouseMoveEvent>(mail.clone(), window);
+            hear::<MouseDownEvent>(mail.clone(), window);
+            hear::<ScrollEvent>(mail, window);
+        },
+    )
+    .absolute()
 }
 
 /// A rule between a toolbar's groups, with `beside` on both sides.
