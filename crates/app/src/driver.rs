@@ -1173,11 +1173,13 @@ impl Driver {
             }
             Command::Language(tag) => {
                 let mail = self.mail.clone();
-                self.cx.update(|cx| {
-                    mail.update(cx, |mail, cx| {
-                        mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, cx| {
+                            mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
+                        })
                     })
-                })?;
+                    .map_err(|error| error.to_string())?;
                 self.cx.run_until_parked();
                 Ok(String::new())
             }

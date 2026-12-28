@@ -465,6 +465,7 @@ dependencies = [
  "skrifa 0.50.0",
  "sys-locale",
  "tempfile",
+ "thiserror 2.0.24",
  "tokio",
  "tray-icon",
  "ureq",

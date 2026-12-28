@@ -68,6 +68,7 @@ sha2 = "0.10"
 sys-locale = "0.3"
 # Private directories for attachments handed to the system's default app.
 tempfile = "3"
+thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 

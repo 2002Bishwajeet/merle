@@ -18,6 +18,7 @@ use super::accounts::item;
 use super::controls::{Group, form_buttons, labelled, on_screen, rows};
 use crate::components::{Hint, Hinted as _, error_line, muted_line};
 use crate::mail::AccountState;
+use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// An identity being added or edited in the place of its row.
@@ -178,7 +179,7 @@ impl SettingsScreen {
             }
             Err(problem) => {
                 if let Some(form) = &mut self.identity {
-                    form.error = Some(problem.into());
+                    form.error = Some(said(problem).into());
                     form.email.update(cx, |email, cx| email.focus(window, cx));
                 }
                 cx.notify();
@@ -190,7 +191,7 @@ impl SettingsScreen {
         let set = self
             .mail
             .update(cx, |mail, cx| mail.set_default_identity(account, email, cx));
-        self.report(identity_id(email), set, cx);
+        self.report(identity_id(email), set.map_err(said), cx);
     }
 
     fn confirm_remove_identity(
@@ -215,7 +216,7 @@ impl SettingsScreen {
                         let removed = this
                             .mail
                             .update(cx, |mail, cx| mail.remove_identity(account, &email, cx));
-                        this.report(identity_id(&email), removed, cx);
+                        this.report(identity_id(&email), removed.map_err(said), cx);
                     })
                     .ok();
                     true

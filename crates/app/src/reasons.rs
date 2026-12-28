@@ -7,6 +7,8 @@ use mail_pgp::Unusable;
 use mail_service::{Stopped, Unprotected};
 use mail_store::PasswordError;
 
+use crate::mail::NotKept;
+
 /// An error the screens can show.
 pub(crate) trait Said {
     fn said(&self) -> String;
@@ -182,6 +184,20 @@ impl Said for mail_store::Error {
     }
 }
 
+impl Said for NotKept {
+    fn said(&self) -> String {
+        match self {
+            Self::Removed => text!("accounts.removed"),
+            Self::NoAddress => text!("identities.enter_address"),
+            Self::AlreadySends(email) => text!("identities.already", email = email),
+            Self::NoLongerSends(email) => text!("identities.gone", email = email),
+            Self::LastIdentity => text!("identities.one_needed"),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
+    }
+}
+
 impl Said for mail_pgp::Error {
     fn said(&self) -> String {
         match self {
@@ -322,7 +338,7 @@ mod tests {
     #[test]
     fn errors_are_told_in_the_language_in_use() {
         let detail = || "refused".to_owned();
-        let errors: [(String, &dyn Said); 10] = [
+        let errors: [(String, &dyn Said); 12] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -333,6 +349,8 @@ mod tests {
                 mail_store::Error::Irreversible.to_string(),
                 &mail_store::Error::Irreversible,
             ),
+            (NotKept::Removed.to_string(), &NotKept::Removed),
+            (NotKept::LastIdentity.to_string(), &NotKept::LastIdentity),
             (mail_pgp::Error::TooLarge.to_string(), &mail_pgp::Error::TooLarge),
             (
                 mail_smime::Error::NoPrivateKey.to_string(),

@@ -24,9 +24,10 @@ use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, error_line, initial, muted_line, page_field, small_button};
 use crate::format;
 use crate::gravatar::Missing;
-use crate::mail::{AccountState, Status};
+use crate::mail::{AccountState, NotKept, Status};
 use crate::photo::Photo;
 use crate::photo_dialog;
+use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The account whose row is open.
@@ -248,7 +249,7 @@ impl SettingsScreen {
     /// Saves the name typed in the open account, if it isn't the one it has. An account may still have a
     /// name only this computer sees, from when it had one apart; what the user leaves in the field then
     /// replaces that too.
-    pub(super) fn keep_name(&mut self, cx: &mut App) -> Option<Result<(), String>> {
+    pub(super) fn keep_name(&mut self, cx: &mut App) -> Option<Result<(), NotKept>> {
         let open = self.account.as_mut()?;
         let touched = std::mem::take(&mut open.touched);
         let name = open.typed(cx).trim().to_owned();
@@ -271,7 +272,7 @@ impl SettingsScreen {
             return;
         };
         if let Some(kept) = self.keep_name(cx)
-            && !self.report(account_id(account), kept, cx)
+            && !self.report(account_id(account), kept.map_err(said), cx)
         {
             self.bring_name_back(window, cx);
         }

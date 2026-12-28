@@ -396,7 +396,6 @@
   "keys.found_decided": "Found a key for %{email} (%{from}), but kept the one you already decided on.",
   "keys.found_kept_imported": "Found a key for %{email} (%{from}), but kept the imported key you already have.",
   "keys.found_kept_online": "Found a key for %{email} (%{from}), but kept the %{had} key you already have.",
-  "keys.gone": "the key is gone",
   "keys.import": "Import key",
   "keys.import_button": "Import",
   "keys.imported": "Imported the key for %{addresses}.",

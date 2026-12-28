@@ -37,6 +37,7 @@ use mail_smime::Certificate;
 use crate::account_trouble::Fix;
 use crate::mail::Mail;
 use crate::openpgp::ContactKey;
+use crate::reasons::said;
 use crate::texts;
 use crate::theme;
 
@@ -367,7 +368,7 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) -> bool {
         let saved = self.mail.update(cx, |mail, cx| mail.change_settings(change, cx));
-        self.report(id, saved, cx)
+        self.report(id, saved.map_err(said), cx)
     }
 
     /// Stamps a change made with the control `id` "Saved", or says under it why it isn't.
@@ -423,7 +424,7 @@ impl SettingsScreen {
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
         match self.mail.update(cx, |mail, _| mail.public_keys()) {
             Ok(keys) => self.keys = keys,
-            Err(error) => self.note(own_keys::OWN_KEYS, Err(error), cx),
+            Err(error) => self.note(own_keys::OWN_KEYS, Err(said(error)), cx),
         }
         let mail = self.mail.read(cx);
         let fingerprints = self.keys.iter().map(PublicKey::fingerprint);

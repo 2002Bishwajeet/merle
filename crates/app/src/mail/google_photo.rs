@@ -7,9 +7,10 @@ use engine::oauth::Grant;
 use engine::{AccountId, Credential, Error, Provider};
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 
-use super::{Mail, login_hint};
+use super::{Mail, NotKept, login_hint};
 use crate::google::{Google, Missing, PERSONAL_INFO, Person};
 use crate::photo::{Photo, Picture, encode};
+use crate::reasons::said;
 
 /// Why Google is asked, which says what its answer may change.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,9 +93,8 @@ impl Mail {
 
     /// Signs `account` in at Google in the browser and saves the new sign-in once its mail server takes it.
     fn sign_in_again(&mut self, account: AccountId, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        const REMOVED: &str = "The account was removed.";
         let Some(saved) = self.account(account) else {
-            return Task::ready(Err(REMOVED.into()));
+            return Task::ready(Err(said(NotKept::Removed)));
         };
         let email = saved.identities.default_identity().email;
         let login = login_hint(&saved.username, &email).to_owned();
@@ -103,8 +103,8 @@ impl Mail {
             let token = signing_in.await?;
             let saving = this
                 .update(cx, |mail, cx| {
-                    let saved = mail.account(account).cloned().ok_or(REMOVED)?;
-                    Ok::<_, &str>(mail.check_and_save(
+                    let saved = mail.account(account).cloned().ok_or(NotKept::Removed)?;
+                    Ok::<_, NotKept>(mail.check_and_save(
                         saved.clone(),
                         token.into(),
                         true,
@@ -113,7 +113,8 @@ impl Mail {
                         cx,
                     ))
                 })
-                .map_err(|error| error.to_string())??;
+                .map_err(|error| error.to_string())?
+                .map_err(said)?;
             saving.await.map_err(|error| error.to_string())
         })
     }
@@ -231,12 +232,11 @@ impl Mail {
                 Ok(())
             },
             cx,
-        )?;
+        )
+        .map_err(said)?;
         if let Some(picture) = picture {
             let png = middle_png(picture)?;
-            self.store
-                .set_google_photo(account, &png, true)
-                .map_err(crate::reasons::said)?;
+            self.store.set_google_photo(account, &png, true).map_err(said)?;
             self.show_photo(account, Photo::decode(&png), cx);
         }
         Ok(())

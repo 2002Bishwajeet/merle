@@ -99,11 +99,14 @@ fn collect_autocrypt(
         return;
     };
     let sent = date.map_or_else(SystemTime::now, |date| date.min(SystemTime::now()));
-    let kept = key.to_bytes().map_err(said).and_then(|bytes| {
-        store
-            .collect_autocrypt_key(&from.email, &bytes, sent)
-            .map_err(said)
-    });
+    let kept = key
+        .to_bytes()
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            store
+                .collect_autocrypt_key(&from.email, &bytes, sent)
+                .map_err(|error| error.to_string())
+        });
     if let Err(error) = kept {
         log::warn!("a sender's Autocrypt key wasn't kept: {error}");
     }
@@ -306,14 +309,17 @@ pub fn back_up(
     Ok(())
 }
 
+/// A failure is told in English, for the log.
 fn record_backup(store: &mut Store, fingerprint: &Fingerprint, keys: &ReadOnlyKeys) -> Result<(), String> {
     let held = mail_pgp::public_keys(keys)
-        .map_err(said)?
+        .map_err(|error| error.to_string())?
         .into_iter()
         .find(|key| key.fingerprint() == *fingerprint)
-        .ok_or(text!("keys.gone"))?;
-    let held = held.to_bytes().map_err(said)?;
-    store.record_key_backup(&fingerprint.0, &held).map_err(said)
+        .ok_or("the key is gone")?;
+    let held = held.to_bytes().map_err(|error| error.to_string())?;
+    store
+        .record_key_backup(&fingerprint.0, &held)
+        .map_err(|error| error.to_string())
 }
 
 /// How long before a key expires its owner is asked to extend it.
@@ -631,6 +637,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::texts::tests::in_the_test_language;
 
     fn store() -> (TempDir, Store) {
         let dir = TempDir::new().unwrap();
@@ -1136,6 +1143,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn why_a_backup_is_not_dated_is_logged_in_english() {
+        let (_dir, mut store, key) = with_key(&ann());
+        in_the_test_language();
+        let none = ReadOnlyKeys(Vec::new());
+        let failed = record_backup(&mut store, &key.fingerprint(), &none);
+        assert_eq!(failed, Err("the key is gone".to_owned()));
+    }
+
     #[test]
     fn a_backup_can_be_read_by_its_user_only() {
         use std::os::unix::fs::PermissionsExt as _;

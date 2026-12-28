@@ -68,6 +68,7 @@ use crate::reader::{
     Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
     ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
+use crate::reasons::said;
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen, category_name};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
@@ -2240,7 +2241,7 @@ impl Inbox {
         let open = self.compose.as_ref().map(|open| open.read(cx).draft_id());
         let queued = self.mail.update(cx, |mail, cx| match from_drafts {
             Some((messages, trash)) => mail.trash_drafts(account, messages, trash, open, cx),
-            None => mail.queue(account, action, cx),
+            None => mail.queue(account, action, cx).map_err(said),
         });
         queued
             .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
@@ -4450,7 +4451,7 @@ impl Inbox {
             mail.change_settings(|settings| settings.density = density, cx)
         });
         if let Err(error) = saved {
-            window.push_notification(format!("That didn't work: {error}"), cx);
+            window.push_notification(format!("That didn't work: {}", said(error)), cx);
         }
     }
 

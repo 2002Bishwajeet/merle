@@ -320,20 +320,17 @@ pub struct Bodies {
 impl Bodies {
     /// The raw message, if its body is stored. Waits on the database: call it off the UI thread.
     pub fn read(&self, message: MessageId) -> Result<Option<Vec<u8>>, String> {
-        self.with_store(|store| store.body(message).map_err(said))
+        self.with_store(|store| store.body(message)).map_err(said)
     }
 
     /// The message as the reader shows it, decrypted and checked with the keys in the store
     /// ([`openpgp::read`]), if its body is stored. Call it off the UI thread.
     pub fn open(&self, message: MessageId) -> Result<Option<Readable>, String> {
         self.with_store(|store| {
-            let Some(raw) = store.body(message).map_err(said)? else {
+            let Some(raw) = store.body(message)? else {
                 return Ok(None);
             };
-            let envelope = store
-                .message(message)
-                .map_err(said)?
-                .map_or_default(|stored| stored.envelope);
+            let envelope = store.message(message)?.map_or_default(|stored| stored.envelope);
             Ok(Some(openpgp::read(
                 raw,
                 envelope.from.first(),
@@ -341,12 +338,13 @@ impl Bodies {
                 store,
             )))
         })
+        .map_err(said)
     }
 
     /// A store connection of its own, for work that streams to a file and must not hold the
     /// shared one meanwhile.
-    fn own_store(&self) -> Result<Store, String> {
-        Store::open(&self.database, &self.key).map_err(said)
+    fn own_store(&self) -> mail_store::Result<Store> {
+        Store::open(&self.database, &self.key)
     }
 
     /// Frees the pages the shared connection caches. Waits on what reads there: call it off the UI
@@ -358,11 +356,11 @@ impl Bodies {
         }
     }
 
-    fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+    fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> mail_store::Result<T>) -> mail_store::Result<T> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
             Some(store) => store,
-            None => guard.insert(Store::open(&self.database, &self.key).map_err(said)?),
+            None => guard.insert(Store::open(&self.database, &self.key)?),
         };
         work(store)
     }
@@ -460,6 +458,23 @@ impl std::fmt::Display for AccountError {
             None => f.write_str(&self.message),
         }
     }
+}
+
+/// Why a change to an account wasn't kept.
+#[derive(Debug, thiserror::Error)]
+pub enum NotKept {
+    #[error("The account was removed.")]
+    Removed,
+    #[error("Enter an email address, such as name@example.org.")]
+    NoAddress,
+    #[error("The account already sends from {0}.")]
+    AlreadySends(String),
+    #[error("The account no longer sends from {0}.")]
+    NoLongerSends(String),
+    #[error("An account needs an address to send from.")]
+    LastIdentity,
+    #[error(transparent)]
+    Store(#[from] mail_store::Error),
 }
 
 pub struct Mail {
@@ -624,8 +639,8 @@ impl Mail {
         &mut self,
         change: impl FnOnce(&mut Settings),
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let settings = self.store.change_settings(change).map_err(said)?;
+    ) -> mail_store::Result<()> {
+        let settings = self.store.change_settings(change)?;
         if settings.max_body != self.settings.max_body {
             self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
         }
@@ -717,8 +732,8 @@ impl Mail {
     }
 
     /// The public keys of the secret keys in the store.
-    pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, String> {
-        openpgp::own_keys(&self.store).map_err(said)
+    pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, mail_pgp::Error> {
+        openpgp::own_keys(&self.store)
     }
 
     /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
@@ -1076,12 +1091,12 @@ impl Mail {
         account: AccountId,
         action: &Action,
         cx: &mut Context<Self>,
-    ) -> Result<Undo, String> {
-        let undo = self.store.queue(account, action).map_err(said)?;
+    ) -> mail_store::Result<Undo> {
+        let undo = self.store.queue(account, action)?;
         if matches!(action, Action::Junk { .. }) {
             let bodies = self.bodies();
             cx.background_spawn(async move {
-                let learned = bodies.with_store(|store| store.learn_junk_marks(account).map_err(said));
+                let learned = bodies.with_store(|store| store.learn_junk_marks(account));
                 if let Err(error) = learned {
                     log::warn!("the junk filter didn't learn from a mark yet: {error}");
                 }
@@ -1175,10 +1190,12 @@ impl Mail {
         let accounts: HashSet<AccountId> = undos.iter().map(|undo| undo.account).collect();
         let bodies = self.bodies();
         let undoing = cx.background_spawn(async move {
-            bodies.with_store(|store| {
-                let undone = undos.iter().map(|undo| store.undo(undo));
-                undone.fold(Ok(()), Result::and).map_err(said)
-            })
+            bodies
+                .with_store(|store| {
+                    let undone = undos.iter().map(|undo| store.undo(undo));
+                    undone.fold(Ok(()), Result::and)
+                })
+                .map_err(said)
         });
         cx.spawn(async move |this, cx| {
             let undone = undoing.await;
@@ -1208,8 +1225,8 @@ impl Mail {
     }
 
     /// Stops suggesting `email` until it is written to again.
-    pub fn forget_contact(&mut self, email: &str) -> Result<(), String> {
-        self.store.forget_contact(email).map_err(said)
+    pub fn forget_contact(&mut self, email: &str) -> mail_store::Result<()> {
+        self.store.forget_contact(email)
     }
 
     /// An id for a new draft, above any the store tracks.
@@ -1292,7 +1309,7 @@ impl Mail {
                 .any(|file| file.kept.is_some())
                 .then(|| Store::open(&database, &key))
                 .transpose();
-            let save = store.map_err(said).and_then(|store| {
+            let save = store.map_err(|error| error.to_string()).and_then(|store| {
                 draft_save(&account.identities, &draft, store.as_ref())
                     .map_err(|error| format!("one of its files can't be read ({})", error.source))
             });
@@ -1304,8 +1321,9 @@ impl Mail {
                 let still_written = mail.store.draft_state(draft.id).ok().flatten() == Some((false, false));
                 let save = save?;
                 if still_written {
-                    mail.queue(draft.account, &save, cx)?;
-                    mail.store.draft_queued_for_server(&draft).map_err(said)?;
+                    mail.queue(draft.account, &save, cx)
+                        .and_then(|_| mail.store.draft_queued_for_server(&draft))
+                        .map_err(|error| error.to_string())?;
                 }
                 Ok::<_, String>(())
             })
@@ -1943,7 +1961,7 @@ impl Mail {
                 download.transfer.wrote(content.len());
                 return Ok(());
             }
-            let mut own = bodies.own_store()?;
+            let mut own = bodies.own_store().map_err(said)?;
             if write_kept(&mut own, &download).map_err(said)? {
                 return Ok(());
             }
@@ -2222,7 +2240,7 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
         let Some(previous) = self.account(account).cloned() else {
-            return Task::ready(Err(String::from("The account was removed.").into()));
+            return Task::ready(Err(said(NotKept::Removed).into()));
         };
         let smtp = smtp_server(&edited);
         let signed_in = !edited.password.is_empty();
@@ -2328,7 +2346,7 @@ impl Mail {
         account: AccountId,
         name: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         self.change_account(
             account,
             |account| {
@@ -2352,10 +2370,10 @@ impl Mail {
         replacing: Option<&str>,
         identity: Identity,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         let email = identity.email.clone();
         if !is_valid_email(&email) {
-            return Err(text!("identities.enter_address").into());
+            return Err(NotKept::NoAddress);
         }
         self.change_account(
             account,
@@ -2364,9 +2382,7 @@ impl Mail {
                     Some(replaced) => account.identities.replace(replaced, identity),
                     None => account.identities.add(identity),
                 };
-                saved
-                    .then_some(())
-                    .ok_or_else(|| text!("identities.already", email = email).into())
+                saved.then_some(()).ok_or(NotKept::AlreadySends(email))
             },
             cx,
         )
@@ -2378,13 +2394,13 @@ impl Mail {
         account: AccountId,
         email: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         self.change_account(
             account,
             |account| {
                 let set = account.identities.set_default(email);
                 set.then_some(())
-                    .ok_or_else(|| text!("identities.gone", email = email).into())
+                    .ok_or_else(|| NotKept::NoLongerSends(email.to_owned()))
             },
             cx,
         )
@@ -2396,14 +2412,12 @@ impl Mail {
         account: AccountId,
         email: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         self.change_account(
             account,
             |account| {
                 let removed = account.identities.remove(email);
-                removed
-                    .then_some(())
-                    .ok_or_else(|| text!("identities.one_needed").into())
+                removed.then_some(()).ok_or(NotKept::LastIdentity)
             },
             cx,
         )
@@ -2413,17 +2427,17 @@ impl Mail {
     fn change_account(
         &mut self,
         account: AccountId,
-        change: impl FnOnce(&mut Account) -> Result<(), String>,
+        change: impl FnOnce(&mut Account) -> Result<(), NotKept>,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         let state = self
             .accounts
             .iter_mut()
             .find(|state| state.account.id == account)
-            .ok_or("The account was removed.")?;
+            .ok_or(NotKept::Removed)?;
         let mut changed = state.account.clone();
         change(&mut changed)?;
-        self.store.save_account(&changed).map_err(said)?;
+        self.store.save_account(&changed)?;
         state.account = changed;
         cx.emit(MailEvent::Changed);
         cx.notify();
@@ -2440,7 +2454,9 @@ impl Mail {
         let store = self.bodies();
         let keeping = cx.background_spawn(async move {
             let png = photo::encode(&square)?;
-            store.with_store(|store| store.set_account_photo(account, Some(&png)).map_err(said))?;
+            store
+                .with_store(|store| store.set_account_photo(account, Some(&png)))
+                .map_err(said)?;
             Ok::<_, String>(Photo::decode(&png))
         });
         cx.spawn(async move |this, cx| {
@@ -2484,7 +2500,7 @@ impl Mail {
     /// again.
     pub fn test_account(&mut self, account: AccountId, cx: &App) -> Task<Result<(), String>> {
         let Some(account) = self.account(account).cloned() else {
-            return Task::ready(Err(text!("accounts.removed").into()));
+            return Task::ready(Err(said(NotKept::Removed)));
         };
         let password = match self.profile.passwords.get(&account.host, &account.username) {
             Ok(Some(password)) => password,
@@ -4043,6 +4059,34 @@ pub(crate) mod tests {
             mail.runtime = None;
         });
         drop(server);
+    }
+
+    #[gpui_kit::test]
+    fn why_an_account_is_not_changed_is_told_in_the_language_in_use_and_logged_in_english(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        in_the_test_language();
+        let gone = AccountId(404);
+        let identity = Identity {
+            name: None,
+            email: "ada@example.org".into(),
+            reply_to: None,
+            signature: String::new(),
+        };
+        let refused = mail.update(cx, |mail, cx| {
+            [
+                mail.rename_account(gone, "Ada", cx),
+                mail.save_identity(gone, None, identity, cx),
+                mail.set_default_identity(gone, "ada@example.org", cx),
+                mail.remove_identity(gone, "ada@example.org", cx),
+            ]
+        });
+        for refused in refused.map(Result::unwrap_err) {
+            assert_eq!(refused.to_string(), "The account was removed.");
+            assert_eq!(said(refused), text!("accounts.removed").to_string());
+        }
+        assert!(text!("accounts.removed").starts_with('['));
     }
 
     #[gpui_kit::test]

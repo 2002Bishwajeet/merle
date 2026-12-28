@@ -75,16 +75,17 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
     }
 }
 
-/// Keeps `cert` for a correspondent's `email`, unless the one kept for them is as new.
+/// Keeps `cert` for a correspondent's `email`, unless the one kept for them is as new. A failure is told
+/// in English, for the log.
 pub fn keep(store: &mut Store, email: &str, cert: &Certificate) -> Result<(), String> {
-    let der = cert.to_der().map_err(said)?;
+    let der = cert.to_der().map_err(|error| error.to_string())?;
     let not_before = cert
         .not_before()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
     store
         .save_smime_certificate(email, &der, not_before)
-        .map_err(said)
+        .map_err(|error| error.to_string())
 }
 
 /// The trust line of `opened` from `from`.
