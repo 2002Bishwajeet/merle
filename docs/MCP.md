@@ -85,7 +85,8 @@ fails to read what they may do.
 
 `read_message` lists attachments with an `index`, name, type, size and whether each is
 `downloaded`: one that isn't is on the mail server only, and its size is what the server says.
-`read_attachment` takes the message `id` and the `attachments` to read, by index, and returns each in the same fence as
+`read_attachment` takes the message `id` and the `attachments` to read, by index, and
+returns each in the same fence as
 bodies: text files (`text/*`, CSV, calendars, converted from their charset), PDF, DOCX and ODT
 as extracted plain text, and
 PNG, JPEG, GIF and WebP images as MCP image content, decoded, downscaled to at most 1600 px on
