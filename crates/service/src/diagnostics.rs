@@ -403,6 +403,40 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_report_names_the_function_that_panicked() {
+        const NAME: &str = "a_crash_report_names_the_function_that_panicked";
+        #[inline(never)]
+        fn crashes_here() {
+            panic!("Carol");
+        }
+        if let Some(profile) = std::env::var_os(CHILD) {
+            start("merle", Path::new(&profile));
+            crashes_here();
+            return;
+        }
+        let profile = TempDir::new().unwrap();
+        assert!(!child(NAME, profile.path(), None).status.success());
+        let mut reports = fs::read_dir(profile.path().join("crashes")).unwrap();
+        let report = fs::read_to_string(reports.next().unwrap().unwrap().path()).unwrap();
+        assert!(
+            report.contains("crashes_here") && !report.contains("Carol"),
+            "{report}"
+        );
+    }
+
+    /// The test above tells `strip` apart only in a release build, which the gate's tests aren't.
+    #[test]
+    fn releases_keep_the_symbols_that_name_a_crash() {
+        let strip = include_str!("../../../Cargo.toml")
+            .lines()
+            .skip_while(|line| *line != "[profile.release]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .find_map(|line| line.strip_prefix("strip = "));
+        assert_eq!(strip, Some("\"debuginfo\""));
+    }
+
+    #[test]
     fn only_the_newest_crash_reports_are_kept() {
         let profile = TempDir::new().unwrap();
         let directory = profile.path().join("crashes");
