@@ -43,6 +43,8 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 - Mark read/unread, flag, archive, move, delete (to Trash), with keyboard shortcuts.
 - Compose, reply, reply-all, forward. Plain-text compose is MVP; rich text is post-MVP. Drafts saved to the server's Drafts mailbox.
 - Send via SMTP; the sent copy is appended to Sent unless the server does it.
+- Mail rules per account: conditions and actions in the user's order, on new mail and when the user runs them (#163).
+- Meeting invitations show in the reader and can be accepted, answered with maybe or declined (#825). There is no calendar.
 
 ### 3.5 Search
 - Local full-text search (FTS5) over from, to, subject and body text, results as you type (< 50 ms on 10,000 messages).
@@ -66,7 +68,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ## 4. Non-goals (for now)
 
-JMAP, Gmail/Graph APIs, Exchange/EWS, a calendar (views, CalDAV, reminders), contacts sync, web or WASM builds, mobile apps, rich-text compose, plugins. Mail rules (#163) and answering meeting invitations (#825) come first after the Core milestone, before the full launch (owner, 28 Dec 2026). Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
+JMAP, Gmail/Graph APIs, Exchange/EWS, a calendar (views, CalDAV, reminders), contacts sync, web or WASM builds, mobile apps, rich-text compose, plugins. Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
 
 ## 5. Quality bars
 
