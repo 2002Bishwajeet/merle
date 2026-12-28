@@ -4,7 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use engine::{
-    AccountId, CategoryStore as _, Filed, ImapSession, InboxChange, JunkStore as _, file_lacking, filter_junk,
+    AccountId, CategoryStore as _, Filed, ImapSession, InboxChange, JunkStore as _, file_lacking,
+    filter_junk, filter_stored_junk,
 };
 use mail_store::{Key, Store};
 use tokio::sync::Notify;
@@ -22,10 +23,11 @@ const FILED_PER_BATCH: usize = 50;
 /// Passes on what sync changed in the Inbox, once the junk filter has judged the mail that
 /// arrived and moved the junk among it, which is left out: junk raises no notification. Mail that
 /// can't be judged now, as when offline, is passed on and judged when more arrives. What an
-/// earlier run of the app left is judged before any change.
+/// earlier run of the app left is judged before any change. `connect` is `None` for a POP3
+/// account, whose mail is stored whole.
 pub(crate) async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Result<S>>>(
     account: AccountId,
-    connect: impl Fn() -> C,
+    connect: Option<impl Fn() -> C>,
     (database, key): (&Path, &Key),
     mut changes: UnboundedReceiver<InboxChange>,
     wake: &Notify,
@@ -41,7 +43,10 @@ pub(crate) async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Resu
                 if store.junk_wanted(account)?.is_empty() {
                     return Ok(());
                 }
-                filter_junk(&mut connect().await?, store, account, &mut moved).await
+                match &connect {
+                    Some(connect) => filter_junk(&mut connect().await?, store, account, &mut moved).await,
+                    None => filter_stored_junk(store, account, &mut moved),
+                }
             };
             if let Err(error) = answer_within(FILTER_TIMEOUT, judging).await {
                 log::warn!("new mail wasn't checked for junk: {}", error.kind());

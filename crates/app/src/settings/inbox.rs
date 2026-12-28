@@ -1,7 +1,7 @@
 //! Settings › Inbox: the categories of Inbox mail, whether pictures load, how junk is told from good
 //! mail, and what waits before it is downloaded.
 
-use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol, Settings};
+use engine::{Category, DEFAULT_MAX_BODY, LEARN_FROM, Settings};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -161,22 +161,16 @@ impl SettingsScreen {
         }
     }
 
-    /// How each account tells junk from good mail. A POP3 account has no junk filter, and says so.
+    /// How each account tells junk from good mail.
     fn junk(&self, cx: &Context<Self>) -> Option<Group> {
         let accounts = self.mail.read(cx).accounts();
-        if accounts.is_empty() {
-            return None;
-        }
-        let (filtered, unfiltered): (Vec<_>, Vec<_>) = accounts
-            .iter()
-            .partition(|state| matches!(state.account.protocol, Protocol::Imap));
+        let group = Group::new("Junk mail");
         let learns = format!(
             "Merle learns from what you mark, after {LEARN_FROM} messages of each kind. It never moves mail from \
              people you wrote to."
         );
-        let group = Group::new("Junk mail");
-        let group = match filtered.as_slice() {
-            [] => group,
+        Some(match accounts {
+            [] => return None,
             [state] => group.note(learns).child(self.junk_rows(state, cx)),
             several => group
                 .note(format!(
@@ -184,24 +178,10 @@ impl SettingsScreen {
                      headers."
                 ))
                 .child(self.junk_table(several, cx)),
-        };
-        Some(group.children((!unfiltered.is_empty()).then(|| {
-            let names: Vec<_> = unfiltered.iter().map(|state| state.label()).collect();
-            muted_line(
-                format!(
-                    "No filter for {}: Merle doesn't move new mail of POP3 accounts to Junk. You can still mark it \
-                     yourself.",
-                    names.join(", ")
-                ),
-                cx,
-            )
-            .max_w(theme::accounts::settings_note_width())
-            .id("junk-pop3")
-            .test_support()
-        })))
+        })
     }
 
-    /// The junk switches of the only account that has them.
+    /// The junk switches of the only account.
     fn junk_rows(&self, state: &AccountState, cx: &Context<Self>) -> Div {
         let [moves, trusts] = self.junk_switches(state, cx);
         let row = |name: &'static str, (id, switch): (SharedString, AnyElement)| {
@@ -250,7 +230,7 @@ impl SettingsScreen {
         ]
     }
 
-    fn junk_table(&self, accounts: &[&AccountState], cx: &Context<Self>) -> Div {
+    fn junk_table(&self, accounts: &[AccountState], cx: &Context<Self>) -> Div {
         let space = cx.theme().spacing_tokens();
         let cells = |cells: [AnyElement; 2]| {
             h_flex().gap(space.md).children(cells.map(|cell| {

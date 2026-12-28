@@ -17,6 +17,7 @@ use mail_mime::{
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_service::NotFetched;
+use mail_service::openpgp::{own_keys, usable_keys};
 use mail_store::{
     Agent, AgentCall, AgentGrant, AgentSendState, AttachmentPlace, GRANTS_COUNT_AS, GrantName, Order,
     SendRefused, Store, StoredMessage,
@@ -341,11 +342,10 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
     if !draft.sign && !draft.encrypt {
         return Ok(());
     }
-    let own = mail_pgp::public_keys(&ReadOnlyKeys(store.secret_keys().map_err(store_failed)?))
-        .map_err(|error| error.to_string())?;
-    let now = SystemTime::now();
-    let signs = mail_pgp::own_signing_key(&own, &draft.from.email, now).is_some();
-    let encrypts = mail_pgp::own_encryption_key(&own, &draft.from.email, now).is_some();
+    let own = own_keys(store).map_err(|error| error.to_string())?;
+    let usable = usable_keys(store, &own, &draft.from.email, draft.to.iter().chain(&draft.cc));
+    let signs = usable.signing.is_some();
+    let encrypts = usable.encryption.is_some();
     if !signs && !encrypts {
         return Err(format!(
             "The user has no OpenPGP key for {} that can be used now, so this email can't be signed or \
@@ -374,17 +374,8 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
     if !encrypts {
         lacking.push(&draft.from.email);
     }
-    for address in draft.to.iter().chain(&draft.cc) {
-        let email = address.email.as_str();
-        let known = mail_pgp::own_encryption_key(&own, email, now).is_some()
-            || store
-                .public_key(email)
-                .map_err(store_failed)?
-                .is_some_and(|kept| {
-                    kept.acceptance.encrypts(kept.origin)
-                        && PublicKey::from_bytes(&kept.key).is_ok_and(|key| key.encrypts_for(email, now))
-                });
-        if !known && !lacking.iter().any(|seen| seen.eq_ignore_ascii_case(email)) {
+    for (email, key) in &usable.recipients {
+        if key.is_none() && !lacking.iter().any(|seen| seen.eq_ignore_ascii_case(email)) {
             lacking.push(email);
         }
     }

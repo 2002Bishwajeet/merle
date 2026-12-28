@@ -1,4 +1,4 @@
-// Modified by Merle: a window's refresh loop rests while nothing asks for frames (third_party/README.md, #814).
+// Modified by Merle: a window's refresh loop rests while nothing asks for frames (#814), and the GPU context goes with the last window (#737) (third_party/README.md).
 
 use anyhow::{Context as _, anyhow};
 use ashpd::WindowIdentifier;
@@ -279,6 +279,7 @@ impl X11ClientStatePtr {
             state.cursor_hidden_window = None;
         }
         state.cursor_styles.remove(&x_window);
+        gpui_wgpu::release_unused_context(&state.gpu_context, state.windows.len());
     }
 
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -1734,7 +1735,7 @@ impl X11Client {
         let atoms = state.atoms;
         let scale_factor = state.scale_factor;
         let appearance = state.common.borrow().appearance;
-        let compositor_gpu = state.compositor_gpu.take();
+        let compositor_gpu = state.compositor_gpu;
         let supports_xinput_gestures = state.supports_xinput_gestures;
         let is_bgr = state
             .resource_database

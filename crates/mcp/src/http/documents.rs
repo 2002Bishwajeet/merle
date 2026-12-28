@@ -30,11 +30,19 @@ fn config(time: Duration) -> ConfigBuilder<AgentScope> {
         .timeout_global(Some(time))
 }
 
+/// Whether `kind` is `application/json`, or a type of its own that is JSON too, such as `application/client+json`.
+fn is_json(kind: &str) -> bool {
+    let kind = kind.trim().to_ascii_lowercase();
+    kind.strip_prefix("application/")
+        .is_some_and(|kind| kind == "json" || kind.ends_with("+json"))
+}
+
 impl Documents {
     fn with(agent: ureq::Agent) -> Documents {
         Documents(Arc::new(move |address| {
             let answer = agent.get(address).header("accept", "application/json").call();
             let mut answer = answer.ok().filter(|answer| answer.status() == StatusCode::OK)?;
+            answer.body().mime_type().filter(|kind| is_json(kind))?;
             answer.body_mut().with_config().limit(LONGEST).read_to_vec().ok()
         }))
     }
@@ -119,7 +127,8 @@ mod tests {
                 let length: usize = length[1..].parse().unwrap();
                 write!(
                     client,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\
+                     Connection: close\r\n\r\n"
                 )?;
                 client.write_all(&vec![b' '; length])
             }
@@ -135,9 +144,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_document_is_served_as_json() {
+        let types = [
+            ("Content-Type: application/json\r\n", true),
+            ("Content-Type: Application/JSON ; charset=utf-8\r\n", true),
+            ("Content-Type: application/client+json\r\n", true),
+            ("Content-Type: text/html\r\n", false),
+            ("Content-Type: text/plain; a=application/json\r\n", false),
+            ("Content-Type: application/jsonp\r\n", false),
+            ("Content-Type: image/x+json\r\n", false),
+            ("", false),
+        ];
+        let site = serve(move |path, client| {
+            let (kind, _) = types[path[1..].parse::<usize>().unwrap()];
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\n{kind}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            )
+        });
+        let documents = Documents::from_this_machine_too();
+        for (n, (kind, is_read)) in types.iter().enumerate() {
+            let document = documents.read(&format!("{site}/{n}")).await;
+            assert_eq!(document.is_some(), *is_read, "{kind}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_document_that_comes_too_slowly_is_given_up() {
         let site = serve(|_, client| {
-            client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n")?;
+            client.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n",
+            )?;
             for _ in 0..40 {
                 client.write_all(b" ")?;
                 thread::sleep(Duration::from_millis(100));

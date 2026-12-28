@@ -3,10 +3,11 @@
 
 use std::time::SystemTime;
 
-use engine::{Acceptance, KeyOrigin, LocalDraft};
+use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
 use mail_mime::{Draft, build_message};
 use mail_pgp::{
-    Error, Fingerprint, Protection, PublicKey, SecretKeyStore, own_encryption_key, own_signing_key,
+    Error, Fingerprint, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore, own_encryption_key,
+    own_signing_key,
 };
 use mail_store::Store;
 use zeroize::Zeroizing;
@@ -31,8 +32,11 @@ impl SecretKeyStore for Keys<'_> {
 }
 
 /// The public keys of the user's own secret keys.
-pub fn own_keys(store: &mut Store) -> mail_pgp::Result<Vec<PublicKey>> {
-    mail_pgp::public_keys(&Keys(store))
+pub fn own_keys(store: &Store) -> mail_pgp::Result<Vec<PublicKey>> {
+    let secret = store
+        .secret_keys()
+        .map_err(|error| Error::Store(error.to_string()))?;
+    mail_pgp::public_keys(&ReadOnlyKeys(secret))
 }
 
 /// A contact's key, where it came from and what the user decided about it.
@@ -72,6 +76,39 @@ pub fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<Pu
                 .filter(Contact::encrypts)
                 .map(|contact| contact.key)
         })
+}
+
+/// The keys a message can use now, as the composer, the approval card and the MCP server all
+/// resolve them.
+pub struct Usable<'k> {
+    /// The sender's own key that signs.
+    pub signing: Option<&'k PublicKey>,
+    /// The sender's own key that encrypts, for the copy they keep.
+    pub encryption: Option<&'k PublicKey>,
+    /// Each recipient's address, with the key it can be encrypted to.
+    pub recipients: Vec<(String, Option<PublicKey>)>,
+}
+
+/// The keys for a message from `from` to `recipients`, where `own` are [`own_keys`].
+pub fn usable_keys<'k, 'a>(
+    store: &Store,
+    own: &'k [PublicKey],
+    from: &str,
+    recipients: impl IntoIterator<Item = &'a Address>,
+) -> Usable<'k> {
+    let now = SystemTime::now();
+    Usable {
+        signing: own_signing_key(own, from, now),
+        encryption: own_encryption_key(own, from, now),
+        recipients: recipients
+            .into_iter()
+            .map(|address| {
+                let key = recipient_key(store, own, &address.email)
+                    .filter(|key| key.encrypts_for(&address.email, now));
+                (address.email.clone(), key)
+            })
+            .collect(),
+    }
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
@@ -117,4 +154,62 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
     };
     let header = mail_pgp::autocrypt_header(&built.from.email, key)?;
     Ok([format!("Autocrypt: {header}\r\n").into_bytes(), message].concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use mail_pgp::generate_key;
+    use mail_pgp::testing::TestKey;
+    use mail_store::Key;
+
+    use super::*;
+
+    fn address(email: &str) -> Address {
+        Address {
+            name: None,
+            email: email.into(),
+        }
+    }
+
+    #[test]
+    fn usable_keys_resolve_own_and_recipient_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db"), &Key::generate().unwrap()).unwrap();
+        let ann = generate_key(&address("ann@example.org"), &mut Keys(&mut store)).unwrap();
+        let keep = |store: &mut Store, email: &str, acceptance| {
+            let key = TestKey::new(&[email]).public_key();
+            store
+                .keep_found_key(email, &key.to_bytes().unwrap(), KeyOrigin::Wkd)
+                .unwrap();
+            store.set_acceptance(email, acceptance).unwrap();
+            key
+        };
+        let bob = keep(&mut store, "bob@example.org", Acceptance::Accepted);
+        keep(&mut store, "eve@example.org", Acceptance::Rejected);
+        let recipients = [
+            "ann@example.org",
+            "bob@example.org",
+            "eve@example.org",
+            "no@example.org",
+        ]
+        .map(address);
+        let own = own_keys(&store).unwrap();
+        let usable = usable_keys(&store, &own, "ann@example.org", &recipients);
+        assert_eq!(
+            (
+                usable.signing.map(PublicKey::fingerprint),
+                usable.encryption.map(PublicKey::fingerprint),
+                usable
+                    .recipients
+                    .into_iter()
+                    .map(|(_, key)| key.map(|key| key.fingerprint()))
+                    .collect::<Vec<_>>()
+            ),
+            (
+                Some(ann.fingerprint()),
+                Some(ann.fingerprint()),
+                vec![Some(ann.fingerprint()), Some(bob.fingerprint()), None, None]
+            )
+        );
+    }
 }

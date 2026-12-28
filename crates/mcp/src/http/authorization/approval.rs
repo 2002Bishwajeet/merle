@@ -218,9 +218,8 @@ impl Authorization {
         let opened_by = lock(&self.approvals.sessions)
             .find(session, Instant::now())
             .copied();
-        let passkeys = self.store.lock().passkeys()?;
         match opened_by {
-            Some(opened_by) if passkeys.iter().any(|passkey| passkey.id == opened_by) => Ok(session),
+            Some(opened_by) if self.store.lock().has_passkey(opened_by)? => Ok(session),
             _ => Err(Refused::Wrong(ended())),
         }
     }

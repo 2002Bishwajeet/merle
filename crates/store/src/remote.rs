@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::grants::{GRANT, LIVE, grant, new_secret};
 use crate::messages::unix_seconds;
+use crate::passkeys::is_passkey;
 use crate::{AgentGrant, GrantName, Result, Store, TokenKey};
 
 const CODE: &str = "merle_code_";
@@ -23,12 +24,15 @@ const IDLE_LASTS: u64 = 30 * 24 * 60 * 60;
 const GRANT_LASTS: u64 = 90 * 24 * 60 * 60;
 /// How soon after it is replaced a refresh token may come again, when the answer to its first use was lost.
 const RETRY_WITHIN: u64 = 60;
-/// Codes and tokens remembered for one grant. One that is refreshed every hour never has as many.
-const KEPT_PER_GRANT: u32 = 4000;
+/// Codes and refresh tokens remembered for one grant, which ends when it needs more: a forgotten one could come back
+/// unnoticed. One that is refreshed every hour never has as many.
+const REMEMBERED_PER_GRANT: u32 = 4000;
 
 /// What the owner agreed to for a remote agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agreement {
+    /// The id of the passkey the owner signed in with.
+    pub passkey: u64,
     pub label: String,
     pub scopes: Vec<String>,
     pub accounts: Vec<AccountId>,
@@ -67,6 +71,8 @@ pub enum Traded {
     Refused,
     /// It was used before, so somebody else may have it. Its grant is revoked now.
     Revoked(GrantName),
+    /// Its grant was refreshed more often than can be remembered, and is revoked now.
+    TooOften(GrantName),
 }
 
 /// A code or token that is kept, and what of its grant decides about it.
@@ -135,8 +141,17 @@ fn revoke(conn: &Connection, grant: u64, now: u64) -> Result<()> {
 }
 
 /// The next access and refresh token of the grant of `used`, which they replace.
-fn renew(conn: &Connection, used: Kept, key: &TokenKey, now: u64) -> Result<Tokens> {
+fn renew(conn: &Connection, used: Kept, key: &TokenKey, now: u64) -> Result<Traded> {
     let grant = used.grant.id;
+    let remembered: u32 = conn.query_row(
+        "SELECT count(*) FROM agent_tokens WHERE grant_id = ?1 AND kind != 'access'",
+        [grant],
+        |row| row.get(0),
+    )?;
+    if remembered >= REMEMBERED_PER_GRANT {
+        revoke(conn, grant, now)?;
+        return Ok(Traded::TooOften(used.grant));
+    }
     let ends = (now + IDLE_LASTS).min(used.created_at + GRANT_LASTS);
     let lasts = ACCESS_LASTS.min(ends - now);
     let (access, refresh) = (new_secret(ACCESS_TOKEN)?, new_secret(REFRESH_TOKEN)?);
@@ -157,27 +172,34 @@ fn renew(conn: &Connection, used: Kept, key: &TokenKey, now: u64) -> Result<Toke
     )?;
     keep(conn, &key.hash(refresh.expose())?, grant, "refresh", None)?;
     conn.execute(
-        "DELETE FROM agent_tokens WHERE grant_id = ?1 AND (kind = 'access' AND expires_at <= ?2
-         OR id IN (SELECT id FROM agent_tokens WHERE grant_id = ?1 ORDER BY id DESC LIMIT -1 OFFSET ?3))",
-        params![grant, now, KEPT_PER_GRANT],
+        "DELETE FROM agent_tokens WHERE grant_id = ?1 AND kind = 'access' AND expires_at <= ?2",
+        params![grant, now],
     )?;
-    Ok(Tokens {
+    Ok(Traded::Tokens(Tokens {
         grant: used.grant,
         scopes: used.scopes,
         access,
         refresh,
         lasts: Duration::from_secs(lasts),
-    })
+    }))
 }
 
 impl Store {
-    /// Makes the grant the owner agreed to, and returns its id and the code its client trades for tokens. A grant
-    /// whose code is not traded within a minute expires.
-    pub fn agree(&mut self, agreement: &Agreement, key: &TokenKey, now: SystemTime) -> Result<(u64, Secret)> {
+    /// Makes the grant the owner agreed to, unless their passkey was removed, and returns its id and the code its
+    /// client trades for tokens. A grant whose code is not traded within a minute expires.
+    pub fn agree(
+        &mut self,
+        agreement: &Agreement,
+        key: &TokenKey,
+        now: SystemTime,
+    ) -> Result<Option<(u64, Secret)>> {
         let now = unix_seconds(now);
         let code = new_secret(CODE)?;
         let accounts: Vec<String> = agreement.accounts.iter().map(|id| id.0.to_string()).collect();
         let tx = self.write()?;
+        if !is_passkey(&tx, agreement.passkey)? {
+            return Ok(None);
+        }
         tx.execute(
             "DELETE FROM agent_tokens WHERE grant_id IN
              (SELECT id FROM agent_grants WHERE revoked_at IS NOT NULL OR expires_at <= ?1)",
@@ -209,7 +231,7 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok((id, code))
+        Ok(Some((id, code)))
     }
 
     /// Gives the client of a code its first tokens. A code that comes a second time revokes its grant.
@@ -233,9 +255,9 @@ impl Store {
         if !as_agreed {
             return Ok(Traded::Refused);
         }
-        let tokens = renew(&tx, code, key, now)?;
+        let traded = renew(&tx, code, key, now)?;
         tx.commit()?;
-        Ok(Traded::Tokens(tokens))
+        Ok(traded)
     }
 
     /// Replaces the refresh token `token`. An old one revokes its grant, unless it is the one just replaced.
@@ -269,9 +291,9 @@ impl Store {
         if used.client_id != client_id || used.resource != resource {
             return Ok(Traded::Refused);
         }
-        let tokens = renew(&tx, used, key, now)?;
+        let traded = renew(&tx, used, key, now)?;
         tx.commit()?;
-        Ok(Traded::Tokens(tokens))
+        Ok(traded)
     }
 
     /// The grant of the access token `token`, while both last and if it was given for `resource`.

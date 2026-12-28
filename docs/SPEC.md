@@ -66,7 +66,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ## 4. Non-goals (for now)
 
-JMAP, Gmail/Graph APIs, Exchange/EWS, calendar, contacts sync, web or WASM builds, mobile apps, rich-text compose, mail filters/rules, plugins. Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
+JMAP, Gmail/Graph APIs, Exchange/EWS, a calendar (views, CalDAV, reminders), contacts sync, web or WASM builds, mobile apps, rich-text compose, plugins. Mail rules (#163) and answering meeting invitations (#825) come first after the Core milestone, before the full launch (owner, 28 Dec 2026). Inbox tabs with rules of the user's own are not mail filters: they sort what the Inbox shows and do nothing else to the mail (owner, 25 Dec 2026).
 
 ## 5. Quality bars
 

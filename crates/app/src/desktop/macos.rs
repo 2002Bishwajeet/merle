@@ -18,7 +18,7 @@ use objc2_user_notifications::{
     UNAuthorizationOptions, UNNotificationSetting, UNNotificationSettings, UNUserNotificationCenter,
 };
 
-use super::{Notice, Request, refusal};
+use super::{Notice, Request, denied};
 use crate::menu::WindowCommand;
 
 /// The bundle the installer makes (`package.metadata.packager` in crates/app/Cargo.toml): the
@@ -91,8 +91,8 @@ pub(super) fn ask_permission(requests: Sender<Request>) {
         let settings = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
             // SAFETY: the settings live as long as this call.
             let badge = unsafe { settings.as_ref() }.badgeSetting();
-            if let Some(refusal) = refusal(granted.as_bool(), badge == UNNotificationSetting::Enabled) {
-                log::warn!("{refusal}");
+            if let Some(line) = denied(granted.as_bool(), badge == UNNotificationSetting::Enabled) {
+                log::warn!("{line}");
             }
             let _ = requests.try_send(Request::Answered);
         });

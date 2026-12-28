@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use engine::{
     AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, Identities,
     LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
-    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo, counted_messages,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -2801,10 +2801,7 @@ impl Inbox {
             window.push_notification(STILL_MOVING, cx);
             return;
         }
-        let messages = match count {
-            1 => "1 message".to_owned(),
-            count => format!("{count} messages"),
-        };
+        let messages = counted_messages(count);
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
@@ -3693,8 +3690,7 @@ impl Inbox {
             .store()
             .uids(folder.id)
             .map_or(0, |uids| uids.len());
-        let description =
-            format!("The folder and its {count} messages are deleted from the server. This can't be undone.");
+        let description = delete_folder_warning(count);
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, name) = (this.clone(), folder.name.clone());
@@ -4728,7 +4724,7 @@ impl Inbox {
             .filter(|preview| preview.send == send.id);
         let cut_off = preview.and_then(|preview| preview.cut_off(cx));
         let mut fields = agents::approval_fields(draft);
-        fields.extend(self.mail.read(cx).protection_lines(draft));
+        fields.extend_from_slice(mail.pending_agent_protection());
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
@@ -5885,6 +5881,11 @@ fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
     (listed + gone) as f32 - (first + at) as f32
 }
 
+fn delete_folder_warning(count: usize) -> String {
+    let messages = counted_messages(count);
+    format!("The folder and its {messages} are deleted from the server. This can't be undone.")
+}
+
 #[cfg(test)]
 mod tests {
     use engine::{SyncEvent, SyncState, Wake};
@@ -5905,9 +5906,10 @@ mod tests {
                 gained(&[Some(0), Some(6), Some(7)]),
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
+                gained(&[Some(0), Some(1), Some(7), Some(8), Some(9)]),
                 rows_gained_above(20, &[Some(0), Some(1), Some(22), Some(23)]),
             ),
-            (2., -2., 0., 0., 0., 0.)
+            (2., -2., 0., 0., 0., 0., 0.)
         );
     }
 
@@ -6307,6 +6309,12 @@ mod tests {
                 Vec::new()
             ]
         );
+    }
+
+    #[test]
+    fn deleting_a_folder_counts_its_messages_in_the_singular_or_plural() {
+        assert!(delete_folder_warning(1).contains("its 1 message are"));
+        assert!(delete_folder_warning(2).contains("its 2 messages are"));
     }
 
     struct Probe {
