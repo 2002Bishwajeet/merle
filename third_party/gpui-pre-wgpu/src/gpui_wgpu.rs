@@ -1,12 +1,14 @@
-// Modified by Merle (see third_party/README.md): the adapter_choice module.
+// Modified by Merle (see third_party/README.md): the adapter_choice and shared_context modules.
 mod adapter_choice;
 mod cosmic_text_system;
+mod shared_context;
 mod wgpu_atlas;
 mod wgpu_context;
 mod wgpu_renderer;
 
 pub use adapter_choice::CompositorGpuHint;
 pub use cosmic_text_system::*;
+pub use shared_context::release_unused_context;
 pub use wgpu;
 pub use wgpu_atlas::*;
 pub use wgpu_context::*;

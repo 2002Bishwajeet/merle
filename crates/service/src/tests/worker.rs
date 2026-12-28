@@ -210,7 +210,7 @@ fn idle_jobs_close_their_store_connections() {
     };
     let jobs = async {
         tokio::join!(
-            filter_inbox(account, || login.connect(), keys, changed, &wake, &reports),
+            filter_inbox(account, Some(|| login.connect()), keys, changed, &wake, &reports),
             file_inbox(account, &login, keys, &due, &wake, &reports),
             fetch_bodies(account, &login, keys.0, keys.1, body_requests, &reports),
             download_files(&login, keys, files_wanted),

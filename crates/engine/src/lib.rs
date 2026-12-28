@@ -25,7 +25,9 @@ mod sync;
 pub mod testing;
 mod types;
 
-pub use actions::{Action, Messages, Queued, Replay, Reverse, SNOOZED, Undo, cancel_draft, replay};
+pub use actions::{
+    Action, Messages, Queued, Replay, Reverse, SNOOZED, Undo, cancel_draft, counted_messages, replay,
+};
 pub use bodies::{
     ByteBudget, DEFAULT_MAX_BODY, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part,
     fetch_source,
@@ -43,8 +45,8 @@ pub use error::{Error, Result};
 pub use identity::{Identities, Identity};
 pub use imap::{Connect, IdleEvent, ImapSession, PartBytes};
 pub use junk::{
-    JUNK, JUNK_ABOVE, JunkStore, LEARN_FROM, Learned, NOT_JUNK, filter_junk, holds_junk, junk_score,
-    junk_tokens, server_verdict,
+    JUNK, JUNK_ABOVE, JunkStore, LEARN_FROM, Learned, NOT_JUNK, filter_junk, filter_stored_junk, holds_junk,
+    junk_score, junk_tokens, server_verdict,
 };
 pub use notifications::{
     Alert, AlertId, AlertKind, FILING_WAIT, InboxChange, InboxChanges, MailKey, NewMail, Notifier,

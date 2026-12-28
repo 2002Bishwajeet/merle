@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use engine::{
     Account, AccountId, Address, Credential, Error, Flags, Identities, Identity, ImapSession as _,
-    InboxChange, LocalDraft, MailboxRole, Protocol, SyncEvent, TlsMode, Wake,
+    InboxChange, LocalDraft, MailboxRole, Pop3Session as _, Protocol, SyncEvent, TlsMode, Wake,
 };
 use fixture::ALICE;
 use mail_service::{Login, Report, Sending, Worker, runtime};
@@ -137,13 +137,19 @@ fn key() -> Key {
 }
 
 async fn deliver(subject: &str) {
+    deliver_with(subject, "").await;
+}
+
+/// As [`deliver`], with the header lines `headers` before the others.
+async fn deliver_with(subject: &str, headers: &str) {
     let mut imap = imap::Session::connect(fixture::HOST, fixture::IMAPS_PORT, fixture::tls_config())
         .await
         .unwrap();
     imap.login(ALICE.email, ALICE.password).await.unwrap();
+    let id = subject.replace(' ', "-");
     let message = format!(
-        "From: Bob <bob@rust-mail.test>\r\nTo: Alice <alice@rust-mail.test>\r\nSubject: {subject}\r\n\
-         Message-ID: <asked-for@rust-mail.test>\r\n\r\nHello\r\n"
+        "{headers}From: Bob <bob@rust-mail.test>\r\nTo: Alice <alice@rust-mail.test>\r\nSubject: {subject}\r\n\
+         Message-ID: <{id}@rust-mail.test>\r\n\r\nHello\r\n"
     );
     imap.append("INBOX", message.as_bytes(), &Flags::default())
         .await
@@ -176,6 +182,34 @@ fn the_worker_downloads_the_maildrop_and_polls_again_when_asked() {
             Some("Asked for"),
             vec![Some("Asked for".to_owned())]
         )
+    );
+}
+
+#[test]
+fn the_worker_moves_new_junk_and_announces_only_the_good_mail() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut running = Running::start(ALICE.password);
+    running.wait_until_up_to_date();
+    let mut store = Running::open(&running.database).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.junk.trust_server(ACCOUNT, true);
+    store.save_settings(&settings).unwrap();
+    running.runtime.block_on(async {
+        deliver_with("Spam", "X-Spam-Flag: YES\r\n").await;
+        deliver("Good").await;
+    });
+    running.worker.ask(Wake::Everything);
+    let arrived: Vec<_> = running.wait_for(|report| match report {
+        Report::Inbox(InboxChange::Arrived(mail)) => {
+            Some(mail.into_iter().map(|mail| mail.subject).collect())
+        }
+        _ => None,
+    });
+    assert_eq!(
+        (arrived, running.subjects(MailboxRole::Junk)),
+        (vec![Some("Good".to_owned())], vec![Some("Spam".to_owned())])
     );
 }
 
@@ -227,6 +261,30 @@ fn a_first_refusal_without_a_code_is_put_off_rather_than_taken_for_a_wrong_passw
         _ => None,
     });
     assert!(matches!(error, Ok(Error::Busy { .. })), "{error:?}");
+}
+
+#[test]
+fn a_sign_in_check_waits_for_the_session_that_holds_the_maildrop() {
+    if !fresh_fixture() {
+        return;
+    }
+    runtime().block_on(async {
+        let polling = login(
+            &pop3_account(fixture::POP3S_PORT, TlsMode::Implicit),
+            ALICE.password,
+        );
+        let mut session = polling.connect_pop3().await.unwrap();
+        let on_another_port = login(
+            &pop3_account(fixture::POP3_PORT, TlsMode::StartTls),
+            ALICE.password,
+        );
+        let check = tokio::spawn(async move { on_another_port.check().await });
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!check.is_finished(), "{:?}", check.await);
+        session.quit().await.unwrap();
+        drop(session);
+        check.await.unwrap().unwrap();
+    });
 }
 
 #[test]

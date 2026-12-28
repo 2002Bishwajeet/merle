@@ -452,6 +452,10 @@ fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, St
 
 /// Whether closing the last window leaves the app running in the tray.
 pub fn keeps_running(cx: &App) -> bool {
+    #[cfg(feature = "driver")]
+    if crate::reopen::times().is_some() {
+        return true;
+    }
     cx.try_global::<Desktop>()
         .is_some_and(|desktop| desktop.keep_running && desktop.has_tray())
 }
@@ -466,7 +470,7 @@ fn dock_badge(unread: Option<usize>) -> Option<String> {
 
 /// The log's line when macOS allows Merle no `notifications` or no `number` on its icon.
 #[cfg(target_os = "macos")]
-fn refusal(notifications: bool, number: bool) -> Option<&'static str> {
+fn denied(notifications: bool, number: bool) -> Option<&'static str> {
     match (notifications, number) {
         (true, true) => None,
         (true, false) => Some("macOS doesn't let Merle show a number on its icon"),

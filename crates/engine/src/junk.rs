@@ -192,6 +192,19 @@ pub async fn filter_junk(
     Ok(())
 }
 
+/// [`filter_junk`] for a POP3 account, whose mail is stored whole and whose Junk is local: there
+/// is no server to ask.
+pub fn filter_stored_junk(
+    store: &mut impl JunkStore,
+    account: AccountId,
+    moved: &mut Vec<MailKey>,
+) -> Result<()> {
+    for message in store.junk_wanted(account)? {
+        moved.extend(store.judge_junk(message)?);
+    }
+    Ok(())
+}
+
 /// Whether the server has `messages` where they are stored; `false` too when it won't say.
 async fn still_there(imap: &mut impl ImapSession, messages: &Messages) -> Result<bool> {
     let found = async {
