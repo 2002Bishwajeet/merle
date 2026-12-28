@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use engine::{
     Account, AccountId, Address, Credential, Error, Flags, Identities, Identity, ImapSession as _,
-    InboxChange, LocalDraft, MailboxRole, Protocol, SyncEvent, TlsMode, Wake,
+    InboxChange, LocalDraft, MailboxRole, Pop3Session as _, Protocol, SyncEvent, TlsMode, Wake,
 };
 use fixture::ALICE;
 use mail_service::{Login, Report, Sending, Worker, runtime};
@@ -227,6 +227,31 @@ fn a_first_refusal_without_a_code_is_put_off_rather_than_taken_for_a_wrong_passw
         _ => None,
     });
     assert!(matches!(error, Ok(Error::Busy { .. })), "{error:?}");
+}
+
+#[test]
+fn a_sign_in_check_waits_for_the_session_that_holds_the_maildrop() {
+    if !fresh_fixture() {
+        return;
+    }
+    runtime().block_on(async {
+        let polling = login(
+            &pop3_account(fixture::POP3S_PORT, TlsMode::Implicit),
+            ALICE.password,
+        );
+        let mut session = polling.connect_pop3().await.unwrap();
+        // Another port, the same maildrop.
+        let edited = login(
+            &pop3_account(fixture::POP3_PORT, TlsMode::StartTls),
+            ALICE.password,
+        );
+        let check = tokio::spawn(async move { edited.check().await });
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!check.is_finished(), "{:?}", check.await);
+        session.quit().await.unwrap();
+        drop(session);
+        check.await.unwrap().unwrap();
+    });
 }
 
 #[test]
