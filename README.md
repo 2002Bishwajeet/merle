@@ -23,7 +23,7 @@ Download the latest build from [Releases](https://github.com/2002Bishwajeet/merl
 
 Each release lists what changed. The macOS app, the AppImage and the Windows installer check for updates once a day; you can turn that off in Settings › About.
 
-Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `rust-toolchain.toml`).
+Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `rust-toolchain.toml`). Linking takes more than 6 GB of memory; on a machine short of it, set `CARGO_PROFILE_RELEASE_LTO=thin`.
 
 ## What it does
 
