@@ -495,16 +495,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "text" => b"Not a picture.",
             _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
-        "google" => Command::Google(match argument {
-            "etching" => Some(Print::PontAuChange.jpeg(false)),
-            "none" => None,
-            _ => return Err(format!("google: expected etching or none, got {argument:?}")),
-        }),
-        "gravatar" => Command::Gravatar(match argument {
-            "etching" => Some(Print::PontAuChange.jpeg(false)),
-            "none" => None,
-            _ => return Err(format!("gravatar: expected etching or none, got {argument:?}")),
-        }),
+        "google" => Command::Google(etching_or_none(name, argument)?),
+        "gravatar" => Command::Gravatar(etching_or_none(name, argument)?),
         "own-key" => Command::OwnKey(match argument {
             "not-backed-up" => OwnKey::NotBackedUp,
             "backed-up" => OwnKey::BackedUp,
@@ -531,6 +523,15 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         _ => return Err(format!("unknown command {name:?}")),
     };
     Ok(Some(command))
+}
+
+/// The picture the `command` named stands for, or `None` for `none`.
+fn etching_or_none(command: &str, argument: &str) -> Result<Option<&'static [u8]>, String> {
+    match argument {
+        "etching" => Ok(Some(Print::PontAuChange.jpeg(false))),
+        "none" => Ok(None),
+        _ => Err(format!("{command}: expected etching or none, got {argument:?}")),
+    }
 }
 
 fn parse_size(value: &str) -> Option<(f32, f32)> {

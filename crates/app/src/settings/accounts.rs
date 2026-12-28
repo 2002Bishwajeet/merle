@@ -115,12 +115,13 @@ impl SettingsScreen {
             }
             _ => state.status_line().unwrap_or_else(|| "Up to date".to_owned()),
         };
-        let spoken = match title != email {
+        let named = title != email;
+        let spoken = match named {
             true => format!("{title}, {email}, {status}"),
             false => format!("{title}, {status}"),
         };
         let note = v_flex()
-            .children((title != email).then(|| address_line(&email)))
+            .children(named.then(|| address_line(&email)))
             .children(trouble.as_ref().map(|trouble| trouble.line(cx)));
         let this = cx.weak_entity();
         Row::new(title.clone())

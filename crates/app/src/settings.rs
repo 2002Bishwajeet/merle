@@ -232,7 +232,6 @@ impl SettingsScreen {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let categories = mail.read(cx).settings().categories.clone();
-        // A name still being typed when Settings goes away is kept like one whose field lost the focus.
         cx.on_release(|this, cx| {
             if let Some(Err(error)) = this.keep_name(cx) {
                 log::warn!("an account's name wasn't saved: {error}");
