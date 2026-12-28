@@ -402,7 +402,6 @@ mod tests {
         );
     }
 
-    /// Release builds are stripped (the root `Cargo.toml`), and a report without names says little.
     #[test]
     fn a_crash_report_names_the_function_that_panicked() {
         const NAME: &str = "a_crash_report_names_the_function_that_panicked";
