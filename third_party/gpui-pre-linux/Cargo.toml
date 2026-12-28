@@ -77,7 +77,13 @@ x11 = [
 [lib]
 name = "gpui_linux"
 path = "src/gpui_linux.rs"
+# Modified by Merle: the crate's own unit tests are off, only those of our change run (third_party/README.md).
+test = false
 doctest = false
+
+[[test]]
+name = "frame_demand"
+path = "src/linux/x11/frame_demand.rs"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit]
 version = "0.25.2"

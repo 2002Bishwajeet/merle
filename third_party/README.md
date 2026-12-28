@@ -2,15 +2,6 @@
 
 Published crates that Merle builds from a changed copy, because the fix can't wait for a release. `[patch.crates-io]` in `Cargo.toml` puts them in place. `rustfmt.toml` keeps `cargo fmt` out of them, so a diff against the published crate shows only our change.
 
-## gpui-pre-linux 0.3.16
-
-**Let go of the GPU when the last window closes** (#737).
-
-Why: the published crate keeps the GPU context the windows share until the program ends. A Merle in the tray then holds the graphics driver's code, heap and video memory for a window it doesn't have. The Windows crate already lets go (`detach_gpu`).
-
-- `src/linux/wayland/client.rs`, `src/linux/x11/client.rs`: `drop_window` drops the context with the last window; the next window's renderer makes a new one. `open_window` keeps the hint about the compositor's GPU, which it gave to the first window only, so the new context picks the same GPU.
-- `src/linux/wayland/window.rs`, `src/linux/x11/window.rs`, `src/linux/x11/clipboard.rs`: `// guard:` comments only, which mark published lint exceptions for our gate.
-
 ## gpui-pre-wgpu 0.3.16
 
 **Start OpenGL only when no Vulkan GPU can draw to the window** (#736).
@@ -41,6 +32,27 @@ Why: the buffers that carry a frame's data to the GPU, 2 MB or more each, are in
 - `src/gpui_apple.rs`: the new module.
 - `build.rs`, `vendor/gpui/src/platform.rs` and `window.rs`: `// guard:` comments only, as above.
 - `Cargo.toml`: a test target for `buffer_pool.rs`. The rest of the crate is empty on Linux, where our tests run; the macOS job builds it.
+
+## gpui-pre-linux 0.3.16
+
+**Let go of the GPU when the last window closes** (#737).
+
+Why: the published crate keeps the GPU context the windows share until the program ends. A Merle in the tray then holds the graphics driver's code, heap and video memory for a window it doesn't have. The Windows crate already lets go (`detach_gpu`).
+
+- `src/linux/wayland/client.rs`, `src/linux/x11/client.rs`: `drop_window` drops the context with the last window; the next window's renderer makes a new one. `open_window` keeps the hint about the compositor's GPU, which it gave to the first window only, so the new context picks the same GPU.
+
+**Let a resting window's refresh loop rest, under X11** (#814).
+
+Why: the published crate runs a timer at the display's refresh rate for as long as a window shows, so a Merle with nothing to draw woke 62 times a second. The loop now keeps that rate only for 1.1 seconds after something asks for a frame: GPUI, through the `frame_waker` it already uses on macOS and the web, or input. Then it looks 4 times a second, which also bounds the delay of anything that asks without saying so. Wayland draws on demand as published.
+
+- `src/linux/x11/frame_demand.rs` (new): when the next tick is due, and the tests.
+- `src/linux/x11/client.rs`: the timer asks for the next tick, and a ping restarts a resting loop.
+- `src/linux/x11/window.rs`: `frame_waker`, and input counts as demand.
+- `src/linux/x11.rs`: the new module. `// guard:` comments mark published lint exceptions for our gate.
+- `Cargo.toml`: a test target for `frame_demand.rs`. The crate's own unit tests are off.
+- Every file with published unit tests: they are cut out. They would not run, and our gate takes them for new tests of ours.
+
+`scripts/ui/memory.sh` checks the wake-ups at rest.
 
 ## Moving to a new engine version
 

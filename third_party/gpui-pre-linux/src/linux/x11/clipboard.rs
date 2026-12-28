@@ -1,4 +1,3 @@
-// Modified by Merle (see third_party/README.md): marks for our gate, no code.
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0
@@ -1198,14 +1197,14 @@ pub enum ClipboardKind {
 #[derive(Default)]
 pub(crate) enum WaitConfig {
     /// Waits until the given [`Instant`] has reached.
-    #[allow(
+    #[allow( // guard: as published
         unused,
         reason = "Right now we don't wait for clipboard contents to sync on app close, but we may in the future"
     )]
     Until(Instant),
 
     /// Waits forever until a new event is reached.
-    #[allow(
+    #[allow( // guard: as published
         unused,
         reason = "Right now we don't wait for clipboard contents to sync on app close, but we may in the future"
     )]
