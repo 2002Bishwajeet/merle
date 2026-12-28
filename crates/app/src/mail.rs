@@ -1523,7 +1523,15 @@ impl Mail {
         }
         let reported_lately = self.giving_back.is_some();
         let importing = Arc::strong_count(&self.importing) > 1;
-        if self.busy() || reported_lately || importing {
+        // A scheduled or held draft comes due without passing through `sending`.
+        let going_out = self.accounts.iter().any(|state| {
+            state.worker.is_some()
+                && self
+                    .store
+                    .any_draft_going_out(state.account.id, SystemTime::now())
+                    .unwrap_or_default()
+        });
+        if self.busy() || reported_lately || importing || going_out {
             return Some(memory::QUIET);
         }
         self.resting = None;

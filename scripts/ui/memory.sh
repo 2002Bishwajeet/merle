@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
-synced_budget=219 closed_budget=105 restart_budget=145
+synced_budget=219 closed_budget=105 restart_budget=145 started_budget=197
 tray_cpu=0.0042 tray_wakes=0.6 open_cpu=0.2 open_wakes=12
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
@@ -104,7 +104,7 @@ kill "$pid"; wait "$pid"
 launch
 # Read twice: at once, as a first sync's leftovers are told against it, and once nobody has used the window for a
 # minute, when the program's code has been given back (crates/app/src/memory.rs, `REST`).
-measure $synced_budget "after a restart"
+measure $started_budget "after a restart"
 sleep 60
 measure $restart_budget "after a restart, at rest"
 rest $open_cpu $open_wakes "with the window open"

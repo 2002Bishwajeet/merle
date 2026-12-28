@@ -57,7 +57,7 @@ On Linux, a Merle that closed to the tray tells the kernel it doesn't need the p
 
 ### Memory
 
-`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it four times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own (the first one after a restart shares the first sync's):
+`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it four times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:
 
 | Reading | What its budget is for |
 |---|---|

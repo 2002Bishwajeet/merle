@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn code_is_kept_while_a_sync_or_an_import_is_under_way(cx: &mut TestAppContext) {
+    fn code_is_kept_while_a_sync_a_send_or_an_import_is_under_way(cx: &mut TestAppContext) {
         let (_directory, mail, account) = in_tray(cx);
         open_window(cx);
         let after = |cx: &mut TestAppContext, time| {
@@ -478,6 +478,9 @@ mod tests {
         let importing = mail.read_with(cx, |mail, _| mail.importing());
         let during_import = after(cx, 2 * REST);
         drop(importing);
+        let watching = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
+        };
         mail.update(cx, |mail, cx| {
             let done = SyncEvent::Progress {
                 mailbox: "INBOX".into(),
@@ -487,10 +490,53 @@ mod tests {
             mail.report_sync(account, done, cx);
         });
         let during_sync = after(cx, 2 * REST);
-        mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
+        watching(cx);
+        let just_in_step = after(cx, QUIET / 2);
+        // In step already, so only the report itself holds the next check back.
+        watching(cx);
         let not_quiet_yet = after(cx, QUIET / 2);
         let quiet = after(cx, 2 * QUIET);
-        assert_eq!([during_import, during_sync, not_quiet_yet, quiet], [0, 0, 0, 1]);
+        let synced = [during_import, during_sync, just_in_step, not_quiet_yet, quiet];
+        assert_eq!(synced, [0, 0, 0, 0, 1]);
+
+        cx.executor().allow_parking();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        mail.update(cx, |mail, _| mail.sync_with(&server));
+        watching(cx);
+        let draft = |id| engine::LocalDraft {
+            to: vec![engine::Address {
+                name: None,
+                email: "grace@example.org".into(),
+            }],
+            ..engine::LocalDraft::new(
+                id,
+                account,
+                engine::Address {
+                    name: None,
+                    email: "ada@example.org".into(),
+                },
+            )
+        };
+        mail.update(cx, |mail, cx| {
+            mail.window_used(cx);
+            mail.send(draft(1), cx).unwrap();
+        });
+        let during_send = after(cx, 2 * REST);
+        mail.update(cx, |mail, cx| {
+            mail.sent_or_not(account, 1, mail_service::Sending::Sent, cx);
+        });
+        let sent = after(cx, 2 * QUIET);
+        // Already due, and the window's `sending` never hears of it.
+        mail.update(cx, |mail, cx| {
+            mail.unsend(1, cx).unwrap();
+            mail.window_used(cx);
+            let due = std::time::SystemTime::now() - REST;
+            mail.schedule(draft(2), due, cx).unwrap();
+        });
+        let during_scheduled = after(cx, 2 * REST);
+        mail.update(cx, |mail, cx| mail.unsend(2, cx)).unwrap();
+        let taken_back = after(cx, 2 * QUIET);
+        assert_eq!([during_send, sent, during_scheduled, taken_back], [1, 2, 2, 3]);
     }
 
     #[test]
