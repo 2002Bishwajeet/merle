@@ -17,6 +17,8 @@ You need a machine with an x86_64 processor and a TPM2, running Ubuntu 24.04, De
 
    This makes the system user `merle`. It starts nothing and opens no port. The package needs no display and no graphics libraries, and can be installed beside the app.
 
+   If the newest release doesn't have the package, build it from source with [`scripts/release/package-server.sh`](RELEASING.md#the-server) and install that.
+
 2. Make the [root key](#the-root-key), sealed to this machine. Do this only once: a new key doesn't open what the first one closed. As root:
 
    ```sh

@@ -97,7 +97,7 @@ On first use, cargo-packager downloads the tools it packages with into the user'
 - `packaging/linux/deb/` has the package's own scripts: they make the `merle` user, start a running server again after an upgrade, and stop it before a removal.
 - `scripts/release/package-server-test.sh <dir>` tests the result with podman, in a clean Ubuntu 24.04 container: it installs, runs and removes the package, and installs it beside the app's. `package.sh` runs it on CI, so a release whose server doesn't install isn't published.
 
-The server has no updater, so its files are in `SHA256SUMS` but have no `.sig`.
+The server has no updater, so its files have no `.sig`. `release.yml` puts them in a release and its `SHA256SUMS` only when it names them twice: `dist/merle-server_*` in the paths it uploads, and `merle-server_*` in the publish step's `files`.
 
 ### The macOS disk image
 
