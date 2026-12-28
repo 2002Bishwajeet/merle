@@ -1142,7 +1142,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn why_a_backup_is_not_dated_is_logged_in_english() {
         let (_dir, mut store, key) = with_key(&ann());
@@ -1152,6 +1151,7 @@ mod tests {
         assert_eq!(failed, Err("the key is gone".to_owned()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_backup_can_be_read_by_its_user_only() {
         use std::os::unix::fs::PermissionsExt as _;
