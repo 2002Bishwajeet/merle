@@ -158,7 +158,7 @@ impl Opened {
     }
 
     /// The error the page shows, and the password typed in it.
-    fn refusal(&self, cx: &mut TestAppContext) -> (Option<String>, String) {
+    fn shown_error(&self, cx: &mut TestAppContext) -> (Option<String>, String) {
         cx.update(|cx| {
             let page = self.inbox.read(cx).setup().expect("the page is open").read(cx);
             let setup = page.setup().read(cx);
@@ -262,7 +262,7 @@ async fn a_refused_password_or_server_can_be_changed_and_tried_again(cx: &mut Te
     let refused = "127.0.0.1 refused this password. Make a new app password and enter it here.";
     assert_eq!(
         (
-            opened.refusal(cx),
+            opened.shown_error(cx),
             opened.accounts(cx),
             opened.shows(cx, "setup-host")
         ),
@@ -326,7 +326,7 @@ async fn a_failure_of_the_outgoing_server_shows_under_its_fields_and_opens_them(
     opened.click(cx, "fix-account-1");
     let before = opened.shows(cx, "setup-smtp-host");
     opened.answer(cx, "secret");
-    let (message, _) = opened.refusal(cx);
+    let (message, _) = opened.shown_error(cx);
     let under = opened.with_window(cx, |window, _| {
         let field = window.find("setup-smtp-username").bounds();
         window.find("setup-error-smtp-username").bounds().origin.y >= field.bottom()
@@ -364,7 +364,7 @@ async fn an_outgoing_server_out_of_reach_is_said_before_the_account_is_added_any
     retype(cx, "setup-smtp-port", &port.to_string());
     retype(cx, "setup-password", "secret");
     opened.press(cx, "enter");
-    let (message, _) = opened.refusal(cx);
+    let (message, _) = opened.shown_error(cx);
     let offered = opened.shows(cx, "setup-smtp-anyway");
     let accounts = opened.accounts(cx);
     let once_changed = retype(cx, "setup-smtp-host", "smtp.example.net");
@@ -399,7 +399,7 @@ async fn an_address_nobody_knows_asks_for_its_servers(cx: &mut TestAppContext) {
     let opened = open(cx, BEA, None).await;
     opened.add_account(cx);
     opened.answer(cx, "bea");
-    let (incomplete, _) = opened.refusal(cx);
+    let (incomplete, _) = opened.shown_error(cx);
     let still_there = opened.title(cx);
     opened.answer(cx, "bea@post.example");
     let host = opened.with_window(cx, |window, _| window.try_find("setup-host").is_some());
@@ -467,7 +467,7 @@ async fn a_trouble_rows_fix_asks_for_the_password_and_a_new_one_ends_it(cx: &mut
         opened.label(cx, "page-back"),
     );
     opened.press(cx, "enter");
-    let (empty, _) = opened.refusal(cx);
+    let (empty, _) = opened.shown_error(cx);
     opened.answer(cx, "secret");
     let status = cx.update(|cx| opened.mail.read(cx).accounts()[0].status.clone());
     assert_eq!(

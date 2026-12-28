@@ -466,7 +466,7 @@ fn dock_badge(unread: Option<usize>) -> Option<String> {
 
 /// The log's line when macOS allows Merle no `notifications` or no `number` on its icon.
 #[cfg(target_os = "macos")]
-fn refusal(notifications: bool, number: bool) -> Option<&'static str> {
+fn denied(notifications: bool, number: bool) -> Option<&'static str> {
     match (notifications, number) {
         (true, true) => None,
         (true, false) => Some("macOS doesn't let Merle show a number on its icon"),

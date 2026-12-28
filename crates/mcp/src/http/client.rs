@@ -52,7 +52,7 @@ pub(super) enum NotAsked {
     OtherResource,
     #[error("It asks for nothing an agent can be given here.")]
     NoScope,
-    #[error("Its id is not an https address with a path.")]
+    #[error("Its id is not an https address that has a path and no query.")]
     ClientId,
     #[error("It wants its code at an address that is neither https nor on this computer.")]
     RedirectUri,
@@ -164,7 +164,10 @@ fn is_client_id(id: &str) -> bool {
             let part = part.to_ascii_lowercase().replace("%2e", ".");
             part == "." || part == ".."
         };
-        address.uri.scheme_str() == Some("https") && path.len() > 1 && !path.split('/').any(climbs)
+        address.uri.scheme_str() == Some("https")
+            && path.len() > 1
+            && address.uri.query().is_none()
+            && !path.split('/').any(climbs)
     })
 }
 
@@ -184,7 +187,7 @@ pub(super) struct Client {
     pub host: String,
     /// The host the code goes to.
     pub redirect_host: String,
-    /// All its codes go to the computer they are asked from, where any program could pose as the client.
+    /// The code goes to the computer it is asked from, where any program could pose as the client.
     pub is_local: bool,
 }
 
@@ -216,12 +219,11 @@ impl Client {
         let host = Address::read(&asked.client_id).map(|address| address.host());
         let host = host.ok_or(NotKnown::OtherId)?;
         let name = label(&document.client_name);
-        let is_local = |entry: &String| Address::read(entry).is_some_and(|address| address.is_local);
         Ok(Client {
             name: if name.is_empty() { host.clone() } else { name },
             host,
             redirect_host: redirect.host(),
-            is_local: document.redirect_uris.iter().all(is_local),
+            is_local: redirect.is_local,
         })
     }
 }
@@ -312,6 +314,8 @@ mod tests {
             "https%3A%2F%2Fagent.example%2F%252e%252E%2Fc",
             "https%3A%2F%2Fowner%40agent.example%2Fc",
             "https%3A%2F%2Fagent.example%2Fc%23top",
+            "https%3A%2F%2Fagent.example%2Fc%3Fa%3Db",
+            "https%3A%2F%2Fagent.example%2Fc%3F",
             "notes",
         ] {
             let refused = changed("https%3A%2F%2Fagent.example%2Fclient.json", client_id);
@@ -413,19 +417,15 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_only_lives_on_the_users_computer_is_told_apart() {
+    fn a_client_that_takes_its_code_on_the_users_computer_is_told_apart() {
         let id = "https://agent.example/client.json";
-        let is_local = |uris: &str| {
-            let document = format!(r#"{{"client_id": "{id}", "redirect_uris": [{uris}]}}"#);
-            Client::read(document.as_bytes(), &asked("http://localhost:3118/callback"))
-                .unwrap()
-                .is_local
+        let uris = r#""http://localhost/callback", "https://agent.example/callback""#;
+        let document = format!(r#"{{"client_id": "{id}", "redirect_uris": [{uris}]}}"#);
+        let is_local = |redirect_uri: &str| {
+            let client = Client::read(document.as_bytes(), &asked(redirect_uri));
+            client.unwrap().is_local
         };
-        assert!(is_local(
-            r#""http://localhost/callback", "http://127.0.0.1/callback""#
-        ));
-        assert!(!is_local(
-            r#""http://localhost/callback", "https://agent.example/callback""#
-        ));
+        assert!(is_local("http://localhost:3118/callback"));
+        assert!(!is_local("https://agent.example/callback"));
     }
 }

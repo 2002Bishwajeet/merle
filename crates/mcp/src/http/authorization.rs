@@ -53,7 +53,7 @@ const PASSKEY: &str = include_str!("pages/passkey.html");
 
 const NOT_SIGNED_IN: &str = "Merle doesn't know this passkey, or the page was open for too long. Load the page \
      again and use a passkey of this server.";
-const CONSENT_ENDED: &str = "You signed in too long ago. Connect again from your agent.";
+const CONSENT_ENDED: &str = "Your sign-in has ended. Connect again from your agent.";
 const NOTHING_CHOSEN: &str =
     "An agent needs a name, an account and something it may do. Connect again from it.";
 const WRONG_CODE: &str = "This link was used, replaced by a newer one, or is over 10 minutes old. \
@@ -97,8 +97,8 @@ pub(super) struct Authorization {
     party: Party,
     requests: Mutex<Requests>,
     challenges: Mutex<Once<()>>,
-    /// The requests whose consent page is open.
-    consents: Mutex<Once<Asked>>,
+    /// The requests whose consent page is open, and the passkey that signed in for each.
+    consents: Mutex<Once<(Asked, u64)>>,
     approvals: Approvals,
 }
 
@@ -391,7 +391,7 @@ impl Authorization {
             })
             .collect();
         let scopes = asked.scopes.clone();
-        let ticket = lock(&self.consents).give(source, asked, signed_in_at)?;
+        let ticket = lock(&self.consents).give(source, (asked, passkey), signed_in_at)?;
         Ok(json(
             StatusCode::OK,
             &json!({
@@ -419,8 +419,12 @@ impl Authorization {
             accounts: Vec<u64>,
         }
         let decision: Decision = from_page(body)?;
-        let asked = lock(&self.consents).take(decision.ticket, Instant::now());
-        let asked = asked.ok_or_else(|| Refused::Wrong(problem(StatusCode::FORBIDDEN, CONSENT_ENDED)))?;
+        let ended = || Refused::Wrong(problem(StatusCode::FORBIDDEN, CONSENT_ENDED));
+        let consent = lock(&self.consents).take(decision.ticket, Instant::now());
+        let (asked, passkey) = consent.ok_or_else(ended)?;
+        if !self.store.lock().has_passkey(passkey)? {
+            return Err(ended());
+        }
         let back = |answer| {
             let location = asked.redirect(answer, &self.origin);
             Ok(json(StatusCode::OK, &json!({ "location": location })))
@@ -447,6 +451,7 @@ impl Authorization {
             return Ok(problem(StatusCode::BAD_REQUEST, NOTHING_CHOSEN));
         }
         let agreement = Agreement {
+            passkey,
             label,
             scopes,
             accounts,
@@ -456,7 +461,7 @@ impl Authorization {
             challenge: asked.challenge.clone(),
         };
         let agreed = self.store.lock().agree(&agreement, &self.key, SystemTime::now());
-        let (grant, code) = agreed?;
+        let (grant, code) = agreed?.ok_or_else(ended)?;
         log::info!("the owner gave an agent the grant {grant}");
         self.log("grant.create", Some(grant), "ok", source);
         back(("code", code.expose()))
@@ -507,6 +512,12 @@ impl Authorization {
                 let id = grant.id;
                 log::warn!("the grant {id} is revoked, as a code or token of it was used twice");
                 self.log("grant.revoke", Some(id), "ok, a code or token came twice", source);
+                Err(invalid_grant())
+            }
+            Traded::TooOften(grant) => {
+                let id = grant.id;
+                log::warn!("the grant {id} is revoked, as it was refreshed too often");
+                self.log("grant.revoke", Some(id), "ok, it was refreshed too often", source);
                 Err(invalid_grant())
             }
         }

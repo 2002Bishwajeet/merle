@@ -143,7 +143,7 @@ impl Action {
                 mode,
                 flags,
             } => {
-                let n = count(messages.uids.len());
+                let n = counted_messages(messages.uids.len());
                 match (mode, flags.seen, flags.flagged) {
                     (StoreMode::Add, true, false) => format!("mark {n} as read"),
                     (StoreMode::Remove, true, false) => format!("mark {n} as unread"),
@@ -152,16 +152,16 @@ impl Action {
                     _ => format!("change the flags of {n}"),
                 }
             }
-            Self::Move { messages, to } => format!("move {} to {to}", count(messages.uids.len())),
+            Self::Move { messages, to } => format!("move {} to {to}", counted_messages(messages.uids.len())),
             Self::MoveBack { message_ids, to, .. } => {
-                format!("move {} back to {to}", count(message_ids.len()))
+                format!("move {} back to {to}", counted_messages(message_ids.len()))
             }
-            Self::Delete { messages } => format!("delete {}", count(messages.uids.len())),
-            Self::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
-            Self::Archive { messages } => format!("archive {}", count(messages.uids.len())),
+            Self::Delete { messages } => format!("delete {}", counted_messages(messages.uids.len())),
+            Self::Trash { messages } => format!("move {} to Trash", counted_messages(messages.uids.len())),
+            Self::Archive { messages } => format!("archive {}", counted_messages(messages.uids.len())),
             Self::Junk { messages, junk } => {
                 let kind = if *junk { "junk" } else { "not junk" };
-                format!("mark {} as {kind}", count(messages.uids.len()))
+                format!("mark {} as {kind}", counted_messages(messages.uids.len()))
             }
             Self::AppendDraft { .. } => "save the draft".to_owned(),
             Self::CreateMailbox { name } => format!("create the folder {name}"),
@@ -172,8 +172,9 @@ impl Action {
     }
 }
 
-fn count(messages: usize) -> String {
-    match messages {
+/// "1 message", or "3 messages".
+pub fn counted_messages(count: usize) -> String {
+    match count {
         1 => "1 message".to_owned(),
         n => format!("{n} messages"),
     }
@@ -447,7 +448,10 @@ async fn perform(
             }
             imap.select(to).await?;
             if find(imap, &missing).await?.len() < missing.len() {
-                return Err(Error::NotFound(format!("{} in {from}", count(missing.len()))));
+                return Err(Error::NotFound(format!(
+                    "{} in {from}",
+                    counted_messages(missing.len())
+                )));
             }
             Ok(())
         }
