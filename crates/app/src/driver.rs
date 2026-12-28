@@ -981,10 +981,6 @@ impl Driver {
             }
             Command::Body(waiting) => {
                 let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
-                let body = match waiting {
-                    Waiting::Fetching => Body::Fetching,
-                    Waiting::Failed => Body::Failed("network error: connection reset".into()),
-                };
                 self.cx.update(|cx| {
                     let reader = inbox.read(cx).reader().clone();
                     reader.update(cx, |reader, cx| {
@@ -992,6 +988,13 @@ impl Driver {
                         if !reader.waits_for_body() {
                             return Err("body: the open message's body is here; open one not downloaded");
                         }
+                        let body = match waiting {
+                            Waiting::Fetching => Body::Fetching,
+                            Waiting::Failed => {
+                                let error = "network error: connection reset".to_owned();
+                                Body::Failed(inbox.read(cx).failure(error, key.account, cx).into())
+                            }
+                        };
                         reader.set_body(key, message, body.into(), cx);
                         Ok(())
                     })

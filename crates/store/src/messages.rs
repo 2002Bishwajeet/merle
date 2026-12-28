@@ -515,8 +515,9 @@ impl Store {
     /// The messages of `thread` in `mailbox`, oldest first, each with its copy there. Undated
     /// messages sort first.
     pub fn thread_messages(&self, mailbox: MailboxId, thread: ThreadId) -> Result<Vec<StoredMessage>> {
+        // CROSS JOIN keeps `messages` outermost, so a thread costs its messages and not the mailbox.
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+            "SELECT {MESSAGE_COLUMNS} FROM messages m CROSS JOIN mailbox_messages c ON c.message_id = m.id
              WHERE c.mailbox_id = ?1 AND m.thread_id = ?2 ORDER BY coalesce(m.date, -1), m.id"
         ))?;
         let rows = stmt.query_map(params![mailbox.0, thread.0], stored_message)?;

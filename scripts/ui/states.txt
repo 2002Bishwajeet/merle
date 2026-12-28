@@ -12,6 +12,9 @@ seed 1
 resize 1280x800
 wait-idle
 deliver undownloaded
+# A failed body's sentence says when mail last synced.
+synced
+wait-idle
 # The first newsletter was selected before the message arrived above it.
 key k
 wait-idle
@@ -24,6 +27,7 @@ screenshot states-body-loading-dark.png
 body failed
 expect retry-download
 expect-gone body-loading
+expect-label empty-state mail last synced
 screenshot states-body-error-dark.png
 appearance light
 screenshot states-body-error-light.png

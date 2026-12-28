@@ -81,9 +81,9 @@ fn still_in_inbox(change: InboxChange, store: Option<&Store>) -> Option<InboxCha
 }
 
 /// Files the mail in the Inbox under categories whenever sync says some may be `due`, the mail
-/// stored before there were any too. Mail that can't be filed now, as when offline, stays due, and
-/// what was filed before that is reported all the same. A round that files nothing wakes nobody:
-/// a sync woken while offline fails, says mail may be due and would start the next round at once.
+/// stored before there were any too. Mail that can't be filed now, as when offline, stays due until
+/// sync has reached the server again, and what was filed before that is reported all the same. A
+/// round that files nothing wakes nobody: it queued nothing for sync to replay.
 pub(crate) async fn file_inbox(
     account: AccountId,
     login: &Login,

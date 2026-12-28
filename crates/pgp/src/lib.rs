@@ -3,6 +3,7 @@
 
 mod autocrypt;
 mod keys;
+mod leading_zeros;
 mod open;
 mod protect;
 #[cfg(feature = "testing")]

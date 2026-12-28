@@ -319,21 +319,25 @@ impl Store {
     /// How many bytes of pages this connection caches, for tests.
     #[cfg(any(test, feature = "testing"))]
     pub fn page_cache_bytes(&self) -> i32 {
-        use rusqlite::ffi::{SQLITE_DBSTATUS_CACHE_USED, SQLITE_OK, sqlite3_db_status};
-        let (mut used, mut highest) = (0, 0);
+        self.connection_status(rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED)
+    }
+
+    /// How many pages this connection has read from the file, and so checked and decrypted, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pages_read(&self) -> i32 {
+        self.connection_status(rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn connection_status(&self, asked: std::ffi::c_int) -> i32 {
+        let (mut current, mut highest) = (0, 0);
         #[allow(unsafe_code)]
         // SAFETY: the connection is open as long as `self`, and SQLite only writes the two integers.
         let answer = unsafe {
-            sqlite3_db_status(
-                self.conn.handle(),
-                SQLITE_DBSTATUS_CACHE_USED,
-                &raw mut used,
-                &raw mut highest,
-                0,
-            )
+            rusqlite::ffi::sqlite3_db_status(self.conn.handle(), asked, &raw mut current, &raw mut highest, 0)
         };
-        assert_eq!(answer, SQLITE_OK);
-        used
+        assert_eq!(answer, rusqlite::ffi::SQLITE_OK);
+        current
     }
 
     /// Opens the database at `path` with the key from `keys`, holding an exclusive lock on

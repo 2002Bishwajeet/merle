@@ -305,10 +305,11 @@ impl Lessons {
 
     /// Learns from the marks on messages of `account` noted since it last did.
     pub(crate) fn learn(&self, store: &mut Store, account: AccountId) -> Result<()> {
+        // CROSS JOIN keeps the marks outermost, so this costs those pending and not the account's mail.
         let pending: Vec<u64> = store
             .conn
             .prepare_cached(&format!(
-                "SELECT k.message_id FROM {} k JOIN messages m ON m.id = k.message_id
+                "SELECT k.message_id FROM {} k CROSS JOIN messages m ON m.id = k.message_id
                  WHERE k.marked IS NOT k.learned AND m.account_id = ?1",
                 self.marks
             ))?

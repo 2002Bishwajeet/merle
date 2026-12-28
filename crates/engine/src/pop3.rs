@@ -1,9 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::pin::pin;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::sync::{INBOX, POLL_INTERVAL, first_of, wait_out};
+use crate::sync::{INBOX, POLL_INTERVAL, first_of, sleep_through, slept, wait_out, woken};
 use crate::{AccountId, Check, Error, NewMail, Pacing, Result, SyncEvent};
 
 /// POP3 servers lock the maildrop for a session (RFC 1939 §8), so one session does at most this
@@ -294,7 +293,7 @@ where
     W: Future<Output = ()>,
 {
     if let Some(pause) = pacing.wait(Instant::now(), Check::Background) {
-        wait_out(pause, pacing, &mut sleep, &mut wake).await;
+        wait_out(pause, pacing, &mut sleep, &mut wake, |_| {}).await;
     }
     let mut login_delay = Duration::ZERO;
     let mut refused_without_code = false;
@@ -365,32 +364,6 @@ where
             }
         }
     }
-}
-
-/// Waits until `sleeping` ends, which no wake cuts short, calls `answer` at each wake and says
-/// whether there was one.
-async fn sleep_through<W: Future<Output = ()>>(
-    sleeping: impl Future<Output = ()>,
-    wake: &mut impl FnMut() -> W,
-    mut answer: impl FnMut(),
-) -> bool {
-    let mut sleeping = pin!(slept(sleeping));
-    let mut asked = false;
-    while first_of(sleeping.as_mut(), woken(wake)).await {
-        asked = true;
-        answer();
-    }
-    asked
-}
-
-async fn slept(sleeping: impl Future<Output = ()>) -> bool {
-    sleeping.await;
-    false
-}
-
-async fn woken<W: Future<Output = ()>>(wake: &mut impl FnMut() -> W) -> bool {
-    wake().await;
-    true
 }
 
 #[cfg(test)]

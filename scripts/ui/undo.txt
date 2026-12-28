@@ -52,6 +52,10 @@ expect undo
 screenshot undo-05-sending-light.png
 appearance dark
 screenshot undo-05-sending-dark.png
+# The next second changes the number in the toast already up, which doesn't slide in again.
+wait 500
+expect-label toast-message Sending in 9 s
+screenshot undo-05-sending-next-second-dark.png
 key ctrl-z
 wait-idle
 wait 500
