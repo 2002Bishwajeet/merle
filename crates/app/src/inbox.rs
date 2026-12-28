@@ -1335,15 +1335,13 @@ impl Inbox {
         };
         let mail = self.mail.read(cx);
         let stored = mail.store().message(message).ok().flatten();
-        let mut accounts = mail.accounts().iter();
-        let (Some(stored), Some(state)) = (stored, accounts.find(|state| state.account.id == key.account))
-        else {
+        let (Some(stored), Some(identities)) = (stored, mail.identities(key.account)) else {
             return;
         };
         let card = Card::new(
             &invitation,
             &stored.envelope,
-            &state.account.identities,
+            identities,
             &mail.meeting(message, &invitation),
             SystemTime::now(),
             &self.zone,

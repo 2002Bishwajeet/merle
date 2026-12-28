@@ -217,12 +217,8 @@ pub(crate) fn answer(
     answer: Attendance,
     cx: &mut Context<Mail>,
 ) -> Result<(u64, Duration), String> {
-    let state = mail
-        .accounts()
-        .iter()
-        .find(|state| state.account.id == account)
-        .ok_or("the account is gone")?;
-    let guest = guest(invitation, &state.account.identities).ok_or("you aren't among the guests")?;
+    let identities = mail.identities(account).ok_or("the account is gone")?;
+    let guest = guest(invitation, identities).ok_or("you aren't among the guests")?;
     let original = mail
         .store()
         .message(id)

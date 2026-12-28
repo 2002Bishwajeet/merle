@@ -358,11 +358,11 @@ impl<'t> Calendar<'t> {
                 open.push(property.value);
             } else if property.is("END") {
                 open.pop();
-                let first = calendar
+                let better = calendar
                     .event
                     .as_ref()
-                    .is_none_or(|kept| kept.occurrence.is_some());
-                if inside == "VEVENT" && first && (calendar.event.is_none() || event.occurrence.is_none()) {
+                    .is_none_or(|kept| kept.occurrence.is_some() && event.occurrence.is_none());
+                if inside == "VEVENT" && better {
                     calendar.event = Some(std::mem::take(&mut event));
                 }
             } else {
@@ -609,12 +609,12 @@ fn in_words(rule: &str) -> String {
         [_, .., _] if unit == "week" => {
             let working = |&(_, day): &(_, Weekday)| !matches!(day, Weekday::Saturday | Weekday::Sunday);
             let names: Vec<_> = rule.days.iter().map(|&(_, day)| day_name(day)).collect();
-            match names.split_last() {
-                _ if names.len() == 5 && rule.interval == 1 && rule.days.iter().all(working) => {
-                    Some("Every weekday".to_owned())
-                }
-                Some((last, others)) => Some(format!("{every} on {} and {last}", others.join(", "))),
-                None => None,
+            if names.len() == 5 && rule.interval == 1 && rule.days.iter().all(working) {
+                Some("Every weekday".to_owned())
+            } else {
+                names
+                    .split_last()
+                    .map(|(last, others)| format!("{every} on {} and {last}", others.join(", ")))
             }
         }
         _ => None,
