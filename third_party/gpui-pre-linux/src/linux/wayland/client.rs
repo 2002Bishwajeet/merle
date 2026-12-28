@@ -1,4 +1,4 @@
-// Modified by Merle: the published unit tests are cut out (third_party/README.md).
+// Modified by Merle: the GPU context goes with the last window (#737), and the published unit tests are cut out (third_party/README.md).
 
 use std::{
     cell::{RefCell, RefMut},
@@ -822,6 +822,7 @@ impl WaylandClientStatePtr {
         {
             state.cursor_hidden_window = Some(window);
         }
+        gpui_wgpu::release_unused_context(&state.gpu_context, state.windows.len());
     }
 }
 
@@ -1350,7 +1351,7 @@ impl WaylandConnection {
         });
 
         let appearance = state.common.borrow().appearance;
-        let compositor_gpu = state.compositor_gpu.take();
+        let compositor_gpu = state.compositor_gpu;
 
         let (window, surface_id) = WaylandWindow::new(
             handle,

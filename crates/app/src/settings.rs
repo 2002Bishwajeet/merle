@@ -686,9 +686,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inbox_area_sets_junk_filtering_per_account_and_says_pop3_ones_have_none(
-        cx: &mut TestAppContext,
-    ) {
+    async fn the_inbox_area_sets_junk_filtering_per_account_pop3_ones_too(cx: &mut TestAppContext) {
         let mut accounts = Vec::new();
         let opened = open_settings(cx, |store| {
             accounts.extend([(); 2].map(|()| crate::demo::seed(store, 0).unwrap()));
@@ -704,11 +702,12 @@ mod tests {
             .map(|&account| (kept.filters(account), kept.trusts_server(account)))
             .collect();
         assert_eq!(kept, [(true, false), (false, true)]);
-        assert!(opened.find("junk-pop3", cx).is_none(), "no account uses POP3");
 
+        let mut pop3 = None;
         let with_pop3 = open_settings(cx, |store| {
             one_account(store);
             let mut account = store.accounts().unwrap().remove(0);
+            pop3 = Some(account.id);
             account.protocol = engine::Protocol::Pop3 {
                 delete_after_days: None,
             };
@@ -716,7 +715,8 @@ mod tests {
         })
         .await;
         with_pop3.show(Area::Inbox, cx);
-        assert!(with_pop3.find("junk-pop3", cx).is_some());
+        let pop3 = pop3.unwrap().0;
+        assert!(with_pop3.find(&format!("junk-filter-{pop3}"), cx).is_some());
     }
 
     #[gpui_kit::test]

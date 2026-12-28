@@ -1,4 +1,8 @@
-use engine::{Category, CategoryStore as _, Error, ImapSession, InboxChange, InboxChanges};
+use std::time::Duration;
+
+use engine::{
+    Category, CategoryStore as _, Error, ImapSession, InboxChange, InboxChanges, Listed, Pop3Session,
+};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -45,10 +49,10 @@ fn filtered(online: bool) -> (Vec<String>, usize, bool, usize) {
         drop(changes);
         filter_inbox(
             account,
-            async || match online {
+            Some(async || match online {
                 true => connect().await,
                 false => Err(Error::Network("offline".into())),
-            },
+            }),
             (&profile.database, &profile.key),
             changed,
             &wake,
@@ -226,4 +230,97 @@ fn offline_with_one_message_to_fetch() -> (TempDir, Store, MessageId, Login) {
     first_synced(&server, &mut store, account.id);
     let login = login(&out_of_reach(account), &profile);
     (directory, store, message, login)
+}
+
+/// A maildrop holding `mail`, oldest first.
+struct Maildrop(Vec<Vec<u8>>);
+
+impl Pop3Session for Maildrop {
+    async fn list(&mut self) -> engine::Result<Vec<Listed>> {
+        Ok((1..)
+            .zip(&self.0)
+            .map(|(number, raw)| Listed {
+                number,
+                uidl: format!("uidl-{number}"),
+                size: raw.len() as u64,
+            })
+            .collect())
+    }
+
+    async fn retrieve(&mut self, number: u32) -> engine::Result<Vec<u8>> {
+        Ok(self.0[number as usize - 1].clone())
+    }
+
+    async fn delete(&mut self, _number: u32) -> engine::Result<()> {
+        Ok(())
+    }
+
+    async fn quit(&mut self) -> engine::Result<()> {
+        Ok(())
+    }
+
+    fn login_delay(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[test]
+fn filter_inbox_judges_new_pop3_mail_after_a_poll() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let mut account = submission.account;
+    account.protocol = engine::Protocol::Pop3 {
+        delete_after_days: None,
+    };
+    store.save_account(&account).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.junk.trust_server(account.id, true);
+    store.save_settings(&settings).unwrap();
+    let mail = |subject: &str, spam: &str| {
+        format!(
+            "X-Spam-Flag: {spam}\r\nFrom: <erin@example.net>\r\nSubject: {subject}\r\n\
+             Message-ID: <{subject}@example.net>\r\n\r\nHello\r\n"
+        )
+        .into_bytes()
+    };
+    let mut maildrop = Maildrop(vec![mail("Old", "YES")]);
+    let (changes, changed) = unbounded_channel();
+    let (reports, mut reported) = unbounded_channel();
+    runtime().block_on(async {
+        let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
+        engine::poll_pop3(&mut maildrop, &mut store, account.id, None, |_| {})
+            .await
+            .unwrap();
+        maildrop.0.extend([mail("Lunch", "NO"), mail("Won", "YES")]);
+        engine::poll_pop3(&mut maildrop, &mut store, account.id, None, |_| {})
+            .await
+            .unwrap();
+        drop(store);
+        drop(changes);
+        filter_inbox(
+            account.id,
+            None::<fn() -> std::future::Ready<engine::Result<FakeSession>>>,
+            (&profile.database, &profile.key),
+            changed,
+            &Notify::new(),
+            &reports,
+        )
+        .await;
+    });
+    drop(reports);
+    let mut announced = Vec::new();
+    while let Some(report) = reported.blocking_recv() {
+        if let Report::Inbox(InboxChange::Arrived(mail)) = report {
+            announced.extend(mail.into_iter().filter_map(|mail| mail.subject));
+        }
+    }
+    let store = Store::open(&profile.database, &profile.key).unwrap();
+    let held = |role| {
+        let mailboxes = store.mailboxes(account.id).unwrap();
+        let (id, _) = mailboxes.into_iter().find(|(_, m)| m.role == Some(role)).unwrap();
+        store.threads(id).unwrap().len()
+    };
+    assert_eq!(
+        (announced, held(MailboxRole::Inbox), held(MailboxRole::Junk)),
+        (vec!["Lunch".to_owned()], 2, 1)
+    );
 }
