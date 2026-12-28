@@ -6,8 +6,9 @@ mod common;
 use common::{account, key, open};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Action, Error, Flags, ImapSession, JUNK, MailboxId, MailboxRole, Messages, NOT_JUNK,
-    Pop3Store as _, Protocol, Uid, UidValidity, filter_junk, replay, sync_account, sync_mailbox,
+    Account, AccountId, Action, Error, Flags, ImapSession, JUNK, Listed, MailboxId, MailboxRole, Messages,
+    NOT_JUNK, NewMail, Pop3Store, Protocol, Uid, UidValidity, filter_junk, filter_stored_junk, replay,
+    sync_account, sync_mailbox,
 };
 use mail_store::Store;
 
@@ -257,6 +258,76 @@ fn marking_mail_of_a_pop3_account_moves_it_to_its_local_junk_and_undo_back() {
         (marked, count(&store, "Sent"), count(&store, "Junk")),
         ((0, 1), 1, 0)
     );
+}
+
+/// A store holding a POP3 account whose filter has learned from ten junk and ten good messages.
+fn trained_pop3() -> common::Fixture {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    // The IMAP Inbox `open` saved numbers no messages of its own.
+    store.remove_mailbox(fixture.inbox).unwrap();
+    store
+        .save_account(&Account {
+            protocol: Protocol::Pop3 {
+                delete_after_days: None,
+            },
+            ..account(1)
+        })
+        .unwrap();
+    for (uids, from, text) in [
+        (JUNK_UIDS, "shop@pills.example", PILLS),
+        (GOOD_UIDS, "bob@example.com", LUNCH),
+    ] {
+        for n in uids {
+            let raw = raw(&n.to_string(), from, "", text);
+            store
+                .append_local(ACCOUNT, MailboxRole::Inbox, &raw, Flags::default())
+                .unwrap();
+        }
+    }
+    store.queue(ACCOUNT, &mark("INBOX", JUNK_UIDS, true)).unwrap();
+    store.queue(ACCOUNT, &mark("INBOX", GOOD_UIDS, false)).unwrap();
+    fixture
+}
+
+/// Stores `raw` as a poll does.
+fn download(store: &mut Store, uidl: &str, raw: &[u8]) -> NewMail {
+    let listed = Listed {
+        number: 1,
+        uidl: uidl.into(),
+        size: raw.len() as u64,
+    };
+    store.save_download(ACCOUNT, &listed, raw).unwrap()
+}
+
+fn filter_stored(store: &mut Store) -> usize {
+    let mut moved = Vec::new();
+    filter_stored_junk(store, ACCOUNT, &mut moved).unwrap();
+    moved.len()
+}
+
+#[test]
+fn pop3_filter_moves_new_junk_once_the_filter_has_learned() {
+    let mut fixture = trained_pop3();
+    let store = &mut fixture.store;
+    let mail = download(store, "new", &new_junk());
+    Pop3Store::arrived(store, vec![mail]);
+    let moved = filter_stored(store);
+    assert_eq!((moved, count(store, "INBOX"), count(store, "Junk")), (1, 10, 11));
+}
+
+#[test]
+fn pop3_filter_leaves_mail_marked_not_junk_and_mail_that_never_arrived() {
+    let mut fixture = trained_pop3();
+    let store = &mut fixture.store;
+    download(store, "history", &raw("h", "deals@pills.example", "", PILLS));
+    let marked = download(store, "new", &new_junk());
+    store
+        .queue(ACCOUNT, &mark("INBOX", [marked.key.uid.get()], false))
+        .unwrap();
+    Pop3Store::arrived(store, vec![marked]);
+    let moved = filter_stored(store);
+    assert_eq!((moved, count(store, "INBOX")), (0, 12));
 }
 
 #[tokio::test]
