@@ -92,6 +92,10 @@ fn main() {
                 app::update::start(&mail, cx);
                 app::keep_mail(mail, cx);
                 app::open_inbox(None, cx);
+                #[cfg(feature = "driver")]
+                if let Some(times) = app::reopen::times() {
+                    app::reopen::start(times, cx);
+                }
             }
             Err(error) => {
                 gpui_kit::open_window(app::window_options(cx), cx, move |window, cx| {

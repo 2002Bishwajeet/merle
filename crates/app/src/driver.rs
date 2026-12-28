@@ -1396,7 +1396,7 @@ mod tests {
         }
     }
 
-    fn refusals<const N: usize>(driver: &mut Driver, lines: [&str; N]) -> [String; N] {
+    fn play_refused<const N: usize>(driver: &mut Driver, lines: [&str; N]) -> [String; N] {
         lines.map(|line| driver.play(line).expect_err(line))
     }
 
@@ -1405,7 +1405,7 @@ mod tests {
         let (mut driver, _scratch) = demo_driver();
         play(&mut driver, "agent-send\nwait-idle");
         assert_eq!(
-            refusals(
+            play_refused(
                 &mut driver,
                 [
                     "click approve-agent-send",
@@ -1425,7 +1425,7 @@ mod tests {
              expect undo\nsend-now",
         );
         assert_eq!(
-            refusals(&mut driver, ["send-now"]),
+            play_refused(&mut driver, ["send-now"]),
             ["send-now: no message is waiting to be sent"]
         );
     }
@@ -1441,7 +1441,7 @@ mod tests {
         );
         let cover = "is covered by the dialog \"Remove \u{201c}demo1@example.org\u{201d}?\"";
         assert_eq!(
-            refusals(
+            play_refused(
                 &mut driver,
                 [
                     "click settings/Appearance",
@@ -1469,7 +1469,7 @@ mod tests {
             "expect-gone undo\nkey e\nwait 500\nexpect undo\nexpect-gone row:99\n\
              expect-label undo Undo\nexpect-label demo1@example.org/Inbox Inbox",
         );
-        let [missing, shown, gone, label] = refusals(
+        let [missing, shown, gone, label] = play_refused(
             &mut driver,
             [
                 "expect compose-subject",
@@ -1490,7 +1490,7 @@ mod tests {
 
         play(&mut driver, "appearance dark");
         assert_eq!(
-            refusals(&mut driver, ["screenshot settings-09-found-light.png"]),
+            play_refused(&mut driver, ["screenshot settings-09-found-light.png"]),
             ["screenshot: \"settings-09-found-light\" would show the other appearance"]
         );
     }

@@ -50,7 +50,12 @@ pub struct Account {
 impl Account {
     /// Whether both sign in to the same server as the same user, and so share one saved password.
     pub fn same_login(&self, other: &Account) -> bool {
-        self.host.eq_ignore_ascii_case(&other.host) && self.username == other.username
+        self.login_key() == other.login_key()
+    }
+
+    /// The server and user of [`Account::same_login`], to key by.
+    pub fn login_key(&self) -> (String, String) {
+        (self.host.to_ascii_lowercase(), self.username.clone())
     }
 }
 

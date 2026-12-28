@@ -39,6 +39,12 @@ fn is_code(conn: &Connection, code: &str, key: &TokenKey, now: u64) -> Result<bo
     )?)
 }
 
+pub(crate) fn is_passkey(conn: &Connection, id: u64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM passkeys WHERE id = ?1)")?
+        .query_row([id], |row| row.get(0))?)
+}
+
 impl Store {
     /// A code that adds one passkey within the next ten minutes, in place of the one before.
     pub fn new_passkey_code(&mut self, key: &TokenKey, now: SystemTime) -> Result<Secret> {
@@ -97,6 +103,11 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(&format!("{PASSKEY} ORDER BY id"))?;
         let rows = stmt.query_map([], passkey)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether passkey `id` was not removed.
+    pub fn has_passkey(&self, id: u64) -> Result<bool> {
+        is_passkey(&self.conn, id)
     }
 
     /// The passkey whose credential id is `credential`.
