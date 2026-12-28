@@ -663,7 +663,6 @@ impl WaylandWindowState {
             return;
         };
         renderer.release_graphics();
-        // The atlas is empty now, so the last scene can't be drawn again.
         self.redraw_requested = true;
         // The compositor's callback could come long after the window is back; the configure event
         // that shows it asks for a frame itself.

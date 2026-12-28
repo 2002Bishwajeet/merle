@@ -1399,7 +1399,6 @@ impl Reader {
         if let Ok(tiles) = cx.foreground_executor().block_with_timeout(REPAINT, paint) {
             page.tiles.extend(tiles);
         }
-        // Paints what is missing still.
         self.show_tiles(visible, cx);
         cx.notify();
     }

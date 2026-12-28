@@ -637,7 +637,6 @@ impl Inbox {
         self.list.update(cx, |list, _| list.delegate_mut().drop_pages());
         self.reader.update(cx, Reader::drop_tiles);
         memory::give_graphics_back();
-        // The next frame draws everything anew: what was drawn before is gone.
         window.refresh();
         self.mail.update(cx, Mail::give_memory_back_soon);
         None

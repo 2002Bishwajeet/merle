@@ -895,7 +895,6 @@ impl X11WindowState {
             return;
         };
         renderer.release_graphics();
-        // The atlas is empty now, so the last scene can't be drawn again.
         self.force_render_after_recovery = true;
     }
 }

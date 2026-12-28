@@ -188,9 +188,9 @@ impl MetalRenderer {
             };
             if crate::hidden::is_miniaturized(&layer) {
                 let mut releasable = releasable.borrow_mut();
-                if releasable.drawable_size.is_none() {
-                    releasable.drawable_size = Some(layer.drawableSize());
-                }
+                releasable
+                    .drawable_size
+                    .get_or_insert_with(|| layer.drawableSize());
                 releasable.depth_texture = None;
                 // The layer frees its drawables when their size changes, but for the one it shows.
                 layer.setDrawableSize(CGSize::new(1., 1.));
