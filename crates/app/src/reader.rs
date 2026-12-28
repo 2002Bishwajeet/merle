@@ -45,7 +45,6 @@ use crate::components::{
     Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
 };
 use crate::inbox::WINDOW_KEY_CONTEXT;
-use crate::launch;
 use crate::mail::{Download, Transfer};
 use crate::meeting::{ANSWERS, Card};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -1786,7 +1785,7 @@ impl Reader {
                 }
                 match written {
                     _ if transfer.cancelled() => {}
-                    Ok(()) if open => launch::file(&to, cx),
+                    Ok(()) if open => cx.open_with_system(&to),
                     Ok(()) => window.push_notification(format!("Saved {name}."), cx),
                     Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
                 }
@@ -2647,7 +2646,6 @@ impl Reader {
                         .child(
                             TextView::markdown(("markdown", id), markdown)
                                 .selectable(true)
-                                .on_link_click(|url, event, _, cx| launch::link(url, event, cx))
                                 .link(|link, _| {
                                     mail_render::opens_externally(&link.url).then(|| link.clone())
                                 }),
@@ -3012,7 +3010,7 @@ fn render_page_element(
                 .on_click(move |event, _, cx| {
                     if !matches!(event, ClickEvent::Keyboard(click) if click.button == KeyboardButton::Space)
                     {
-                        launch::url(&href, cx);
+                        cx.open_url(&href);
                     }
                 })
         });

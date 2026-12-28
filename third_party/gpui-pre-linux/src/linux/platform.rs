@@ -1,4 +1,5 @@
-// Modified by Merle: the published unit tests are cut out (third_party/README.md).
+// Modified by Merle: the published unit tests are cut out, and the programs it starts are what Merle
+// asks for, their loop in launch.rs (third_party/README.md, #848).
 
 use std::{
     cell::RefCell,
@@ -33,6 +34,8 @@ use gpui_util::{ResultExt as _, new_std_command};
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
+#[cfg(any(feature = "wayland", feature = "x11"))]
+use super::launch::run_open_commands; // Modified by Merle (#848).
 use crate::linux::{
     Backend, DisplayConnection, HeadlessConnection, LinuxDispatcher, PriorityQueueCalloopReceiver,
     select_backend,
@@ -963,6 +966,7 @@ impl Platform for LinuxPlatform {
                 if let Some(environment) = environment {
                     environment.apply_to(&mut command);
                 }
+                super::launch::prepare(&mut command); // Modified by Merle (#848).
                 #[allow( // guard: as published
                     clippy::disallowed_methods,
                     reason = "running on a background thread, so blocking is fine"
@@ -1188,32 +1192,6 @@ impl Platform for LinuxPlatform {
     }
 
     fn add_recent_document(&self, _path: &Path) {}
-}
-
-/// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
-/// did.
-#[cfg(any(feature = "wayland", feature = "x11"))]
-async fn run_open_commands(
-    target: &std::ffi::OsStr,
-    activation_token: Option<&str>,
-    environment: &GraphicalEnvironment,
-) -> bool {
-    for mut command in open::commands(target) {
-        environment.apply_to(&mut command);
-        if let Some(token) = activation_token {
-            command.env("XDG_ACTIVATION_TOKEN", token);
-        }
-        let program = format!("{:?}", command.get_program());
-        match smol::process::Command::from(command).spawn() {
-            Ok(mut child) => match child.status().await {
-                Ok(status) if status.success() => return true,
-                Ok(status) => log::error!("Command {} exited with status: {}", program, status),
-                Err(error) => log::error!("Failed to get status from {}: {}", program, error),
-            },
-            Err(error) => log::error!("Failed to open with {}: {}", program, error),
-        }
-    }
-    false
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
