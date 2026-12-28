@@ -15,8 +15,8 @@ use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
     Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Provider, Secret, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode,
-    UidValidity, Undo, Wake, is_valid_email,
+    Provider, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, UidValidity, Undo,
+    Wake, is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, Subscription, Task};
 use image::RgbaImage;
@@ -2507,8 +2507,8 @@ impl Mail {
                             progress = Some(self.counted(account, SyncProgress { mailbox, done, total }));
                         }
                         SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
-                        SyncEvent::Refused { action, error, .. } => {
-                            cx.emit(MailEvent::Problem(refusal(&action, &error)));
+                        SyncEvent::Refused { summary, .. } => {
+                            cx.emit(MailEvent::Problem(summary));
                             continue;
                         }
                         SyncEvent::Failed { mailbox, error } => {
@@ -2801,45 +2801,6 @@ impl Mail {
     }
 }
 
-fn refusal(action: &Action, error: &Error) -> String {
-    let count = |messages: usize| match messages {
-        1 => "1 message".to_owned(),
-        count => format!("{count} messages"),
-    };
-    let asked = match action {
-        Action::Move { messages, to } => format!("move {} to {to}", count(messages.uids.len())),
-        Action::MoveBack { message_ids, to, .. } => {
-            format!("move {} back to {to}", count(message_ids.len()))
-        }
-        Action::Delete { messages } => format!("delete {} for good", count(messages.uids.len())),
-        Action::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
-        Action::Archive { messages } => format!("archive {}", count(messages.uids.len())),
-        Action::Junk { messages, junk } => {
-            let kind = if *junk { "junk" } else { "not junk" };
-            format!("mark {} as {kind}", count(messages.uids.len()))
-        }
-        Action::Flag {
-            messages,
-            mode,
-            flags,
-        } => {
-            let messages = count(messages.uids.len());
-            match (mode, flags.seen, flags.flagged) {
-                (StoreMode::Add, true, false) => format!("mark {messages} as read"),
-                (StoreMode::Remove, true, false) => format!("mark {messages} as unread"),
-                (StoreMode::Add, false, true) => format!("flag {messages}"),
-                (StoreMode::Remove, false, true) => format!("unflag {messages}"),
-                _ => format!("change the flags of {messages}"),
-            }
-        }
-        Action::AppendDraft { .. } => "save a draft".to_owned(),
-        Action::CreateMailbox { name } => format!("create the folder {name}"),
-        Action::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
-        Action::DeleteMailbox { name } => format!("delete the folder {name}"),
-    };
-    format!("The server refused to {asked}: {error}")
-}
-
 /// Gives the default identity the address `email`: `false`, changing nothing, when another has it.
 fn move_default(identities: &mut Identities, email: String) -> bool {
     let default = identities.default_identity();
@@ -3077,6 +3038,7 @@ pub(crate) mod tests {
     use gpui_kit::{TestAppContext, WindowOptions};
 
     use super::*;
+    use engine::StoreMode;
 
     thread_local! {
         /// How often the agent watcher has looked, on the test executor's one thread.
@@ -4743,16 +4705,7 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
-        let heard = Rc::new(RefCell::new(Vec::new()));
-        cx.update(|cx| {
-            let heard = heard.clone();
-            cx.subscribe(&mail, move |_, event: &MailEvent, _| {
-                if let MailEvent::Problem(problem) = event {
-                    heard.borrow_mut().push(problem.clone());
-                }
-            })
-            .detach();
-        });
+        let heard = problems(&mail, cx);
         let to_trash = Action::Move {
             messages: messages(1),
             to: "Trash".into(),
@@ -4780,11 +4733,26 @@ pub(crate) mod tests {
         assert_eq!(
             heard.take(),
             [
-                "The server refused to move 1 message to Trash: protocol error: NO [OVERQUOTA] mailbox is full",
+                "Couldn't move 1 message to Trash: mailbox is over quota",
                 "Couldn't sync Archive for demo1@example.org: protocol error: NO no such mailbox",
                 "A message of 70.0 MB for demo1@example.org is too large to download, so it stays on the server.",
             ]
         );
+    }
+
+    /// Every problem `mail` announces from now on.
+    fn problems(mail: &Entity<Mail>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let heard = heard.clone();
+            cx.subscribe(mail, move |_, event: &MailEvent, _| {
+                if let MailEvent::Problem(problem) = event {
+                    heard.borrow_mut().push(problem.clone());
+                }
+            })
+            .detach();
+        });
+        heard
     }
 
     fn messages(count: u32) -> Messages {
@@ -4795,8 +4763,10 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_refused_flag_change_says_what_it_would_have_done() {
+    #[gpui_kit::test]
+    async fn a_refused_flag_change_says_what_it_would_have_done(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let heard = problems(&mail, cx);
         let error = Error::Protocol("NO".into());
         let flag = |mode, flags| Action::Flag {
             messages: messages(2),
@@ -4811,14 +4781,22 @@ pub(crate) mod tests {
             flagged: true,
             ..engine::Flags::default()
         };
+        let refused =
+            [flag(StoreMode::Remove, seen), flag(StoreMode::Add, flagged)].map(|action| SyncEvent::Refused {
+                summary: action.refusal(&error),
+                action,
+                error: Error::Protocol("NO".into()),
+            });
+        mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            let reports = refused.map(|event| Report::Sync(account, event));
+            mail.receive(reports.into(), cx);
+        });
         assert_eq!(
+            heard.take(),
             [
-                refusal(&flag(StoreMode::Remove, seen), &error),
-                refusal(&flag(StoreMode::Add, flagged), &error),
-            ],
-            [
-                "The server refused to mark 2 messages as unread: protocol error: NO",
-                "The server refused to flag 2 messages: protocol error: NO",
+                "Couldn't mark 2 messages as unread: the server refused",
+                "Couldn't star 2 messages: the server refused",
             ]
         );
     }

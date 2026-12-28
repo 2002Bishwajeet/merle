@@ -1,7 +1,7 @@
 //! One background worker for each account: it keeps the account in step with its server and runs
 //! the junk filter, the categories, the downloads and the outbox beside that.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -15,7 +15,7 @@ use mail_store::{Key, Store};
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, OwnedMutexGuard, oneshot};
 
 use crate::download::{Downloads, FileWanted, InlineWanted, download_files, download_inline_images};
 use crate::fetch::{BodyRequest, answer_within, fetch_bodies};
@@ -141,13 +141,16 @@ impl Login {
         .await
     }
 
-    /// A session with the POP3 server, logged in, which holds the maildrop until it ends.
-    pub(crate) async fn connect_pop3(&self) -> engine::Result<mail_pop3::Session> {
+    /// A session with the POP3 server, logged in, which holds the maildrop until it ends. Waits
+    /// for the session that holds it now, the poll's or a check's.
+    pub async fn connect_pop3(&self) -> engine::Result<mail_pop3::Session> {
         let Credential::Password(password) = &self.credential else {
             return Err(Error::Protocol("POP3 signs in with a password only".into()));
         };
+        let maildrop = lock_maildrop(&self.account).await;
         let opening = mail_pop3::open(&self.account, password.expose(), self.tls.clone());
-        answer_within(imap::CONNECT_TIMEOUT, opening).await
+        let session = answer_within(imap::CONNECT_TIMEOUT, opening).await?;
+        Ok(session.holding(maildrop))
     }
 
     /// Whether the POP3 server can be reached, without logging in: a poll may hold the maildrop.
@@ -179,6 +182,21 @@ impl Login {
     pub async fn next_page(&self, search: ServerSearch) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
         Box::pin(next_page(search, self.connect())).await
     }
+}
+
+/// This process's turn at the maildrop of `account`: a POP3 server locks it for each session
+/// (RFC 1939 §8), so a second one is refused as in use, or without a response code, as a wrong
+/// password.
+async fn lock_maildrop(account: &Account) -> OwnedMutexGuard<()> {
+    type Maildrops = BTreeMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+    static MAILDROPS: Mutex<Maildrops> = Mutex::new(BTreeMap::new());
+    let lock = MAILDROPS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(account.login_key())
+        .or_default()
+        .clone();
+    lock.lock_owned().await
 }
 
 /// [`Login::next_page`] on the session `connecting` ends in.

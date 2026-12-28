@@ -13,6 +13,7 @@ use engine::{Account, Error, Listed, Pop3Session, Result, TlsMode};
 use md5::{Digest, Md5};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::sync::OwnedMutexGuard;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
@@ -48,6 +49,8 @@ pub struct Session<S = TlsStream<TcpStream>> {
     /// The greeting's APOP timestamp (RFC 1939 §7).
     timestamp: Option<String>,
     login_delay: Option<Duration>,
+    /// After `conn`, so the connection closes before the lock opens.
+    maildrop: Option<OwnedMutexGuard<()>>,
 }
 
 impl Session {
@@ -92,7 +95,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
             conn,
             timestamp: response::timestamp(greeting).map(str::to_owned),
             login_delay: None,
+            maildrop: None,
         }
+    }
+
+    /// Keeps `maildrop`, the caller's lock on the mailbox, until the session is dropped.
+    #[must_use]
+    pub fn holding(mut self, maildrop: OwnedMutexGuard<()>) -> Self {
+        self.maildrop = Some(maildrop);
+        self
     }
 
     /// Logs in with APOP when the greeting offers it, else, or when the server refuses APOP, with

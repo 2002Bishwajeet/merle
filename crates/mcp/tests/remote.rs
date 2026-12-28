@@ -455,7 +455,9 @@ impl Site {
 
     /// The tokens of a grant made in the store at `then`.
     fn tokens_at(&self, resource: &str, then: SystemTime) -> Tokens {
+        let mut store = self.store();
         let agreement = Agreement {
+            passkey: store.passkeys().unwrap()[0].id,
             label: "notes".into(),
             scopes: vec!["read".into()],
             accounts: vec![AccountId(1)],
@@ -464,8 +466,7 @@ impl Site {
             redirect_uri: CALLBACK.into(),
             challenge: challenge(VERIFIER),
         };
-        let mut store = self.store();
-        let (_, code) = store.agree(&agreement, &token_key(), then).unwrap();
+        let (_, code) = store.agree(&agreement, &token_key(), then).unwrap().unwrap();
         let trade = CodeTrade {
             code: code.expose(),
             client_id: CLIENT,
@@ -859,12 +860,41 @@ async fn the_consent_names_the_client_where_its_codes_go_the_scopes_and_the_acco
     );
     assert_eq!(grants[0].accounts, Some(vec![AccountId(2)]));
 
-    let local = document(CLIENT, "Notes", &["http://localhost/callback"]);
-    site.documents.lock().await.insert(CLIENT.into(), local);
     let consent = site
         .sign_in(&asks(&[("redirect_uri", "http://localhost:3118/callback")]))
         .await;
-    assert_eq!(consent.json()["is_local"], true);
+    assert_eq!(consent.json()["is_local"], true, "its document lists https too");
+}
+
+#[tokio::test]
+async fn a_decision_is_refused_once_the_passkey_that_signed_in_is_removed() {
+    let mut site = site().await;
+    let mut store = site.store();
+    let code = store.new_passkey_code(&token_key(), SystemTime::now()).unwrap();
+    let second = store.add_passkey(
+        code.expose(),
+        b"second",
+        &[4; 65],
+        0,
+        &token_key(),
+        SystemTime::now(),
+    );
+    second.unwrap().unwrap();
+    let removed = store.passkeys().unwrap()[0].id;
+    let mut tickets = Vec::new();
+    for _ in 0..2 {
+        tickets.push(site.sign_in(&asks(&[])).await.json()["ticket"].take());
+    }
+    store.remove_passkey(removed).unwrap();
+    for (ticket, allow) in tickets.iter().zip([true, false]) {
+        let decision = json!({
+            "ticket": ticket, "allow": allow, "label": "notes", "scopes": ["read"], "accounts": [1],
+        });
+        let answer = site.decide(&decision).await;
+        assert_eq!(answer.status, 403, "{}", answer.body);
+        assert_eq!(answer.json().get("location"), None);
+    }
+    assert!(store.grants(SystemTime::now()).unwrap().is_empty());
 }
 
 #[tokio::test]
