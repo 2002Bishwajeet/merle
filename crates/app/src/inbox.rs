@@ -6830,7 +6830,12 @@ mod tests {
         });
         assert_eq!(
             read,
-            (false, false, Some(send), Some(mail_store::AgentSendState::Pending))
+            (
+                false,
+                false,
+                Some(send),
+                Some(mail_store::AgentSendState::Pending)
+            )
         );
     }
 

@@ -25,8 +25,8 @@ use super::{Area, SettingsEvent, SettingsScreen};
 use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label, in_a_row};
 use crate::components::{Avatar, muted_line, small_button};
 use crate::mail::AccountState;
-use crate::update::Install;
 use crate::theme::{self, StyledText as _, TextRole};
+use crate::update::Install;
 
 const AGENT_CHANGES: &str = "What agents may change in this account's mail; they never delete mail. Changes are logged, and an agent can undo most of them, but not every move.";
 
@@ -109,18 +109,26 @@ impl SettingsScreen {
             .into_iter()
             .map(|part| (part, FontWeight::SEMIBOLD.into()));
         let switch = enabled.then(|| {
-            self.toggle(SWITCH, true, true, |settings, on| settings.agents.enabled = on, cx)
-                .accessibility_label("Let agents in")
+            self.toggle(
+                SWITCH,
+                true,
+                true,
+                |settings, on| settings.agents.enabled = on,
+                cx,
+            )
+            .accessibility_label("Let agents in")
         });
         let let_in = (!enabled).then(|| {
-            h_flex().pt(space.md).child(
-                Button::new(SWITCH)
-                    .primary()
-                    .label("Let agents in")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.save(SWITCH, |settings| settings.agents.enabled = true, cx);
-                    })),
-            )
+            h_flex()
+                .pt(space.md)
+                .child(
+                    Button::new(SWITCH)
+                        .primary()
+                        .label("Let agents in")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.save(SWITCH, |settings| settings.agents.enabled = true, cx);
+                        })),
+                )
         });
         h_flex()
             .w_full()
@@ -804,7 +812,11 @@ impl SettingsScreen {
         let controls = (!lines.is_empty() || everything).then(|| {
             let all = small_button(
                 "agents-log-all",
-                if everything { "Show less" } else { "Show everything" },
+                if everything {
+                    "Show less"
+                } else {
+                    "Show everything"
+                },
                 cx,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -883,11 +895,12 @@ impl SettingsScreen {
                 small_button("agents-connect", "Show how\u{2026}", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.show_how(cx))),
             );
-        let group = Group::default().child(rows(
-            [attach.into_any_element(), connect.into_any_element()],
-            cx,
-        ));
-        group.children(self.connect.as_ref().map(|command| connect_block(command.as_ref(), cx)))
+        let group = Group::default().child(rows([attach.into_any_element(), connect.into_any_element()], cx));
+        group.children(
+            self.connect
+                .as_ref()
+                .map(|command| connect_block(command.as_ref(), cx)),
+        )
     }
 
     /// Shows the command that starts Merle's MCP server here, and copies it.

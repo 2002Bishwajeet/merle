@@ -1237,7 +1237,11 @@ mod tests {
                 uid: None,
             })
             .unwrap();
-        let linked: Vec<_> = activity(&store, None, LOG_PAGE).0.into_iter().map(|line| line.linked).collect();
+        let linked: Vec<_> = activity(&store, None, LOG_PAGE)
+            .0
+            .into_iter()
+            .map(|line| line.linked)
+            .collect();
         assert_eq!(
             linked,
             [Some(
