@@ -53,9 +53,9 @@ impl Card {
     ) -> Card {
         let changed = known.changed.as_ref();
         let cancelled = invitation.cancelled || changed.is_some_and(|change| change.cancelled);
-        let (starts, ends) = match changed {
-            Some(change) if !change.cancelled => (&change.starts, &change.ends),
-            _ => (&invitation.starts, &invitation.ends),
+        let (starts, ends, place) = match changed {
+            Some(change) if !change.cancelled => (&change.starts, &change.ends, &change.place),
+            _ => (&invitation.starts, &invitation.ends, &invitation.place),
         };
         let organizer = invitation.organizer.as_ref();
         let sender = envelope.from.first();
@@ -108,7 +108,7 @@ impl Card {
                 .as_ref()
                 .map(|starts| when(starts, ends.as_ref(), now, zone).into()),
             repeats: invitation.repeats.clone().filter(|_| current).map(Into::into),
-            place: invitation.place.clone().map(Into::into),
+            place: place.clone().map(Into::into),
             people: people(invitation).map(Into::into),
             cancelled,
             current,
@@ -224,7 +224,8 @@ pub(crate) fn answer(
         .message(id)
         .map_err(|error| error.to_string())?
         .map_or_default(|message| message.envelope);
-    let mut reply = mail_mime::Draft::attendance(invitation, &original, guest, answer, SystemTime::now())
+    let now = SystemTime::now();
+    let mut reply = mail_mime::Draft::attendance(invitation, &original, encrypted, guest, answer, now)
         .ok_or("the invitation names no organiser")?;
     let calendar = reply.attachments.pop().ok_or("there is no answer to send")?;
     let mut draft = compose::local_draft(mail.new_draft_id(), account, None, reply);
@@ -377,6 +378,7 @@ mod tests {
                 cancelled,
                 starts: moment("2027-01-13T08:00:00Z"),
                 ends: moment("2027-01-13T09:00:00Z"),
+                place: Some("Studio 5".into()),
             }),
             answer: Some((Attendance::Accepted, 0)),
         };
@@ -384,6 +386,7 @@ mod tests {
         assert_eq!(
             (
                 updated.when.as_deref(),
+                updated.place.as_deref(),
                 updated.notes,
                 updated.answers,
                 updated.answer,
@@ -391,6 +394,7 @@ mod tests {
             ),
             (
                 Some("Wednesday 13 January 2027, 09:00 – 10:00"),
+                Some("Studio 5"),
                 vec!["The meeting changed after this message. Answer the newest invitation to it.".into()],
                 None,
                 None,
@@ -398,6 +402,7 @@ mod tests {
             )
         );
         let was = Some("Tuesday 12 January 2027, 15:00 – 16:00");
+        let at = Some("Studio 2, 14 Rue de la Lune, Paris");
         for cancelled in [
             google(&known(true), |_, _| ()),
             google(&Meeting::default(), |invitation, _| invitation.cancelled = true),
@@ -405,11 +410,12 @@ mod tests {
             assert_eq!(
                 (
                     cancelled.when.as_deref(),
+                    cancelled.place.as_deref(),
                     cancelled.notes,
                     cancelled.answers,
                     cancelled.cancelled
                 ),
-                (was, vec!["This meeting is cancelled.".into()], None, true)
+                (was, at, vec!["This meeting is cancelled.".into()], None, true)
             );
         }
     }
@@ -457,11 +463,12 @@ mod tests {
     fn a_time_in_an_unknown_zone_is_said_to_be_as_written() {
         let card = google(&Meeting::default(), |invitation, _| {
             invitation.starts = moment("2027-01-12T14:00:00 Mars Standard Time");
+            invitation.ends = moment("2027-01-12T15:30:00 Mars Standard Time");
         });
         assert_eq!(
             (card.when.as_deref(), card.notes),
             (
-                Some("Tuesday 12 January 2027, 14:00"),
+                Some("Tuesday 12 January 2027, 14:00 – 15:30"),
                 vec![
                     "The time is as it was written: Merle doesn't know the time zone “Mars Standard Time”."
                         .into()

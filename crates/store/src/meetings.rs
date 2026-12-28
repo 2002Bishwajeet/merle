@@ -27,6 +27,7 @@ pub struct MeetingChange {
     pub cancelled: bool,
     pub starts: Option<Moment>,
     pub ends: Option<Moment>,
+    pub place: Option<String>,
 }
 
 impl Store {
@@ -46,12 +47,13 @@ impl Store {
                 cancelled: row.get(0)?,
                 starts: moment(row.get(1)?),
                 ends: moment(row.get(2)?),
+                place: row.get(3)?,
             })
         };
         let changed = self
             .conn
             .prepare_cached(
-                "SELECT t.cancelled, t.starts, t.ends FROM meetings t JOIN messages m ON m.id = ?1
+                "SELECT t.cancelled, t.starts, t.ends, t.place FROM meetings t JOIN messages m ON m.id = ?1
                  WHERE t.account_id = m.account_id AND t.uid = ?2 AND t.organizer = ?4
                  AND t.sender IN (?4, ?5)
                  AND ((t.occurrence = ?3 AND (t.sequence > ?6
@@ -126,10 +128,11 @@ pub(crate) fn note(conn: &Connection, id: MessageId, invitation: &Invitation) ->
     }
     conn.prepare_cached(
         "INSERT INTO meetings
-             (account_id, uid, occurrence, organizer, sender, sequence, stamp, cancelled, starts, ends)
-         SELECT account_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM messages WHERE id = ?1
+             (account_id, uid, occurrence, organizer, sender, sequence, stamp, cancelled, starts, ends, place)
+         SELECT account_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11 FROM messages WHERE id = ?1
          ON CONFLICT DO UPDATE SET sequence = excluded.sequence, stamp = excluded.stamp,
-             cancelled = excluded.cancelled, starts = excluded.starts, ends = excluded.ends
+             cancelled = excluded.cancelled, starts = excluded.starts, ends = excluded.ends,
+             place = excluded.place
          WHERE (excluded.sequence, excluded.stamp) > (sequence, stamp)",
     )?
     .execute(params![
@@ -143,6 +146,7 @@ pub(crate) fn note(conn: &Connection, id: MessageId, invitation: &Invitation) ->
         invitation.cancelled,
         invitation.starts.as_ref().map(Moment::to_string),
         invitation.ends.as_ref().map(Moment::to_string),
+        invitation.place,
     ])?;
     Ok(())
 }
@@ -247,7 +251,7 @@ mod tests {
         receive(&mut store, junk, 3, &mail(marek, "CANCEL", cancel));
         assert_eq!(changed(&store), None, "neither a stranger nor junk changes it");
 
-        let later = "SEQUENCE:1 DTSTAMP:20261202T090000Z DTSTART:20270113T140000Z DTEND:20270113T150000Z";
+        let later = "SEQUENCE:1 DTSTAMP:20261202T090000Z DTSTART:20270113T140000Z DTEND:20270113T150000Z LOCATION:Attic";
         let (updated, update) = receive(&mut store, inbox, 4, &mail(marek, "REQUEST", later));
         receive(&mut store, inbox, 5, &mail(marek, "REQUEST", first));
         let moment = |text: &str| Some(text.parse().unwrap());
@@ -257,6 +261,7 @@ mod tests {
                 cancelled: false,
                 starts: moment("2027-01-13T14:00:00Z"),
                 ends: moment("2027-01-13T15:00:00Z"),
+                place: Some("Attic".into()),
             })
         );
         assert_eq!(store.meeting(updated, &update).unwrap(), Meeting::default());

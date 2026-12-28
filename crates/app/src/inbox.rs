@@ -10036,7 +10036,18 @@ mod tests {
             mail.reload(cx);
         });
         cx.run_until_parked();
-        demo.run(cx, &select_first);
+        read_row(demo, cx, 0);
+    }
+
+    /// Selects `row` and has the reader show it.
+    fn read_row(demo: &Demo, cx: &mut TestAppContext, row: usize) {
+        demo.run(cx, &move |inbox, window, cx| {
+            inbox.list.update(cx, |list, cx| {
+                let path = list.delegate().path(row);
+                list.set_selected_index(Some(path), window, cx);
+            });
+            inbox.show_selected(cx);
+        });
     }
 
     /// The answer shown as given on the card, and what is said beside the answers.
@@ -10111,11 +10122,7 @@ mod tests {
                 Some("Organised by Marek Dvořák, 3 guests")
             )
         );
-        demo.run(cx, &|inbox, window, cx| {
-            inbox.list.update(cx, |list, cx| {
-                list.set_selected_index(Some(IndexPath::new(1)), window, cx);
-            });
-        });
+        read_row(&demo, cx, 1);
         assert_eq!(bounds(cx, "invitation"), None);
     }
 
@@ -10125,6 +10132,7 @@ mod tests {
         demo.run(cx, &|inbox, window, cx| inbox.open_selected(window, cx));
         cx.executor().advance_clock(Duration::from_secs(60));
         cx.run_until_parked();
+        assert!(answered(&demo, cx).1.is_some(), "it could be answered");
         assert_eq!(answers_on_their_way(&demo, cx), Vec::<[String; 4]>::new());
         let drafts = cx.update(|cx| {
             let mail = demo.mail.read(cx);
@@ -10182,13 +10190,9 @@ mod tests {
             let sent = mail.store().drafts_to_send(account).unwrap().remove(0).id;
             mail.store_mut().remove_draft(sent).unwrap();
         });
-        demo.run(cx, &|inbox, window, cx| {
-            inbox.forget_undo(window, cx);
-            inbox.list.update(cx, |list, cx| {
-                list.set_selected_index(Some(IndexPath::new(1)), window, cx);
-            });
-        });
-        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| inbox.forget_undo(window, cx));
+        read_row(&demo, cx, 1);
+        read_row(&demo, cx, 0);
         let given = Some("You answered maybe. A new answer goes to marek@choir.example".to_owned());
         assert_eq!(answered(&demo, cx), (Some(Attendance::Tentative), given));
         click(&demo, cx, "answer-maybe");
@@ -10202,6 +10206,74 @@ mod tests {
             answers_on_their_way(&demo, cx),
             [on_its_way("Declined", "DECLINED")]
         );
+    }
+
+    /// [`crate::demo::INVITATION`] as Marek encrypts it to the first demo account, with its subject hidden, and
+    /// Marek's key.
+    fn encrypted_invitation(demo: &Demo, cx: &mut TestAppContext) -> (Vec<u8>, mail_pgp::PublicKey) {
+        let directory = tempfile::tempdir().unwrap();
+        let key = mail_store::Key::generate().unwrap();
+        let mut store = mail_store::Store::open(&directory.path().join("mail.db"), &key).unwrap();
+        let mut secret_keys = crate::openpgp::Keys(&mut store);
+        let marek = mail_pgp::testing::TestKey::new(&["marek@choir.example"]).save(&mut secret_keys);
+        let guest = engine::Address {
+            name: None,
+            email: "demo1@example.org".into(),
+        };
+        let own = demo.mail.update(cx, |mail, _| mail.generate_key(&guest).unwrap());
+        let part = mail_mime::parse(crate::demo::INVITATION).invitation.unwrap().part;
+        let draft = mail_mime::Draft {
+            to: vec![guest.clone()],
+            subject: "...".into(),
+            text: "See you there".into(),
+            attachments: vec![mail_mime::NewAttachment {
+                name: "invite.ics".into(),
+                content_type: "text/calendar; method=REQUEST".into(),
+                data: mail_mime::part_content(crate::demo::INVITATION, &part).unwrap(),
+            }],
+            ..mail_mime::Draft::new(&engine::Identity {
+                name: None,
+                email: "marek@choir.example".into(),
+                reply_to: None,
+                signature: String::new(),
+            })
+        };
+        let encrypts_to = [(guest.email, own)];
+        let raw = mail_pgp::protect(&draft, mail_pgp::Protection::Encrypt, &encrypts_to, &secret_keys);
+        (raw.unwrap(), marek)
+    }
+
+    #[gpui_kit::test]
+    async fn an_encrypted_invitation_is_answered_encrypted_without_its_title_or_not_at_all(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 2).await;
+        let (raw, marek) = encrypted_invitation(&demo, cx);
+        receive(&demo, cx, &raw);
+        let asks = Some("Your answer goes to marek@choir.example".to_owned());
+        assert_eq!(answered(&demo, cx), (None, asks.clone()));
+        click(&demo, cx, "answer-accept");
+        assert_eq!(
+            (answers_on_their_way(&demo, cx), answered(&demo, cx)),
+            (Vec::new(), (None, asks)),
+            "nothing goes out in the clear when there's no key for the organiser"
+        );
+        demo.mail.update(cx, |mail, _| {
+            mail.store_mut()
+                .import_public_key("marek@choir.example", &marek.to_bytes().unwrap())
+                .unwrap();
+        });
+        click(&demo, cx, "answer-accept");
+        let mut sent = on_its_way("Accepted", "ACCEPTED");
+        sent[2] = "Accepted: ...".to_owned();
+        assert_eq!(answers_on_their_way(&demo, cx), [sent]);
+        let protected = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let account = mail.accounts()[0].account.id;
+            let queued = mail.store().drafts_to_send(account).unwrap();
+            (queued[0].encrypt, queued[0].sign)
+        });
+        assert_eq!(protected, (true, true));
     }
 
     #[gpui_kit::test]

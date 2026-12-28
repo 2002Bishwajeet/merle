@@ -404,9 +404,9 @@ mod tests {
             .unwrap()
             .split_once("name=\"invite.ics\"")
             .unwrap();
-        let other = |part: &str| part.replacen("QkVHSU46VkNBTEVOREFS", "QkVHSU46VkNBTEVOREFT", 1);
-        let another_attached = format!("{invitation}name=\"invite.ics\"{}", other(attached));
-        let unreadable = format!("{}name=\"invite.ics\"{attached}", other(invitation));
+        let without_event = |part: &str| part.replacen("QkVHSU46VkVWRU5U", "QkVHSU46VkVWRU5V", 1);
+        let another_attached = format!("{invitation}name=\"invite.ics\"{}", without_event(attached));
+        let unreadable = format!("{}name=\"invite.ics\"{attached}", without_event(invitation));
         assert_eq!(
             [another_attached, unreadable].map(|raw| told(raw.as_bytes())
                 .into_iter()

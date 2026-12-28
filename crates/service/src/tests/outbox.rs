@@ -129,6 +129,7 @@ fn an_answer_to_an_invitation_leaves_as_an_itip_reply() {
     let answer = mail_mime::Draft::attendance(
         asked.invitation.as_deref().unwrap(),
         &asked.envelope,
+        false,
         &identity,
         engine::Attendance::Accepted,
         SystemTime::now(),

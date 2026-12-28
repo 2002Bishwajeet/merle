@@ -11,6 +11,7 @@ CREATE TABLE meetings (
     cancelled INTEGER NOT NULL,
     starts TEXT,
     ends TEXT,
+    place TEXT,
     PRIMARY KEY (account_id, uid, occurrence, organizer, sender)
 ) WITHOUT ROWID;
 

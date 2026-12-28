@@ -259,10 +259,12 @@ impl Draft {
     }
 
     /// The `answer` to the `invitation` that came with `original`, from `identity` to its organiser. `None`
-    /// without one.
+    /// without one. A subject goes out in the clear, so when the invitation came `encrypted` it is made from that of
+    /// `original`, which did too.
     pub fn attendance(
         invitation: &Invitation,
         original: &Envelope,
+        encrypted: bool,
         identity: &Identity,
         answer: Attendance,
         now: SystemTime,
@@ -274,7 +276,8 @@ impl Draft {
             Attendance::Tentative => ("Tentative", "tentatively accepted"),
             Attendance::Declined => ("Declined", "declined"),
         };
-        let title = invitation.title.as_deref().or(original.subject.as_deref());
+        let title = invitation.title.as_deref().filter(|_| !encrypted);
+        let title = title.or(original.subject.as_deref());
         Some(Draft {
             to: invitation.organizer.clone().into_iter().collect(),
             subject: format!("{prefix}: {}", title.unwrap_or("your invitation")),
@@ -1252,6 +1255,7 @@ mod tests {
         let mut answer = Draft::attendance(
             asked.invitation.as_deref().unwrap(),
             &asked.envelope,
+            false,
             &guest,
             Attendance::Declined,
             now,
@@ -1291,6 +1295,27 @@ mod tests {
             .map(|file| file.content_type.as_str())
             .collect();
         assert_eq!(files, ["text/calendar", "image/png"]);
+    }
+
+    #[test]
+    fn the_answer_to_an_encrypted_invitation_keeps_its_title_out_of_the_subject() {
+        let asked = parse(include_bytes!("../tests/corpus/34-invitation-google.eml"));
+        let guest = identity("demo1@example.org", "");
+        let subject = |outer: Option<&str>| {
+            let original = Envelope {
+                subject: outer.map(str::to_owned),
+                ..asked.envelope.clone()
+            };
+            let invitation = asked.invitation.as_deref().unwrap();
+            let answer = Attendance::Accepted;
+            Draft::attendance(invitation, &original, true, &guest, answer, UNIX_EPOCH)
+                .unwrap()
+                .subject
+        };
+        assert_eq!(
+            [subject(Some("...")), subject(None)],
+            ["Accepted: ...", "Accepted: your invitation"]
+        );
     }
 
     #[test]
