@@ -94,10 +94,16 @@ impl Identities {
         true
     }
 
+    /// The identity with the address `email`, whatever its case.
+    pub fn with_email(&self, email: &str) -> Option<&Identity> {
+        self.position(email).map(|index| &self.all[index])
+    }
+
     /// The identity mail from `email` goes out as: the one with that address, else the default.
     pub fn sending_from(&self, email: &str) -> Identity {
-        self.position(email)
-            .map_or_else(|| self.default_identity(), |index| self.all[index].clone())
+        self.with_email(email)
+            .cloned()
+            .unwrap_or_else(|| self.default_identity())
     }
 
     /// The identity `original` was sent from or addressed to: the first of its From, To then Cc

@@ -6,6 +6,7 @@ mod build;
 mod colour;
 mod decode;
 mod files;
+mod invitation;
 mod parse;
 mod quote;
 mod rich;
@@ -22,6 +23,7 @@ pub use build::{
 };
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
+pub use invitation::{Invitation, Moment};
 pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, cms_content_type, decode_text,
     parse, part_content, pgp_payload, smime_payload, with_part_contents,

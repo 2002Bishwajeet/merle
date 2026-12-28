@@ -173,6 +173,7 @@ icon_assets!(
         AlarmClockOff,
         BellOff,
         CalendarClock,
+        CalendarPlus,
         Bold,
         Italic,
         Link,

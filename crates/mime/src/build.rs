@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::SystemTime;
 
-use engine::{Address, AttachedFile, Envelope, Identities, Identity, InlineImage, LocalDraft};
+use engine::{Address, AttachedFile, Attendance, Envelope, Identities, Identity, InlineImage, LocalDraft};
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
@@ -12,7 +13,7 @@ use mail_builder::{IoWriter, MessageBuilder};
 use crate::parse::{rfc822_date, with_part_contents};
 use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
 use crate::sanitize::{builder, shallow};
-use crate::{MAX_HTML_BYTES, ParsedMessage, Pgp};
+use crate::{Invitation, MAX_HTML_BYTES, ParsedMessage, Pgp};
 
 /// An outgoing message, plain text or rich. Bcc recipients are not part of the message; the SMTP
 /// envelope carries them.
@@ -46,6 +47,11 @@ pub struct Draft {
     pub inline: Vec<InlineImage>,
 }
 
+/// How the type of a calendar that says something to its reader starts (RFC 6047 §2.4).
+const ITIP_TYPE: &str = "text/calendar; method=";
+
+/// A file sent with a message. A calendar whose type names its method goes out beside the text, where calendar
+/// programs look for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAttachment {
     pub name: String,
@@ -250,6 +256,44 @@ impl Draft {
             references: references(envelope),
             ..Draft::new(&identity)
         }
+    }
+
+    /// The `answer` to the `invitation` that came with `original`, from `identity` to its organiser. `None`
+    /// without one. A subject goes out in the clear, so when the invitation came `encrypted` it is made from that of
+    /// `original`, which did too.
+    pub fn attendance(
+        invitation: &Invitation,
+        original: &Envelope,
+        encrypted: bool,
+        identity: &Identity,
+        answer: Attendance,
+        now: SystemTime,
+    ) -> Option<Draft> {
+        let guest = identity.address();
+        let reply = invitation.reply(&guest, answer, now)?;
+        let (prefix, said) = match answer {
+            Attendance::Accepted => ("Accepted", "accepted"),
+            Attendance::Tentative => ("Tentative", "tentatively accepted"),
+            Attendance::Declined => ("Declined", "declined"),
+        };
+        let title = invitation.title.as_deref().filter(|_| !encrypted);
+        let title = title.or(original.subject.as_deref());
+        Some(Draft {
+            to: invitation.organizer.clone().into_iter().collect(),
+            subject: format!("{prefix}: {}", title.unwrap_or("your invitation")),
+            text: format!(
+                "{} {said} this invitation.",
+                guest.name.as_ref().unwrap_or(&guest.email)
+            ),
+            in_reply_to: original.message_id.clone(),
+            references: references(original),
+            attachments: vec![NewAttachment {
+                name: "reply.ics".to_owned(),
+                content_type: format!("{ITIP_TYPE}REPLY"),
+                data: reply.into_bytes(),
+            }],
+            ..Draft::new(identity)
+        })
     }
 
     /// A forward of `original` from `identity`, with its headers and text inline. Recipients are
@@ -593,12 +637,25 @@ fn headers(draft: &Draft) -> MessageBuilder<'_> {
 }
 
 fn with_content<'d>(builder: MessageBuilder<'d>, draft: &'d Draft) -> MessageBuilder<'d> {
-    let content = content(draft);
-    if draft.attachments.is_empty() {
+    let (calendars, files): (Vec<_>, Vec<_>) = draft
+        .attachments
+        .iter()
+        .partition(|file| file.content_type.starts_with(ITIP_TYPE));
+    let mut content = content(draft);
+    if !calendars.is_empty() {
+        let calendars = calendars
+            .into_iter()
+            .map(|file| MimePart::new(file.content_type.as_str(), String::from_utf8_lossy(&file.data)));
+        content = MimePart::new(
+            "multipart/alternative",
+            std::iter::once(content).chain(calendars).collect::<Vec<_>>(),
+        );
+    }
+    if files.is_empty() {
         return builder.body(content);
     }
     let mut mixed = vec![content];
-    mixed.extend(draft.attachments.iter().map(attachment_part));
+    mixed.extend(files.into_iter().map(attachment_part));
     builder.body(MimePart::new("multipart/mixed", mixed))
 }
 
@@ -746,7 +803,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::parse;
+    use crate::{parse, part_content};
 
     #[test]
     fn a_mapped_away_character_in_the_domain_stays_visible() {
@@ -1187,6 +1244,77 @@ mod tests {
                 ],
                 vec![addr(None, "cy@example.com")]
             )
+        );
+    }
+
+    #[test]
+    fn a_reply_to_an_invitation_goes_out_beside_its_text() {
+        let asked = parse(include_bytes!("../tests/corpus/34-invitation-google.eml"));
+        let guest = identity("demo1@example.org", "Ada, at work");
+        let now = UNIX_EPOCH + Duration::from_secs(1_798_466_400);
+        let mut answer = Draft::attendance(
+            asked.invitation.as_deref().unwrap(),
+            &asked.envelope,
+            false,
+            &guest,
+            Attendance::Declined,
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            (answer.to.as_slice(), answer.subject.as_str(), &answer.in_reply_to),
+            (
+                &[addr(Some("Marek Dvořák"), "marek@choir.example")][..],
+                "Declined: Rehearsal for the spring concert",
+                &Some("calendar-6f0a1c@choir.example".to_owned()),
+            )
+        );
+        let calendar = answer.attachments[0].data.clone();
+        let raw = build_message(&answer);
+        let written = String::from_utf8_lossy(&raw);
+        assert!(written.contains("multipart/alternative") && !written.contains("multipart/mixed"));
+        assert!(!written.contains("Content-Disposition"), "{written}");
+        assert!(
+            written.contains("Content-Type: text/calendar; method=REPLY; charset=\"utf-8\""),
+            "{written}"
+        );
+        let sent = parse(&raw);
+        let part = part_content(&raw, &sent.attachments[0].part).unwrap();
+        assert_eq!(part, calendar);
+        assert!(sent.text.unwrap().contains("declined this invitation."));
+
+        answer.attachments.push(NewAttachment {
+            name: "map.png".into(),
+            content_type: "image/png".into(),
+            data: vec![7; 9],
+        });
+        let sent = parse(&build_message(&answer));
+        let files: Vec<_> = sent
+            .attachments
+            .iter()
+            .map(|file| file.content_type.as_str())
+            .collect();
+        assert_eq!(files, ["text/calendar", "image/png"]);
+    }
+
+    #[test]
+    fn the_answer_to_an_encrypted_invitation_keeps_its_title_out_of_the_subject() {
+        let asked = parse(include_bytes!("../tests/corpus/34-invitation-google.eml"));
+        let guest = identity("demo1@example.org", "");
+        let subject = |outer: Option<&str>| {
+            let original = Envelope {
+                subject: outer.map(str::to_owned),
+                ..asked.envelope.clone()
+            };
+            let invitation = asked.invitation.as_deref().unwrap();
+            let answer = Attendance::Accepted;
+            Draft::attendance(invitation, &original, true, &guest, answer, UNIX_EPOCH)
+                .unwrap()
+                .subject
+        };
+        assert_eq!(
+            [subject(Some("...")), subject(None)],
+            ["Accepted: ...", "Accepted: your invitation"]
         );
     }
 

@@ -54,6 +54,9 @@ fn render(msg: &ParsedMessage) -> String {
         )
         .unwrap();
     }
+    if let Some(invitation) = &msg.invitation {
+        writeln!(out, "invitation: {}", invitation.uid).unwrap();
+    }
     if let Some(text) = &msg.text {
         writeln!(out, "--- text ---\n{text}").unwrap();
     }

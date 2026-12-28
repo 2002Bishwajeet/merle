@@ -1,6 +1,8 @@
 //! Properties of [`parse`]: total on any bytes, and the inverse of [`build_message`].
 
-use engine::Address;
+use std::time::SystemTime;
+
+use engine::{Address, Attendance};
 use mail_mime::{Draft, NewAttachment, build_message, parse, part_content};
 use proptest::prelude::*;
 
@@ -103,7 +105,54 @@ fn draft() -> impl Strategy<Value = Draft> {
         })
 }
 
+/// Lines of a calendar, whole and broken.
+const CALENDAR: &[&str] = &[
+    "BEGIN:VCALENDAR\r\n",
+    "METHOD:REQUEST\r\n",
+    "BEGIN:VTIMEZONE\r\nTZID:Z\r\n",
+    "BEGIN:STANDARD\r\nDTSTART:16010101T030000\r\n",
+    "TZOFFSETTO:+0100\r\n",
+    "TZOFFSETTO:-9999é\r\n",
+    "RRULE:FREQ=YEARLY;BYDAY=-5SU;BYMONTH=2\r\n",
+    "RRULE:FREQ=YEARLY;INTERVAL=0;BYDAY=127MO,é;BYMONTH=99;UNTIL=99991231T235959\r\n",
+    "RDATE:99991231T235959,x\r\n",
+    "RRULE:FREQ=DAILY;UNTIL=99991231T235959Z\r\n",
+    "END:STANDARD\r\n",
+    "END:VTIMEZONE\r\n",
+    "BEGIN:VEVENT\r\n",
+    "UID:a\r\n",
+    "DTSTART;TZID=Z:20270112T140000\r\n",
+    "DTSTART;TZID=\"Z:99991231T235959\r\n",
+    "DTSTART;VALUE=DATE:99991231\r\n",
+    "DTSTART:-0010101T000000Z\r\n",
+    "DURATION:P99999D\r\n",
+    "RECURRENCE-ID:20270112T140000Z\r\n",
+    "ORGANIZER;CN=\"é:mailto:a@example.com\r\n",
+    "ATTENDEE;CN=\\;EMAIL=a@example.com:é\r\n",
+    "SUMMARY:\\",
+    " \\n\r\n",
+    "END:VEVENT\r\n",
+];
+
+fn calendar() -> impl Strategy<Value = String> {
+    let line = prop_oneof![
+        4 => prop::sample::select(CALENDAR).prop_map(str::to_owned),
+        1 => "\\PC{0,20}\r\n",
+    ];
+    prop::collection::vec(line, 0..64).prop_map(|lines| lines.concat())
+}
+
 proptest! {
+    #[test]
+    fn prop_invitation_total(calendar in calendar()) {
+        let raw = format!("Content-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\n{calendar}");
+        let guest = Address { name: None, email: "b@example.com".into() };
+        if let Some(invitation) = parse(raw.as_bytes()).invitation {
+            let reply = invitation.reply(&guest, Attendance::Accepted, SystemTime::UNIX_EPOCH);
+            prop_assert_eq!(reply.is_some(), invitation.organizer.is_some());
+        }
+    }
+
     #[test]
     fn prop_parse_total(raw in raw_message()) {
         for attachment in parse(&raw).attachments {
