@@ -93,7 +93,8 @@ fn pass_on(
     client.read_exact(&mut body)?;
     let answer = if head.starts_with("GET /agent.json ") {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{document}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+             {document}",
             document.len()
         )
         .into_bytes()

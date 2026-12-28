@@ -25,8 +25,19 @@ fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
 }
 
-fn agreement() -> Agreement {
+/// The owner's passkey, which the first call adds.
+fn passkey(store: &mut Store) -> u64 {
+    if let Some(passkey) = store.passkeys().unwrap().first() {
+        return passkey.id;
+    }
+    let code = store.new_passkey_code(&key(), at(0)).unwrap();
+    let added = store.add_passkey(code.expose(), b"owner", &[4; 65], 0, &key(), at(0));
+    added.unwrap().unwrap()
+}
+
+fn agreement(passkey: u64) -> Agreement {
     Agreement {
+        passkey,
         label: "notes".into(),
         scopes: vec!["read".into(), "draft".into()],
         accounts: vec![AccountId(1), AccountId(3)],
@@ -38,7 +49,9 @@ fn agreement() -> Agreement {
 }
 
 fn code(store: &mut Store, seconds: u64) -> (u64, String) {
-    let (id, code) = store.agree(&agreement(), &key(), at(seconds)).unwrap();
+    let agreement = agreement(passkey(store));
+    let agreed = store.agree(&agreement, &key(), at(seconds)).unwrap();
+    let (id, code) = agreed.unwrap();
     (id, code.expose().to_owned())
 }
 
@@ -270,22 +283,100 @@ fn what_is_kept_of_a_grant_shows_no_secret_and_goes_with_it() {
     assert_eq!(rows(&fixture), [second]);
 }
 
+/// Gives the grant `id` `count` refresh tokens that were replaced long ago.
+fn fill(fixture: &common::Fixture, id: u64, count: u32) {
+    let database = database(fixture);
+    // Ids above theirs, as tokens of today have.
+    let newer = "UPDATE agent_tokens SET id = id + 100000";
+    database.execute(newer, []).unwrap();
+    let old = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+         INSERT INTO agent_tokens (id, hash, grant_id, kind, replaced_at)
+         SELECT i, CAST('hash ' || i AS BLOB), ?1, 'refresh', 0 FROM n";
+    database.execute(old, (id, count)).unwrap();
+}
+
 #[test]
 fn a_client_that_never_stops_refreshing_does_not_fill_the_store() {
     let (mut fixture, id, first) = granted();
-    let grown = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
-         INSERT INTO agent_tokens (hash, grant_id, kind, replaced_at)
-         SELECT CAST('hash ' || i AS BLOB), ?1, 'refresh', 0 FROM n";
-    database(&fixture).execute(grown, [id]).unwrap();
-    // The newest one, as a refresh leaves it.
-    let current = "UPDATE agent_tokens SET id = 100000 WHERE replaced_at IS NULL AND kind = 'refresh'";
-    database(&fixture).execute(current, []).unwrap();
-    let last = tokens(refresh(&mut fixture.store, first.refresh.expose(), 1));
-    let kept: u64 = database(&fixture)
-        .query_row("SELECT count(*) FROM agent_tokens", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(kept, 4000);
-    tokens(refresh(&mut fixture.store, last.refresh.expose(), 2));
+    fill(&fixture, id, 3997);
+    let kept = |fixture: &common::Fixture| -> (u64, u64) {
+        let count = "SELECT count(*) FILTER (WHERE kind != 'access'), count(*) FILTER (WHERE kind = 'access')
+             FROM agent_tokens";
+        let read = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        database(fixture).query_row(count, [], read).unwrap()
+    };
+    assert_eq!(kept(&fixture), (3999, 1), "a code and the refresh tokens");
+    let last = tokens(refresh(&mut fixture.store, first.refresh.expose(), HOUR));
+    assert_eq!(kept(&fixture), (4000, 1), "only an expired access token went");
+
+    let too_often = refresh(&mut fixture.store, last.refresh.expose(), 2 * HOUR);
+    assert!(matches!(too_often, Traded::TooOften(grant) if grant.id == id));
+    assert_eq!(opens(&fixture.store, last.access.expose(), 2 * HOUR - 1), None);
+    assert_eq!(kept(&fixture), (4000, 1));
+    code(&mut fixture.store, 2 * HOUR);
+    assert_eq!(kept(&fixture), (1, 0), "they go with the next grant");
+}
+
+#[test]
+fn a_thief_who_refreshes_past_the_limit_loses_the_grant() {
+    let (mut fixture, id, stolen) = granted();
+    fill(&fixture, id, 3990);
+    let mut newest = stolen.refresh.expose().to_owned();
+    let store = &mut fixture.store;
+    let ended = (1..).find_map(|second| match refresh(store, &newest, second) {
+        Traded::Tokens(tokens) => {
+            newest = tokens.refresh.expose().to_owned();
+            None
+        }
+        ended => Some((second, ended)),
+    });
+    let (second, ended) = ended.unwrap();
+    assert!(
+        matches!(ended, Traded::TooOften(grant) if grant.id == id),
+        "nobody showed an old token"
+    );
+    assert!(store.grants(at(second)).unwrap().is_empty());
+    assert_eq!(refresh(store, &newest, second), Traded::Refused);
+}
+
+#[test]
+fn a_token_stolen_before_many_refreshes_still_revokes_its_grant() {
+    let (mut fixture, id, stolen) = granted();
+    fill(&fixture, id, 3990);
+    let store = &mut fixture.store;
+    let second = tokens(refresh(store, stolen.refresh.expose(), 1));
+    let third = tokens(refresh(store, second.refresh.expose(), 2));
+    let used_by_its_owner = refresh(store, stolen.refresh.expose(), 3);
+    assert!(matches!(used_by_its_owner, Traded::Revoked(grant) if grant.id == id));
+    assert_eq!(opens(store, third.access.expose(), 3), None);
+}
+
+#[test]
+fn a_client_that_refreshes_every_hour_keeps_its_grant_for_90_days() {
+    let (mut fixture, id, first) = granted();
+    let mut last = first;
+    for hour in 1..90 * 24 {
+        last = tokens(refresh(&mut fixture.store, last.refresh.expose(), hour * HOUR));
+    }
+    let end = 90 * DAY - 1;
+    assert_eq!(opens(&fixture.store, last.access.expose(), end), Some(id));
+}
+
+#[test]
+fn a_passkey_that_was_removed_makes_no_grant() {
+    let mut store = open().store;
+    let first = passkey(&mut store);
+    let code = store.new_passkey_code(&key(), at(0)).unwrap();
+    let second = store.add_passkey(code.expose(), b"second", &[4; 65], 0, &key(), at(0));
+    assert!(store.remove_passkey(first).unwrap());
+    let mut agree = |passkey| store.agree(&agreement(passkey), &key(), at(1)).unwrap();
+    assert_eq!(agree(first), None);
+    let agreed = agree(second.unwrap().unwrap()).unwrap();
+    let grants = store.grants(at(1)).unwrap();
+    assert_eq!(
+        grants.iter().map(|grant| grant.id).collect::<Vec<_>>(),
+        [agreed.0]
+    );
 }
 
 #[test]

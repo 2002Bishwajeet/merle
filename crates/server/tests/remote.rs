@@ -139,7 +139,15 @@ fn grants_and_passkeys_are_listed_and_ended_from_the_command_line() {
     let (mut store, passwords) = home.open();
     let key = passwords.token_key().unwrap();
     let now = SystemTime::now();
+    let link = link(asked(&home, "passkey add"));
+    let (page, code) = link.split_once('#').unwrap();
+    assert_eq!(page, format!("{}/passkey", gateway.origin()));
+    let passkey = store
+        .add_passkey(code, b"one", &[4; 65], 0, &key, now)
+        .unwrap()
+        .unwrap();
     let agreement = Agreement {
+        passkey,
         label: "Notes".into(),
         scopes: vec!["read".into()],
         accounts: vec![AccountId(1), AccountId(2)],
@@ -148,14 +156,7 @@ fn grants_and_passkeys_are_listed_and_ended_from_the_command_line() {
         redirect_uri: "http://localhost/callback".into(),
         challenge: "challenge".into(),
     };
-    let grants = [(); 3].map(|()| store.agree(&agreement, &key, now).unwrap().0);
-    let link = link(asked(&home, "passkey add"));
-    let (page, code) = link.split_once('#').unwrap();
-    assert_eq!(page, format!("{}/passkey", gateway.origin()));
-    let passkey = store
-        .add_passkey(code, b"one", &[4; 65], 0, &key, now)
-        .unwrap()
-        .unwrap();
+    let grants = [(); 3].map(|()| store.agree(&agreement, &key, now).unwrap().unwrap().0);
     asked(&home, "token create local").printed();
 
     let listed = asked(&home, "grant list").printed();
