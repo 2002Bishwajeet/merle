@@ -357,6 +357,8 @@ struct ServerResults {
 enum Undoable {
     /// One gesture's changes, a batch for each account and mailbox.
     Change(Vec<Undo>),
+    /// What the rules did to a folder.
+    Rules(Vec<Undo>),
     /// The draft waiting out its undo-send window.
     Send(u64),
     /// The draft scheduled to be sent later.
@@ -1790,6 +1792,18 @@ impl Inbox {
             }
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
+            MailEvent::RulesRan(run, stopped) => {
+                if let Some(error) = stopped {
+                    let problem = format!("The rules didn't get to all of the mail: {error}.");
+                    window.push_notification(problem, cx);
+                }
+                if run.changed > 0 {
+                    let done = format!("Rules changed {}", counted_messages(run.changed));
+                    self.offer_undo(Undoable::Rules(run.undo.clone()), done, window, cx);
+                } else if stopped.is_none() {
+                    push_status(window, "The rules had nothing to change", cx);
+                }
+            }
             MailEvent::Queued(draft) => {
                 self.end_send_window(*draft, window, cx);
                 push_status(window, QUEUED, cx);
@@ -2344,6 +2358,16 @@ impl Inbox {
                 let undone = undos.iter().map(|undo| mail.undo(undo, cx));
                 undone.fold(Ok(()), Result::and)
             }),
+            Undoable::Rules(undos) => {
+                let undoing = self.mail.update(cx, |mail, cx| mail.undo_rules(undos, cx));
+                cx.spawn_in(window, async move |this, cx| {
+                    let undone = undoing.await;
+                    this.update_in(cx, |_, window, cx| say_not_undone(undone, window, cx))
+                        .ok();
+                })
+                .detach();
+                Ok(())
+            }
             Undoable::Send(draft) | Undoable::Scheduled(draft) => {
                 match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
                     Ok(Some(draft)) => {
@@ -2378,9 +2402,7 @@ impl Inbox {
                     .update(cx, |mail, cx| mail.unsnooze(account, mailbox, thread, cx))
             }),
         };
-        if let Err(error) = undone {
-            window.push_notification(format!("That couldn't be undone: {error}."), cx);
-        }
+        say_not_undone(undone, window, cx);
     }
 
     /// Offers to take back the draft just sent until its undo-send window ends.
@@ -5844,6 +5866,12 @@ const QUEUED: &str = "Queued, will send when online";
 fn push_status(window: &mut Window, message: impl Into<SharedString>, cx: &mut App) {
     let toast = status_toast(window, message, cx);
     window.push_notification(toast, cx);
+}
+
+fn say_not_undone(undone: Result<(), String>, window: &mut Window, cx: &mut App) {
+    if let Err(error) = undone {
+        window.push_notification(format!("That couldn't be undone: {error}."), cx);
+    }
 }
 
 fn sending_in(seconds: u64) -> String {

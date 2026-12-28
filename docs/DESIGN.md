@@ -174,7 +174,7 @@ A new message opens in a panel over the window, so the message beside it stays r
 
 ## Settings
 
-It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area** (owner, 25 Dec 2026): Accounts, Appearance, Inbox, Notifications, Compose, Encryption, Agents, About. `Back to mail` stands in Compose's place, and Esc goes back too. The area's name is the view's title at 24/600.
+It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area** (owner, 25 Dec 2026): Accounts, Appearance, Inbox, Rules, Notifications, Compose, Encryption, Agents, About. `Back to mail` stands in Compose's place, and Esc goes back too. The area's name is the view's title at 24/600.
 
 **Every view opens on the thing itself**: the mail window, the notification, the key, what agents can do now. Its choices follow, then its switches.
 
@@ -211,6 +211,11 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - `Logos of companies`: "Asks the company's own domain, only when its mail proves it came from there." Off by default.
 - Junk mail: the filter on this computer, and trusting the server's; per account once there are several.
 - `Wait before downloading`, with its size.
+
+**Rules** (#163). "New Inbox mail goes through these from the top down, while Merle is running." Then a list per account, titled with it once there are several.
+- A row for each rule: its name over what it looks for and does ("From contains “invoice” · move to Receipts"), a toggle, and a menu with `Edit`, `Move up`, `Move down` and `Delete…`, which asks in a dialog. A rule whose folder is gone says "Its folder is gone" and does nothing until it is given another.
+- `Add rule` stands under the list, and beside it, once a rule is on, `Run now on` with a menu of the account's folders. What a run did is one toast with `Undo`; a run that changed nothing says so.
+- `Edit` and `Add rule` open the form in place, with one Save, since a rule counts once it is whole: the name, the account when there are several, `When` (all conditions or any of them) and `Do this`. A condition or action is a line of menus and a field that wraps when it is narrow, with a remove button at its end.
 
 **Notifications** ([picture](design/settings-notifications.webp)).
 - `What it shows`, three radios: `Sender and subject` ("An encrypted message shows only its sender"), `Sender only`, `Only that mail came`. Beside them a 372×200 desktop with the notification as it would look and the number on the icon.

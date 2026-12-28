@@ -2,14 +2,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use engine::{
-    Category, CategoryStore as _, Error, ImapSession, InboxChange, InboxChanges, Listed, Pop3Session,
-    SyncEvent,
+    Category, CategoryStore as _, Condition, Error, ImapSession, InboxChange, InboxChanges, Listed, Matches,
+    Operator, Pop3Session, Rule, RuleAction, SyncEvent, TextField,
 };
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
-use crate::inbox::{file_due, filter_inbox};
+use crate::inbox::{file_due, filter_inbox, run_rules_in, run_rules_now};
 use crate::{Report, Worker};
 
 /// What [`filter_inbox`] reports of a good message and one the trusted server calls junk that
@@ -363,5 +363,113 @@ fn filter_inbox_judges_new_pop3_mail_after_a_poll() {
     assert_eq!(
         (announced, held(MailboxRole::Inbox), held(MailboxRole::Junk)),
         (vec!["Lunch".to_owned()], 2, 1)
+    );
+}
+
+/// Does `action` to mail with an X-List header field of `list`.
+fn list_rule(account: AccountId, list: &str, action: RuleAction) -> Rule {
+    Rule {
+        account,
+        name: list.into(),
+        enabled: true,
+        matches: Matches::All,
+        conditions: vec![Condition::Text {
+            field: TextField::Header("X-List".into()),
+            operator: Operator::Is,
+            value: list.into(),
+        }],
+        actions: vec![action],
+    }
+}
+
+fn listed(list: &str) -> Vec<u8> {
+    format!("X-List: {list}\r\nFrom: <erin@example.net>\r\nSubject: {list}\r\nMessage-ID: <{list}@example.net>\r\n\r\nHi")
+        .into_bytes()
+}
+
+#[test]
+fn rules_run_on_new_mail_after_sync_before_it_is_announced() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let account = submission.account.id;
+    let server = FakeServer::new("demo1@example.org", "secret");
+    server.add_mailbox("Lists", None);
+    let connect = async || -> engine::Result<FakeSession> {
+        let mut imap = server.session();
+        imap.login("demo1@example.org", "secret").await?;
+        Ok(imap)
+    };
+    let (changes, changed) = unbounded_channel();
+    let (reports, mut reported) = unbounded_channel();
+    let wake = Notify::new();
+    let woken = runtime().block_on(async {
+        let mut imap = connect().await.unwrap();
+        engine::sync_account(&mut imap, &mut store, account, |_| {})
+            .await
+            .unwrap();
+        for (list, action) in [
+            ("moved", RuleAction::Move("Lists".into())),
+            ("read", RuleAction::MarkRead),
+        ] {
+            store.save_rule(None, list_rule(account, list, action)).unwrap();
+        }
+        let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
+        for list in ["moved", "read", "none"] {
+            server.deliver("INBOX", &listed(list)).unwrap();
+        }
+        engine::sync_account(&mut imap, &mut store, account, |_| {})
+            .await
+            .unwrap();
+        drop(store);
+        drop(changes);
+        let place = (&*profile.database, &profile.key);
+        filter_inbox(account, Some(connect), place, changed, &wake, &reports).await;
+        tokio::time::timeout(Duration::ZERO, wake.notified())
+            .await
+            .is_ok()
+    });
+    drop(reports);
+    let (mut announced, mut filtered) = (Vec::new(), 0);
+    while let Some(report) = reported.blocking_recv() {
+        match report {
+            Report::Inbox(InboxChange::Arrived(mail)) => {
+                announced.extend(mail.into_iter().map(|mail| (mail.subject.unwrap(), mail.seen)));
+            }
+            Report::Filtered => filtered += 1,
+            _ => {}
+        }
+    }
+    let left = [("read".to_owned(), true), ("none".to_owned(), false)];
+    assert_eq!((announced, filtered, woken), (left.to_vec(), 1, true));
+}
+
+#[test]
+fn run_now_applies_the_rules_to_a_chosen_folder() {
+    let (_directory, profile, mut store, server, _) = synced_with(&listed("old"));
+    let account = store.accounts().unwrap().remove(0).id;
+    let rule = list_rule(account, "old", RuleAction::Flag);
+    store.save_rule(None, rule).unwrap();
+    let inbox = store.mailboxes(account).unwrap().remove(0).0;
+    let place = (&*profile.database, &profile.key);
+    let (offline, online) = runtime().block_on(async {
+        let offline = run_rules_now(None, place, account, inbox).await;
+        let connect = async || -> engine::Result<FakeSession> {
+            let mut imap = server.session();
+            imap.login("demo1@example.org", "secret").await?;
+            Ok(imap)
+        };
+        (offline, run_rules_in(Some(connect), place, account, inbox).await)
+    });
+    let message = store
+        .message_at(inbox, engine::Uid::new(1).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            offline.0.changed,
+            online.0.changed,
+            online.1,
+            message.flags.flagged
+        ),
+        (0, 1, Ok(()), true)
     );
 }
