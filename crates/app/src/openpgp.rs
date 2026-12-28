@@ -624,7 +624,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use mail_mime::Draft;
     use mail_service::openpgp::recipient_key;
     use mail_smime::testing::{Ca, pkcs12};
@@ -781,6 +781,24 @@ mod tests {
         let identity = ca.issue(&owner.email);
         smime::import_pkcs12(store, &pkcs12(&identity, "pw"), "pw").unwrap();
         identity
+    }
+
+    /// Ann's messages to Bob, whose secret key and certificate are kept in `store`, each encrypted
+    /// and signed and showing the picture at `url`: one with OpenPGP, one with S/MIME.
+    pub(crate) fn encrypted_with_picture(store: &mut Store, url: &str) -> [Vec<u8>; 2] {
+        let ((_openpgp_dir, mut openpgp, _), (_smime_dir, mut smime)) = (with_key(&ann()), self::store());
+        let bob_key = mail_pgp::generate_key(&bob(), &mut Keys(store)).unwrap();
+        openpgp
+            .import_public_key("bob@example.org", &bob_key.to_bytes().unwrap())
+            .unwrap();
+        let ca = Ca::new("Test CA");
+        with_certificate(&mut smime, &ca, &ann());
+        let identity = with_certificate(store, &ca, &bob());
+        smime::keep(&mut smime, "bob@example.org", identity.certificate()).unwrap();
+        let (mut built, local) = draft(ann(), bob(), true, true);
+        built.rich = true;
+        built.written_html = format!(r#"<p>Meet at noon.</p><img src="{url}" width="40" height="40">"#);
+        [openpgp, smime].map(|mut sender| outgoing(&mut sender, &built, &local).unwrap())
     }
 
     #[test]

@@ -9675,6 +9675,73 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn real_encrypted_mail_loads_nothing_remote_from_a_sender_that_always_loads(
+        cx: &mut TestAppContext,
+    ) {
+        let (url, requests) = crate::reader::tests::missing_image_server();
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            // Unencrypted, as the control: it shows a request would be seen.
+            let plain = format!(
+                "From: ann@example.org\r\nSubject: Plans\r\nContent-Type: text/html\r\n\r\n\
+                 <img src=\"{url}\" width=\"40\" height=\"40\">\r\n"
+            );
+            let [openpgp, smime] = crate::openpgp::tests::encrypted_with_picture(store, &url);
+            for raw in [plain.into_bytes(), openpgp, smime] {
+                crate::demo::deliver(store, &raw).unwrap();
+            }
+        })
+        .await;
+        demo.mail
+            .update(cx, |mail, _| {
+                mail.set_loads_remote_content("ann@example.org", true)
+            })
+            .unwrap();
+        always_load_pictures(&demo, cx, true);
+        let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
+        let [plain, openpgp, smime] = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let account = mail.accounts()[0].account.id;
+            let uids = mail.store().uids(mailbox).unwrap();
+            let delivered: [Uid; 3] = *uids.last_chunk().unwrap();
+            delivered.map(|uid| MailKey {
+                account,
+                mailbox,
+                uid,
+            })
+        });
+        let seen = [openpgp, smime, plain].map(|key| {
+            demo.run(cx, &move |inbox, window, cx| inbox.open_message(key, window, cx));
+            // The pictures are asked for once the body is drawn.
+            for _ in 0..4 {
+                cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update(|cx| {
+                let reader = demo.inbox.read(cx).reader().read(cx);
+                assert_eq!(reader.key(), Some(key));
+                let (trust, remote_content) = reader.trust_and_remote_content();
+                let trust = trust.expect("the body was read");
+                (
+                    trust.encrypted,
+                    trust.undecryptable.is_none(),
+                    remote_content,
+                    requests.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            })
+        });
+        assert_eq!(
+            seen,
+            [
+                (true, true, true, 0),
+                (true, true, true, 0),
+                (false, true, true, 1)
+            ]
+        );
+    }
+
     /// A window over two demo accounts, with a message to an alias of the second newer than any
     /// other, which it returns, and the unified Inbox shown.
     async fn unified_inbox(
