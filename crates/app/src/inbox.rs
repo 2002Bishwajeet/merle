@@ -517,8 +517,6 @@ impl Inbox {
             reader
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
-        // The window opening counts as use, and so does each key and each pointer move, click or scroll
-        // in it (`use_probe`).
         let used = mail.downgrade();
         let typed = cx.intercept_keystrokes(move |_, _, cx| {
             used.update(cx, Mail::window_used).ok();
@@ -5672,7 +5670,6 @@ impl Inbox {
     }
 }
 
-/// A rule between a toolbar's groups, with `beside` on both sides.
 /// Tells the mail that the window is in use, for each pointer move, click and scroll in it, wherever it
 /// lands: a zero-size element that listens to the whole window. Keys are heard in [`Inbox::new`].
 fn use_probe(mail: WeakEntity<Mail>) -> impl IntoElement {
@@ -5694,6 +5691,7 @@ fn use_probe(mail: WeakEntity<Mail>) -> impl IntoElement {
     .absolute()
 }
 
+/// A rule between a toolbar's groups, with `beside` on both sides.
 fn toolbar_rule(beside: Pixels) -> AnyElement {
     Separator::vertical()
         .h(TextRole::Meta.line_height())

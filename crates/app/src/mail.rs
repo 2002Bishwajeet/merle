@@ -1500,7 +1500,6 @@ impl Mail {
         if self.resting.is_some() {
             return;
         }
-        // One timer, which looks at `used_at` when it ends, so that input costs no more than the line above.
         self.resting = Some(cx.spawn(async move |this, cx| {
             let mut wait = memory::REST;
             loop {
@@ -1522,8 +1521,9 @@ impl Mail {
         if unused < memory::REST {
             return Some(memory::REST - unused);
         }
-        // A sync or a send keeps the mail busy; reports since the last quiet leave `giving_back` set.
-        if self.busy() || self.giving_back.is_some() || Arc::strong_count(&self.importing) > 1 {
+        let reported_lately = self.giving_back.is_some();
+        let importing = Arc::strong_count(&self.importing) > 1;
+        if self.busy() || reported_lately || importing {
             return Some(memory::QUIET);
         }
         self.resting = None;
