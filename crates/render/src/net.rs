@@ -484,6 +484,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
     use std::sync::Weak;
+    use std::sync::TryLockError;
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
@@ -1198,6 +1199,30 @@ mod tests {
             (1, true, true),
             "{refused}"
         );
+    }
+
+    /// Notes whether the styles lock was held while it parsed.
+    struct SeesStyles(Arc<Fetcher>, Arc<Mutex<Vec<bool>>>);
+
+    impl NetHandler for SeesStyles {
+        fn bytes(self: Box<Self>, _: String, _: Bytes) {
+            let held = matches!(self.0.styles.try_lock(), Err(TryLockError::WouldBlock));
+            self.1.lock().unwrap().push(held);
+        }
+    }
+
+    /// Unlocked, a handler parsing while the document applies an imported sheet panics in
+    /// Stylo's `AtomicRefCell` (#133).
+    #[test]
+    fn handlers_parse_with_the_documents_styles_locked() {
+        let (url, _) = image_server(&GREEN_PNG, Duration::ZERO);
+        let net = remote_net(&[url], Arc::default(), AbortSignal::default());
+        let held = Arc::new(Mutex::new(Vec::new()));
+        fetch_all(&net, 1, || {
+            Box::new(SeesStyles(Arc::clone(&net.fetcher), Arc::clone(&held)))
+        });
+        wait_until(|| net.in_flight() == 0);
+        assert_eq!(*held.lock().unwrap(), [true]);
     }
 
     #[test]
