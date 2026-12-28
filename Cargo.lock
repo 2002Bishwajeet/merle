@@ -427,9 +427,11 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "cargo-packager-updater",
+ "criterion",
  "dirs 6.0.0",
  "engine",
  "fixture",
+ "futures-util",
  "gpui-kit",
  "gpui-pre-apple",
  "gpui-pre-d3d11",
@@ -6296,6 +6298,7 @@ name = "mail-mime"
 version = "0.2.0-alpha.4"
 dependencies = [
  "ammonia",
+ "criterion",
  "engine",
  "html2text",
  "html5ever 0.40.1",
@@ -6477,6 +6480,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "chacha20poly1305",
+ "criterion",
  "dirs 6.0.0",
  "engine",
  "fixture",

@@ -64,6 +64,8 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Reads D-Bus signals as they come (src/desktop/linux.rs).
+futures-util = { version = "0.3", default-features = false }
 # GPUI's own window and renderer crates, here and for the other systems below, to let go of what a
 # minimised window draws with: our copies in third_party/, as GPUI has no call for it.
 gpui-pre-linux = { version = "0.3", default-features = false }
@@ -102,6 +104,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
+criterion.workspace = true
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
@@ -127,6 +130,13 @@ tokio = { version = "1", features = ["io-util", "rt"] }
 # Empty off their system. Cargo can test our copies in third_party/ on Linux only when something here depends on them.
 gpui-pre-apple = "0.3"
 gpui-pre-d3d11 = "0.3"
+# Stands in for the desktop portal without a message bus.
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro"] }
+zbus = { version = "6", default-features = false, features = ["p2p"] }
+
+[[bench]]
+name = "scroll"
+harness = false
 
 [lints]
 workspace = true

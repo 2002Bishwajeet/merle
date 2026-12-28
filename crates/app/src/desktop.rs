@@ -216,7 +216,10 @@ pub fn start(cx: &mut App) {
     })
     .detach();
     #[cfg(target_os = "linux")]
-    linux::spawn_tray(requests, cx);
+    {
+        linux::spawn_tray(requests, cx);
+        linux::heed_memory_warnings(cx);
+    }
     #[cfg(windows)]
     windows::start(requests, cx);
 }

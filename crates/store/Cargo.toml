@@ -33,6 +33,7 @@ thiserror = "2"
 zeroize = "1"
 
 [dev-dependencies]
+criterion.workspace = true
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 imap = { path = "../imap" }
@@ -44,6 +45,14 @@ proptest.workspace = true
 # Reads the database decrypted, page by page.
 rusqlite = { version = "0.43", default-features = false, features = ["serialize"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[[bench]]
+name = "fixture_envelopes"
+harness = false
+
+[[bench]]
+name = "search"
+harness = false
 
 [lints]
 workspace = true

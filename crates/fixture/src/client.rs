@@ -116,3 +116,33 @@ impl Imap {
 fn literal_size(line: &str) -> Option<usize> {
     line.strip_suffix('}')?.rsplit_once('{')?.1.parse().ok()
 }
+
+/// The `n`th small message to fill a mailbox with.
+pub fn message(n: usize) -> Vec<u8> {
+    format!(
+        "From: Load <load@rust-mail.test>\r\nTo: Bob <bob@rust-mail.test>\r\n\
+         Subject: Load {n}\r\nMessage-ID: <load-{n}@rust-mail.test>\r\n\r\nBody {n}\r\n"
+    )
+    .into_bytes()
+}
+
+/// Appends `messages` to the INBOX of `account` in one MULTIAPPEND (RFC 3502) with LITERAL+
+/// (RFC 7888) literals: the fixture refuses thousands of separate APPENDs a minute. Panics if it
+/// refuses.
+pub fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
+    let mut command = b"b APPEND INBOX".to_vec();
+    for message in messages {
+        command.extend(format!(" {{{}+}}\r\n", message.len()).as_bytes());
+        command.extend(message);
+    }
+    command.extend(b"\r\n");
+    let mut conn = Imap::login(account).conn;
+    conn.write(&command).expect("append");
+    let status = loop {
+        let line = conn.line().expect("an answer to the append");
+        if let Some(status) = line.strip_prefix("b ") {
+            break status.to_owned();
+        }
+    };
+    assert!(status.starts_with("OK"), "APPEND: {status}");
+}
