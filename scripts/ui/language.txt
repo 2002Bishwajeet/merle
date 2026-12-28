@@ -9,6 +9,7 @@ agent-send
 wait-idle
 click reject-agent-send
 wait-idle
+wait 500
 expect-gone agent-send
 language en-XA
 wait 500
@@ -42,6 +43,10 @@ screenshot language-05-inbox-light.png
 scroll settings-view/Inbox 2000
 wait 300
 screenshot language-05b-inbox-end-light.png
+click settings/Rules
+click add-rule-1
+wait 300
+screenshot language-05c-rule-light.png
 click settings/Notifications
 wait 300
 screenshot language-06-notifications-light.png

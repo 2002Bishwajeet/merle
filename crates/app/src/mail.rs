@@ -15,8 +15,8 @@ use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, AttachedFile, Attendance, Category, Credential, Error,
     IconNumber, Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
-    Messages, Protocol, Provider, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode,
-    UidValidity, Undo, Wake, is_valid_email,
+    Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
+    TlsMode, UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
@@ -25,8 +25,8 @@ use image::RgbaImage;
 use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, runtime, staged,
-    wait_for, wait_for_rounds, write_kept,
+    BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
+    runtime, staged, wait_for, wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
@@ -278,6 +278,8 @@ pub enum MailEvent {
     /// The server refused a change, which is undone at the next sync, or a mailbox didn't sync: a
     /// sentence saying which and why.
     Problem(String),
+    /// [`Mail::run_rules`] ended: what the rules did, and why they didn't get to all of the mail.
+    RulesRan(RuleRun, Option<String>),
     /// The SMTP server accepted the message written as this draft.
     Sent(u64),
     /// This draft can't go now: it waits for the server to be back.
@@ -474,6 +476,8 @@ pub struct Mail {
     announced_waiting: HashSet<u64>,
     /// Removed accounts whose mail is still being deleted from the store.
     removing: HashSet<AccountId>,
+    /// Rules running on a folder.
+    ruling: Option<Task<()>>,
     runtime: Option<Runtime>,
     reports: UnboundedSender<Report>,
     /// Every account's server search goes to this server instead, logged in as `ada` with the
@@ -556,6 +560,7 @@ impl Mail {
                 sending: HashSet::new(),
                 announced_waiting: HashSet::new(),
                 removing: HashSet::new(),
+                ruling: None,
                 runtime: None,
                 reports,
                 #[cfg(test)]
@@ -983,6 +988,7 @@ impl Mail {
             || self.fetches.values().any(|fetch| matches!(fetch, Fetch::Pending))
             || !self.sending.is_empty()
             || !self.removing.is_empty()
+            || self.ruling.is_some()
             || self.owes_report
     }
 
@@ -1118,6 +1124,73 @@ impl Mail {
         self.save_drafts_back_from_trash(cx);
         self.changed(undo.account, cx);
         Ok(())
+    }
+
+    /// Applies `change` to the rules in the store.
+    pub fn change_rules(
+        &mut self,
+        change: impl FnOnce(&mut Store) -> mail_store::Result<()>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        change(&mut self.store).map_err(said)?;
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn running_rules(&self) -> bool {
+        self.ruling.is_some()
+    }
+
+    /// Runs the rules of `account` on the mail in `folder`, off the UI thread and unless some run
+    /// already. [`MailEvent::RulesRan`] says what they did.
+    pub fn run_rules(&mut self, account: AccountId, folder: MailboxId, cx: &mut Context<Self>) {
+        if self.ruling.is_some() {
+            return;
+        }
+        let login = self.worker(account).map(|worker| worker.login().clone());
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let running = async move { run_rules_now(login, (&database, &key), account, folder).await };
+        let runtime = self.runtime.get_or_insert_with(runtime);
+        #[cfg(test)]
+        let running = std::future::ready(Ok::<_, tokio::task::JoinError>(runtime.block_on(running)));
+        #[cfg(not(test))]
+        let running = runtime.spawn(running);
+        self.ruling = Some(cx.spawn(async move |this, cx| {
+            let (run, stopped) = match running.await {
+                Ok((run, ended)) => (run, ended.err().map(said)),
+                Err(error) => (RuleRun::default(), Some(said(error))),
+            };
+            this.update(cx, |mail, cx| {
+                mail.ruling = None;
+                mail.changed(account, cx);
+                cx.emit(MailEvent::RulesRan(run, stopped));
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Takes back what a run of the rules did, off the UI thread: it may be a whole folder's mail.
+    pub fn undo_rules(&mut self, undos: Vec<Undo>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let accounts: HashSet<AccountId> = undos.iter().map(|undo| undo.account).collect();
+        let bodies = self.bodies();
+        let undoing = cx.background_spawn(async move {
+            bodies.with_store(|store| {
+                let undone = undos.iter().map(|undo| store.undo(undo));
+                undone.fold(Ok(()), Result::and).map_err(said)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let undone = undoing.await;
+            this.update(cx, |mail, cx| {
+                mail.save_drafts_back_from_trash(cx);
+                for account in accounts {
+                    mail.changed(account, cx);
+                }
+            })
+            .ok();
+            undone
+        })
     }
 
     /// Wakes `account`'s worker to replay the queue, and tells the UI.

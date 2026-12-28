@@ -15,6 +15,7 @@ mod identities;
 mod inbox;
 mod notifications;
 mod own_keys;
+mod rules;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -116,6 +117,7 @@ pub enum Area {
     Accounts,
     Appearance,
     Inbox,
+    Rules,
     Notifications,
     Compose,
     Encryption,
@@ -124,10 +126,11 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Accounts,
         Self::Appearance,
         Self::Inbox,
+        Self::Rules,
         Self::Notifications,
         Self::Compose,
         Self::Encryption,
@@ -141,6 +144,7 @@ impl Area {
             Self::Accounts => text!("accounts.title"),
             Self::Appearance => text!("appearance.title"),
             Self::Inbox => text!("mailbox.inbox"),
+            Self::Rules => text!("rules.title"),
             Self::Notifications => text!("notifications.title"),
             Self::Compose => text!("sidebar.compose"),
             Self::Encryption => text!("encryption.title"),
@@ -155,6 +159,7 @@ impl Area {
             Self::Accounts => "Accounts",
             Self::Appearance => "Appearance",
             Self::Inbox => "Inbox",
+            Self::Rules => "Rules",
             Self::Notifications => "Notifications",
             Self::Compose => "Compose",
             Self::Encryption => "Encryption",
@@ -168,6 +173,7 @@ impl Area {
             Self::Accounts => IconName::CircleUser,
             Self::Appearance => IconName::Palette,
             Self::Inbox => IconName::Inbox,
+            Self::Rules => IconName::ListFilter,
             Self::Notifications => IconName::Bell,
             Self::Compose => IconName::SquarePen,
             Self::Encryption => IconName::Lock,
@@ -202,6 +208,7 @@ pub struct SettingsScreen {
     /// The account that is open in Accounts.
     account: Option<accounts::OpenAccount>,
     identity: Option<identities::IdentityForm>,
+    rule: Option<rules::RuleForm>,
     keys: Vec<PublicKey>,
     /// When the last backup of each of `keys` was written.
     backups: HashMap<Fingerprint, SystemTime>,
@@ -299,6 +306,7 @@ impl SettingsScreen {
             rows: HashMap::new(),
             account: None,
             identity: None,
+            rule: None,
             keys: Vec::new(),
             backups: HashMap::new(),
             certificates: Vec::new(),
@@ -338,6 +346,7 @@ impl SettingsScreen {
         self.widening = None;
         self.extras_open = false;
         self.identity = None;
+        self.rule = None;
         self.key_opened = false;
         self.key_form = None;
         self.keys_note = None;
@@ -518,6 +527,7 @@ impl Render for SettingsScreen {
             Area::Accounts => self.accounts(window, cx),
             Area::Appearance => self.appearance(cx),
             Area::Inbox => self.inbox(window, cx),
+            Area::Rules => self.rules(cx),
             Area::Notifications => self.notifications(cx),
             Area::Compose => self.compose(cx),
             Area::Encryption => self.encryption(cx),
@@ -765,6 +775,190 @@ mod tests {
         with_pop3.show(Area::Inbox, cx);
         let pop3 = pop3.unwrap().0;
         assert!(with_pop3.find(&format!("junk-filter-{pop3}"), cx).is_some());
+    }
+
+    /// The rules of `account` in the store, and the id of each.
+    fn rules_of(opened: &Opened, account: AccountId, cx: &mut TestAppContext) -> Vec<(u64, engine::Rule)> {
+        let rules = cx.update(|cx| opened.mail.read(cx).store().rules(account).unwrap());
+        rules.into_iter().map(|(id, rule)| (id.0, rule)).collect()
+    }
+
+    fn rule(account: AccountId, name: &str, sender: &str, action: engine::RuleAction) -> engine::Rule {
+        engine::Rule {
+            account,
+            name: name.into(),
+            enabled: true,
+            matches: engine::Matches::All,
+            conditions: vec![engine::Condition::Text {
+                field: engine::TextField::From,
+                operator: engine::Operator::Contains,
+                value: sender.into(),
+            }],
+            actions: vec![action],
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn rules_are_written_and_edited_in_a_form_that_says_what_is_missing(cx: &mut TestAppContext) {
+        let mut account = AccountId(0);
+        let opened = open_settings(cx, |store| account = crate::demo::seed(store, 0).unwrap()).await;
+        opened.show(Area::Rules, cx);
+        opened.click(&format!("add-rule-{}", account.0), cx);
+        opened.input("Big reports", cx);
+        opened.click("rule-condition-0-value", cx);
+        opened.input("grace@", cx);
+        opened.click("add-condition", cx);
+        opened.click("rule-condition-1-field", cx);
+        opened.click("rule-condition-1-field-4", cx);
+        opened.click("rule-condition-1-value", cx);
+        opened.input("huge", cx);
+        opened.click("finish-rule", cx);
+        let no_size = opened.says("rule-error", cx);
+        opened.click("rule-condition-1-value", cx);
+        for _ in 0..4 {
+            opened.press("backspace", cx);
+        }
+        opened.input("5 MB", cx);
+        opened.press("enter", cx);
+        let no_folder = opened.says("rule-error", cx);
+        opened.click("rule-action-0-folder", cx);
+        opened.click("rule-action-0-folder-Archive", cx);
+        opened.click("add-action", cx);
+        opened.click("rule-action-1-deed", cx);
+        opened.click("rule-action-1-deed-4", cx);
+        opened.click("rule-action-1-tag", cx);
+        opened.input("work", cx);
+        opened.press("enter", cx);
+        assert_eq!(
+            (no_size, no_folder, opened.find("rule-name", cx).is_some()),
+            (
+                Some("Write a size as 500 KB or 5 MB.".into()),
+                Some(engine::RuleRefused::NoFolder.to_string()),
+                false
+            )
+        );
+        let mut written = rule(
+            account,
+            "Big reports",
+            "grace@",
+            engine::RuleAction::Move("Archive".into()),
+        );
+        written
+            .conditions
+            .push(engine::Condition::LargerThan(5 * 1024 * 1024));
+        written.actions.push(engine::RuleAction::Tag("work".into()));
+        let kept = rules_of(&opened, account, cx);
+        let id = kept[0].0;
+        assert_eq!(kept, [(id, written.clone())]);
+        assert_eq!(
+            opened.says(&format!("rule-{id}"), cx).as_deref(),
+            Some("From contains \u{201c}grace@\u{201d} and Over 5 MB \u{b7} move to Archive, tag work")
+        );
+
+        opened.click(&format!("rule-menu-{id}"), cx);
+        opened.click(&format!("edit-rule-{id}"), cx);
+        opened.click("rule-matches", cx);
+        opened.click("rule-matches-1", cx);
+        opened.click("rule-condition-1-remove", cx);
+        opened.click("rule-action-0-remove", cx);
+        opened.click("finish-rule", cx);
+        written.matches = engine::Matches::Any;
+        written.conditions.pop();
+        written.actions.remove(0);
+        assert_eq!(rules_of(&opened, account, cx), [(id, written)]);
+    }
+
+    #[gpui_kit::test]
+    async fn rules_are_turned_off_moved_and_deleted_in_the_list_of_their_account(cx: &mut TestAppContext) {
+        let mut accounts = [AccountId(0); 2];
+        let opened = open_settings(cx, |store| {
+            accounts = accounts.map(|_| crate::demo::seed(store, 0).unwrap());
+            for (account, name) in [(0, "First"), (0, "Second"), (1, "Other")] {
+                let rule = rule(accounts[account], name, "ada", engine::RuleAction::Flag);
+                store.save_rule(None, rule).unwrap();
+            }
+        })
+        .await;
+        opened.show(Area::Rules, cx);
+        let listed = |cx: &mut TestAppContext| {
+            accounts.map(|account| {
+                let rules = rules_of(&opened, account, cx).into_iter();
+                rules
+                    .map(|(_, rule)| (rule.name, rule.enabled))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let on = |name: &str| (name.to_owned(), true);
+        let [first, second] = [0, 1].map(|at| rules_of(&opened, accounts[0], cx)[at].0);
+        opened.click(&format!("rule-on-{first}"), cx);
+        opened.click(&format!("rule-menu-{first}"), cx);
+        opened.click(&format!("lower-rule-{first}"), cx);
+        assert_eq!(
+            listed(cx),
+            [vec![on("Second"), ("First".into(), false)], vec![on("Other")]]
+        );
+        opened.click(&format!("rule-menu-{second}"), cx);
+        opened.click(&format!("delete-rule-{second}"), cx);
+        let asked = listed(cx)[0].len();
+        opened.click("ok", cx);
+        assert_eq!(
+            (asked, listed(cx)),
+            (2, [vec![("First".into(), false)], vec![on("Other")]])
+        );
+        let run = accounts.map(|account| opened.find(&format!("run-rules-{}", account.0), cx).is_some());
+        assert_eq!(
+            run,
+            [false, true],
+            "only an account with a rule that is on runs any"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn rules_run_now_on_the_folder_picked_and_can_be_taken_back(cx: &mut TestAppContext) {
+        let mut account = AccountId(0);
+        let opened = open_settings(cx, |store| {
+            account = crate::demo::seed(store, 0).unwrap();
+            let archive = engine::RuleAction::Move("Archive".into());
+            store.save_rule(None, rule(account, "All", "@", archive)).unwrap();
+        })
+        .await;
+        opened.show(Area::Rules, cx);
+        let folder = |role| {
+            move |cx: &mut TestAppContext, opened: &Opened| {
+                cx.update(|cx| {
+                    let store = opened.mail.read(cx).store();
+                    let folders = store.mailboxes(account).unwrap();
+                    let (id, _) = folders
+                        .into_iter()
+                        .find(|(_, folder)| folder.role == Some(role))
+                        .unwrap();
+                    (id, store.message_count(id).unwrap())
+                })
+            }
+        };
+        let (inbox, archive) = (
+            folder(engine::MailboxRole::Inbox),
+            folder(engine::MailboxRole::Archive),
+        );
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _listening = cx.update(|cx| {
+            let ran = ran.clone();
+            cx.subscribe(&opened.mail, move |_, event: &crate::mail::MailEvent, _| {
+                if let crate::mail::MailEvent::RulesRan(run, stopped) = event {
+                    ran.borrow_mut().push((run.clone(), stopped.clone()));
+                }
+            })
+        });
+        let (id, mail) = inbox(cx, &opened);
+        opened.click(&format!("run-rules-{}", account.0), cx);
+        opened.click(&format!("run-rules-{}-{}", account.0, id.0), cx);
+        let moved = (inbox(cx, &opened).1, archive(cx, &opened).1);
+        let (run, stopped) = ran.borrow_mut().pop().expect("the run says how it ended");
+        assert_eq!((moved, run.changed, stopped), ((0, mail), mail, None));
+
+        let undoing = opened.mail.update(cx, |mail, cx| mail.undo_rules(run.undo, cx));
+        assert_eq!(undoing.await, Ok(()));
+        assert_eq!((inbox(cx, &opened).1, archive(cx, &opened).1), (mail, 0));
     }
 
     #[gpui_kit::test]

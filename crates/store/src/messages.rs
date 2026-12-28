@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
@@ -269,6 +269,10 @@ impl Store {
             && old != new.uid_validity.get()
         {
             empty_mailbox(&tx, MailboxId(id))?;
+            tx.execute(
+                "UPDATE mailboxes SET ruled_up_to = history_below - 1 WHERE id = ?1",
+                [id],
+            )?;
         }
         let id = tx.query_row(
             "INSERT INTO mailboxes (account_id, name, delimiter, role, uid_validity, uid_next,
@@ -366,7 +370,7 @@ impl Store {
 
     pub(crate) fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()> {
         self.conn.execute(
-            "UPDATE mailboxes SET history_below = ?2 WHERE id = ?1",
+            "UPDATE mailboxes SET history_below = ?2, ruled_up_to = coalesce(ruled_up_to, ?2 - 1) WHERE id = ?1",
             params![mailbox.0, below.map(Uid::get)],
         )?;
         Ok(())
@@ -406,15 +410,17 @@ impl Store {
         let queued = queued_on(&tx, mailbox)?;
         let mut changes: HashMap<Uid, Vec<(StoreMode, &Flags)>> = HashMap::new();
         for action in &queued {
-            if let Action::Flag {
-                messages,
-                mode,
-                flags,
-            } = action
-            {
-                for &uid in &messages.uids {
-                    changes.entry(uid).or_default().push((*mode, flags));
-                }
+            let (messages, mode, flags) = match action {
+                Action::Flag {
+                    messages,
+                    mode,
+                    flags,
+                } => (messages, *mode, flags),
+                Action::Unflag { messages, flags, .. } => (messages, StoreMode::Remove, flags),
+                _ => continue,
+            };
+            for &uid in &messages.uids {
+                changes.entry(uid).or_default().push((mode, flags));
             }
         }
         let mut gone = Vec::new();
@@ -744,6 +750,8 @@ fn add_messages(
     let (account, name, role) = owner(tx, mailbox)?;
     let mut ids = Vec::with_capacity(messages.len());
     let mut moved = Vec::new();
+    // A move of several copies of a message leaves one copy here to stand for them all.
+    let mut settled = HashSet::new();
     for message in messages {
         let envelope = &message.envelope;
         if let Some(id) = copy_at(tx, mailbox, message.uid)? {
@@ -758,7 +766,10 @@ fn add_messages(
                          AND uid IS NULL",
                     )?
                     .execute(params![mailbox.0, id])?;
-                (id, placeholders > 0)
+                if placeholders > 0 {
+                    settled.insert(id);
+                }
+                (id, settled.contains(&id))
             }
             None => (new_message(tx, account, envelope)?, false),
         };
@@ -768,7 +779,7 @@ fn add_messages(
             junk_due(tx, mailbox, message.uid, id)?;
         }
         contacts::record_envelope(tx, (&name, role), envelope)?;
-        insert_copy(tx, id, mailbox, message)?;
+        insert_copy(tx, id, mailbox, message, settles_move)?;
         ids.push(MessageId(id));
     }
     Ok((ids, moved))
@@ -816,7 +827,7 @@ pub(crate) fn add_own_message(
     let (account, name, role) = owner(tx, mailbox)?;
     let id = new_message(tx, account, &message.envelope)?;
     contacts::record_envelope(tx, (&name, role), &message.envelope)?;
-    insert_copy(tx, id, mailbox, message)?;
+    insert_copy(tx, id, mailbox, message, false)?;
     Ok(MessageId(id))
 }
 
@@ -906,10 +917,17 @@ pub(crate) fn copy_at(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<
         .optional()?)
 }
 
-fn insert_copy(tx: &Transaction, id: u64, mailbox: MailboxId, message: &MessageSummary) -> Result<()> {
+/// Stores a copy of message `id`; `moved` when a queued move put it in `mailbox`.
+fn insert_copy(
+    tx: &Transaction,
+    id: u64,
+    mailbox: MailboxId,
+    message: &MessageSummary,
+    moved: bool,
+) -> Result<()> {
     tx.prepare_cached(
-        "INSERT INTO mailbox_messages (message_id, mailbox_id, uid, modseq, flags, keywords)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO mailbox_messages (message_id, mailbox_id, uid, modseq, flags, keywords, ruled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?
     .execute(params![
         id,
@@ -918,6 +936,7 @@ fn insert_copy(tx: &Transaction, id: u64, mailbox: MailboxId, message: &MessageS
         message.modseq.map(ModSeq::get),
         flag_bits(&message.flags),
         message.flags.keywords.join(" "),
+        moved,
     ])?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! The engine's and the store's errors and refusals in words, in the language in use. Their own `Display` is
 //! English, for logs and agents.
 
-use engine::{Action, Error, Refusal, StoreMode, TabRefused};
+use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
 use mail_pgp::Unusable;
 use mail_service::{Stopped, Unprotected};
@@ -67,6 +67,11 @@ pub(crate) fn refused(action: &Action, error: &Error) -> SharedString {
             }
         }
         Action::Move { messages, to } => plural!("refused.move", messages.uids.len(), to = to, why = why),
+        Action::Copy { messages, to } => plural!("refused.copy", messages.uids.len(), to = to, why = why),
+        Action::Uncopy {
+            from, message_ids, ..
+        } => plural!("refused.uncopy", message_ids.len(), from = from, why = why),
+        Action::Unflag { messages, .. } => plural!("refused.flags_back", messages.uids.len(), why = why),
         Action::MoveBack { message_ids, to, .. } => {
             plural!("refused.move_back", message_ids.len(), to = to, why = why)
         }
@@ -123,6 +128,23 @@ impl Said for TabRefused {
     }
 }
 
+impl Said for RuleRefused {
+    fn said(&self) -> String {
+        match self {
+            Self::NoName => text!("rules.refused.no_name"),
+            Self::NoConditions => text!("rules.refused.no_conditions"),
+            Self::EmptyCondition => text!("rules.refused.empty_condition"),
+            Self::BadHeader(header) => text!("rules.refused.bad_header", header = header),
+            Self::NoActions => text!("rules.refused.no_actions"),
+            Self::NoFolder => text!("rules.refused.no_folder"),
+            Self::BadTag(tag) => text!("rules.refused.bad_tag", tag = tag),
+            Self::TwoPlaces => text!("rules.refused.two_places"),
+            Self::Deleted => text!("rules.refused.deleted"),
+        }
+        .into()
+    }
+}
+
 impl Said for PasswordError {
     fn said(&self) -> String {
         match self {
@@ -149,6 +171,7 @@ impl Said for mail_store::Error {
             Self::Irreversible => text!("store.irreversible"),
             Self::InUse { holder, pid } => text!("store.in_use", holder = holder, pid = pid),
             Self::Tab(refused) => return refused.said(),
+            Self::Rule(refused) => return refused.said(),
             Self::Password(error) => return error.said(),
             Self::NoSuchSecret(account) => text!("store.no_password", account = account),
             Self::NoProfileDirectory => text!("store.no_directory"),
@@ -299,11 +322,12 @@ mod tests {
     #[test]
     fn errors_are_told_in_the_language_in_use() {
         let detail = || "refused".to_owned();
-        let errors: [(String, &dyn Said); 9] = [
+        let errors: [(String, &dyn Said); 10] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
             (TabRefused::TooManyRules.to_string(), &TabRefused::TooManyRules),
+            (RuleRefused::NoFolder.to_string(), &RuleRefused::NoFolder),
             (PasswordError::Sealed.to_string(), &PasswordError::Sealed),
             (
                 mail_store::Error::Irreversible.to_string(),

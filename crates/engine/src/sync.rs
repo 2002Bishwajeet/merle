@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::bodies::Isolating;
 use crate::{
     AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
-    MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
-    WantedBody, cancel_draft, replay,
+    MessageId, MessageSummary, Messages, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange,
+    UidValidity, WantedBody, cancel_draft, replay,
 };
 
 #[cfg(any(test, feature = "testing"))]
@@ -136,7 +136,8 @@ pub trait LocalStore {
     /// off the next attempt until `retry_at`.
     fn body_failed(&mut self, message: MessageId, failures: u32, retry_at: SystemTime) -> Result<()>;
 
-    /// The oldest action queued for `account`, leaving out draft saves kept as failed.
+    /// The oldest action queued for `account`, leaving out draft saves kept as failed. An
+    /// [`Action::Uncopy`] comes with what [`copied`](LocalStore::copied) recorded of its copy.
     fn next_action(&self, account: AccountId) -> Result<Option<Queued>>;
 
     /// Marks `id` as being made on the server, so an undo reverses it from then on rather than
@@ -145,13 +146,17 @@ pub trait LocalStore {
 
     fn dequeue(&mut self, id: u64) -> Result<()>;
 
+    /// Dequeues `id`, an [`Action::Copy`], and records `copies`, those it made on the server, so that
+    /// undoing it deletes no other.
+    fn copied(&mut self, id: u64, copies: &Messages) -> Result<()>;
+
     /// Records that the server turned `id` away for now `deferrals` times, and holds it back
     /// until `retry_at`.
     fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()>;
 
     /// Takes `id`, which the server refused for `error`, off the queue. A draft save stays, kept
     /// as failed with its message and `error` so the draft isn't lost. A move's messages return
-    /// from its target to their mailbox and UIDs.
+    /// from its target to their mailbox and UIDs, and a renamed folder gets its old name back.
     fn give_up(&mut self, id: u64, error: &Error) -> Result<()>;
 
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records
@@ -347,7 +352,7 @@ async fn update(
     let owed = store.full_compare_owed(id)?;
     let compare = if owed { Compare::All } else { compare };
     let cached = mailbox.sync;
-    let (state, vanished) = match cached.and_then(|c| Some((c.uid_validity, c.highest_modseq?))) {
+    let (mut state, vanished) = match cached.and_then(|c| Some((c.uid_validity, c.highest_modseq?))) {
         Some((uid_validity, modseq)) => imap.select_qresync(&mailbox.name, uid_validity, modseq).await?,
         None => (imap.select(&mailbox.name).await?, None),
     };
@@ -383,6 +388,7 @@ async fn update(
             let arrived = state.uid_next.get().saturating_sub(uid_next.get()) as usize;
             let new = if arrived > NEW_UIDS_UNLISTED {
                 let mut server = imap.list_uids().await?;
+                include_late(&mut state, &server);
                 server.retain(|&uid| uid >= uid_next);
                 unstored_batches(&server, &local)
             } else {
@@ -392,6 +398,7 @@ async fn update(
         }
         _ => {
             let server = imap.list_uids().await?;
+            include_late(&mut state, &server);
             let gone = missing_from(&server, &local);
             let history_below = store.history_below(id)?;
             let above = history_below.map_or(0, |below| server.partition_point(|&uid| uid < below));
@@ -449,6 +456,16 @@ async fn update(
         store.set_full_compare_owed(id, false)?;
     }
     store.settle_moves(id)
+}
+
+/// Brings `state`, from a SELECT, up to the UIDs in `listed` after it: mail that came in between is
+/// stored with the rest, so UIDNEXT must be past it.
+fn include_late(state: &mut SyncState, listed: &[Uid]) {
+    let Some(&last) = listed.last().filter(|&&last| last >= state.uid_next) else {
+        return;
+    };
+    state.uid_next = last.get().checked_add(1).and_then(Uid::new).unwrap_or(last);
+    state.message_count = u32::try_from(listed.len()).unwrap_or(u32::MAX);
 }
 
 struct History {

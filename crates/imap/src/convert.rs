@@ -4,9 +4,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, HeaderMarks, Mailbox, MailboxRole,
-    MessageStructure, MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange,
-    UidValidity, header_fields, list_id,
+    MessageStructure, MessageSummary, Messages, ModSeq, Query, Result, Section, SyncState, Term, Uid,
+    UidRange, UidValidity, header_fields, list_id,
 };
+use io_imap::rfc3501::copy::ImapCopyUid;
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
 use io_imap::types::core::{AString, Atom, IString, NString, NString8, QuotedChar, Vec1};
@@ -243,6 +244,22 @@ pub(crate) fn uid_ranges(ranges: &[RangeInclusive<NonZeroU32>]) -> Vec<UidRange>
         .iter()
         .filter_map(|range| UidRange::new(Uid::new(range.start().get())?, Uid::new(range.end().get())?))
         .collect()
+}
+
+/// The copies in `to` that COPYUID names; `None` when it names more than the `asked` for, or gives no
+/// UIDVALIDITY.
+pub(crate) fn copies(made: &ImapCopyUid, asked: usize, to: &str) -> Option<Messages> {
+    if made.count() > u64::try_from(asked).ok()? {
+        return None;
+    }
+    Some(Messages {
+        mailbox: to.to_owned(),
+        uid_validity: UidValidity::new(made.uid_validity)?,
+        uids: made
+            .pairs()
+            .filter_map(|(_, copy)| Uid::new(copy.get()))
+            .collect(),
+    })
 }
 
 /// `None` when `uids` is empty.

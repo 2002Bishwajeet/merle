@@ -36,9 +36,34 @@ pub enum Action {
         messages: Messages,
         to: String,
     },
+    /// Copies the messages to `to`, but for those already there by Message-ID, so that a replay after
+    /// a lost connection makes no second copy.
+    Copy {
+        messages: Messages,
+        to: String,
+    },
+    /// Deletes from `from`, for good, the copies that an [`Action::Copy`] of the messages with these
+    /// Message-IDs made there. One that was there before the copy stays.
+    Uncopy {
+        from: String,
+        message_ids: Vec<String>,
+        /// The [`Undo::queued`] of the copy.
+        copy: u64,
+        /// The copies it made, as [`LocalStore::copied`] recorded them; [`LocalStore::next_action`]
+        /// fills this in. `None` when the server refused the copy or didn't say.
+        made: Option<Messages>,
+    },
+    /// Takes `flags` off `messages`, and off those with these Message-IDs that are among the newest in
+    /// their mailbox: a message moved away and back has another UID there.
+    Unflag {
+        messages: Messages,
+        message_ids: Vec<String>,
+        flags: Flags,
+    },
     /// Moves the messages with these Message-IDs from `from` to `to`: undoes a move the server
-    /// made, whose UIDs in `from` aren't known until it syncs. Refused with [`Error::NotFound`]
-    /// when one is among the newest messages of neither mailbox.
+    /// made, whose UIDs in `from` aren't known until it syncs. Of several copies of a message, as many
+    /// move as it is named times, the newest first. Refused with [`Error::NotFound`] when one is among
+    /// the newest messages of neither mailbox.
     MoveBack {
         from: String,
         message_ids: Vec<String>,
@@ -99,17 +124,20 @@ pub enum Action {
 }
 
 impl Action {
-    /// The messages the action changes by UID; `None` for a move back, a draft save or a change
-    /// to a mailbox.
+    /// The messages the action changes by UID; `None` for a move back, taking a copy back, a draft
+    /// save or a change to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
             Self::Flag { messages, .. }
+            | Self::Unflag { messages, .. }
             | Self::Move { messages, .. }
+            | Self::Copy { messages, .. }
             | Self::Delete { messages }
             | Self::Trash { messages }
             | Self::Archive { messages }
             | Self::Junk { messages, .. } => Some(messages),
             Self::MoveBack { .. }
+            | Self::Uncopy { .. }
             | Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
             | Self::RenameMailbox { .. }
@@ -121,11 +149,15 @@ impl Action {
     pub fn mailboxes(&self) -> Vec<&str> {
         match self {
             Self::Flag { messages, .. }
+            | Self::Unflag { messages, .. }
             | Self::Delete { messages }
             | Self::Trash { messages }
             | Self::Archive { messages }
             | Self::Junk { messages, .. } => vec![messages.mailbox.as_str()],
-            Self::Move { messages, to } => vec![messages.mailbox.as_str(), to.as_str()],
+            Self::Move { messages, to } | Self::Copy { messages, to } => {
+                vec![messages.mailbox.as_str(), to.as_str()]
+            }
+            Self::Uncopy { from, .. } => vec![from.as_str()],
             Self::MoveBack { from, to, .. } => vec![from.as_str(), to.as_str()],
             Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
@@ -306,8 +338,8 @@ async fn replay_into(
         if !store.claim(id)? {
             continue;
         }
-        let saved = match perform(imap, &action, done).await {
-            Ok(saved) => saved,
+        let made = match perform(imap, &action, done).await {
+            Ok(made) => made,
             Err(error) if error.ends_session() => return Err(error),
             Err(Error::Deferred(_)) if deferrals + 1 < MAX_DEFERRALS => {
                 let retry_at = SystemTime::now() + FIRST_RETRY.saturating_mul(1 << deferrals);
@@ -334,8 +366,13 @@ async fn replay_into(
                 continue;
             }
         };
-        match (action, saved) {
-            (Action::AppendDraft { draft, .. }, Some(saved)) => {
+        match (action, made) {
+            (Action::Copy { .. }, Some(Made::Copies(copies))) => store.copied(id, &copies)?,
+            (Action::MoveBack { from, .. }, Some(Made::LeftCopies)) => {
+                forget_sync_state(store, account, &from)?;
+                store.dequeue(id)?;
+            }
+            (Action::AppendDraft { draft, .. }, Some(Made::Draft(saved))) => {
                 let orphans = store.draft_saved(account, id, draft, &saved.versions())?;
                 if let Err(error) = delete_all(imap, store, account, draft, orphans).await {
                     done.undeleted.push(draft);
@@ -386,11 +423,16 @@ async fn delete_all(
     store.forget_draft(account, draft)
 }
 
-async fn perform(
-    imap: &mut impl ImapSession,
-    action: &Action,
-    done: &mut Replay,
-) -> Result<Option<DraftSave>> {
+/// What the store records of an action the server made.
+enum Made {
+    Draft(DraftSave),
+    Copies(Messages),
+    /// A move back left other copies of its messages where they were. The store may have taken one of
+    /// them for the copy that moved, so that mailbox needs a full compare.
+    LeftCopies,
+}
+
+async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay) -> Result<Option<Made>> {
     let made = match action {
         Action::Flag {
             messages,
@@ -406,6 +448,31 @@ async fn perform(
             done.note_moved_to(to);
             Ok(())
         }
+        Action::Copy { messages, to } => {
+            let copies = copy(imap, messages, to).await?;
+            done.note_moved_to(to);
+            return Ok(copies.map(Made::Copies));
+        }
+        Action::Uncopy { from, made, .. } => {
+            let Some(made) = made else {
+                return Err(Error::NotFound(format!("the copies in {from}")));
+            };
+            if made.uids.is_empty() {
+                return Ok(None);
+            }
+            select(imap, made).await?;
+            delete_messages(imap, &made.uids).await
+        }
+        Action::Unflag {
+            messages,
+            message_ids,
+            flags,
+        } => {
+            select(imap, messages).await?;
+            let mut uids = messages.uids.clone();
+            uids.extend(find(imap, message_ids).await?.into_iter().map(|(uid, _)| uid));
+            imap.store_flags(&uids, StoreMode::Remove, flags).await
+        }
         Action::MoveBack {
             from,
             message_ids,
@@ -414,7 +481,16 @@ async fn perform(
             restored,
         } => {
             imap.select(from).await?;
-            let found = find(imap, message_ids).await?;
+            let mut found = find(imap, message_ids).await?;
+            let copies = found.len();
+            let mut wanted: Vec<&String> = message_ids.iter().collect();
+            found.sort_unstable();
+            found.reverse();
+            found.retain(|(_, id)| {
+                let at = wanted.iter().position(|wanted| *wanted == id);
+                at.map(|at| wanted.swap_remove(at)).is_some()
+            });
+            let left = (copies > found.len()).then_some(Made::LeftCopies);
             if !found.is_empty() {
                 let uids: Vec<Uid> = found.iter().map(|(uid, _)| *uid).collect();
                 if let Some(keyword) = keyword {
@@ -432,7 +508,7 @@ async fn perform(
                 .cloned()
                 .collect();
             if missing.is_empty() {
-                return Ok(None);
+                return Ok(left);
             }
             imap.select(to).await?;
             if find(imap, &missing).await?.len() < missing.len() {
@@ -441,23 +517,65 @@ async fn perform(
                     counted_messages(missing.len())
                 )));
             }
-            Ok(())
+            return Ok(left);
         }
         Action::Delete { messages } => {
             select(imap, messages).await?;
             delete_messages(imap, &messages.uids).await
         }
         Action::CreateMailbox { name } => imap.create_mailbox(name).await,
-        Action::RenameMailbox { from, to } => imap.rename_mailbox(from, to).await,
+        Action::RenameMailbox { from, to } => match imap.rename_mailbox(from, to).await {
+            Err(error) if !error.ends_session() && already_renamed(imap, from, to).await => Ok(()),
+            renamed => renamed,
+        },
         Action::DeleteMailbox { name } => imap.delete_mailbox(name).await,
         Action::Trash { messages } => file_under(imap, messages, MailboxRole::Trash, done).await,
         Action::Archive { messages } => file_under(imap, messages, MailboxRole::Archive, done).await,
         Action::Junk { messages, junk } => mark_junk(imap, messages, *junk, done).await,
         Action::AppendDraft {
             message, replaces, ..
-        } => return save_draft(imap, message, replaces).await.map(Some),
+        } => {
+            let saved = save_draft(imap, message, replaces).await?;
+            return Ok(Some(Made::Draft(saved)));
+        }
     };
     made.map(|()| None)
+}
+
+/// Makes an [`Action::Copy`]; returns the copies it made, or `None` when the server didn't say.
+async fn copy(imap: &mut impl ImapSession, messages: &Messages, to: &str) -> Result<Option<Messages>> {
+    select(imap, messages).await?;
+    let sources = imap.fetch_summaries_of(&messages.uids).await?;
+    let ids: Vec<String> = sources
+        .iter()
+        .filter_map(|source| source.envelope.message_id.clone())
+        .collect();
+    let target = imap.select(to).await?;
+    let there = find(imap, &ids).await?;
+    let uids: Vec<Uid> = sources
+        .iter()
+        .filter(|source| {
+            let id = source.envelope.message_id.as_ref();
+            !there.iter().any(|(_, found)| Some(found) == id)
+        })
+        .map(|source| source.uid)
+        .collect();
+    if uids.is_empty() {
+        return Ok(Some(Messages {
+            mailbox: to.to_owned(),
+            uid_validity: target.uid_validity,
+            uids,
+        }));
+    }
+    select(imap, messages).await?;
+    let copies = imap.copy_messages(&uids, to).await?;
+    // A server that holds a message once per mailbox may name the copy that was there.
+    Ok(copies
+        .filter(|copies| copies.uid_validity == target.uid_validity)
+        .map(|mut copies| {
+            copies.uids.retain(|&uid| uid >= target.uid_next);
+            copies
+        }))
 }
 
 /// A give-up of a deferred move or delete: the retry that would have set `\\Deleted` again will
@@ -505,6 +623,13 @@ async fn mark_junk(
         done.note_moved_to(inbox);
     }
     Ok(())
+}
+
+/// Whether the server has the folder `to` and no `from`, as when the answer to an earlier rename was lost.
+async fn already_renamed(imap: &mut impl ImapSession, from: &str, to: &str) -> bool {
+    let has = |listed: &[Mailbox], name| listed.iter().any(|mailbox| mailbox.name == name);
+    let listed = imap.list_mailboxes().await;
+    listed.is_ok_and(|listed| has(&listed, to) && !has(&listed, from))
 }
 
 /// Changes a keyword of `uids`, where the server keeps keywords. One it refuses is left as it
@@ -659,6 +784,95 @@ mod tests {
                 Refusal::Unexplained
             ]
         );
+    }
+
+    fn copied(uids: &[u32]) -> Action {
+        Action::Copy {
+            messages: inbox(uids),
+            to: "Projects".into(),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_copy_replayed_after_a_lost_connection_makes_no_second_one() {
+        let server = server(&[("Projects", None)]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &copied(&[1])).await.unwrap();
+        run(&server, &copied(&[1])).await.unwrap();
+        assert_eq!(
+            (
+                keywords_in(&server, "INBOX").await.len(),
+                keywords_in(&server, "Projects").await.len()
+            ),
+            (1, 1)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn taking_a_copy_back_leaves_other_copies_of_the_message() {
+        let server = server(&[("Projects", None)]);
+        for raw in [WON, WON, WON] {
+            server.deliver("Projects", raw.as_bytes()).unwrap();
+        }
+        let back = |made: Option<Messages>| Action::Uncopy {
+            from: "Projects".into(),
+            message_ids: vec!["1@x".into()],
+            copy: 1,
+            made,
+        };
+        let made = Messages {
+            mailbox: "Projects".into(),
+            ..inbox(&[2])
+        };
+        run(&server, &back(Some(made))).await.unwrap();
+        let unknown = run(&server, &back(None)).await.unwrap_err();
+        assert!(matches!(unknown, Error::NotFound(_)));
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        imap.select("Projects").await.unwrap();
+        let left: Vec<u32> = imap
+            .list_uids()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(Uid::get)
+            .collect();
+        assert_eq!(left, [1, 3]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn flags_come_off_a_message_that_was_moved_away_and_back() {
+        let server = server(&[("Projects", None)]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        let tag = Flags {
+            keywords: vec!["work".into()],
+            ..Flags::default()
+        };
+        let flag = Action::Flag {
+            messages: inbox(&[1]),
+            mode: StoreMode::Add,
+            flags: tag.clone(),
+        };
+        let moved = Action::Move {
+            messages: inbox(&[1]),
+            to: "Projects".into(),
+        };
+        let back = Action::MoveBack {
+            from: "Projects".into(),
+            message_ids: vec!["1@x".into()],
+            to: "INBOX".into(),
+            keyword: None,
+            restored: None,
+        };
+        let unflag = Action::Unflag {
+            messages: inbox(&[1]),
+            message_ids: vec!["1@x".into()],
+            flags: tag,
+        };
+        for action in [&flag, &moved, &back, &unflag] {
+            run(&server, action).await.unwrap();
+        }
+        assert_eq!(keywords_in(&server, "INBOX").await, [Vec::<String>::new()]);
     }
 
     const WON: &str = "From: win@lottery.example\r\nMessage-ID: <1@x>\r\nSubject: Won\r\n\r\nHi\r\n";

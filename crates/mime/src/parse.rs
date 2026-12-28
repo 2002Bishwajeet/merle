@@ -197,6 +197,22 @@ fn attachment_parts<'m>(message: &'m Message<'_>) -> Vec<MessagePart<'m>> {
     parts
 }
 
+/// Whether a raw message has an attachment by the test its BODYSTRUCTURE allows without the message: a
+/// part with a file name or the `attachment` disposition. An image its HTML shows is none.
+pub fn has_attachment(raw: &[u8]) -> bool {
+    fn is_attached(part: &MessagePart<'_>) -> bool {
+        if part.is_multipart() {
+            return part.children().any(|part| is_attached(&part));
+        }
+        part.attachment_name().is_some()
+            || part
+                .content_disposition()
+                .is_some_and(|d| d.ctype().eq_ignore_ascii_case("attachment"))
+    }
+    let message = MessageParser::new().parse(raw);
+    message.is_some_and(|message| is_attached(&message.root_part()))
+}
+
 /// A `multipart/*` part that could not be split, e.g. for want of a `boundary` parameter.
 fn is_unsplit_multipart(part: &MessagePart<'_>) -> bool {
     !part.is_multipart()

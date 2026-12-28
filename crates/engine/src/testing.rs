@@ -8,8 +8,8 @@ use mail_parser::{Message, MessageParser, MessagePart};
 
 use crate::{
     Address, BodyPart, Envelope, Error, FlagUpdate, Flags, HeaderMarks, IdleEvent, ImapSession, Mailbox,
-    MailboxRole, MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section,
-    StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields, list_id,
+    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, PartBytes, Query, Result, Searchable,
+    Section, StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields, list_id,
 };
 
 const DELIMITER: char = '/';
@@ -252,9 +252,9 @@ impl FakeServer {
         std::mem::take(&mut self.lock().idle_timeouts)
     }
 
-    /// Runs `hook` once, as soon as the next `command` (`"fetch_structures"`, `"fetch_sections"`,
-    /// `"fetch_part_chunk"` or `"append"`) of any session has answered, as another connection
-    /// would between two fetches.
+    /// Runs `hook` once, as soon as the next `command` (`"select"`, `"fetch_structures"`,
+    /// `"fetch_sections"`, `"fetch_part_chunk"` or `"append"`) of any session has answered, as
+    /// another connection would between two commands.
     pub fn after_next(&self, command: &'static str, hook: impl FnOnce() + Send + 'static) {
         self.lock().after.push((command, Box::new(hook)));
     }
@@ -594,6 +594,7 @@ impl ImapSession for FakeSession {
         drop(state);
         self.selected = Some(mailbox.to_owned());
         self.seen_modseq = seen_modseq;
+        self.server.run_hook("select");
         Ok(sync)
     }
 
@@ -860,6 +861,26 @@ impl ImapSession for FakeSession {
             dest.deliver(message.raw, message.flags);
         }
         Ok(())
+    }
+
+    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<Option<Messages>> {
+        self.server.injected_failure("copy_messages")?;
+        let copies: Vec<(Vec<u8>, Flags)> = self.with_selected(|mailbox| {
+            let copied = mailbox.messages.iter().filter(|m| uids.contains(&uid_of(m.uid)));
+            copied.map(|m| (m.raw.clone(), m.flags.clone())).collect()
+        })?;
+        let mut state = self.authenticated()?;
+        let names_copies = state.uidplus;
+        let dest = state.mailbox_mut(to)?;
+        let made = Messages {
+            mailbox: to.to_owned(),
+            uid_validity: dest.sync_state(false).uid_validity,
+            uids: copies
+                .into_iter()
+                .map(|(raw, flags)| dest.deliver(raw, flags))
+                .collect(),
+        };
+        Ok(names_copies.then_some(made))
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {

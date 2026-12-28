@@ -23,6 +23,7 @@ mod passphrase;
 mod places;
 mod pop3;
 mod remote;
+mod rules;
 mod sealed;
 mod search;
 mod sends;
@@ -105,6 +106,8 @@ pub enum Error {
     InUse { holder: Holder, pid: u32 },
     #[error(transparent)]
     Tab(#[from] engine::TabRefused),
+    #[error(transparent)]
+    Rule(#[from] engine::RuleRefused),
     #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("no password saved for account {0}")]
@@ -216,6 +219,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0058_gravatar_answer.sql"),
     include_str!("../migrations/0059_google_name_offered.sql"),
     include_str!("../migrations/0060_meetings.sql"),
+    include_str!("../migrations/0061_rules.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

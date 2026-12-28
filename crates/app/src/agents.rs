@@ -103,9 +103,9 @@ pub(crate) fn account_words(agents: &Agents, account: AccountId, shown: &[String
         );
         words.extend(shown.iter().map(SharedString::from));
     }
-    let words = listed(&words).unwrap_or_default();
+    let words = listed(words).unwrap_or_default();
     match agents.enabled || access == AgentAccess::Nothing {
-        true => words,
+        true => words.into(),
         false => text!("agents.paused", words = words).into(),
     }
 }
@@ -186,6 +186,9 @@ pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
         return String::new();
     };
     let last = last.as_ref();
+    let rest = rest
+        .iter()
+        .map(|item| SharedString::from(item.as_ref().to_owned()));
     listed(rest).map_or_else(
         || last.to_owned(),
         |list| text!("list.last", list = list, item = last).into(),
@@ -193,9 +196,10 @@ pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
 }
 
 /// `items` one after another: "a, b, c".
-fn listed(items: &[impl AsRef<str>]) -> Option<String> {
-    let items = items.iter().map(|item| item.as_ref().to_owned());
-    items.reduce(|list, item| text!("list.next", list = list, item = item).into())
+pub(crate) fn listed(items: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
+    let mut items = items.into_iter();
+    let first = items.next()?;
+    Some(items.fold(first, |list, item| text!("list.next", list = list, item = item)))
 }
 
 /// How many kinds of change the user allowed in `account`.
