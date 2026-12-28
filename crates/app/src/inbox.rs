@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use engine::{
     AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, Identities,
     LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
-    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo, counted_messages,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -5879,13 +5879,6 @@ fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
     };
     let gone = now[..at].iter().filter(|listed| listed.is_none()).count();
     (listed + gone) as f32 - (first + at) as f32
-}
-
-fn counted_messages(count: usize) -> String {
-    match count {
-        1 => "1 message".to_owned(),
-        count => format!("{count} messages"),
-    }
 }
 
 fn delete_folder_warning(count: usize) -> String {
