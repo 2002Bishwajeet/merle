@@ -57,7 +57,7 @@ use windows::{
                 },
                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
                 DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIDevice3, IDXGIFactory6,
                 IDXGISwapChain1,
             },
         },
@@ -414,6 +414,7 @@ impl D3D11Renderer {
         unsafe {
             devices.device_context.ClearState();
             devices.device_context.Flush();
+            devices.device.cast::<IDXGIDevice3>()?.Trim();
         }
         Ok(())
     }
