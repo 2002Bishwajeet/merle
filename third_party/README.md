@@ -21,6 +21,12 @@ Why: textures share blocks of memory, and the published crate's setting lets tho
 
 - `src/wgpu_context.rs`: `MEMORY_BLOCK`, in the memory hints of the device. `scripts/ui/memory.sh` checks it.
 
+**Let go of what a minimised window draws with** (#843).
+
+Why: a window that nobody sees keeps its buffers, its depth texture and the images on the GPU until it closes. We drop them on request and make them again for the next frame. The device and the pipelines stay, as making those is slow.
+
+- `src/wgpu_renderer.rs`: `release_graphics`, `is_released` and `resume`, which gpui-pre-linux calls.
+
 ## gpui-pre-apple 0.3.16
 
 **Let go of the graphics buffers when a window closes** (#743).
@@ -32,6 +38,26 @@ Why: the buffers that carry a frame's data to the GPU, 2 MB or more each, are in
 - `src/gpui_apple.rs`: the new module.
 - `build.rs`, `vendor/gpui/src/platform.rs` and `window.rs`: `// guard:` comments only, as above.
 - `Cargo.toml`: a test target for `buffer_pool.rs`. The rest of the crate is empty on Linux, where our tests run; the macOS job builds it.
+
+**Let go of what a minimised window draws with** (#843).
+
+Why: as in gpui-pre-wgpu. The layer keeps the picture it shows, so a restored window doesn't flash; making the layer's drawing size 1 by 1 drops its other buffers, which nothing else we tried did.
+
+- `src/hidden.rs` (new): `release_hidden_graphics`, which Merle calls, for the windows in the Dock.
+- `src/metal_renderer.rs`: the layer and the depth texture, which the next frame restores, the buffer pool and the atlas.
+- `src/gpui_apple.rs`: the new module.
+
+## gpui-pre-d3d11 0.3.16
+
+**Let go of what a minimised window draws with** (#843).
+
+Why: as in gpui-pre-wgpu.
+
+- `src/hidden.rs` (new): `release_hidden_graphics`, which Merle calls, and the renderer the published crate's users see, wrapped so that the function reaches it.
+- `src/directx_renderer.rs`: `release_if_minimised` drops the swap chain, its targets and the atlas, and has the driver give up its caches (`IDXGIDevice3::Trim`). The next frame makes them again, and a resize without them only keeps the size.
+- `src/gpui_d3d11.rs`: the new module.
+- `build.rs`: a `// guard:` comment, as above.
+- `src/directx_atlas.rs`, `Cargo.toml`: the crate's own unit tests are cut out and off, as in gpui-pre-linux.
 
 ## gpui-pre-linux 0.3.16
 
@@ -54,9 +80,17 @@ Why: the published crate runs a timer at the display's refresh rate for as long 
 
 `scripts/ui/memory.sh` checks the wake-ups at rest.
 
+**Let go of what a minimised window draws with** (#843).
+
+Why: as in gpui-pre-wgpu, whose functions this calls.
+
+- `src/linux/hidden.rs` (new): `release_hidden_graphics`, which Merle calls, for every window the display server says is hidden.
+- `src/linux/wayland/window.rs`, `src/linux/x11/window.rs`: the release, no frames until the window is shown, and a new surface before the first one.
+- `src/linux.rs`, `src/gpui_linux.rs`: the new module.
+
 ## Moving to a new engine version
 
-A GPUI Kit upgrade that needs another version leaves a patch unused, and the gate fails (`scripts/harness/patches.sh`). The copies take the same version, and gpui-pre-linux's change needs gpui-pre-wgpu's. Then, for each `<crate>`:
+A GPUI Kit upgrade that needs another version leaves a patch unused, and the gate fails (`scripts/harness/patches.sh`). The copies take the same version, and gpui-pre-linux's changes need gpui-pre-wgpu's. Then, for each `<crate>`:
 
 1. Check whether the new release makes the change unnecessary. If so, delete the copy and its `[patch.crates-io]` line.
 2. Unpack the old and the new version's `.crate` files from crates.io into `old/` and `new/`, and save our change: `diff -ruN old/<crate>-<version> third_party/<crate> > ours.patch`. Both paths need two parts, for the `-p2` below.
