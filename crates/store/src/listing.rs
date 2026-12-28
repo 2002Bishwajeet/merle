@@ -68,12 +68,15 @@ pub struct ThreadRow {
 fn rows_sql(threads: usize) -> String {
     let placeholders = vec!["?"; threads].join(", ");
     // SQLite fills the bare columns of an aggregate query with exactly one max() from the row
-    // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
+    // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message, and of
+    // those as new, the one with the lowest UID, one with none first.
+    // CROSS JOIN keeps `messages` outermost, so a page costs its threads and not the mailbox.
     format!(
-        "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
+        "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date,
+         max(printf('%020d %010d', coalesce(m.date, -1) + 1, 4294967295 - coalesce(c.uid, 0))),
          count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet,
          m.recipients, m.cc
-         FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+         FROM messages m CROSS JOIN mailbox_messages c ON c.message_id = m.id
          WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
          GROUP BY m.thread_id"
     )
@@ -576,19 +579,75 @@ mod tests {
     }
 
     #[test]
-    fn paging_rows_reads_the_mailbox_index_without_scanning_messages() {
-        let (_dir, store) = store();
-        // The temp B-tree groups the mailbox's copies by thread: no index is in that order.
+    fn paging_rows_reads_the_threads_messages_and_not_the_mailbox() {
+        let (_dir, mut store) = store();
         assert_eq!(
             query_plan(&store, &rows_sql(64), [1u64; 66]),
             [
-                "SEARCH c USING INDEX sqlite_autoindex_mailbox_messages_1 (mailbox_id=?)",
+                "SEARCH m USING INDEX messages_by_thread (thread_id=?)",
+                "SEARCH c USING INDEX mailbox_messages_by_message (message_id=?)",
                 "CORRELATED SCALAR SUBQUERY 1",
                 "SEARCH s USING PRIMARY KEY (message_id=? AND mailbox_id=?)",
-                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
-                "USE TEMP B-TREE FOR GROUP BY",
             ]
         );
+
+        // The rows that plan reads, for threads in two mailboxes, snoozed mail and undated messages.
+        let [inbox, archive, _] = MAILBOXES;
+        let at = |seconds| Some(UNIX_EPOCH + Duration::from_secs(seconds));
+        let message = |uid: u32, subject: &str, date, parent: Option<u32>| MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: Envelope {
+                subject: Some(subject.into()),
+                date,
+                message_id: Some(format!("{uid}@example.com")),
+                in_reply_to: parent.map(|parent| format!("{parent}@example.com")),
+                ..Envelope::default()
+            },
+            modseq: None,
+        };
+        let mut add = |mailbox, messages: &[_]| store.add_messages(mailbox, messages).unwrap();
+        // The higher UID is stored first: of messages as new, the lowest UID is the row's.
+        let undated = add(
+            inbox,
+            &[
+                message(5, "Lunch", None, None),
+                message(2, "Lunch", None, Some(5)),
+            ],
+        );
+        let tied = add(
+            inbox,
+            &[
+                message(9, "Tied", at(100), None),
+                message(8, "Re: Tied", at(100), Some(9)),
+            ],
+        );
+        add(archive, &[message(7, "Re: Tied", at(300), Some(9))]);
+        let dozing = add(inbox, &[message(3, "Later", at(200), None)]);
+        let thread = |store: &Store, id| store.message(id).unwrap().unwrap().thread;
+        let dozing = thread(&store, dozing[0]);
+        store
+            .snooze(inbox, dozing, UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
+        let woken = store
+            .add_messages(inbox, &[message(4, "Re: Later", at(400), Some(3))])
+            .unwrap();
+
+        let threads = [undated[0], tied[0], woken[0]].map(|id| thread(&store, id));
+        let listed = store.thread_rows(inbox, &threads).unwrap();
+        let brief = |row: &ThreadRow| (row.message, row.uid, row.count);
+        assert_eq!(
+            listed.iter().map(brief).collect::<Vec<_>>(),
+            [
+                (undated[1], Uid::new(2), 2),
+                (tied[1], Uid::new(8), 2),
+                (woken[0], Uid::new(4), 1),
+            ]
+        );
+        assert_eq!(listed[0].date, None);
+        let snoozed = store.snoozed().unwrap();
+        let snoozed: Vec<_> = snoozed.iter().map(|(row, _)| (row.uid, row.count)).collect();
+        assert_eq!(snoozed, [(Uid::new(3), 1)]);
     }
 
     #[test]
