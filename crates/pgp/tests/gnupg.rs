@@ -641,6 +641,5 @@ fn import_still_refuses_a_wrong_checksum_on_such_a_key() {
     let mut store = MemoryStore::default();
     let refused = import_secret_key(&bad, "", &mut store).unwrap_err();
     assert!(refused.to_string().contains("Invalid checksum"), "{refused}");
-    // The same key with its checksum left alone goes in.
     import_secret_key(&good, "", &mut store).unwrap();
 }

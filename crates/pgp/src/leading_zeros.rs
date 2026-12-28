@@ -5,6 +5,7 @@
 use std::io::Read as _;
 
 use pgp::armor::Dearmor;
+use pgp::crypto::checksum;
 use pgp::crypto::public_key::PublicKeyAlgorithm as Algorithm;
 use pgp::packet::PacketHeader;
 use pgp::ser::Serialize as _;
@@ -34,9 +35,9 @@ pub(crate) fn strip(armored: &str) -> Option<Zeroizing<Vec<u8>>> {
         };
         changed |= rewritten.is_some();
         let body = rewritten.as_ref().map_or(body, |body| body.as_slice());
-        // A new-format header with a five-octet length.
-        stripped.extend([0xC0 | u8::from(header.tag()), 0xFF]);
-        stripped.extend(u32::try_from(body.len()).ok()?.to_be_bytes());
+        PacketHeader::new_fixed(header.tag(), u32::try_from(body.len()).ok()?)
+            .to_writer(&mut *stripped)
+            .ok()?;
         stripped.extend_from_slice(body);
     }
     changed.then_some(stripped)
@@ -70,9 +71,7 @@ fn secret_body(body: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let [0, secret @ .., high, low] = rest else {
         return None;
     };
-    if checksum(secret) != [*high, *low] {
-        return None;
-    }
+    checksum::simple([*high, *low], secret).ok()?;
     let mut numbers = Zeroizing::new(Vec::with_capacity(secret.len()));
     let mut unread = secret;
     while !unread.is_empty() {
@@ -88,14 +87,6 @@ fn secret_body(body: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut rewritten = Zeroizing::new(Vec::with_capacity(body.len()));
     rewritten.extend_from_slice(public);
     rewritten.extend_from_slice(&numbers);
-    rewritten.extend(checksum(&numbers));
+    checksum::simple_to_writer(&numbers, &mut *rewritten).ok()?;
     Some(rewritten)
-}
-
-/// The sum of the bytes, modulo 65536.
-fn checksum(bytes: &[u8]) -> [u8; 2] {
-    bytes
-        .iter()
-        .fold(0_u16, |sum, &byte| sum.wrapping_add(byte.into()))
-        .to_be_bytes()
 }
