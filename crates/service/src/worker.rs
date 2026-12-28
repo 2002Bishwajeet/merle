@@ -66,7 +66,9 @@ impl Status {
     /// about that.
     pub fn after(event: &SyncEvent, pop3: bool) -> Option<Status> {
         match event {
-            SyncEvent::Progress { .. } => Some(Status::Syncing),
+            SyncEvent::Progress { .. } | SyncEvent::HistoryProgress { .. } | SyncEvent::Live => {
+                Some(Status::Syncing)
+            }
             SyncEvent::Watching => Some(Status::UpToDate),
             SyncEvent::Retrying { error, .. } => Some(match error {
                 Error::Certificate(_) => Status::Untrusted,

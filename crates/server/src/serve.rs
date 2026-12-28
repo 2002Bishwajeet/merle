@@ -428,7 +428,9 @@ impl Server<'_> {
     fn synced(&mut self, account: AccountId, event: &SyncEvent) {
         let id = account.0;
         match event {
-            SyncEvent::Progress { .. } => self.set_failing_since(account, None),
+            SyncEvent::Progress { .. } | SyncEvent::HistoryProgress { .. } | SyncEvent::Live => {
+                self.set_failing_since(account, None);
+            }
             SyncEvent::Watching => {
                 #[cfg(feature = "testing")]
                 if let Some(worker) = self

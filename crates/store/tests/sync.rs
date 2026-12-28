@@ -253,14 +253,9 @@ async fn first_sync_stores_the_newest_messages_first_and_reports_progress_per_ba
     let server = server();
     deliver(&server, "INBOX", 1..=450);
     let mut store = open().store;
-    let progress = |done| SyncEvent::Progress {
-        mailbox: "INBOX".into(),
-        done,
-        total: 450,
-    };
     assert_eq!(
         sync(&server, &mut store).await,
-        [progress(200), progress(400), progress(450)]
+        [200, 400, 450].map(|stored| history("INBOX", stored, 450))
     );
     assert!(at(&store, "INBOX", 450).id < at(&store, "INBOX", 1).id);
 }
@@ -1754,6 +1749,14 @@ fn progress(mailbox: &str, done: usize, total: usize) -> SyncEvent {
     }
 }
 
+fn history(mailbox: &str, stored: usize, total: usize) -> SyncEvent {
+    SyncEvent::HistoryProgress {
+        mailbox: mailbox.into(),
+        stored,
+        total,
+    }
+}
+
 async fn watch_until_idle(server: &FakeServer, store: &mut Store, on_event: impl FnMut(SyncEvent)) {
     watch_sessions(server, store, 1, on_event).await;
 }
@@ -1796,18 +1799,19 @@ async fn watcher_stores_new_inbox_mail_before_the_next_history_batch() {
     let mut store = open().store;
     let mut events = Vec::new();
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 1000) {
+        if event == history("INBOX", 200, 1000) {
             deliver(&server, "INBOX", [1001]);
         }
         events.push(event);
     })
     .await;
     assert_eq!(
-        events[..3],
+        events[..4],
         [
-            progress("INBOX", 200, 1000),
+            SyncEvent::Live,
+            history("INBOX", 200, 1000),
             progress("INBOX", 1, 1),
-            progress("INBOX", 400, 1000)
+            history("INBOX", 401, 1001)
         ]
     );
 }
@@ -1820,15 +1824,19 @@ async fn watcher_without_condstore_compares_flags_during_the_history_only_when_t
     let mut store = open().store;
     let mut events = Vec::new();
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 1000) {
+        if event == history("INBOX", 200, 1000) {
             deliver(&server, "INBOX", [1001]);
         }
         events.push(event);
     })
     .await;
     assert_eq!(
-        events[..2],
-        [progress("INBOX", 200, 1000), progress("INBOX", 1, 1)]
+        events[..3],
+        [
+            SyncEvent::Live,
+            history("INBOX", 200, 1000),
+            progress("INBOX", 1, 1)
+        ]
     );
     assert_eq!(
         server.take_flags_fetched(),
@@ -1844,7 +1852,7 @@ async fn watcher_without_condstore_applies_an_expunge_during_the_history() {
     deliver(&server, "INBOX", 1..=1000);
     let mut store = open().store;
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 1000) {
+        if event == history("INBOX", 200, 1000) {
             server.expunge("INBOX", uid(1000)).unwrap();
         }
     })
@@ -1934,7 +1942,7 @@ async fn history_refused_once_is_fetched_on_the_next_pass() {
     deliver(&server, "INBOX", 1..=450);
     let mut store = open().store;
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 450) {
+        if event == history("INBOX", 200, 450) {
             server.refuse_summaries(true);
         }
     })
@@ -1966,7 +1974,7 @@ async fn history_probe_of_a_message_gone_from_the_server_keeps_the_batch() {
     deliver(&server, "INBOX", 1..=450);
     let mut store = open().store;
     let refuse = |event: SyncEvent| {
-        if event == progress("INBOX", 200, 450) {
+        if event == history("INBOX", 200, 450) {
             server.refuse_summaries(true);
             server.expunge("INBOX", uid(450)).unwrap();
         }
@@ -2030,6 +2038,54 @@ async fn watcher_resumes_history_left_by_an_earlier_connection() {
 }
 
 #[tokio::test]
+async fn history_progress_counts_the_whole_mailbox_across_connections() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    history_left_after_one_batch(&server, &mut store).await;
+    deliver(&server, "INBOX", [451]);
+    let mut events = Vec::new();
+    watch_until_idle(&server, &mut store, |event| events.push(event)).await;
+    assert_eq!(
+        events[..5],
+        [
+            progress("INBOX", 1, 1),
+            SyncEvent::Live,
+            history("INBOX", 401, 451),
+            history("INBOX", 451, 451),
+            SyncEvent::Watching
+        ]
+    );
+}
+
+#[tokio::test]
+async fn watcher_is_live_before_the_history_is_stored() {
+    let server = server();
+    deliver(&server, "Archive", 1..=2);
+    deliver(&server, "INBOX", 3..=452);
+    let mut store = open().store;
+    let mut events = Vec::new();
+    watch_sessions(&server, &mut store, 2, |event| {
+        if !matches!(event, SyncEvent::Retrying { .. }) {
+            events.push(event);
+        }
+    })
+    .await;
+    assert_eq!(
+        events,
+        [
+            SyncEvent::Live,
+            history("INBOX", 200, 450),
+            history("INBOX", 400, 450),
+            history("INBOX", 450, 450),
+            history("Archive", 2, 2),
+            SyncEvent::Watching,
+            SyncEvent::Watching
+        ]
+    );
+}
+
+#[tokio::test]
 async fn watcher_fetches_again_the_inbox_history_a_failed_batch_left() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
@@ -2042,7 +2098,7 @@ async fn watcher_fetches_again_the_inbox_history_a_failed_batch_left() {
     };
     let mut events = Vec::new();
     let on_event = |event: SyncEvent| {
-        if event == progress("INBOX", 200, 450) {
+        if event == history("INBOX", 200, 450) {
             server.fail_next("fetch_summaries", unavailable.clone());
         }
         if events.contains(&SyncEvent::Watching) && event == SyncEvent::Watching {
@@ -2065,13 +2121,14 @@ async fn watcher_fetches_again_the_inbox_history_a_failed_batch_left() {
         error: unavailable,
     };
     assert_eq!(
-        events[..6],
+        events[..7],
         [
-            progress("INBOX", 200, 450),
+            SyncEvent::Live,
+            history("INBOX", 200, 450),
             failed,
             SyncEvent::Watching,
-            progress("INBOX", 200, 250),
-            progress("INBOX", 250, 250),
+            history("INBOX", 400, 450),
+            history("INBOX", 450, 450),
             SyncEvent::Watching
         ]
     );
@@ -2087,7 +2144,7 @@ async fn watcher_idles_on_the_inbox_after_the_last_history_batch_failed_in_anoth
     let unavailable = Error::Deferred("NO [UNAVAILABLE] try again later".into());
     let (mut failed, mut selected_when_idling) = (false, None);
     watch_until_idle(&server, &mut store, |event| match event {
-        SyncEvent::Progress { mailbox, .. } if mailbox == "INBOX" => {
+        SyncEvent::HistoryProgress { mailbox, .. } if mailbox == "INBOX" => {
             server.fail_next("fetch_summaries", unavailable.clone());
         }
         SyncEvent::Failed { mailbox, .. } => failed = mailbox == "Archive",
@@ -2116,7 +2173,7 @@ async fn watcher_restarts_history_of_a_mailbox_renumbered_while_it_backfills() {
     let mut store = open().store;
     let mut renumbered = false;
     watch_until_idle(&server, &mut store, |event| {
-        if !renumbered && matches!(event, SyncEvent::Progress { .. }) {
+        if !renumbered && matches!(event, SyncEvent::HistoryProgress { .. }) {
             server.change_uid_validity("INBOX").unwrap();
             renumbered = true;
         }
@@ -2140,18 +2197,18 @@ async fn watcher_stores_mail_appended_to_sent_during_a_long_history() {
     let mut store = open().store;
     let mut events = Vec::new();
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 2400) {
+        if event == history("INBOX", 200, 2400) {
             deliver(&server, "Sent", [2401]);
         }
         events.push(event);
     })
     .await;
     assert_eq!(
-        events[9..12],
+        events[10..13],
         [
-            progress("INBOX", 2000, 2400),
+            history("INBOX", 2000, 2400),
             progress("Sent", 1, 1),
-            progress("INBOX", 2200, 2400)
+            history("INBOX", 2200, 2400)
         ]
     );
 }
@@ -2163,7 +2220,7 @@ async fn watcher_compares_the_inbox_flags_every_few_history_batches() {
     deliver(&server, "INBOX", 1..=2400);
     let mut store = open().store;
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 2400) {
+        if event == history("INBOX", 200, 2400) {
             flag_on_server(&server, "INBOX", &[2400]);
         }
     })
@@ -2185,7 +2242,7 @@ async fn watcher_opens_every_mailbox_once_15_minutes_into_a_long_history() {
     sync(&server, &mut store).await;
     server.change_uid_validity("INBOX").unwrap();
     watch_until_idle(&server, &mut store, |event| {
-        if event == progress("INBOX", 200, 1000) {
+        if event == history("INBOX", 200, 1000) {
             flag_on_server(&server, "Archive", &[1]);
             advance_clock(15 * MINUTE);
         }

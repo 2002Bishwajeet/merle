@@ -264,6 +264,26 @@ async fn read_message_numbers_its_attachments() {
 }
 
 #[tokio::test]
+async fn read_message_says_which_attachments_are_downloaded() {
+    let setup = setup();
+    let (whole, readable) = left_out(CSV.as_bytes(), CSV.len());
+    let on_server = setup.on_server(&whole, &readable).await;
+    let empty = String::from_utf8(readable).unwrap();
+    let whole_but_empty = setup.stored_in(setup.inbox, 9, empty.as_bytes());
+    let client = connect(setup.server()).await;
+    let mut downloaded = Vec::new();
+    for (id, read_first) in [(whole_but_empty, false), (on_server, false), (on_server, true)] {
+        if read_first {
+            let read = json!({"id": id.0, "attachments": [0]});
+            call(&client, "read_attachment", read).await;
+        }
+        let message = unfenced(&call(&client, "read_message", json!({"id": id.0})).await);
+        downloaded.push(message["attachments"][0]["downloaded"].as_bool());
+    }
+    assert_eq!(downloaded, [Some(true), Some(false), Some(true)]);
+}
+
+#[tokio::test]
 async fn read_attachment_returns_document_text_inside_the_fence() {
     let setup = setup();
     let calendar = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";

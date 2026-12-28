@@ -66,7 +66,8 @@ pub(crate) const REPORTS_APART: Duration = Duration::from_millis(400);
 /// stopped before it answered.
 pub type ServerPage = Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>;
 
-/// How far the fetch under way has got, as the last [`SyncEvent::Progress`] said.
+/// How far the fetch under way has got, as the last [`SyncEvent::Progress`] or
+/// [`SyncEvent::HistoryProgress`] said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncProgress {
     pub mailbox: String,
@@ -2541,9 +2542,15 @@ impl Mail {
                     let mut progress = None;
                     let status = Status::after(&event, self.is_pop3(account));
                     match event {
-                        SyncEvent::Progress { mailbox, done, total } => {
+                        SyncEvent::Progress { mailbox, done, total }
+                        | SyncEvent::HistoryProgress {
+                            mailbox,
+                            stored: done,
+                            total,
+                        } => {
                             progress = Some(self.counted(account, SyncProgress { mailbox, done, total }));
                         }
+                        SyncEvent::Live => self.set_failing_since(account, None),
                         SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
                         SyncEvent::Refused { summary, .. } => {
                             cx.emit(MailEvent::Problem(summary));
@@ -2713,10 +2720,9 @@ impl Mail {
     /// How much of `mailbox` is here while sync has older mail of it left to fetch. A total of 0
     /// means the server hasn't said how much it holds.
     ///
-    /// Sync reports a fetch it takes up again from 0 of what was missing then, and new mail on its
-    /// own, so the mailbox's count is the larger of what is `reported` and what the store holds.
-    /// It never goes back, even when mail is deleted meanwhile, unless it was full: then the
-    /// server holds more than it had said.
+    /// Sync reports new mail on its own, so the mailbox's count is the larger of what is `reported`
+    /// and what the store holds. It never goes back, even when mail is deleted meanwhile, unless it
+    /// was full: then the server holds more than it had said.
     pub(crate) fn history(
         &mut self,
         account: AccountId,
@@ -3167,6 +3173,39 @@ pub(crate) mod tests {
         });
         let part = (30, 40);
         assert_eq!(counts, [(20, 40), part, part, part, part, (40, 40), (1, 2)]);
+    }
+
+    #[gpui_kit::test]
+    fn an_account_back_online_syncs_while_its_older_mail_arrives(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let (states, counted) = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 15).unwrap();
+            mail.reload(cx);
+            let lost = SyncEvent::Retrying {
+                after: Duration::from_secs(1),
+                error: Error::Network("reset".into()),
+            };
+            let older = SyncEvent::HistoryProgress {
+                mailbox: "INBOX".into(),
+                stored: 12_000,
+                total: 80_000,
+            };
+            let states = [lost, SyncEvent::Live, older].map(|event| {
+                mail.report_sync(account, event, cx);
+                let state = &mail.accounts[0];
+                (state.status.clone(), state.failing_since.is_some())
+            });
+            (states, mail.accounts[0].progress.as_ref().map(SyncProgress::line))
+        });
+        assert_eq!(
+            states,
+            [
+                (Status::Offline, true),
+                (Status::Syncing, false),
+                (Status::Syncing, false)
+            ]
+        );
+        assert_eq!(counted.as_deref(), Some("Fetching Inbox · 12,000 of 80,000"));
     }
 
     #[gpui_kit::test]

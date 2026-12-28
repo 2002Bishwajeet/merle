@@ -23,7 +23,14 @@ pub struct StoredMessage {
     /// `None` while a queued move has yet to put the message in `mailbox` on the server.
     pub uid: Option<Uid>,
     pub thread: ThreadId,
+    /// Whether its body is stored, whole or without its attachments.
     pub body_fetched: bool,
+    /// Whether the raw message is stored whole, as [`Store::source`] reads it.
+    pub complete: bool,
+    /// How often in a row the background fetch of its body failed.
+    pub body_failures: u32,
+    /// When that fetch is tried again at the earliest, while it is held off.
+    pub body_retry_at: Option<SystemTime>,
     pub flags: Flags,
     pub modseq: Option<ModSeq>,
     pub envelope: Envelope,
@@ -43,7 +50,8 @@ pub fn bodies_loaded() -> usize {
 
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
-    m.in_reply_to, m.refs, m.snippet, m.header_marks, m.list_id";
+    m.in_reply_to, m.refs, m.snippet, m.header_marks, m.list_id, \
+    coalesce((SELECT complete FROM bodies WHERE message_id = m.id), 0), m.body_failures, m.body_retry_at";
 
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
@@ -1096,6 +1104,11 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             .transpose()?,
         thread: ThreadId(row.get(2)?),
         body_fetched: row.get(3)?,
+        complete: row.get(19)?,
+        body_failures: row.get(20)?,
+        body_retry_at: row
+            .get::<_, Option<u64>>(21)?
+            .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
         flags: flags_from(row.get(6)?, &row.get::<_, String>(7)?),
         modseq: row.get::<_, Option<u64>>(5)?.and_then(ModSeq::new),
         envelope: Envelope {

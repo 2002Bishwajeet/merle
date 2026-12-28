@@ -243,7 +243,7 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
             Encoding::QuotedPrintable => TransferEncoding::QuotedPrintable,
             Encoding::None => TransferEncoding::Plain,
         },
-        stored: decoded > 0 || announced.is_none(),
+        stored: decoded > 0 || announced.is_none_or(|size| size == 0),
         body: offset(part.offset_body())..offset(part.offset_end()),
     }
 }
@@ -328,9 +328,11 @@ fn drops_final_equals(part: &MessagePart<'_>) -> bool {
             == 1
 }
 
-/// The RFC 2183 `size` parameter of the part's Content-Disposition.
+/// The RFC 2183 `size` parameter of the part's Content-Disposition: the last of several, as the
+/// engine adds its own after the sender's to a part it leaves on the server.
 fn announced_size(part: &MessagePart<'_>) -> Option<usize> {
-    let size = part.content_disposition()?.attribute("size")?;
+    let mut parameters = part.content_disposition()?.attributes();
+    let (_, size) = parameters.rfind(|(name, _)| *name == "size")?;
     size.trim().parse().ok()
 }
 
@@ -887,6 +889,43 @@ mod tests {
         ]));
         let sizes: Vec<_> = msg.attachments.iter().map(|a| (a.size, a.stored)).collect();
         assert_eq!(sizes, [(3_145_728, false)]);
+    }
+
+    #[test]
+    fn attachment_is_stored_only_when_the_message_holds_its_content() {
+        let stored = |disposition: &str, content: &str| {
+            let msg = parse(&crlf(&[
+                "Content-Type: multipart/mixed; boundary=b",
+                "",
+                "--b",
+                "Content-Type: application/pdf",
+                &format!("Content-Disposition: attachment{disposition}"),
+                "",
+                content,
+                "--b--",
+            ]));
+            (msg.attachments[0].size, msg.attachments[0].stored)
+        };
+        assert_eq!(
+            [
+                stored("", "%PDF"),
+                stored("; size=900", "%PDF"),
+                stored("; size=900", ""),
+                stored("; size=unknown;\r\n size=900", ""),
+                stored("; size=0;\r\n size=900", ""),
+                stored("", ""),
+                stored("; size=0", ""),
+            ],
+            [
+                (4, true),
+                (4, true),
+                (900, false),
+                (900, false),
+                (900, false),
+                (0, true),
+                (0, true),
+            ]
+        );
     }
 
     #[test]
