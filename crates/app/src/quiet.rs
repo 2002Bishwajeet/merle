@@ -43,7 +43,7 @@ pub(crate) enum Quiet {
     Own(SharedString),
     /// A category of an Inbox that holds mail under others.
     Category(SharedString),
-    /// Its mail was never fetched, so nobody knows whether it is empty.
+    /// Its mail was never fetched, or not all of it, so nobody knows whether it is empty.
     Unfetched,
     /// The account has no folders here yet.
     NoFolders,

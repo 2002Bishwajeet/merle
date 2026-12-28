@@ -1,14 +1,16 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use engine::{
     Category, CategoryStore as _, Error, ImapSession, InboxChange, InboxChanges, Listed, Pop3Session,
+    SyncEvent,
 };
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
-use crate::Report;
 use crate::inbox::{file_due, filter_inbox};
+use crate::{Report, Worker};
 
 /// What [`filter_inbox`] reports of a good message and one the trusted server calls junk that
 /// arrive after the first sync: the subjects announced, how often it reported mail filtered, and
@@ -184,6 +186,45 @@ fn mail_filed_before_the_connection_was_lost_is_reported() {
             },
             1
         )
+    );
+}
+
+#[test]
+fn filing_leaves_alone_a_server_that_sync_failed_to_reach() {
+    let (directory, mut store, _, mut login) = offline_with_one_message_to_fetch();
+    store.remove_draft(41).unwrap();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    login.account.port = server.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    std::thread::spawn(move || {
+        for connection in server.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    let (reports, mut reported) = unbounded_channel();
+    let database = directory.path().join("mail.db");
+    let runtime = runtime();
+    let worker = Worker::start(
+        &runtime,
+        login,
+        Smtp::new,
+        (database, Key::from_bytes([0x5a; 32])),
+        reports,
+    );
+    let mut failed = 0;
+    while failed < 10 {
+        let report = reported.blocking_recv().expect("the worker still runs");
+        if matches!(report, Report::Sync(_, SyncEvent::Retrying { .. })) {
+            failed += 1;
+            worker.wake();
+        }
+    }
+    let connections = connections.load(Ordering::SeqCst);
+    assert!(
+        connections <= failed + 2,
+        "{connections} connections, of which sync's are {failed}, the one under way and filing's first"
     );
 }
 

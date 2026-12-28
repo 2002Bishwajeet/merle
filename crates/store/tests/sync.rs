@@ -1320,7 +1320,10 @@ async fn new_password_is_tried_at_once() {
     assert_eq!(pauses, []);
 }
 
-async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -> Vec<Duration> {
+async fn woken_during_the_first_pause(
+    failures: &[Error],
+    pacing: &mut Pacing,
+) -> (Vec<Duration>, Vec<SyncEvent>) {
     let server = server();
     let mut store = open().store;
     let mut attempts = 0;
@@ -1331,7 +1334,7 @@ async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -
         attempts += 1;
         connection(server.clone(), attempts, failures.len())
     };
-    let mut pauses = Vec::new();
+    let (mut pauses, mut events) = (Vec::new(), Vec::new());
     let sleep = |pause| {
         pauses.push(pause);
         let first = pauses.len() == 1;
@@ -1348,16 +1351,16 @@ async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -
         pacing,
         &mut store,
         ACCOUNT,
-        drop,
+        |event| events.push(event),
     )
     .await;
-    pauses
+    (pauses, events)
 }
 
 #[tokio::test]
 async fn woken_watcher_skips_a_network_backoff() {
     let lost = Error::Network("connection refused".into());
-    let pauses = woken_during_the_first_pause(&[lost], &mut Pacing::default()).await;
+    let (pauses, _) = woken_during_the_first_pause(&[lost], &mut Pacing::default()).await;
     assert!(within_jitter(&pauses, &[SECOND]), "{pauses:?}");
 }
 
@@ -1375,10 +1378,17 @@ async fn woken_watcher_still_waits_out_a_busy_server_and_a_refused_password() {
         (vec![throttled], Pacing::default()),
         (vec![], password_refused),
     ] {
-        let pauses = woken_during_the_first_pause(&failures, &mut pacing).await;
+        let (pauses, _) = woken_during_the_first_pause(&failures, &mut pacing).await;
         let waited_out = pauses.len() == 2 && (pauses[0] - SECOND..=pauses[0]).contains(&pauses[1]);
         assert!(waited_out, "{failures:?}: {pauses:?}");
     }
+}
+
+#[tokio::test]
+async fn woken_while_a_busy_server_is_left_alone_the_watcher_says_so_again() {
+    let (_, events) = woken_during_the_first_pause(&[unavailable()], &mut Pacing::default()).await;
+    let told = |event: &&SyncEvent| matches!(event, SyncEvent::Retrying { after, error: Error::Busy { .. } } if *after > MINUTE - SECOND);
+    assert_eq!(events.iter().filter(told).count(), 2, "{events:?}");
 }
 
 #[tokio::test]
