@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::sync::{LazyLock, PoisonError, RwLock, RwLockReadGuard};
 
 use gpui_kit::SharedString;
@@ -13,8 +14,11 @@ use rust_i18n::Backend;
 
 /// The text of a key, with its placeholders filled in from the names and values after it.
 macro_rules! text {
-    ($key:literal $(, $name:ident = $value:expr)* $(,)?) => {
-        gpui_kit::SharedString::from(rust_i18n::t!($key $(, $name = $value)*))
+    ($key:literal) => {
+        $crate::texts::text($key)
+    };
+    ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::texts::filled($key, &[$((stringify!($name), &$value)),+])
     };
 }
 
@@ -22,12 +26,23 @@ macro_rules! text {
 macro_rules! plural {
     ($key:literal, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {{
         let count: usize = $count;
-        gpui_kit::SharedString::from(rust_i18n::t!(
-            $crate::texts::form($key, count),
-            count = $crate::format::number(count)
-            $(, $name = $value)*
-        ))
+        $crate::texts::filled(
+            &$crate::texts::form($key, count),
+            &[("count", &$crate::format::number(count)) $(, (stringify!($name), &$value))*],
+        )
     }};
+}
+
+/// What [`text!`] calls: a function, since what `t!` becomes adds up over hundreds of texts.
+pub(crate) fn text(key: &str) -> SharedString {
+    rust_i18n::t!(key).into()
+}
+
+/// [`text`] with `values` in the place of the placeholders of their names.
+pub(crate) fn filled(key: &str, values: &[(&str, &dyn Display)]) -> SharedString {
+    let names: Vec<_> = values.iter().map(|&(name, _)| name).collect();
+    let values: Vec<_> = values.iter().map(|(_, value)| value.to_string()).collect();
+    rust_i18n::replace_patterns(&rust_i18n::t!(key), &names, &values).into()
 }
 
 /// A language Merle has texts in.
@@ -201,7 +216,7 @@ pub(crate) fn form(key: &str, count: usize) -> String {
 
 /// One of the numbered texts under `key`, such as the name of a month.
 pub(crate) fn numbered(key: &str, number: i8) -> SharedString {
-    rust_i18n::t!(format!("{key}.{number}")).into()
+    text(&format!("{key}.{number}"))
 }
 
 /// GPUI Kit's own texts in [`TEST_LANGUAGE`].
