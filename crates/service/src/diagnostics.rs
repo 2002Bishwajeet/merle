@@ -402,6 +402,29 @@ mod tests {
         );
     }
 
+    /// Release builds are stripped (the root `Cargo.toml`), and a report without names says little.
+    #[test]
+    fn a_crash_report_names_the_function_that_panicked() {
+        const NAME: &str = "a_crash_report_names_the_function_that_panicked";
+        #[inline(never)]
+        fn crashes_here() {
+            panic!("Carol");
+        }
+        if let Some(profile) = std::env::var_os(CHILD) {
+            start("merle", Path::new(&profile));
+            crashes_here();
+            return;
+        }
+        let profile = TempDir::new().unwrap();
+        assert!(!child(NAME, profile.path(), None).status.success());
+        let mut reports = fs::read_dir(profile.path().join("crashes")).unwrap();
+        let report = fs::read_to_string(reports.next().unwrap().unwrap().path()).unwrap();
+        assert!(
+            report.contains("crashes_here") && !report.contains("Carol"),
+            "{report}"
+        );
+    }
+
     #[test]
     fn only_the_newest_crash_reports_are_kept() {
         let profile = TempDir::new().unwrap();

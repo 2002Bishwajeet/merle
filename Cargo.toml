@@ -90,9 +90,18 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Smaller code holds less memory and downloads faster (#792). `strip = "debuginfo"` keeps the symbol table,
+# which names the functions in a crash report; `true` would drop it.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
 # Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into
-# many codegen units, so rebuilds take seconds instead of minutes. CI keeps the plain release profile.
+# many codegen units and without link-time optimisation, so rebuilds take seconds instead of minutes. CI keeps
+# the plain release profile.
 [profile.ui]
 inherits = "release"
+lto = false
 incremental = true
 codegen-units = 256
