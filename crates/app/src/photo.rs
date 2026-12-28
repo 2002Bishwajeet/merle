@@ -300,11 +300,11 @@ mod tests {
     #[test]
     fn a_photo_is_the_middle_of_the_picture_at_the_size_kept() {
         for (format, picture) in [
-            (ImageFormat::Jpeg, wide(480, 160)),
-            (ImageFormat::WebP, wide(480, 160)),
-            (ImageFormat::Png, wide(480, 160)),
-            (ImageFormat::Png, wide(480, 160).rotate90()),
-            (ImageFormat::Png, wide(240, 160)),
+            (ImageFormat::Jpeg, wide(720, 240)),
+            (ImageFormat::WebP, wide(720, 240)),
+            (ImageFormat::Png, wide(720, 240)),
+            (ImageFormat::Png, wide(720, 240).rotate90()),
+            (ImageFormat::Png, wide(360, 240)),
         ] {
             let kept = read_bytes(&encoded(&picture, format)).unwrap();
             assert_eq!(
