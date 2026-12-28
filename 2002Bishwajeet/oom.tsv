@@ -23,3 +23,7 @@ time	run	lane	peak	command
 2026-12-26T09:39:16+05:30	2026-12-27T00:27:09+05:30	664	3072M	cargo nextest run --no-fail-fast -p mail-mcp -E binary(remote) + test(scope) + test(limits) + test(client::) + binary(http)	20261226T082647-2777289	162037705
 2026-12-26T11:53:33+05:30	2026-12-27T00:27:09+05:30	base	2609M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261226T082647-2777289	162037705
 2026-12-26T11:58:09+05:30	2026-12-27T00:27:09+05:30	687	2133M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261226T082647-2777289	162037705
+2026-12-28T14:32:39+05:30	2026-12-28T23:53:20+05:30	792	5627M	bash /tmp/claude-1000/s/898610632177/scratchpad/build.sh thin thin -p app x	20261228T115320-1411438	162037705
+2026-12-28T14:58:58+05:30	2026-12-28T23:53:20+05:30	792	5693M	bash /tmp/claude-1000/s/898610632177/scratchpad/build.sh fat fat -p app x	20261228T115320-1411438	3020286818
+2026-12-28T15:21:21+05:30	2026-12-28T23:53:20+05:30	792	5649M	bash /tmp/claude-1000/s/898610632177/scratchpad/fat.sh -p app x	20261228T115320-1411438	3020286818
+2026-12-28T15:45:01+05:30	2026-12-28T23:53:20+05:30	base	2109M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_photo_is_the_middle_of_the_picture_at_the_size_kept'	20261228T115320-1411438	162037705
