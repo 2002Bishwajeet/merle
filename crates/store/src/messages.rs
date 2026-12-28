@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
@@ -780,6 +780,8 @@ fn add_messages(
     let (account, name, role) = owner(tx, mailbox)?;
     let mut ids = Vec::with_capacity(messages.len());
     let mut moved = Vec::new();
+    // A move of several copies of a message leaves one copy here to stand for them all.
+    let mut settled = HashSet::new();
     for message in messages {
         let envelope = &message.envelope;
         if let Some(id) = copy_at(tx, mailbox, message.uid)? {
@@ -794,21 +796,20 @@ fn add_messages(
                          AND uid IS NULL",
                     )?
                     .execute(params![mailbox.0, id])?;
-                (id, placeholders > 0)
+                if placeholders > 0 {
+                    settled.insert(id);
+                }
+                (id, settled.contains(&id))
             }
             None => (new_message(tx, account, envelope)?, false),
         };
         if settles_move {
             moved.push(message.uid);
-            if role == Some(MailboxRole::Inbox) {
-                tx.prepare_cached("UPDATE messages SET ruled = 1 WHERE id = ?1")?
-                    .execute([id])?;
-            }
         } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
             junk_due(tx, mailbox, message.uid, id)?;
         }
         contacts::record_envelope(tx, (&name, role), envelope)?;
-        insert_copy(tx, id, mailbox, message)?;
+        insert_copy(tx, id, mailbox, message, settles_move)?;
         ids.push(MessageId(id));
     }
     Ok((ids, moved))
@@ -856,7 +857,7 @@ pub(crate) fn add_own_message(
     let (account, name, role) = owner(tx, mailbox)?;
     let id = new_message(tx, account, &message.envelope)?;
     contacts::record_envelope(tx, (&name, role), &message.envelope)?;
-    insert_copy(tx, id, mailbox, message)?;
+    insert_copy(tx, id, mailbox, message, false)?;
     Ok(MessageId(id))
 }
 
@@ -946,10 +947,17 @@ pub(crate) fn copy_at(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<
         .optional()?)
 }
 
-fn insert_copy(tx: &Transaction, id: u64, mailbox: MailboxId, message: &MessageSummary) -> Result<()> {
+/// Stores a copy of message `id`; `moved` when a queued move put it in `mailbox`.
+fn insert_copy(
+    tx: &Transaction,
+    id: u64,
+    mailbox: MailboxId,
+    message: &MessageSummary,
+    moved: bool,
+) -> Result<()> {
     tx.prepare_cached(
-        "INSERT INTO mailbox_messages (message_id, mailbox_id, uid, modseq, flags, keywords)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO mailbox_messages (message_id, mailbox_id, uid, modseq, flags, keywords, ruled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?
     .execute(params![
         id,
@@ -958,6 +966,7 @@ fn insert_copy(tx: &Transaction, id: u64, mailbox: MailboxId, message: &MessageS
         message.modseq.map(ModSeq::get),
         flag_bits(&message.flags),
         message.flags.keywords.join(" "),
+        moved,
     ])?;
     Ok(())
 }

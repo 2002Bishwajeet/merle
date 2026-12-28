@@ -35,7 +35,10 @@ const MODES: [(StoreMode, &str); 3] = [
 ];
 
 const ACTION_COLUMNS: &str = "o.id, o.action, o.mailbox, o.uid_validity, o.uids, o.mode, o.flags, o.keywords, \
-    o.target, o.draft, o.message, o.message_ids";
+    o.target, o.draft, o.message, o.message_ids, o.undoes";
+
+/// How long what a copy made stays recorded for its undo, in seconds.
+const COPIES_KEPT: u64 = 7 * 24 * 60 * 60;
 
 impl Store {
     /// Applies `action` to the stored messages and queues it for the server, in one transaction,
@@ -210,7 +213,7 @@ impl Store {
 
     /// The oldest action queued for `account`, leaving out the draft saves kept as failed
     /// ([`Store::failed_drafts`]). A draft save replaces every version of the draft known to be
-    /// on the server.
+    /// on the server, and taking a copy back comes with what [`Store::copied`] recorded of it.
     pub fn next_action(&self, account: AccountId) -> Result<Option<Queued>> {
         let next = self
             .conn
@@ -221,11 +224,11 @@ impl Store {
                 ),
                 [account.0],
                 |row| {
-                    let retry_at: Option<u64> = row.get(13)?;
+                    let retry_at: Option<u64> = row.get(14)?;
                     Ok(Queued {
                         id: row.get(0)?,
                         action: queued(row)?,
-                        deferrals: row.get(12)?,
+                        deferrals: row.get(13)?,
                         retry_at: retry_at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
                     })
                 },
@@ -234,8 +237,12 @@ impl Store {
         let Some(mut next) = next else {
             return Ok(None);
         };
-        if let Action::AppendDraft { draft, replaces, .. } = &mut next.action {
-            *replaces = draft_versions(&self.conn, account, *draft)?;
+        match &mut next.action {
+            Action::AppendDraft { draft, replaces, .. } => {
+                *replaces = draft_versions(&self.conn, account, *draft)?;
+            }
+            Action::Uncopy { from, copy, made, .. } => *made = copies_made(&self.conn, *copy, from)?,
+            _ => {}
         }
         Ok(Some(next))
     }
@@ -251,6 +258,25 @@ impl Store {
 
     pub fn dequeue(&mut self, id: u64) -> Result<()> {
         self.conn.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Dequeues `id`, an [`Action::Copy`], and records `copies`, those it made on the server, for a week:
+    /// undoing it deletes only them.
+    pub fn copied(&mut self, id: u64, copies: &Messages) -> Result<()> {
+        let tx = self.write()?;
+        let now = unix_seconds(SystemTime::now());
+        tx.execute(
+            "DELETE FROM copies_made WHERE made_at < ?1",
+            [now.saturating_sub(COPIES_KEPT)],
+        )?;
+        tx.execute(
+            "INSERT INTO copies_made (action, account_id, uid_validity, uids, made_at)
+             SELECT id, account_id, ?2, ?3, ?4 FROM outbox WHERE id = ?1",
+            params![id, copies.uid_validity.get(), listed(&copies.uids), now],
+        )?;
+        tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -283,12 +309,12 @@ impl Store {
                 ),
                 [id],
                 |row| {
-                    let (target, changed): (Option<String>, Option<String>) = (row.get(8)?, row.get(12)?);
+                    let (target, changed): (Option<String>, Option<String>) = (row.get(8)?, row.get(13)?);
                     Ok((
-                        (queued(row)?, row.get(14)?),
+                        (queued(row)?, row.get(15)?),
                         target,
                         changed,
-                        AccountId(row.get(13)?),
+                        AccountId(row.get(14)?),
                     ))
                 },
             )
@@ -423,9 +449,9 @@ pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
             [undo.queued],
             |row| {
                 Ok((
-                    (queued(row)?, row.get(13)?),
+                    (queued(row)?, row.get(14)?),
                     row.get::<_, Option<String>>(8)?,
-                    row.get::<_, Option<String>>(12)?,
+                    row.get::<_, Option<String>>(13)?,
                 ))
             },
         )
@@ -698,7 +724,7 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
     {
         mark_moved_out(tx, account, messages)?;
     }
-    let (changed, reverse) = match action {
+    let (changed, mut reverse) = match action {
         Action::Flag {
             messages,
             mode,
@@ -758,25 +784,37 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
                 Some(message_ids) => Reverse::Queue(Action::Uncopy {
                     from: to.clone(),
                     message_ids,
+                    copy: NOT_QUEUED,
+                    made: None,
                 }),
             };
             (copied, reverse)
         }
-        Action::Uncopy { from, message_ids } => {
-            let from = mailbox_id(tx, account, from)?;
+        Action::Uncopy {
+            from: name,
+            message_ids,
+            copy,
+            ..
+        } => {
+            let from = mailbox_id(tx, account, name)?;
             for id in message_ids {
                 let removed: Option<u64> = tx
                     .prepare_cached(
                         "DELETE FROM mailbox_messages WHERE rowid = (
                              SELECT c.rowid FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
                              WHERE c.mailbox_id = ?1 AND m.account_id = ?2 AND m.message_id = ?3
-                             ORDER BY c.uid IS NULL DESC, c.uid DESC LIMIT 1) RETURNING message_id",
+                             AND (?4 OR c.uid IS NULL) ORDER BY c.uid DESC LIMIT 1) RETURNING message_id",
                     )?
-                    .query_row(params![from.0, account.0, id], |row| row.get(0))
+                    .query_row(params![from.0, account.0, id, local], |row| row.get(0))
                     .optional()?;
                 if let Some(message) = removed {
                     remove_orphan(tx, message)?;
                 }
+            }
+            if let Some(made) = copies_made(tx, *copy, name)?
+                && current_mailbox(tx, account, &made).is_ok()
+            {
+                remove_copies(tx, from, &made.uids)?;
             }
             (Vec::new(), Reverse::Nothing)
         }
@@ -917,6 +955,9 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
     } else {
         insert(tx, account, action, filed_under.as_deref(), &changed)?
     };
+    if let Reverse::Queue(Action::Uncopy { copy, .. }) = &mut reverse {
+        *copy = queued;
+    }
     Ok(Undo {
         account,
         queued,
@@ -1414,6 +1455,7 @@ pub(crate) struct ActionColumns<'a> {
     pub draft: Option<u64>,
     pub message: Option<&'a [u8]>,
     pub message_ids: Option<String>,
+    pub undoes: Option<u64>,
 }
 
 pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> ActionColumns<'a> {
@@ -1459,7 +1501,9 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
         Action::MoveBack {
             from, message_ids, ..
         }
-        | Action::Uncopy { from, message_ids } => (Some(from.as_str()), Some(message_ids.join(" "))),
+        | Action::Uncopy {
+            from, message_ids, ..
+        } => (Some(from.as_str()), Some(message_ids.join(" "))),
         Action::Unflag {
             messages,
             message_ids,
@@ -1472,10 +1516,7 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
         kind,
         mailbox,
         uid_validity: messages.map(|m| m.uid_validity.get()),
-        uids: messages.map(|m| {
-            let uids: Vec<String> = m.uids.iter().map(|uid| uid.get().to_string()).collect();
-            uids.join(" ")
-        }),
+        uids: messages.map(|m| listed(&m.uids)),
         mode: mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
         flags: flags.map(flag_bits),
         keywords: match action {
@@ -1491,7 +1532,38 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
         draft,
         message,
         message_ids,
+        undoes: match action {
+            Action::Uncopy { copy, .. } => Some(*copy),
+            _ => None,
+        },
     }
+}
+
+/// `uids` as a column holds them, which [`uids_in`] reads back.
+fn listed(uids: &[Uid]) -> String {
+    let uids: Vec<String> = uids.iter().map(|uid| uid.get().to_string()).collect();
+    uids.join(" ")
+}
+
+fn uids_in(listed: &str) -> rusqlite::Result<Vec<Uid>> {
+    listed
+        .split_whitespace()
+        .map(|n| non_zero(n.parse().ok().and_then(Uid::new)))
+        .collect()
+}
+
+/// What [`Store::copied`] recorded of the queued action `copy`, which copied to `to`.
+fn copies_made(conn: &Connection, copy: u64, to: &str) -> Result<Option<Messages>> {
+    Ok(conn
+        .prepare_cached("SELECT uid_validity, uids FROM copies_made WHERE action = ?1")?
+        .query_row([copy], |row| {
+            Ok(Messages {
+                mailbox: to.to_owned(),
+                uid_validity: non_zero(UidValidity::new(row.get(0)?))?,
+                uids: uids_in(&row.get::<_, String>(1)?)?,
+            })
+        })
+        .optional()?)
 }
 
 fn insert(
@@ -1511,8 +1583,8 @@ fn insert(
         .collect();
     Ok(tx.query_row(
         "INSERT INTO outbox (account_id, action, mailbox, uid_validity, uids, mode, flags, keywords,
-         target, draft, message, moved, message_ids)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
+         target, draft, message, moved, message_ids, undoes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) RETURNING id",
         params![
             account.0,
             columns.kind,
@@ -1527,6 +1599,7 @@ fn insert(
             columns.message,
             (!changed.is_empty()).then(|| changed.join(" ")),
             columns.message_ids,
+            columns.undoes,
         ],
         |row| row.get(0),
     )?)
@@ -1544,6 +1617,8 @@ pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
             return Ok(Action::Uncopy {
                 from: row.get(2)?,
                 message_ids: message_ids()?,
+                copy: row.get(12)?,
+                made: None,
             });
         }
         "draft" => {
@@ -1577,14 +1652,10 @@ pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
         }
         _ => {}
     }
-    let uids: String = row.get(4)?;
     let messages = Messages {
         mailbox: row.get(2)?,
         uid_validity: non_zero(UidValidity::new(row.get(3)?))?,
-        uids: uids
-            .split_whitespace()
-            .map(|n| non_zero(n.parse().ok().and_then(Uid::new)))
-            .collect::<rusqlite::Result<_>>()?,
+        uids: uids_in(&row.get::<_, String>(4)?)?,
     };
     match kind.as_str() {
         "flag" => {

@@ -67,21 +67,24 @@ async fn ids_on_server(mailbox: &str) -> Vec<String> {
 /// Has the rules run on `mail` as it arrives in the Inbox of a synced account, and makes on the server
 /// what they do.
 async fn arrive(rules: Vec<Rule>, mail: &[Vec<u8>]) -> RuleRun {
-    let mut store = open().store;
+    arrive_in(&mut open().store, rules, mail).await
+}
+
+async fn arrive_in(store: &mut Store, rules: Vec<Rule>, mail: &[Vec<u8>]) -> RuleRun {
     let mut imap = login().await;
-    sync(&mut imap, &mut store).await;
+    sync(&mut imap, store).await;
     for rule in rules {
         store.save_rule(None, rule).unwrap();
     }
     for raw in mail {
         imap.append("INBOX", raw, &Flags::default()).await.unwrap();
     }
-    sync(&mut imap, &mut store).await;
+    sync(&mut imap, store).await;
     let mut run = RuleRun::default();
     let connect = async || Ok(login().await);
     run_rules(
         Some(connect),
-        &mut store,
+        store,
         ACCOUNT,
         RuleScope::NewMail,
         &mut run,
@@ -89,7 +92,7 @@ async fn arrive(rules: Vec<Rule>, mail: &[Vec<u8>]) -> RuleRun {
     )
     .await
     .unwrap();
-    sync(&mut imap, &mut store).await;
+    sync(&mut imap, store).await;
     run
 }
 
@@ -221,5 +224,31 @@ async fn each_action_is_made_on_the_server() {
                 ("tag".to_owned(), marks(false, false, Some("todo"))),
             ]
         )
+    );
+}
+
+#[tokio::test]
+async fn undoing_a_copy_takes_only_that_copy_off_the_server() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let copy = vec![RuleAction::Copy(COPIES.into())];
+    let any = text(TextField::From, Operator::Contains, "ann@");
+    let run = arrive_in(
+        &mut store,
+        vec![rule("Copy", any, copy)],
+        &[plain("a"), plain("b")],
+    )
+    .await;
+    let mut imap = login().await;
+    imap.append(COPIES, &plain("a"), &Flags::default()).await.unwrap();
+    for undo in &run.undo {
+        store.undo(undo).unwrap();
+    }
+    sync(&mut imap, &mut store).await;
+    assert_eq!(
+        (run.changed, ids_on_server(COPIES).await),
+        (2, vec!["a".to_owned()])
     );
 }

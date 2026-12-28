@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, FlagUpdate, LocalStore, Mailbox, MailboxId, MessageId, MessageSummary, Queued, SavedDraft,
-    Uid, WantedBody,
+    AccountId, FlagUpdate, LocalStore, Mailbox, MailboxId, MessageId, MessageSummary, Messages, Queued,
+    SavedDraft, Uid, WantedBody,
 };
 use mail_store::Store;
 
@@ -55,6 +55,7 @@ impl LocalStore for Shared {
         (&) next_action(account: AccountId) -> Option<Queued>;
         (&mut) claim(id: u64) -> bool;
         (&mut) dequeue(id: u64) -> ();
+        (&mut) copied(id: u64, copies: &Messages) -> ();
         (&mut) defer(id: u64, deferrals: u32, retry_at: SystemTime) -> ();
         (&mut) give_up(id: u64, error: &engine::Error) -> ();
         (&mut) draft_saved(account: AccountId, id: u64, draft: u64, versions: &[SavedDraft]) -> Vec<SavedDraft>;

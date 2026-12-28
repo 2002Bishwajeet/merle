@@ -184,14 +184,8 @@ pub(crate) fn number_local_copies(tx: &Transaction, account: AccountId) -> Resul
         .collect::<rusqlite::Result<_>>()?;
     for (copy, mailbox) in unnumbered {
         let uid = next_uid(tx, mailbox)?;
-        tx.prepare_cached("UPDATE mailbox_messages SET uid = ?2 WHERE rowid = ?1")?
+        tx.prepare_cached("UPDATE mailbox_messages SET uid = ?2, ruled = 1 WHERE rowid = ?1")?
             .execute(params![copy, uid.get()])?;
-        tx.prepare_cached(
-            "UPDATE messages SET ruled = 1
-             WHERE id = (SELECT message_id FROM mailbox_messages WHERE rowid = ?1)
-             AND EXISTS (SELECT 1 FROM mailboxes WHERE id = ?2 AND role = 'inbox')",
-        )?
-        .execute(params![copy, mailbox.0])?;
     }
     Ok(())
 }

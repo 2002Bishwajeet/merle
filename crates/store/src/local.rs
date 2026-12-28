@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, FlagUpdate, LocalStore, Mailbox, MailboxId, MessageId, MessageSummary, Queued, SavedDraft,
-    Uid, WantedBody,
+    AccountId, FlagUpdate, LocalStore, Mailbox, MailboxId, MessageId, MessageSummary, Messages, Queued,
+    SavedDraft, Uid, WantedBody,
 };
 
 use crate::{Error, Store};
@@ -108,6 +108,10 @@ impl LocalStore for Store {
 
     fn dequeue(&mut self, id: u64) -> engine::Result<()> {
         Ok(Store::dequeue(self, id)?)
+    }
+
+    fn copied(&mut self, id: u64, copies: &Messages) -> engine::Result<()> {
+        Ok(Store::copied(self, id, copies)?)
     }
 
     fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> engine::Result<()> {

@@ -317,6 +317,98 @@ async fn mail_put_back_in_the_inbox_is_not_ruled_again() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_message_delivered_again_later_is_ruled_too() {
+    let (server, mut fixture) = ready(vec![rule(subject("bill"), &[to("Bills")])]).await;
+    let store = &mut fixture.store;
+    let first = arrives(&server, store, &[raw("1", "bill")]).await;
+    let second = arrives(&server, store, &[raw("1", "bill")]).await;
+    assert_eq!(
+        (
+            first.changed,
+            second.changed,
+            places(&server, store, "bill").await.0
+        ),
+        (1, 1, vec!["Bills".to_owned(), "Bills".to_owned()])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_copies_of_a_message_put_back_in_the_inbox_are_not_ruled_again() {
+    let (server, mut fixture) = ready(vec![rule(subject("bill"), &[to("Bills")])]).await;
+    let store = &mut fixture.store;
+    let run = arrives(&server, store, &[raw("1", "bill"), raw("1", "bill")]).await;
+    for undo in &run.undo {
+        store.undo(undo).unwrap();
+    }
+    let back = arrives(&server, store, &[]).await;
+    assert_eq!((back.changed, on_server(&server, "INBOX").await.len()), (0, 2));
+}
+
+/// An account whose rule has queued a copy of new mail to Work. When `filed`, the server holds that mail
+/// there already, which the store doesn't know yet.
+async fn copied_to_work(filed: bool) -> (FakeServer, Fixture, RuleRun) {
+    let copy = RuleAction::Copy("Work".into());
+    let (server, mut fixture) = ready(vec![rule(subject("bill"), &[copy])]).await;
+    let store = &mut fixture.store;
+    server.deliver("INBOX", &raw("1", "bill")).unwrap();
+    sync(&server, store).await;
+    if filed {
+        server.deliver("Work", &raw("1", "bill")).unwrap();
+    }
+    let run = run(&server, store, RuleScope::NewMail).await;
+    (server, fixture, run)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_copy_leaves_the_one_the_server_had_before() {
+    for synced in [false, true] {
+        let (server, mut fixture, run) = copied_to_work(true).await;
+        let store = &mut fixture.store;
+        if synced {
+            sync(&server, store).await;
+        } else {
+            let mut imap = session(&server).await;
+            replay(&mut imap, store, ACCOUNT).await;
+        }
+        store.undo(&run.undo[0]).unwrap();
+        sync(&server, store).await;
+        assert_eq!(
+            places(&server, store, "bill").await,
+            both(&["Work", "INBOX"]),
+            "synced: {synced}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_copy_the_server_refused_deletes_nothing() {
+    let (server, mut fixture, run) = copied_to_work(false).await;
+    let store = &mut fixture.store;
+    let full = engine::Error::Protocol("[OVERQUOTA] NO full".into());
+    server.fail_next("copy_messages", full);
+    let mut imap = session(&server).await;
+    let refused = replay(&mut imap, store, ACCOUNT).await.refused.len();
+    server.deliver("Work", &raw("1", "bill")).unwrap();
+    store.undo(&run.undo[0]).unwrap();
+    replay(&mut imap, store, ACCOUNT).await;
+    sync(&server, store).await;
+    assert_eq!(
+        (refused, places(&server, store, "bill").await),
+        (1, both(&["Work", "INBOX"]))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_undone_while_the_server_makes_it_is_taken_back() {
+    let (server, mut fixture, run) = copied_to_work(false).await;
+    let store = &mut fixture.store;
+    store.claim(run.undo[0].queued).unwrap();
+    store.undo(&run.undo[0]).unwrap();
+    sync(&server, store).await;
+    assert_eq!(places(&server, store, "bill").await, both(&["INBOX"]));
+}
+
 /// What a run does with every action that can go together, then its undo: before the server made it, or
 /// after.
 async fn undone(made: bool) {

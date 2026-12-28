@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::bodies::Isolating;
 use crate::{
     AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
-    MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
-    WantedBody, cancel_draft, replay,
+    MessageId, MessageSummary, Messages, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange,
+    UidValidity, WantedBody, cancel_draft, replay,
 };
 
 #[cfg(any(test, feature = "testing"))]
@@ -136,7 +136,8 @@ pub trait LocalStore {
     /// off the next attempt until `retry_at`.
     fn body_failed(&mut self, message: MessageId, failures: u32, retry_at: SystemTime) -> Result<()>;
 
-    /// The oldest action queued for `account`, leaving out draft saves kept as failed.
+    /// The oldest action queued for `account`, leaving out draft saves kept as failed. An
+    /// [`Action::Uncopy`] comes with what [`copied`](LocalStore::copied) recorded of its copy.
     fn next_action(&self, account: AccountId) -> Result<Option<Queued>>;
 
     /// Marks `id` as being made on the server, so an undo reverses it from then on rather than
@@ -144,6 +145,10 @@ pub trait LocalStore {
     fn claim(&mut self, id: u64) -> Result<bool>;
 
     fn dequeue(&mut self, id: u64) -> Result<()>;
+
+    /// Dequeues `id`, an [`Action::Copy`], and records `copies`, those it made on the server, so that
+    /// undoing it deletes no other.
+    fn copied(&mut self, id: u64, copies: &Messages) -> Result<()>;
 
     /// Records that the server turned `id` away for now `deferrals` times, and holds it back
     /// until `retry_at`.

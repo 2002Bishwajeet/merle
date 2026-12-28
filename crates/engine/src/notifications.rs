@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::{
     AccountId, Address, Category, Download, Envelope, Error, FlagUpdate, Listed, Mailbox, MailboxId,
-    MailboxRole, MessageId, MessageSummary, NotifyMail, NotifyShows, NotifySound, Pop3Store, Result,
-    SavedDraft, Settings, Uid, UidValidity, WantedBody, sync::LocalStore,
+    MailboxRole, MessageId, MessageSummary, Messages, NotifyMail, NotifyShows, NotifySound, Pop3Store,
+    Result, SavedDraft, Settings, Uid, UidValidity, WantedBody, sync::LocalStore,
 };
 
 /// More new messages than this for one account raise one summary instead of one each.
@@ -671,6 +671,10 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.dequeue(id)
     }
 
+    fn copied(&mut self, id: u64, copies: &Messages) -> Result<()> {
+        self.store.copied(id, copies)
+    }
+
     fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()> {
         self.store.defer(id, deferrals, retry_at)
     }
@@ -836,6 +840,9 @@ mod tests {
             Ok(true)
         }
         fn dequeue(&mut self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn copied(&mut self, _: u64, _: &Messages) -> Result<()> {
             Ok(())
         }
         fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {

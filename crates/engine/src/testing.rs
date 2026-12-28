@@ -8,8 +8,8 @@ use mail_parser::{Message, MessageParser, MessagePart};
 
 use crate::{
     Address, BodyPart, Envelope, Error, FlagUpdate, Flags, HeaderMarks, IdleEvent, ImapSession, Mailbox,
-    MailboxRole, MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section,
-    StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields, list_id,
+    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, PartBytes, Query, Result, Searchable,
+    Section, StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields, list_id,
 };
 
 const DELIMITER: char = '/';
@@ -862,18 +862,24 @@ impl ImapSession for FakeSession {
         Ok(())
     }
 
-    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<()> {
+    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<Option<Messages>> {
         self.server.injected_failure("copy_messages")?;
         let copies: Vec<(Vec<u8>, Flags)> = self.with_selected(|mailbox| {
             let copied = mailbox.messages.iter().filter(|m| uids.contains(&uid_of(m.uid)));
             copied.map(|m| (m.raw.clone(), m.flags.clone())).collect()
         })?;
         let mut state = self.authenticated()?;
+        let names_copies = state.uidplus;
         let dest = state.mailbox_mut(to)?;
-        for (raw, flags) in copies {
-            dest.deliver(raw, flags);
-        }
-        Ok(())
+        let made = Messages {
+            mailbox: to.to_owned(),
+            uid_validity: dest.sync_state(false).uid_validity,
+            uids: copies
+                .into_iter()
+                .map(|(raw, flags)| dest.deliver(raw, flags))
+                .collect(),
+        };
+        Ok(names_copies.then_some(made))
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {

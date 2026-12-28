@@ -22,8 +22,8 @@ use std::time::Duration;
 use engine::oauth::Grant;
 use engine::{
     Account, Credential, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure,
-    MessageSummary, ModSeq, PartBytes, Query, Result, Secret, Section, StoreMode, SyncState, TlsMode, Uid,
-    UidRange, UidValidity,
+    MessageSummary, Messages, ModSeq, PartBytes, Query, Result, Secret, Section, StoreMode, SyncState,
+    TlsMode, Uid, UidRange, UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
@@ -695,16 +695,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
         self.copy_then_expunge(uids, to).await
     }
 
-    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<()> {
+    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<Option<Messages>> {
         let Some(set) = convert::uid_set(uids) else {
-            return Ok(());
+            return Ok(None);
         };
         let opts = ImapMessageCopyOptions { uid: true };
-        self.conn
-            .copy(set, mailbox_arg(to)?, opts)
-            .await
-            .map(drop)
-            .map_err(error)
+        let made = self.conn.copy(set, mailbox_arg(to)?, opts).await.map_err(error)?;
+        Ok(made.and_then(|made| convert::copies(&made, uids.len(), to)))
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
@@ -1497,10 +1494,27 @@ mod tests {
 
     #[tokio::test]
     async fn copy_leaves_the_source_alone() {
-        let (mut session, received) = scripted_with("IMAP4rev1", &[SELECTED, "TAG OK copied\r\n"]).await;
+        let replies = [
+            SELECTED,
+            "TAG OK [COPYUID 7 1:2 8:9] copied\r\n",
+            "TAG OK [COPYUID 7 1:4294967295 1:4294967295] copied\r\n",
+            "TAG OK copied\r\n",
+        ];
+        let (mut session, received) = scripted_with("IMAP4rev1", &replies).await;
         session.select("INBOX").await.unwrap();
-        session.copy_messages(&[uid(1)], "Archive").await.unwrap();
-        assert_eq!(received.lock().unwrap()[1..], ["UID COPY 1 Archive"]);
+        let named = session.copy_messages(&[uid(1), uid(2)], "Archive").await.unwrap();
+        let too_many = session.copy_messages(&[uid(1)], "Archive").await.unwrap();
+        let unnamed = session.copy_messages(&[uid(1)], "Archive").await.unwrap();
+        let copies = Messages {
+            mailbox: "Archive".into(),
+            uid_validity: UidValidity::new(7).unwrap(),
+            uids: vec![uid(8), uid(9)],
+        };
+        assert_eq!((named, too_many, unnamed), (Some(copies), None, None));
+        assert_eq!(
+            received.lock().unwrap()[1..3],
+            ["UID COPY 1:2 Archive", "UID COPY 1 Archive"]
+        );
     }
 
     #[tokio::test]

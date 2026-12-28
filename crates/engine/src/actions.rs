@@ -42,11 +42,16 @@ pub enum Action {
         messages: Messages,
         to: String,
     },
-    /// Deletes the newest message with each of these Message-IDs from `from` for good: undoes a copy
-    /// the server made, whose UIDs aren't known until it syncs.
+    /// Deletes from `from`, for good, the copies that an [`Action::Copy`] of the messages with these
+    /// Message-IDs made there. One that was there before the copy stays.
     Uncopy {
         from: String,
         message_ids: Vec<String>,
+        /// The [`Undo::queued`] of the copy.
+        copy: u64,
+        /// The copies it made, as [`LocalStore::copied`] recorded them; [`LocalStore::next_action`]
+        /// fills this in. `None` when the server refused the copy or didn't say.
+        made: Option<Messages>,
     },
     /// Takes `flags` off `messages`, and off those with these Message-IDs that are among the newest in
     /// their mailbox: a message moved away and back has another UID there.
@@ -180,7 +185,9 @@ impl Action {
             }
             Self::Move { messages, to } => format!("move {} to {to}", counted_messages(messages.uids.len())),
             Self::Copy { messages, to } => format!("copy {} to {to}", counted_messages(messages.uids.len())),
-            Self::Uncopy { from, message_ids } => {
+            Self::Uncopy {
+                from, message_ids, ..
+            } => {
                 format!("take {} out of {from} again", counted_messages(message_ids.len()))
             }
             Self::Unflag { messages, .. } => {
@@ -354,8 +361,8 @@ async fn replay_into(
         if !store.claim(id)? {
             continue;
         }
-        let saved = match perform(imap, &action, done).await {
-            Ok(saved) => saved,
+        let made = match perform(imap, &action, done).await {
+            Ok(made) => made,
             Err(error) if error.ends_session() => return Err(error),
             Err(Error::Deferred(_)) if deferrals + 1 < MAX_DEFERRALS => {
                 let retry_at = SystemTime::now() + FIRST_RETRY.saturating_mul(1 << deferrals);
@@ -382,8 +389,9 @@ async fn replay_into(
                 continue;
             }
         };
-        match (action, saved) {
-            (Action::AppendDraft { draft, .. }, Some(saved)) => {
+        match (action, made) {
+            (Action::Copy { .. }, Some(Made::Copies(copies))) => store.copied(id, &copies)?,
+            (Action::AppendDraft { draft, .. }, Some(Made::Draft(saved))) => {
                 let orphans = store.draft_saved(account, id, draft, &saved.versions())?;
                 if let Err(error) = delete_all(imap, store, account, draft, orphans).await {
                     done.undeleted.push(draft);
@@ -434,11 +442,13 @@ async fn delete_all(
     store.forget_draft(account, draft)
 }
 
-async fn perform(
-    imap: &mut impl ImapSession,
-    action: &Action,
-    done: &mut Replay,
-) -> Result<Option<DraftSave>> {
+/// What the store records of an action the server made.
+enum Made {
+    Draft(DraftSave),
+    Copies(Messages),
+}
+
+async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay) -> Result<Option<Made>> {
     let made = match action {
         Action::Flag {
             messages,
@@ -455,20 +465,19 @@ async fn perform(
             Ok(())
         }
         Action::Copy { messages, to } => {
-            copy(imap, messages, to).await?;
+            let copies = copy(imap, messages, to).await?;
             done.note_moved_to(to);
-            Ok(())
+            return Ok(copies.map(Made::Copies));
         }
-        Action::Uncopy { from, message_ids } => {
-            imap.select(from).await?;
-            let mut newest: Vec<(Uid, String)> = find(imap, message_ids).await?;
-            newest.sort_by(|(a, x), (b, y)| x.cmp(y).then(b.cmp(a)));
-            newest.dedup_by(|(_, x), (_, y)| x == y);
-            let uids: Vec<Uid> = newest.into_iter().map(|(uid, _)| uid).collect();
-            if uids.is_empty() {
+        Action::Uncopy { from, made, .. } => {
+            let Some(made) = made else {
+                return Err(Error::NotFound(format!("the copies in {from}")));
+            };
+            if made.uids.is_empty() {
                 return Ok(None);
             }
-            delete_messages(imap, &uids).await
+            select(imap, made).await?;
+            delete_messages(imap, &made.uids).await
         }
         Action::Unflag {
             messages,
@@ -529,19 +538,23 @@ async fn perform(
         Action::Junk { messages, junk } => mark_junk(imap, messages, *junk, done).await,
         Action::AppendDraft {
             message, replaces, ..
-        } => return save_draft(imap, message, replaces).await.map(Some),
+        } => {
+            let saved = save_draft(imap, message, replaces).await?;
+            return Ok(Some(Made::Draft(saved)));
+        }
     };
     made.map(|()| None)
 }
 
-async fn copy(imap: &mut impl ImapSession, messages: &Messages, to: &str) -> Result<()> {
+/// Makes an [`Action::Copy`]; returns the copies it made, or `None` when the server didn't say.
+async fn copy(imap: &mut impl ImapSession, messages: &Messages, to: &str) -> Result<Option<Messages>> {
     select(imap, messages).await?;
     let sources = imap.fetch_summaries_of(&messages.uids).await?;
     let ids: Vec<String> = sources
         .iter()
         .filter_map(|source| source.envelope.message_id.clone())
         .collect();
-    imap.select(to).await?;
+    let target = imap.select(to).await?;
     let there = find(imap, &ids).await?;
     let uids: Vec<Uid> = sources
         .iter()
@@ -551,11 +564,22 @@ async fn copy(imap: &mut impl ImapSession, messages: &Messages, to: &str) -> Res
         })
         .map(|source| source.uid)
         .collect();
-    select(imap, messages).await?;
     if uids.is_empty() {
-        return Ok(());
+        return Ok(Some(Messages {
+            mailbox: to.to_owned(),
+            uid_validity: target.uid_validity,
+            uids,
+        }));
     }
-    imap.copy_messages(&uids, to).await
+    select(imap, messages).await?;
+    let copies = imap.copy_messages(&uids, to).await?;
+    // A server that holds a message once per mailbox may name the copy that was there.
+    Ok(copies
+        .filter(|copies| copies.uid_validity == target.uid_validity)
+        .map(|mut copies| {
+            copies.uids.retain(|&uid| uid >= target.uid_next);
+            copies
+        }))
 }
 
 /// A give-up of a deferred move or delete: the retry that would have set `\\Deleted` again will
@@ -792,17 +816,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn taking_a_copy_back_leaves_an_older_one_and_other_mail() {
+    async fn taking_a_copy_back_leaves_other_copies_of_the_message() {
         let server = server(&[("Projects", None)]);
-        let other = WON.replace("<1@x>", "<2@x>");
-        for raw in [WON, WON, &other] {
+        for raw in [WON, WON, WON] {
             server.deliver("Projects", raw.as_bytes()).unwrap();
         }
-        let back = Action::Uncopy {
+        let back = |made: Option<Messages>| Action::Uncopy {
             from: "Projects".into(),
             message_ids: vec!["1@x".into()],
+            copy: 1,
+            made,
         };
-        run(&server, &back).await.unwrap();
+        let made = Messages {
+            mailbox: "Projects".into(),
+            ..inbox(&[2])
+        };
+        run(&server, &back(Some(made))).await.unwrap();
+        let unknown = run(&server, &back(None)).await.unwrap_err();
+        assert!(matches!(unknown, Error::NotFound(_)));
         let mut imap = server.session();
         imap.login("ada", "secret").await.unwrap();
         imap.select("Projects").await.unwrap();

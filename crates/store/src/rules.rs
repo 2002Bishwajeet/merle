@@ -316,7 +316,7 @@ fn next_batch(
     };
     let copies = conn
         .prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS}, m.ruled FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+            "SELECT {MESSAGE_COLUMNS}, c.ruled FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
              WHERE c.mailbox_id = ?1 AND c.uid > ?2 AND c.uid < ?3 ORDER BY c.uid LIMIT ?4"
         ))?
         .query_map(params![id.0, after, below, limit], |row| {
@@ -403,15 +403,6 @@ fn apply(
         )?;
         if first == 0 {
             return Ok(None);
-        }
-    }
-    {
-        let mut ruled = tx.prepare_cached(
-            "UPDATE messages SET ruled = 1
-             WHERE id = (SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2)",
-        )?;
-        for (uid, _) in &batch.mail {
-            ruled.execute(params![batch.id.0, uid.get()])?;
         }
     }
     let mut undos = Vec::with_capacity(actions.len());

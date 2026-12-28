@@ -973,6 +973,9 @@ mod tests {
         fn dequeue(&mut self, _: u64) -> Result<()> {
             Err(Error::NotFound("unused".into()))
         }
+        fn copied(&mut self, _: u64, _: &crate::Messages) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
         fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
             Err(Error::NotFound("unused".into()))
         }

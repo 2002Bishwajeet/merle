@@ -37,6 +37,19 @@ CREATE INDEX rule_actions_by_rule ON rule_actions (rule);
 ALTER TABLE mailboxes ADD COLUMN ruled_up_to INTEGER;
 UPDATE mailboxes SET ruled_up_to = uid_next - 1 WHERE uid_next IS NOT NULL;
 
--- 1 for a message rules went through, or that was moved to the Inbox here: under a new UID it isn't new
--- mail to them.
-ALTER TABLE messages ADD COLUMN ruled INTEGER NOT NULL DEFAULT 0;
+-- 1 for a copy that was moved or put back in the Inbox here: under its new UID it isn't new mail to
+-- rules. Another delivery of the same message is.
+ALTER TABLE mailbox_messages ADD COLUMN ruled INTEGER NOT NULL DEFAULT 0;
+
+-- What each queued copy made on the server, for its undo: `action` is its id in the outbox, `uids` those of
+-- the new messages, none when all were there before. Kept for a week.
+CREATE TABLE copies_made (
+    action INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    uid_validity INTEGER NOT NULL,
+    uids TEXT NOT NULL,
+    made_at INTEGER NOT NULL
+);
+
+-- The id of the copy that an 'uncopy' takes back.
+ALTER TABLE outbox ADD COLUMN undoes INTEGER;

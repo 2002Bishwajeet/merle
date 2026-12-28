@@ -2,8 +2,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::{
-    Account, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure, MessageSummary, ModSeq, Query,
-    Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
+    Account, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure, MessageSummary, Messages,
+    ModSeq, Query, Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,8 +138,13 @@ pub trait ImapSession: Send {
 
     fn move_messages(&mut self, uids: &[Uid], to: &str) -> impl Future<Output = Result<()>> + Send;
 
-    /// COPY. The copies keep the flags; `uids` stay as they are.
-    fn copy_messages(&mut self, uids: &[Uid], to: &str) -> impl Future<Output = Result<()>> + Send;
+    /// COPY. The copies keep the flags; `uids` stay as they are. Returns the copies in `to` when the
+    /// server names them (UIDPLUS, RFC 4315).
+    fn copy_messages(
+        &mut self,
+        uids: &[Uid],
+        to: &str,
+    ) -> impl Future<Output = Result<Option<Messages>>> + Send;
 
     fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
