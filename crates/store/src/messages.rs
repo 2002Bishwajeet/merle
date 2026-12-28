@@ -261,6 +261,10 @@ impl Store {
             && old != new.uid_validity.get()
         {
             empty_mailbox(&tx, MailboxId(id))?;
+            tx.execute(
+                "UPDATE mailboxes SET ruled_up_to = history_below - 1 WHERE id = ?1",
+                [id],
+            )?;
         }
         let id = tx.query_row(
             "INSERT INTO mailboxes (account_id, name, delimiter, role, uid_validity, uid_next,
@@ -358,7 +362,7 @@ impl Store {
 
     pub(crate) fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()> {
         self.conn.execute(
-            "UPDATE mailboxes SET history_below = ?2 WHERE id = ?1",
+            "UPDATE mailboxes SET history_below = ?2, ruled_up_to = coalesce(ruled_up_to, ?2 - 1) WHERE id = ?1",
             params![mailbox.0, below.map(Uid::get)],
         )?;
         Ok(())
@@ -398,15 +402,17 @@ impl Store {
         let queued = queued_on(&tx, mailbox)?;
         let mut changes: HashMap<Uid, Vec<(StoreMode, &Flags)>> = HashMap::new();
         for action in &queued {
-            if let Action::Flag {
-                messages,
-                mode,
-                flags,
-            } = action
-            {
-                for &uid in &messages.uids {
-                    changes.entry(uid).or_default().push((*mode, flags));
-                }
+            let (messages, mode, flags) = match action {
+                Action::Flag {
+                    messages,
+                    mode,
+                    flags,
+                } => (messages, *mode, flags),
+                Action::Unflag { messages, flags, .. } => (messages, StoreMode::Remove, flags),
+                _ => continue,
+            };
+            for &uid in &messages.uids {
+                changes.entry(uid).or_default().push((mode, flags));
             }
         }
         let mut gone = Vec::new();
@@ -793,6 +799,10 @@ fn add_messages(
         };
         if settles_move {
             moved.push(message.uid);
+            if role == Some(MailboxRole::Inbox) {
+                tx.prepare_cached("UPDATE messages SET ruled = 1 WHERE id = ?1")?
+                    .execute([id])?;
+            }
         } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
             junk_due(tx, mailbox, message.uid, id)?;
         }

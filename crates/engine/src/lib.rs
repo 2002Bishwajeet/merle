@@ -15,6 +15,7 @@ pub mod oauth;
 mod pacing;
 mod pop3;
 pub mod public;
+mod rules;
 mod search;
 mod secret;
 mod send;
@@ -55,6 +56,10 @@ pub use notifications::{
 pub use oauth::{Credential, Provider};
 pub use pacing::{Check, Pacing, server_busy};
 pub use pop3::{Download, Listed, Pop3Session, Pop3Store, poll_pop3, watch_pop3};
+pub use rules::{
+    Condition, Matches, Operator, Rule, RuleAction, RuleBatch, RuleId, RuleMail, RuleNeeds, RuleRefused,
+    RuleRun, RuleScope, RuleStore, TextField, run_rules,
+};
 pub use search::{Day, Query, Searchable, Term};
 pub use secret::Secret;
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};

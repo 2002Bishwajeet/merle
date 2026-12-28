@@ -862,6 +862,20 @@ impl ImapSession for FakeSession {
         Ok(())
     }
 
+    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<()> {
+        self.server.injected_failure("copy_messages")?;
+        let copies: Vec<(Vec<u8>, Flags)> = self.with_selected(|mailbox| {
+            let copied = mailbox.messages.iter().filter(|m| uids.contains(&uid_of(m.uid)));
+            copied.map(|m| (m.raw.clone(), m.flags.clone())).collect()
+        })?;
+        let mut state = self.authenticated()?;
+        let dest = state.mailbox_mut(to)?;
+        for (raw, flags) in copies {
+            dest.deliver(raw, flags);
+        }
+        Ok(())
+    }
+
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
         self.server.injected_failure("create_mailbox")?;
         let mut state = self.authenticated()?;

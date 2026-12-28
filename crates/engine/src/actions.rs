@@ -36,6 +36,25 @@ pub enum Action {
         messages: Messages,
         to: String,
     },
+    /// Copies the messages to `to`, but for those already there by Message-ID, so that a replay after
+    /// a lost connection makes no second copy.
+    Copy {
+        messages: Messages,
+        to: String,
+    },
+    /// Deletes the newest message with each of these Message-IDs from `from` for good: undoes a copy
+    /// the server made, whose UIDs aren't known until it syncs.
+    Uncopy {
+        from: String,
+        message_ids: Vec<String>,
+    },
+    /// Takes `flags` off `messages`, and off those with these Message-IDs that are among the newest in
+    /// their mailbox: a message moved away and back has another UID there.
+    Unflag {
+        messages: Messages,
+        message_ids: Vec<String>,
+        flags: Flags,
+    },
     /// Moves the messages with these Message-IDs from `from` to `to`: undoes a move the server
     /// made, whose UIDs in `from` aren't known until it syncs. Refused with [`Error::NotFound`]
     /// when one is among the newest messages of neither mailbox.
@@ -99,17 +118,20 @@ pub enum Action {
 }
 
 impl Action {
-    /// The messages the action changes by UID; `None` for a move back, a draft save or a change
+    /// The messages the action changes by UID; `None` for a move back, taking a copy back, a draft save or a change
     /// to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
             Self::Flag { messages, .. }
+            | Self::Unflag { messages, .. }
             | Self::Move { messages, .. }
+            | Self::Copy { messages, .. }
             | Self::Delete { messages }
             | Self::Trash { messages }
             | Self::Archive { messages }
             | Self::Junk { messages, .. } => Some(messages),
             Self::MoveBack { .. }
+            | Self::Uncopy { .. }
             | Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
             | Self::RenameMailbox { .. }
@@ -121,11 +143,15 @@ impl Action {
     pub fn mailboxes(&self) -> Vec<&str> {
         match self {
             Self::Flag { messages, .. }
+            | Self::Unflag { messages, .. }
             | Self::Delete { messages }
             | Self::Trash { messages }
             | Self::Archive { messages }
             | Self::Junk { messages, .. } => vec![messages.mailbox.as_str()],
-            Self::Move { messages, to } => vec![messages.mailbox.as_str(), to.as_str()],
+            Self::Move { messages, to } | Self::Copy { messages, to } => {
+                vec![messages.mailbox.as_str(), to.as_str()]
+            }
+            Self::Uncopy { from, .. } => vec![from.as_str()],
             Self::MoveBack { from, to, .. } => vec![from.as_str(), to.as_str()],
             Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
@@ -153,6 +179,16 @@ impl Action {
                 }
             }
             Self::Move { messages, to } => format!("move {} to {to}", counted_messages(messages.uids.len())),
+            Self::Copy { messages, to } => format!("copy {} to {to}", counted_messages(messages.uids.len())),
+            Self::Uncopy { from, message_ids } => {
+                format!("take {} out of {from} again", counted_messages(message_ids.len()))
+            }
+            Self::Unflag { messages, .. } => {
+                format!(
+                    "change the flags of {} back",
+                    counted_messages(messages.uids.len())
+                )
+            }
             Self::MoveBack { message_ids, to, .. } => {
                 format!("move {} back to {to}", counted_messages(message_ids.len()))
             }
@@ -418,6 +454,32 @@ async fn perform(
             done.note_moved_to(to);
             Ok(())
         }
+        Action::Copy { messages, to } => {
+            copy(imap, messages, to).await?;
+            done.note_moved_to(to);
+            Ok(())
+        }
+        Action::Uncopy { from, message_ids } => {
+            imap.select(from).await?;
+            let mut newest: Vec<(Uid, String)> = find(imap, message_ids).await?;
+            newest.sort_by(|(a, x), (b, y)| x.cmp(y).then(b.cmp(a)));
+            newest.dedup_by(|(_, x), (_, y)| x == y);
+            let uids: Vec<Uid> = newest.into_iter().map(|(uid, _)| uid).collect();
+            if uids.is_empty() {
+                return Ok(None);
+            }
+            delete_messages(imap, &uids).await
+        }
+        Action::Unflag {
+            messages,
+            message_ids,
+            flags,
+        } => {
+            select(imap, messages).await?;
+            let mut uids = messages.uids.clone();
+            uids.extend(find(imap, message_ids).await?.into_iter().map(|(uid, _)| uid));
+            imap.store_flags(&uids, StoreMode::Remove, flags).await
+        }
         Action::MoveBack {
             from,
             message_ids,
@@ -470,6 +532,30 @@ async fn perform(
         } => return save_draft(imap, message, replaces).await.map(Some),
     };
     made.map(|()| None)
+}
+
+async fn copy(imap: &mut impl ImapSession, messages: &Messages, to: &str) -> Result<()> {
+    select(imap, messages).await?;
+    let sources = imap.fetch_summaries_of(&messages.uids).await?;
+    let ids: Vec<String> = sources
+        .iter()
+        .filter_map(|source| source.envelope.message_id.clone())
+        .collect();
+    imap.select(to).await?;
+    let there = find(imap, &ids).await?;
+    let uids: Vec<Uid> = sources
+        .iter()
+        .filter(|source| {
+            let id = source.envelope.message_id.as_ref();
+            !there.iter().any(|(_, found)| Some(found) == id)
+        })
+        .map(|source| source.uid)
+        .collect();
+    select(imap, messages).await?;
+    if uids.is_empty() {
+        return Ok(());
+    }
+    imap.copy_messages(&uids, to).await
 }
 
 /// A give-up of a deferred move or delete: the retry that would have set `\\Deleted` again will
@@ -681,6 +767,88 @@ mod tests {
             read.refusal(&refused),
             "Couldn't mark 1 message as read: no permission"
         );
+    }
+
+    fn copied(uids: &[u32]) -> Action {
+        Action::Copy {
+            messages: inbox(uids),
+            to: "Projects".into(),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_copy_replayed_after_a_lost_connection_makes_no_second_one() {
+        let server = server(&[("Projects", None)]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &copied(&[1])).await.unwrap();
+        run(&server, &copied(&[1])).await.unwrap();
+        assert_eq!(
+            (
+                keywords_in(&server, "INBOX").await.len(),
+                keywords_in(&server, "Projects").await.len()
+            ),
+            (1, 1)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn taking_a_copy_back_leaves_an_older_one_and_other_mail() {
+        let server = server(&[("Projects", None)]);
+        let other = WON.replace("<1@x>", "<2@x>");
+        for raw in [WON, WON, &other] {
+            server.deliver("Projects", raw.as_bytes()).unwrap();
+        }
+        let back = Action::Uncopy {
+            from: "Projects".into(),
+            message_ids: vec!["1@x".into()],
+        };
+        run(&server, &back).await.unwrap();
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        imap.select("Projects").await.unwrap();
+        let left: Vec<u32> = imap
+            .list_uids()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(Uid::get)
+            .collect();
+        assert_eq!(left, [1, 3]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn flags_come_off_a_message_that_was_moved_away_and_back() {
+        let server = server(&[("Projects", None)]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        let tag = Flags {
+            keywords: vec!["work".into()],
+            ..Flags::default()
+        };
+        let flag = Action::Flag {
+            messages: inbox(&[1]),
+            mode: StoreMode::Add,
+            flags: tag.clone(),
+        };
+        let moved = Action::Move {
+            messages: inbox(&[1]),
+            to: "Projects".into(),
+        };
+        let back = Action::MoveBack {
+            from: "Projects".into(),
+            message_ids: vec!["1@x".into()],
+            to: "INBOX".into(),
+            keyword: None,
+            restored: None,
+        };
+        let unflag = Action::Unflag {
+            messages: inbox(&[1]),
+            message_ids: vec!["1@x".into()],
+            flags: tag,
+        };
+        for action in [&flag, &moved, &back, &unflag] {
+            run(&server, action).await.unwrap();
+        }
+        assert_eq!(keywords_in(&server, "INBOX").await, [Vec::<String>::new()]);
     }
 
     const WON: &str = "From: win@lottery.example\r\nMessage-ID: <1@x>\r\nSubject: Won\r\n\r\nHi\r\n";

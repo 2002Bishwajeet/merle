@@ -695,6 +695,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
         self.copy_then_expunge(uids, to).await
     }
 
+    async fn copy_messages(&mut self, uids: &[Uid], to: &str) -> Result<()> {
+        let Some(set) = convert::uid_set(uids) else {
+            return Ok(());
+        };
+        let opts = ImapMessageCopyOptions { uid: true };
+        self.conn
+            .copy(set, mailbox_arg(to)?, opts)
+            .await
+            .map(drop)
+            .map_err(error)
+    }
+
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
         self.conn.create(mailbox_arg(name)?).await.map_err(error)
     }
@@ -1481,6 +1493,14 @@ mod tests {
         sent.iter()
             .map(|c| c.split(' ').take(words).collect::<Vec<_>>().join(" "))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn copy_leaves_the_source_alone() {
+        let (mut session, received) = scripted_with("IMAP4rev1", &[SELECTED, "TAG OK copied\r\n"]).await;
+        session.select("INBOX").await.unwrap();
+        session.copy_messages(&[uid(1)], "Archive").await.unwrap();
+        assert_eq!(received.lock().unwrap()[1..], ["UID COPY 1 Archive"]);
     }
 
     #[tokio::test]

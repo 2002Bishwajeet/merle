@@ -16,6 +16,7 @@ use crate::messages::{
     remove_orphan, role_name, set_flags, unix_seconds,
 };
 use crate::pop3::{is_local, number_local_copies, save_draft_local};
+use crate::rules::follow_rename;
 use crate::{Error, Result, Store};
 
 /// A draft save the server refused, kept so the draft isn't lost.
@@ -736,6 +737,69 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             let reverse = move_back(tx, &moved, to, &messages.mailbox)?;
             (moved, reverse)
         }
+        Action::Copy { messages, to } => {
+            let from = current_mailbox(tx, account, messages)?;
+            let target = mailbox_id(tx, account, to)?;
+            let mut copy = tx.prepare_cached(
+                "INSERT INTO mailbox_messages (message_id, mailbox_id, flags, keywords)
+                 SELECT message_id, ?2, flags, keywords FROM mailbox_messages c
+                 WHERE mailbox_id = ?1 AND uid = ?3 AND NOT EXISTS (SELECT 1 FROM mailbox_messages
+                     WHERE mailbox_id = ?2 AND message_id = c.message_id)",
+            )?;
+            let mut copied = Vec::new();
+            for changed in messages_at(tx, from, &messages.uids)? {
+                if copy.execute(params![from.0, target.0, changed.0.map(Uid::get)])? > 0 {
+                    copied.push(changed);
+                }
+            }
+            let reverse = match header_ids(tx, &copied)? {
+                None => Reverse::Impossible,
+                Some(ids) if ids.is_empty() => Reverse::Nothing,
+                Some(message_ids) => Reverse::Queue(Action::Uncopy {
+                    from: to.clone(),
+                    message_ids,
+                }),
+            };
+            (copied, reverse)
+        }
+        Action::Uncopy { from, message_ids } => {
+            let from = mailbox_id(tx, account, from)?;
+            for id in message_ids {
+                let removed: Option<u64> = tx
+                    .prepare_cached(
+                        "DELETE FROM mailbox_messages WHERE rowid = (
+                             SELECT c.rowid FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+                             WHERE c.mailbox_id = ?1 AND m.account_id = ?2 AND m.message_id = ?3
+                             ORDER BY c.uid IS NULL DESC, c.uid DESC LIMIT 1) RETURNING message_id",
+                    )?
+                    .query_row(params![from.0, account.0, id], |row| row.get(0))
+                    .optional()?;
+                if let Some(message) = removed {
+                    remove_orphan(tx, message)?;
+                }
+            }
+            (Vec::new(), Reverse::Nothing)
+        }
+        Action::Unflag {
+            messages,
+            message_ids,
+            flags,
+        } => {
+            let mailbox = current_mailbox(tx, account, messages)?;
+            for (copy, mut stored) in copies_to_unflag(tx, account, mailbox, messages, message_ids)? {
+                if stored.apply(StoreMode::Remove, flags) {
+                    tx.prepare_cached(
+                        "UPDATE mailbox_messages SET flags = ?2, keywords = ?3 WHERE rowid = ?1",
+                    )?
+                    .execute(params![
+                        copy,
+                        flag_bits(&stored),
+                        stored.keywords.join(" ")
+                    ])?;
+                }
+            }
+            (Vec::new(), Reverse::Nothing)
+        }
         Action::MoveBack {
             from,
             message_ids,
@@ -786,6 +850,7 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
                 return Err(Error::MailboxExists(to.clone()));
             }
             renamed?;
+            follow_rename(tx, account, from, to)?;
             (Vec::new(), Reverse::Impossible)
         }
         Action::DeleteMailbox { name } => {
@@ -1094,6 +1159,18 @@ fn revert(
                 changed,
             )?;
         }
+        Action::Copy { to, .. } => {
+            let Ok(to) = mailbox_id(tx, account, to) else {
+                return Ok(());
+            };
+            for &(_, message) in changed {
+                tx.prepare_cached(
+                    "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL AND message_id = ?2",
+                )?
+                .execute(params![to.0, message])?;
+                remove_orphan(tx, message)?;
+            }
+        }
         Action::Trash { messages } | Action::Archive { messages } => {
             if let Some(to) = filed_under {
                 put_back(
@@ -1125,6 +1202,8 @@ fn revert(
             }
         }
         Action::MoveBack { .. }
+        | Action::Uncopy { .. }
+        | Action::Unflag { .. }
         | Action::Delete { .. }
         | Action::AppendDraft { .. }
         | Action::CreateMailbox { .. }
@@ -1138,9 +1217,11 @@ fn revert(
 fn reverts_locally(action: &Action, filed_under: Option<&str>) -> bool {
     match action {
         Action::Flag { mode, .. } => opposite(*mode).is_some(),
-        Action::Move { .. } | Action::Junk { .. } => true,
+        Action::Move { .. } | Action::Copy { .. } | Action::Junk { .. } => true,
         Action::Trash { .. } | Action::Archive { .. } => filed_under.is_some(),
         Action::MoveBack { .. }
+        | Action::Uncopy { .. }
+        | Action::Unflag { .. }
         | Action::Delete { .. }
         | Action::AppendDraft { .. }
         | Action::CreateMailbox { .. }
@@ -1170,8 +1251,35 @@ fn copy_at(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<Option<(u64
         .optional()?)
 }
 
+/// The copies in `mailbox` at the UIDs of `messages`, and those of the messages with `message_ids`, each
+/// by its rowid with its flags.
+fn copies_to_unflag(
+    tx: &Transaction,
+    account: AccountId,
+    mailbox: MailboxId,
+    messages: &Messages,
+    message_ids: &[String],
+) -> Result<Vec<(i64, Flags)>> {
+    let mut find = tx.prepare_cached(
+        "SELECT c.rowid, c.flags, c.keywords FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+         WHERE c.mailbox_id = ?1 AND (c.uid = ?2 OR (m.account_id = ?3 AND m.message_id = ?4))",
+    )?;
+    let by_uid = messages.uids.iter().map(|uid| (Some(uid.get()), None));
+    let by_id = message_ids.iter().map(|id| (None, Some(id)));
+    let mut found = Vec::new();
+    for (uid, id) in by_uid.chain(by_id) {
+        let copies = find.query_map(params![mailbox.0, uid, account.0, id], |row| {
+            Ok((row.get(0)?, flags_from(row.get(1)?, &row.get::<_, String>(2)?)))
+        })?;
+        for copy in copies {
+            found.push(copy?);
+        }
+    }
+    Ok(found)
+}
+
 /// The stored message at each of `uids` in `mailbox`.
-fn messages_at(tx: &Transaction, mailbox: MailboxId, uids: &[Uid]) -> Result<Vec<Changed>> {
+pub(crate) fn messages_at(tx: &Transaction, mailbox: MailboxId, uids: &[Uid]) -> Result<Vec<Changed>> {
     let mut at =
         tx.prepare_cached("SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?;
     let mut found = Vec::new();
@@ -1185,7 +1293,7 @@ fn messages_at(tx: &Transaction, mailbox: MailboxId, uids: &[Uid]) -> Result<Vec
 }
 
 /// The Message-IDs of the stored messages in `messages`; `None` when one has none.
-fn header_ids(tx: &Transaction, messages: &[Changed]) -> Result<Option<Vec<String>>> {
+pub(crate) fn header_ids(tx: &Transaction, messages: &[Changed]) -> Result<Option<Vec<String>>> {
     let mut id_of = tx.prepare_cached("SELECT message_id FROM messages WHERE id = ?1")?;
     let mut ids = Vec::new();
     for (_, message) in messages {
@@ -1319,6 +1427,11 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
             flags,
         } => ("flag", Some(messages), Some(*mode), Some(flags), None, None, None),
         Action::Move { messages, to } => ("move", Some(messages), None, None, Some(to.as_str()), None, None),
+        Action::Copy { messages, to } => ("copy", Some(messages), None, None, Some(to.as_str()), None, None),
+        Action::Uncopy { .. } => ("uncopy", None, None, None, None, None, None),
+        Action::Unflag { messages, flags, .. } => {
+            ("unflag", Some(messages), None, Some(flags), None, None, None)
+        }
         Action::MoveBack { to, .. } => ("moveback", None, None, None, Some(to.as_str()), None, None),
         Action::Junk { messages, junk } => (
             if *junk { "junk" } else { "notjunk" },
@@ -1345,7 +1458,13 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
     let (mailbox, message_ids) = match action {
         Action::MoveBack {
             from, message_ids, ..
-        } => (Some(from.as_str()), Some(message_ids.join(" "))),
+        }
+        | Action::Uncopy { from, message_ids } => (Some(from.as_str()), Some(message_ids.join(" "))),
+        Action::Unflag {
+            messages,
+            message_ids,
+            ..
+        } => (Some(messages.mailbox.as_str()), Some(message_ids.join(" "))),
         Action::RenameMailbox { from, .. } => (Some(from.as_str()), None),
         _ => (messages.map(|m| m.mailbox.as_str()), None),
     };
@@ -1416,7 +1535,17 @@ fn insert(
 /// The action in a row of [`ACTION_COLUMNS`], whose first is the row's id.
 pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
     let kind: String = row.get(1)?;
+    let message_ids = || -> rusqlite::Result<Vec<String>> {
+        let ids: String = row.get(11)?;
+        Ok(ids.split_whitespace().map(str::to_owned).collect())
+    };
     match kind.as_str() {
+        "uncopy" => {
+            return Ok(Action::Uncopy {
+                from: row.get(2)?,
+                message_ids: message_ids()?,
+            });
+        }
         "draft" => {
             return Ok(Action::AppendDraft {
                 draft: row.get(9)?,
@@ -1425,12 +1554,11 @@ pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
             });
         }
         "moveback" => {
-            let message_ids: String = row.get(11)?;
             let keywords: Option<String> = row.get(7)?;
             let mut keywords = keywords.iter().flat_map(|k| k.split(' ')).map(str::to_owned);
             return Ok(Action::MoveBack {
                 from: row.get(2)?,
-                message_ids: message_ids.split_whitespace().map(str::to_owned).collect(),
+                message_ids: message_ids()?,
                 to: row.get(8)?,
                 keyword: keywords.next(),
                 restored: keywords.next(),
@@ -1474,6 +1602,15 @@ pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
         "move" => Ok(Action::Move {
             messages,
             to: row.get(8)?,
+        }),
+        "copy" => Ok(Action::Copy {
+            messages,
+            to: row.get(8)?,
+        }),
+        "unflag" => Ok(Action::Unflag {
+            messages,
+            message_ids: message_ids()?,
+            flags: flags_from(row.get(6)?, &row.get::<_, String>(7)?),
         }),
         "delete" => Ok(Action::Delete { messages }),
         "trash" => Ok(Action::Trash { messages }),

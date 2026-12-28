@@ -138,6 +138,9 @@ pub trait ImapSession: Send {
 
     fn move_messages(&mut self, uids: &[Uid], to: &str) -> impl Future<Output = Result<()>> + Send;
 
+    /// COPY. The copies keep the flags; `uids` stay as they are.
+    fn copy_messages(&mut self, uids: &[Uid], to: &str) -> impl Future<Output = Result<()>> + Send;
+
     fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// RENAME. The messages keep their UIDs under the same UIDVALIDITY (RFC 9051 §6.3.6).
