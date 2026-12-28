@@ -25,7 +25,9 @@ mod sync;
 pub mod testing;
 mod types;
 
-pub use actions::{Action, Messages, Queued, Replay, Reverse, SNOOZED, Undo, cancel_draft, replay};
+pub use actions::{
+    Action, Messages, Queued, Replay, Reverse, SNOOZED, Undo, cancel_draft, counted_messages, replay,
+};
 pub use bodies::{
     ByteBudget, DEFAULT_MAX_BODY, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part,
     fetch_source,
