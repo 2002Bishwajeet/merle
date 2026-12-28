@@ -289,11 +289,14 @@ mod tests {
         query_plan(store, &sql, params)
     }
 
-    /// What follows the driving table: each hit's message and its first copy, by key.
-    const EACH_HIT: [&str; 3] = [
+    /// What follows the driving table: each hit's first copy and whether its body is complete,
+    /// by key.
+    const EACH_HIT: [&str; 5] = [
         "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
-        "CORRELATED SCALAR SUBQUERY 1",
+        "CORRELATED SCALAR SUBQUERY 2",
         "SEARCH mailbox_messages USING COVERING INDEX mailbox_messages_by_message (message_id=?)",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH bodies USING INTEGER PRIMARY KEY (rowid=?)",
     ];
     const SORT: &str = "USE TEMP B-TREE FOR ORDER BY";
 
@@ -329,7 +332,7 @@ mod tests {
             (
                 "-w1ord",
                 &[
-                    "LIST SUBQUERY 2",
+                    "LIST SUBQUERY 3",
                     "SCAN search VIRTUAL TABLE INDEX 0:M4",
                     "CREATE BLOOM FILTER",
                 ][..],
