@@ -101,6 +101,7 @@ expect-gone undo
 screenshot rules-10-undone-dark.png
 resize 900x700
 wait-idle
+appearance dark
 key ctrl-,
 click settings/Rules
 click rule-menu-1

@@ -1,6 +1,7 @@
 //! Settings › Rules (#163): what each account does with new Inbox mail by itself, in order, and the
 //! form of one rule (docs/DESIGN.md, "Settings").
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use engine::{
@@ -17,14 +18,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
 use super::accounts::item;
 use super::controls::{
-    Choose, Group, Row, Standing, choice_menu, form_buttons, labelled, menu_button, on_screen, rows,
+    Choose, Group, Row, Standing, choice_menu, form_buttons, labelled, menu_button, on_screen, reveal, rows,
 };
 use crate::agents::folder_label;
 use crate::components::{Hint, Hinted as _, error_line, small_button};
@@ -120,6 +121,8 @@ pub(super) struct RuleForm {
     conditions: Vec<ConditionRow>,
     actions: Vec<ActionRow>,
     error: Option<SharedString>,
+    /// Whether the open form has been scrolled into view.
+    in_view: Rc<Cell<bool>>,
 }
 
 impl RuleForm {
@@ -453,6 +456,7 @@ impl SettingsScreen {
             conditions,
             actions,
             error: None,
+            in_view: Rc::default(),
         });
         cx.notify();
     }
@@ -529,6 +533,7 @@ impl SettingsScreen {
         let conditions = form.conditions.iter().enumerate();
         let actions = form.actions.iter().enumerate();
         v_flex()
+            .relative()
             .w_full()
             .gap(space.lg)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_rule(window, cx)))
@@ -595,6 +600,7 @@ impl SettingsScreen {
                 SettingsScreen::save_rule,
                 cx,
             ))
+            .child(reveal(&self.scroll, &form.in_view, Rems::default(), cx))
     }
 
     fn change_form(&mut self, change: impl FnOnce(&mut RuleForm), cx: &mut Context<Self>) {

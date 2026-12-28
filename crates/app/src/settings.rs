@@ -902,7 +902,7 @@ mod tests {
                         .into_iter()
                         .find(|(_, folder)| folder.role == Some(role))
                         .unwrap();
-                    (id, engine::LocalStore::known_uids(store, id).unwrap().len())
+                    (id, store.message_count(id).unwrap())
                 })
             }
         };
