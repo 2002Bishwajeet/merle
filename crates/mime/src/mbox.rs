@@ -20,6 +20,18 @@ pub enum Entry {
     TooLarge,
 }
 
+/// Whether `file` starts as an mbox does, and not as a text that begins with "From".
+pub fn is_mbox(file: impl BufRead) -> io::Result<bool> {
+    let mut file = file.take(LINE_PIECE);
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    file.read_until(b'\n', &mut first)?;
+    if !first.starts_with(FROM) {
+        return Ok(false);
+    }
+    file.read_until(b'\n', &mut second)?;
+    Ok(has_date(&first) || is_field(&second))
+}
+
 /// Reads the messages of an mbox file one after another, holding no more than one.
 pub struct Mbox<R> {
     file: R,
@@ -233,10 +245,12 @@ const MONTHS: [&[u8]; 12] = [
 
 /// Whether the `From ` line `line` has a month, a time of day and a year, as asctime writes them.
 fn has_date(line: &[u8]) -> bool {
-    let words = || line.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty());
-    let is_time = |word: &[u8]| {
-        word.contains(&b':') && word.iter().all(|&byte| byte.is_ascii_digit() || byte == b':')
+    let words = || {
+        line.split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty())
     };
+    let is_time =
+        |word: &[u8]| word.contains(&b':') && word.iter().all(|&byte| byte.is_ascii_digit() || byte == b':');
     words().any(|word| MONTHS.contains(&word))
         && words().any(is_time)
         && words().any(|word| word.len() == 4 && word.iter().all(u8::is_ascii_digit))
@@ -300,7 +314,9 @@ mod tests {
 
     #[test]
     fn an_unquoted_from_line_in_a_text_splits_nothing() {
-        let file = format!("{LINE}Subject: One\n\nDear Bob,\n\nFrom here on it is easy.\nBye\n\n{LINE}Subject: Two\n\nHi\n");
+        let file = format!(
+            "{LINE}Subject: One\n\nDear Bob,\n\nFrom here on it is easy.\nBye\n\n{LINE}Subject: Two\n\nHi\n"
+        );
         assert_eq!(
             read(&file),
             [
@@ -338,9 +354,15 @@ mod tests {
     #[test]
     fn a_length_beside_quoted_lines_unquotes_them() {
         let body = "Dear Bob,\n>From here on it is easy.\n";
-        let file = format!("{LINE}Content-Length: {}\n\n{body}\n{LINE}Subject: Two\n\nHi\n", body.len());
+        let file = format!(
+            "{LINE}Content-Length: {}\n\n{body}\n{LINE}Subject: Two\n\nHi\n",
+            body.len()
+        );
         let [first, _] = &read(&file)[..] else { panic!() };
-        assert!(first.ends_with("Dear Bob,\nFrom here on it is easy.\n"), "{first}");
+        assert!(
+            first.ends_with("Dear Bob,\nFrom here on it is easy.\n"),
+            "{first}"
+        );
     }
 
     #[test]

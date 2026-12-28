@@ -79,7 +79,7 @@ impl SavedMessage {
             return false;
         };
         let is = |field: &&str| field.eq_ignore_ascii_case(name);
-        self.is_mail |= MAIL_FIELDS.iter().any(|field| is(field));
+        self.is_mail |= MAIL_FIELDS.iter().any(is);
         let own = OWN_FIELDS.iter().find(|field| is(field));
         match own.copied() {
             Some("X-Mozilla-Status") => {
@@ -154,7 +154,13 @@ mod tests {
 
     #[test]
     fn what_has_no_mail_field_is_no_mail() {
-        for file in ["", "\0\0\0\0", "\nSubject: Hi\n", "just text\n\nmore", "Foo: bar\n\nx"] {
+        for file in [
+            "",
+            "\0\0\0\0",
+            "\nSubject: Hi\n",
+            "just text\n\nmore",
+            "Foo: bar\n\nx",
+        ] {
             assert!(!SavedMessage::read(file.as_bytes()).is_mail, "{file:?}");
         }
     }
