@@ -156,7 +156,7 @@ pub trait LocalStore {
 
     /// Takes `id`, which the server refused for `error`, off the queue. A draft save stays, kept
     /// as failed with its message and `error` so the draft isn't lost. A move's messages return
-    /// from its target to their mailbox and UIDs.
+    /// from its target to their mailbox and UIDs, and a renamed folder gets its old name back.
     fn give_up(&mut self, id: u64, error: &Error) -> Result<()>;
 
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records

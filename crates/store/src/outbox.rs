@@ -295,7 +295,7 @@ impl Store {
     /// message no later queued action changes: flags change back, and a move's messages go back
     /// from its target to their UIDs in the mailbox they left, unless it was renumbered or holds
     /// such a UID again; then their copies in the target are dropped, and the mailbox's sync
-    /// fetches them.
+    /// fetches them. A renamed folder and the rules that name it get the old name back.
     pub fn give_up(&mut self, id: u64, error: &str) -> Result<()> {
         let tx = self.write()?;
         let kept = tx.execute(
@@ -869,25 +869,7 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             (Vec::new(), Reverse::Impossible)
         }
         Action::RenameMailbox { from, to } => {
-            let renamed = tx
-                .execute(
-                    "UPDATE mailboxes SET name = ?3 || substr(name, length(?2) + 1)
-                     WHERE account_id = ?1 AND delimiter IS NOT NULL
-                       AND substr(name, 1, length(?2) + length(delimiter)) = ?2 || delimiter",
-                    params![account.0, from, to],
-                )
-                .and_then(|_| {
-                    tx.execute(
-                        "UPDATE mailboxes SET name = ?3, role = NULL WHERE account_id = ?1 AND name = ?2",
-                        params![account.0, from, to],
-                    )
-                });
-            if let Err(rusqlite::Error::SqliteFailure(failure, _)) = &renamed
-                && failure.code == rusqlite::ErrorCode::ConstraintViolation
-            {
-                return Err(Error::MailboxExists(to.clone()));
-            }
-            renamed?;
+            rename_locally(tx, account, from, to)?;
             follow_rename(tx, account, from, to)?;
             (Vec::new(), Reverse::Impossible)
         }
@@ -1242,15 +1224,47 @@ fn revert(
                 }
             }
         }
+        Action::RenameMailbox { from, to } => {
+            if mailbox_id(tx, account, from).is_err() {
+                match rename_locally(tx, account, to, from) {
+                    Err(Error::MailboxExists(_)) => {}
+                    renamed => renamed?,
+                }
+            }
+            follow_rename(tx, account, to, from)?;
+        }
         Action::MoveBack { .. }
         | Action::Uncopy { .. }
         | Action::Unflag { .. }
         | Action::Delete { .. }
         | Action::AppendDraft { .. }
         | Action::CreateMailbox { .. }
-        | Action::RenameMailbox { .. }
         | Action::DeleteMailbox { .. } => {}
     }
+    Ok(())
+}
+
+/// Renames the folder `from`, and those in it.
+fn rename_locally(tx: &Transaction, account: AccountId, from: &str, to: &str) -> Result<()> {
+    let renamed = tx
+        .execute(
+            "UPDATE mailboxes SET name = ?3 || substr(name, length(?2) + 1)
+             WHERE account_id = ?1 AND delimiter IS NOT NULL
+               AND substr(name, 1, length(?2) + length(delimiter)) = ?2 || delimiter",
+            params![account.0, from, to],
+        )
+        .and_then(|_| {
+            tx.execute(
+                "UPDATE mailboxes SET name = ?3, role = NULL WHERE account_id = ?1 AND name = ?2",
+                params![account.0, from, to],
+            )
+        });
+    if let Err(rusqlite::Error::SqliteFailure(failure, _)) = &renamed
+        && failure.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return Err(Error::MailboxExists(to.to_owned()));
+    }
+    renamed?;
     Ok(())
 }
 

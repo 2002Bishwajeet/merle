@@ -548,7 +548,10 @@ async fn perform(imap: &mut impl ImapSession, action: &Action, done: &mut Replay
             delete_messages(imap, &messages.uids).await
         }
         Action::CreateMailbox { name } => imap.create_mailbox(name).await,
-        Action::RenameMailbox { from, to } => imap.rename_mailbox(from, to).await,
+        Action::RenameMailbox { from, to } => match imap.rename_mailbox(from, to).await {
+            Err(error) if !error.ends_session() && already_renamed(imap, from, to).await => Ok(()),
+            renamed => renamed,
+        },
         Action::DeleteMailbox { name } => imap.delete_mailbox(name).await,
         Action::Trash { messages } => file_under(imap, messages, MailboxRole::Trash, done).await,
         Action::Archive { messages } => file_under(imap, messages, MailboxRole::Archive, done).await,
@@ -644,6 +647,13 @@ async fn mark_junk(
         done.note_moved_to(inbox);
     }
     Ok(())
+}
+
+/// Whether the server has the folder `to` and no `from`, as when the answer to an earlier rename was lost.
+async fn already_renamed(imap: &mut impl ImapSession, from: &str, to: &str) -> bool {
+    let has = |listed: &[Mailbox], name| listed.iter().any(|mailbox| mailbox.name == name);
+    let listed = imap.list_mailboxes().await;
+    listed.is_ok_and(|listed| has(&listed, to) && !has(&listed, from))
 }
 
 /// Changes a keyword of `uids`, where the server keeps keywords. One it refuses is left as it

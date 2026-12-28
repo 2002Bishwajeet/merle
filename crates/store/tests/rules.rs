@@ -657,13 +657,8 @@ async fn a_tag_is_left_out_where_the_server_keeps_none() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_rule_follows_its_folder_and_rests_once_that_is_deleted() {
-    let (server, mut fixture) = ready(vec![rule(subject("bill"), &[to("Bills")])]).await;
+    let (server, mut fixture) = renamed_here().await;
     let store = &mut fixture.store;
-    let rename = Action::RenameMailbox {
-        from: "Bills".into(),
-        to: "Invoices".into(),
-    };
-    store.queue(ACCOUNT, &rename).unwrap();
     assert_eq!(store.rules(ACCOUNT).unwrap()[0].1.actions, [to("Invoices")]);
     let delete = Action::DeleteMailbox {
         name: "Invoices".into(),
@@ -671,6 +666,63 @@ async fn a_rule_follows_its_folder_and_rests_once_that_is_deleted() {
     store.queue(ACCOUNT, &delete).unwrap();
     let run = arrives(&server, store, &[raw("1", "bill")]).await;
     assert_eq!(run, RuleRun::default());
+}
+
+/// A rule into Bills, which is renamed here to Invoices.
+async fn renamed_here() -> (FakeServer, Fixture) {
+    let (server, mut fixture) = ready(vec![rule(subject("bill"), &[to("Bills")])]).await;
+    let rename = Action::RenameMailbox {
+        from: "Bills".into(),
+        to: "Invoices".into(),
+    };
+    fixture.store.queue(ACCOUNT, &rename).unwrap();
+    (server, fixture)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rule_goes_back_to_its_folder_when_the_server_refuses_the_rename() {
+    let (server, mut fixture) = renamed_here().await;
+    let store = &mut fixture.store;
+    server.fail_next("rename_mailbox", engine::Error::Protocol("[NOPERM] NO".into()));
+    let refused = replay(&mut session(&server).await, store, ACCOUNT).await.refused;
+    let names: Vec<_> = store
+        .mailboxes(ACCOUNT)
+        .unwrap()
+        .into_iter()
+        .map(|(_, m)| m.name)
+        .collect();
+    assert_eq!(
+        (
+            refused.len(),
+            names,
+            &store.rules(ACCOUNT).unwrap()[0].1.actions[..]
+        ),
+        (
+            1,
+            ["Archive", "Bills", "INBOX", "Trash", "Work"]
+                .map(String::from)
+                .to_vec(),
+            &[to("Bills")][..]
+        )
+    );
+    arrives(&server, store, &[raw("1", "bill")]).await;
+    assert_eq!(places(&server, store, "bill").await, both(&["Bills"]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rule_keeps_the_new_name_when_the_answer_to_the_rename_was_lost() {
+    let (server, mut fixture) = renamed_here().await;
+    let store = &mut fixture.store;
+    let mut imap = session(&server).await;
+    imap.rename_mailbox("Bills", "Invoices").await.unwrap();
+    arrives(&server, store, &[raw("1", "bill")]).await;
+    assert_eq!(
+        (
+            &store.rules(ACCOUNT).unwrap()[0].1.actions[..],
+            on_server(&server, "Invoices").await.len()
+        ),
+        (&[to("Invoices")][..], 1)
+    );
 }
 
 #[test]

@@ -286,7 +286,8 @@ fn next_batch(
 ) -> Result<Option<RuleBatch>> {
     let found = conn
         .prepare_cached(&format!(
-            "SELECT {MAILBOX_COLUMNS}, b.keywords, coalesce(b.ruled_up_to, 0) FROM mailboxes b
+            "SELECT {MAILBOX_COLUMNS}, b.keywords AS keeps_keywords, coalesce(b.ruled_up_to, 0) AS up_to
+             FROM mailboxes b
              WHERE b.account_id = ?1 AND iif(?2 IS NULL, b.role = 'inbox', b.id = ?2)"
         ))?
         .query_row(
@@ -297,7 +298,13 @@ fn next_batch(
                     RuleScope::Mailbox(id) => Some(id.0),
                 }
             ],
-            |row| Ok((stored_mailbox(row)?, row.get(9)?, row.get(10)?)),
+            |row| {
+                Ok((
+                    stored_mailbox(row)?,
+                    row.get("keeps_keywords")?,
+                    row.get("up_to")?,
+                ))
+            },
         )
         .optional()?;
     let Some(((id, mailbox), keeps_keywords, ruled_up_to)) = found else {
@@ -317,11 +324,12 @@ fn next_batch(
     };
     let copies = conn
         .prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS}, c.ruled FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+            "SELECT {MESSAGE_COLUMNS}, c.ruled AS ruled
+             FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
              WHERE c.mailbox_id = ?1 AND c.uid > ?2 AND c.uid < ?3 ORDER BY c.uid LIMIT ?4"
         ))?
         .query_map(params![id.0, after, below, limit], |row| {
-            Ok((stored_message(row)?, row.get::<_, bool>(19)?))
+            Ok((stored_message(row)?, row.get::<_, bool>("ruled")?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let uids = || copies.iter().filter_map(|(message, _)| message.uid);
