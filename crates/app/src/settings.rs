@@ -14,10 +14,11 @@ mod encryption;
 mod identities;
 mod inbox;
 mod notifications;
+mod own_keys;
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use engine::{AccountId, Appearance, Category, Density, Settings, UpdateChannel};
 use gpui_kit::assets::IconName;
@@ -29,7 +30,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div,
 };
-use mail_pgp::PublicKey;
+use mail_pgp::{Fingerprint, PublicKey};
 use mail_smime::Certificate;
 
 use crate::account_trouble::Fix;
@@ -181,6 +182,8 @@ pub struct SettingsScreen {
     renaming: Option<accounts::Renaming>,
     identity: Option<identities::IdentityForm>,
     keys: Vec<PublicKey>,
+    /// When the last backup of each of `keys` was written.
+    backups: HashMap<Fingerprint, SystemTime>,
     /// The user's own S/MIME certificates.
     certificates: Vec<Certificate>,
     /// Correspondents' S/MIME certificates, by address.
@@ -189,10 +192,14 @@ pub struct SettingsScreen {
     contact_keys: Rc<[ContactKey]>,
     /// Contacts' keys and S/MIME certificates being read off the UI thread.
     loading_contacts: Option<Task<()>>,
-    /// What the last key action did, and whether it failed.
-    keys_note: Option<(SharedString, bool)>,
-    import: Option<encryption::Import>,
-    export: Option<encryption::Export>,
+    keys_note: Option<own_keys::KeysNote>,
+    key_form: Option<own_keys::KeyForm>,
+    /// A key being imported, saved or given an expiry.
+    key_work: Option<Task<()>>,
+    /// The open row of a key, so Tab goes on from there once an action is done.
+    key_focus: FocusHandle,
+    /// Whether `opened` is what the user chose in Encryption, rather than the row it opens on.
+    key_opened: bool,
     /// The address whose key Find key looks up online.
     find: Entity<InputState>,
     finding: Option<Task<()>>,
@@ -254,14 +261,17 @@ impl SettingsScreen {
             renaming: None,
             identity: None,
             keys: Vec::new(),
+            backups: HashMap::new(),
             certificates: Vec::new(),
             contact_certificates: Rc::from([]),
             pkcs12: None,
             contact_keys: Rc::from([]),
             loading_contacts: None,
             keys_note: None,
-            import: None,
-            export: None,
+            key_form: None,
+            key_work: None,
+            key_focus: cx.focus_handle(),
+            key_opened: false,
             find,
             finding: None,
             allow,
@@ -289,6 +299,9 @@ impl SettingsScreen {
         self.extras_open = false;
         self.renaming = None;
         self.identity = None;
+        self.key_opened = false;
+        self.key_form = None;
+        self.keys_note = None;
         self.about = match area {
             Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
             _ => None,
@@ -342,18 +355,11 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// Whether a connection test, a key or certificate import or export, a key lookup, or reading
+    /// Whether a connection test, work on a key, a certificate import, a key lookup, or reading
     /// contacts' keys and certificates is under way, or About's print isn't here yet.
     pub fn checking(&self, cx: &App) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
-            || self
-                .import
-                .as_ref()
-                .is_some_and(|import| import.importing.is_some())
-            || self
-                .export
-                .as_ref()
-                .is_some_and(|export| export.exporting.is_some())
+            || self.key_work.is_some()
             || self.loading_contacts.is_some()
             || self
                 .pkcs12
@@ -366,23 +372,27 @@ impl SettingsScreen {
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
         match self.mail.update(cx, |mail, _| mail.public_keys()) {
             Ok(keys) => self.keys = keys,
-            Err(error) => self.keys_note = Some((error.into(), true)),
+            Err(error) => self.note(own_keys::OWN_KEYS, Err(error), cx),
         }
         let mail = self.mail.read(cx);
+        let fingerprints = self.keys.iter().map(PublicKey::fingerprint);
+        self.backups = fingerprints
+            .filter_map(|key| mail.key_backup(&key).map(|at| (key, at)))
+            .collect();
         let (keys, certificates) = (mail.contact_keys(cx), mail.smime_certificates(cx));
         self.loading_contacts = Some(cx.spawn(async move |this, cx| {
             let (keys, certificates) = (keys.await, certificates.await);
             this.update(cx, |this, cx| {
                 match keys {
                     Ok(contact_keys) => this.contact_keys = contact_keys.into(),
-                    Err(error) => this.keys_note = Some((error.into(), true)),
+                    Err(error) => this.note(contacts::CONTACT_KEYS, Err(error), cx),
                 }
                 match certificates {
                     Ok(certificates) => {
                         this.certificates = certificates.own;
                         this.contact_certificates = certificates.contacts.into();
                     }
-                    Err(error) => this.keys_note = Some((error.into(), true)),
+                    Err(error) => this.note(contacts::CONTACT_KEYS, Err(error), cx),
                 }
                 this.loading_contacts = None;
                 cx.notify();
@@ -506,11 +516,11 @@ mod tests {
     };
 
     use engine::{Acceptance, AgentAccess, AgentTool, Agents};
+    use mail_smime::testing::Ca;
 
     use crate::agents::hidden_at_first;
 
     use super::controls::spaced;
-    use super::encryption::key_note;
     use super::*;
 
     #[gpui_kit::test]
@@ -565,6 +575,11 @@ mod tests {
             gpui_kit::init(cx);
             crate::init(cx);
         });
+        open_in_app(cx, prepare).await
+    }
+
+    /// As [`open_settings`], in an app that is already set up.
+    async fn open_in_app(cx: &mut TestAppContext, prepare: impl FnOnce(&mut mail_store::Store)) -> Opened {
         let directory = tempfile::tempdir().unwrap();
         let profile = crate::Profile::scratch(directory.path());
         let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
@@ -633,6 +648,32 @@ mod tests {
         fn row(&self, id: &str, cx: &mut TestAppContext) -> (Option<bool>, Option<bool>) {
             let row = self.find(id, cx).expect("the row shows");
             (row.expanded(), row.focused())
+        }
+
+        /// Moves the focus with Tab to `id`, then presses `key`.
+        fn reach(&self, id: &str, key: &str, cx: &mut TestAppContext) {
+            for _ in 0..60 {
+                if self.find(id, cx).and_then(|found| found.focused()) == Some(true) {
+                    self.press(key, cx);
+                    return;
+                }
+                self.press("tab", cx);
+            }
+            panic!("Tab never reaches {id}");
+        }
+
+        fn input(&self, text: &str, cx: &mut TestAppContext) {
+            self.act(cx, |window, cx| window.input(text, cx));
+        }
+
+        /// What `id` says to a screen reader, if it shows.
+        fn says(&self, id: &str, cx: &mut TestAppContext) -> Option<String> {
+            self.find(id, cx)?.label().map(str::to_owned)
+        }
+
+        /// The user's keys in the store.
+        fn own_keys(&self, cx: &mut TestAppContext) -> Vec<PublicKey> {
+            self.mail.update(cx, |mail, _| mail.public_keys()).unwrap()
         }
 
         fn stored(&self, cx: &mut TestAppContext) -> Settings {
@@ -1362,24 +1403,476 @@ mod tests {
         assert!(std::fs::read_to_string(&state).unwrap().contains("quiet 1"));
     }
 
-    #[test]
-    fn a_key_says_what_it_cannot_do_for_new_mail() {
-        use mail_pgp::testing::{Subkey, TestKey};
-        let key = || TestKey::with_signing_subkey(&["ann@example.org"]);
+    /// Keeps `key` for the user, and says it was backed up just now if `backed_up`.
+    fn keep(store: &mut mail_store::Store, key: &mail_pgp::testing::TestKey, backed_up: bool) -> PublicKey {
+        let key = key.save(&mut crate::openpgp::Keys(store));
+        if backed_up {
+            store
+                .record_key_backup(&key.fingerprint().0, &key.to_bytes().unwrap())
+                .unwrap();
+        }
+        key
+    }
+
+    /// The settings of an account with the key that `make` gives for its address.
+    async fn open_with_key(
+        cx: &mut TestAppContext,
+        backed_up: bool,
+        make: impl FnOnce(mail_pgp::testing::TestKey) -> mail_pgp::testing::TestKey,
+    ) -> (Opened, PublicKey) {
+        let mut kept = None;
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            let key = make(mail_pgp::testing::TestKey::new(&[ADA]));
+            kept = Some(keep(store, &key, backed_up));
+        })
+        .await;
+        opened.show(Area::Encryption, cx);
+        (opened, kept.unwrap())
+    }
+
+    const ADA: &str = "demo1@example.org";
+
+    #[gpui_kit::test]
+    async fn the_first_account_whose_key_needs_something_is_open_else_the_first(cx: &mut TestAppContext) {
+        let mut open = Vec::new();
+        for backed_up in [&[1][..], &[1, 2, 3]] {
+            let opened = open_settings(cx, |store| {
+                for account in 1..=3 {
+                    one_account(store);
+                    if backed_up.contains(&account) {
+                        let email = format!("demo{account}@example.org");
+                        keep(store, &mail_pgp::testing::TestKey::new(&[&email]), true);
+                    }
+                }
+            })
+            .await;
+            opened.show(Area::Encryption, cx);
+            let rows = ["demo1", "demo2", "demo3"];
+            open.push(
+                rows.map(|name| opened.row(&format!("key-row-{name}@example.org"), cx).0 == Some(true)),
+            );
+        }
+        assert_eq!(open, [[false, true, false], [true, false, false]]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_is_created_and_brought_along_with_the_keyboard(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Encryption, cx);
+        opened.reach(&format!("generate-key-{ADA}"), "enter", cx);
+        let created = (
+            opened
+                .own_keys(cx)
+                .iter()
+                .filter(|key| key.has_email(ADA))
+                .count(),
+            opened.says("keys-note", cx),
+            opened.says("key-state", cx),
+        );
+
+        let own = mail_pgp::testing::TestKey::new(&[ADA]);
+        let brought = open_settings(cx, one_account).await;
+        brought.show(Area::Encryption, cx);
+        brought.reach(&format!("bring-key-{ADA}"), "enter", cx);
+        brought.press("shift-tab", cx);
+        brought.press("tab", cx);
+        brought.input(&own.to_armored(), cx);
+        brought.reach("finish-import", "enter", cx);
         assert_eq!(
+            (
+                created,
+                brought.own_keys(cx).iter().map(PublicKey::fingerprint).collect(),
+                brought.says("keys-note", cx)
+            ),
+            (
+                (
+                    1,
+                    Some(format!("Mail from {ADA} now uses your new key.")),
+                    Some("In use".into())
+                ),
+                vec![own.public_key().fingerprint()],
+                Some(format!("Mail from {ADA} now uses this key."))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_is_backed_up_copied_saved_and_given_an_expiry_with_the_keyboard(cx: &mut TestAppContext) {
+        let (opened, key) = open_with_key(cx, false, |key| key).await;
+        let files = tempfile::tempdir().unwrap();
+        let (secret, public) = (files.path().join("secret.asc"), files.path().join("public.asc"));
+
+        opened.reach(&format!("copy-key-{ADA}"), "enter", cx);
+        let copied = cx
+            .update(|cx| cx.read_from_clipboard())
+            .and_then(|item| item.text());
+
+        opened.reach(&format!("export-key-{ADA}"), "enter", cx);
+        opened.input("correct horse", cx);
+        opened.press("tab", cx);
+        opened.input("correct horse", cx);
+        opened.reach("finish-export", "enter", cx);
+        let to = secret.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        opened.act(cx, |_, _| {});
+        let written = std::fs::read_to_string(&secret).unwrap();
+
+        let menu = format!("key-menu-{ADA}");
+        opened.reach(&menu, "enter", cx);
+        opened.press("down", cx);
+        opened.press("enter", cx);
+        let to = public.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        opened.act(cx, |_, _| {});
+        let saved = std::fs::read_to_string(&public).unwrap();
+
+        opened.reach(&menu, "enter", cx);
+        opened.press("down", cx);
+        opened.press("down", cx);
+        opened.press("enter", cx);
+        opened.reach("finish-expiry", "enter", cx);
+        let lasts = opened.own_keys(cx)[0]
+            .expires(SystemTime::now())
+            .and_then(|until| until.duration_since(SystemTime::now()).ok())
+            .map(|lasts| lasts.as_secs() / (24 * 60 * 60));
+
+        let armored = key.to_armored().unwrap();
+        assert_eq!((copied, saved), (Some(armored.clone()), armored));
+        assert!(crate::openpgp::holds_secret_key(&written));
+        assert!(matches!(lasts, Some(729..=731)), "two years: {lasts:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn what_fails_with_a_key_is_said_in_its_row(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Encryption, cx);
+        opened.reach(&format!("bring-key-{ADA}"), "enter", cx);
+        let public = mail_pgp::testing::TestKey::new(&[ADA]).public_key();
+        opened.input(&public.to_armored().unwrap(), cx);
+        opened.reach("finish-import", "enter", cx);
+        let mut said = vec![opened.says("keys-note", cx)];
+        opened.reach("cancel-import", "enter", cx);
+        cx.update(|cx| opened.mail.read(cx).store().refuse_writes());
+        opened.reach(&format!("generate-key-{ADA}"), "enter", cx);
+        said.push(opened.says("keys-note", cx));
+
+        let (opened, _) = open_with_key(cx, false, |key| key).await;
+        let nowhere = opened._directory.path().join("missing").join("key.asc");
+        opened.click(&format!("export-key-{ADA}"), cx);
+        opened.input("correct horse", cx);
+        opened.press("tab", cx);
+        opened.input("correct horse", cx);
+        opened.reach("finish-export", "enter", cx);
+        let to = nowhere.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        opened.act(cx, |_, _| {});
+        said.push(opened.says("keys-note", cx));
+        opened.reach("cancel-export", "enter", cx);
+
+        opened.click(&format!("key-menu-{ADA}"), cx);
+        opened.click(&format!("save-public-key-{ADA}"), cx);
+        cx.simulate_new_path_selection(move |_| Some(nowhere));
+        opened.act(cx, |_, _| {});
+        said.push(opened.says("keys-note", cx));
+
+        opened.screen.update(cx, |screen, _| screen.keys = vec![public]);
+        opened.act(cx, |_, _| {});
+        opened.click(&format!("key-menu-{ADA}"), cx);
+        opened.click(&format!("expiry-key-{ADA}"), cx);
+        opened.click("finish-expiry", cx);
+        said.push(opened.says("keys-note", cx));
+
+        let starts = [
+            "That isn't a secret key.",
+            "No key was created: ",
+            "The key wasn't saved: ",
+            "The key wasn't saved: ",
+            "The expiry wasn't set: ",
+        ];
+        for (said, starts) in said.iter().zip(starts) {
+            let said = said.as_deref().unwrap_or_default();
+            assert!(said.starts_with(starts), "{said:?} instead of {starts:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_without_a_key_says_what_one_does_with_every_provider(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Encryption, cx);
+        let provider = opened.says("key-any-provider", cx);
+        assert_eq!(
+            (
+                opened.says(&format!("key-row-{ADA}"), cx),
+                opened.says("key-advice", cx),
+                provider.as_deref()
+            ),
+            (
+                Some(format!("{ADA}, No key")),
+                Some(
+                    "With a key, people can send you mail only you can read, and check that yours is from you."
+                        .into()
+                ),
+                Some(
+                    "It works with every provider, Gmail too, because Merle encrypts the mail itself. The sender, \
+                     the recipients, the time and the subject stay readable to your provider."
+                )
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_passphrase_of_a_backup_is_asked_twice_and_not_kept(cx: &mut TestAppContext) {
+        let (opened, _) = open_with_key(cx, false, |key| key).await;
+        let to = opened._directory.path().join("backup.asc");
+        opened.click(&format!("export-key-{ADA}"), cx);
+        opened.click("finish-export", cx);
+        let mut said = vec![opened.says("keys-note", cx)];
+        opened.click("export-key-passphrase", cx);
+        opened.input("correct horse", cx);
+        opened.click("export-key-again", cx);
+        opened.input("correct hor", cx);
+        opened.click("finish-export", cx);
+        said.push(opened.says("keys-note", cx));
+        let asked = cx.did_prompt_for_new_path();
+        opened.click("export-key-again", cx);
+        opened.press("end", cx);
+        opened.input("se", cx);
+        opened.click("finish-export", cx);
+        cx.simulate_new_path_selection(move |_| Some(to));
+        opened.act(cx, |_, _| {});
+        let kept = cx.update(|cx| opened.screen.read(cx).key_form.is_some());
+        assert_eq!(
+            (said, asked, kept),
+            (
+                vec![
+                    Some("Choose a passphrase to protect the file.".into()),
+                    Some("The two passphrases aren't the same.".into())
+                ],
+                false,
+                false
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_card_gives_the_date_of_the_backup_and_claims_no_more(cx: &mut TestAppContext) {
+        let mut said = Vec::new();
+        let mut written = String::new();
+        for backed_up in [false, true] {
+            let (opened, key) = open_with_key(cx, backed_up, |key| key).await;
+            let backup = cx.update(|cx| opened.mail.read(cx).key_backup(&key.fingerprint()));
+            if let Some(at) = backup {
+                written = crate::dates::date(at, SystemTime::now(), &jiff::tz::TimeZone::system());
+            }
+            said.push((
+                opened.says(&format!("key-row-{ADA}"), cx),
+                opened.says("key-backup", cx),
+                opened.says("key-advice", cx),
+            ));
+        }
+        assert_eq!(
+            said,
             [
-                key(),
-                key().bind(Subkey::Encryption, 1, Some(10)),
-                key().bind(Subkey::Signing, 1, Some(10)),
-                key().certify(1, Some(10)),
-            ]
-            .map(|key| key_note(&key.public_key())),
-            [
-                None,
-                Some("Can sign new mail but not encrypt it."),
-                Some("Can encrypt new mail but not sign it."),
-                Some("Can't be used for new mail. Kept to open old mail."),
+                (
+                    Some(format!("{ADA}, Not backed up")),
+                    Some("Backup: None yet".to_owned()),
+                    Some(
+                        "If you lose this computer without a backup of your key, the mail encrypted to it can't \
+                         be read again."
+                            .to_owned()
+                    )
+                ),
+                (
+                    Some(format!("{ADA}, Backed up on {written}")),
+                    Some(format!("Backup: {written}")),
+                    Some(
+                        "Every message you send offers your public key, so people can encrypt their answer."
+                            .to_owned()
+                    )
+                ),
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_fingerprint_is_read_in_groups_can_be_selected_and_fits_at_the_largest_text(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            crate::theme::show_largest_text(cx);
+        });
+        let mut kept = None;
+        let opened = open_in_app(cx, |store| {
+            one_account(store);
+            kept = Some(keep(store, &mail_pgp::testing::TestKey::new(&[ADA]), true));
+        })
+        .await;
+        let smallest = crate::theme::narrow_window_size();
+        cx.simulate_window_resize(opened.window, smallest);
+        opened.show(Area::Encryption, cx);
+        let fingerprint = spaced(&kept.unwrap().fingerprint().0);
+        let shown = opened.find("key-fingerprint", cx).expect("the fingerprint shows");
+        let card = opened.find("key-card", cx).expect("the card shows");
+        let bounds = shown.bounds();
+        let mut selected = String::new();
+        opened.act(cx, |window, cx| {
+            let ends = gpui_kit::point(bounds.size.width / 100., bounds.size.height / 100.);
+            window.drag(bounds.origin + ends, bounds.bottom_right() - ends, cx);
+            selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+        });
+        assert_eq!(
+            (shown.label().map(str::to_owned), selected.replace('\n', " ")),
+            (Some(format!("Fingerprint {fingerprint}")), fingerprint)
+        );
+        assert!(
+            bounds.left() >= card.bounds().left()
+                && bounds.right() <= card.bounds().right()
+                && card.bounds().right() <= smallest.width,
+            "{bounds:?} in {:?}",
+            card.bounds()
+        );
+    }
+
+    type Issue = fn(&Ca, &str) -> mail_smime::Identity;
+
+    /// Keeps the S/MIME certificate that `issue` makes for [`ADA`].
+    fn certify(store: &mut mail_store::Store, issue: Issue) {
+        let identity = issue(&Ca::new("Test CA"), ADA);
+        store
+            .save_smime_identity(
+                &identity.certificate().fingerprint(),
+                identity.key_der(),
+                &identity.chain_der().unwrap(),
+            )
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_whose_key_lapsed_says_whether_a_certificate_protects_its_mail(
+        cx: &mut TestAppContext,
+    ) {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let mut advice = Vec::new();
+        for (key, certificate) in [
+            (TestKey::new(&[ADA]).certify(1, Some(10)), None),
+            (
+                TestKey::new(&[ADA]).certify(1, Some(10)),
+                Some(Ca::issue as Issue),
+            ),
+            (
+                TestKey::new(&[ADA]).certify(1, Some(10)),
+                Some(Ca::issue_for_signing),
+            ),
+            (TestKey::new(&[ADA]).revoke(1), Some(Ca::issue)),
+            (TestKey::new(&[ADA]).revoke(1), Some(Ca::issue_for_signing)),
+            (
+                TestKey::new(&[ADA]).bind(Subkey::Encryption, 1, Some(10)),
+                Some(Ca::issue),
+            ),
+        ] {
+            let opened = open_settings(cx, |store| {
+                one_account(store);
+                keep(store, &key, true);
+                if let Some(issue) = certificate {
+                    certify(store, issue);
+                }
+            })
+            .await;
+            opened.show(Area::Encryption, cx);
+            advice.push(opened.says("key-advice", cx).unwrap_or_default());
+        }
+        assert_eq!(
+            advice,
+            [
+                "Nobody can encrypt to it any more, and your mail goes out unsigned. Extended, it works again.",
+                "Nobody can encrypt to it any more. Until it is extended, your mail is signed and encrypted with \
+                 your S/MIME certificate.",
+                "Nobody can encrypt to it any more. Until it is extended, your mail is signed with your S/MIME \
+                 certificate but can't be encrypted.",
+                "A revoked key can't be used again. Until you create a new one, your mail is signed and encrypted \
+                 with your S/MIME certificate.",
+                "A revoked key can't be used again. Until you create a new one, your mail is signed with your \
+                 S/MIME certificate but can't be encrypted.",
+                "Nobody can encrypt to it any more, though it still signs your mail. Extended, it works again.",
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_whose_signing_subkey_expired_is_extended_not_replaced(cx: &mut TestAppContext) {
+        use mail_pgp::testing::{Subkey, TestKey, day};
+        let (opened, key) = open_with_key(cx, true, |_| {
+            TestKey::with_signing_subkey(&[ADA]).bind(Subkey::Signing, 1, Some(10))
+        })
+        .await;
+        let on = crate::dates::full_date(day(10), &jiff::tz::TimeZone::system());
+        assert_eq!(
+            (
+                opened.says(&format!("key-row-{ADA}"), cx),
+                opened.says("key-expires", cx),
+                opened.says("key-advice", cx),
+                opened.find(&format!("generate-key-{ADA}"), cx).is_some(),
+            ),
+            (
+                Some(format!("{ADA}, Expired on {on}")),
+                Some(format!("Expires: {on}")),
+                Some(
+                    "It can't sign your mail any more, though people can still encrypt to it. Extended, it works \
+                     again."
+                        .to_owned()
+                ),
+                false,
+            )
+        );
+        opened.reach(&format!("extend-key-{ADA}"), "enter", cx);
+        let extended = opened.own_keys(cx);
+        assert_eq!(
+            (
+                extended.len(),
+                extended[0].fingerprint(),
+                extended[0].signs_for(ADA, SystemTime::now()),
+            ),
+            (1, key.fingerprint(), true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_with_certificates_and_no_key_says_what_they_do(cx: &mut TestAppContext) {
+        let both = (
+            "S/MIME certificate",
+            "Mail from this address is signed and encrypted with your S/MIME certificate. If you create a key, \
+             mail uses the key instead.",
+        );
+        let signs = (
+            "S/MIME certificate, signs only",
+            "Mail from this address is signed with your S/MIME certificate, but the certificate can't encrypt. If \
+             you create a key, mail uses the key instead.",
+        );
+        let table: [(&[Issue], _); 3] = [
+            (&[Ca::issue], both),
+            (&[Ca::issue_for_signing], signs),
+            (&[Ca::issue_for_signing, Ca::issue_for_encryption], both),
+        ];
+        for (issued, (state, advice)) in table {
+            let opened = open_settings(cx, |store| {
+                one_account(store);
+                for issue in issued {
+                    certify(store, *issue);
+                }
+            })
+            .await;
+            opened.show(Area::Encryption, cx);
+            assert_eq!(
+                (
+                    opened.says(&format!("key-row-{ADA}"), cx),
+                    opened.says("key-advice", cx),
+                    opened.find("key-any-provider", cx).is_some()
+                ),
+                (Some(format!("{ADA}, {state}")), Some(advice.into()), false)
+            );
+        }
     }
 }

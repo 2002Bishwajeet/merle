@@ -36,6 +36,8 @@ key escape
 key escape
 click open-settings
 click settings/Encryption
+click key-row-alice@rust-mail.test
+wait 300
 click generate-key-alice@rust-mail.test
 wait-idle
 screenshot openpgp-03-keys-light.png
@@ -43,13 +45,17 @@ appearance dark
 screenshot openpgp-03-keys-dark.png
 click export-key-alice@rust-mail.test
 type correct horse
-expect export-key-passphrase
+key tab
+type correct horse
+expect export-key-again
 screenshot openpgp-04-export-dark.png
 appearance light
 screenshot openpgp-04-export-light.png
 click cancel-export
 wait 500
 # Fails unless Carol's key row is laid out in the contacts' keys list.
+click key-row-alice@rust-mail.test
+wait 300
 hover copy-key-carol@example.org
 key escape
 wait-idle 60000
