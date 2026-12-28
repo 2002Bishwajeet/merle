@@ -37,7 +37,7 @@ use crate::gravatar::Gravatar;
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
-use crate::profile::{Passwords, Profile};
+use crate::profile::Profile;
 use crate::smime;
 
 mod google_photo;
@@ -659,17 +659,10 @@ impl Mail {
     /// [`Mail::credential`] for the `secret` the keyring keeps for `account`, where a refresh
     /// token the provider rotates replaces it.
     fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
-        let (passwords, host, username) = (
-            self.profile.passwords.clone(),
-            account.host.clone(),
-            account.username.clone(),
-        );
         Ok(match self.credential(account, secret)? {
-            Credential::OAuth(grant) => Credential::OAuth(grant.kept_by(Arc::new(RotatedToken {
-                passwords,
-                host,
-                username,
-            }))),
+            Credential::OAuth(grant) => {
+                Credential::OAuth(self.profile.passwords.clone().keep_rotated(account, grant))
+            }
             password => password,
         })
     }
@@ -2965,24 +2958,6 @@ struct CancelOnDrop(oauth::CancelSignIn);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
-    }
-}
-
-/// Saves a refresh token the provider rotated in the keyring, where the old one was.
-struct RotatedToken {
-    passwords: Passwords,
-    host: String,
-    username: String,
-}
-
-impl oauth::RefreshKeeper for RotatedToken {
-    fn keep(&self, refresh_token: &Secret) {
-        if let Err(error) = self
-            .passwords
-            .set(&self.host, &self.username, refresh_token.expose())
-        {
-            log::warn!("{error}");
-        }
     }
 }
 
