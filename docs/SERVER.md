@@ -6,7 +6,7 @@ Don't make it reachable from outside the machine until [#378](https://github.com
 
 ## Install
 
-You need a machine with an x86_64 processor and a TPM2, running Ubuntu 24.04, Debian 13 or a later version of either. Without a TPM2, use [a passphrase](#a-passphrase-instead-of-the-tpm).
+You need a machine with an x86_64 processor and a TPM2, running Ubuntu 24.04, Debian 13 or a later version of either. Without a TPM2, use Debian 13 or later with [a passphrase](#a-passphrase-instead-of-the-tpm), which Ubuntu 24.04 is too old for.
 
 1. Download `merle-server_<version>_amd64.deb` and `SHA256SUMS` from [Releases](https://github.com/2002Bishwajeet/merle/releases), into the same directory. Check the package and install it:
 
@@ -140,10 +140,12 @@ By default, whoever takes the whole machine can start it and read the mail. The 
 This needs systemd 257 or later, the first with which a user other than root can be asked for a password.
 
 1. Make an export, as above. Its passphrase becomes the one that unlocks the server.
-2. Put this line in `/var/lib/merle/merle.conf`:
+2. Put `unlock = device-unlock` in `/var/lib/merle/merle.conf`. The directory is there once the server has started; before that, the first line makes it. As root:
 
-   ```
-   unlock = device-unlock
+   ```sh
+   install -d -o merle -g merle -m 700 /var/lib/merle
+   echo "unlock = device-unlock" >> /var/lib/merle/merle.conf
+   chown merle:merle /var/lib/merle/merle.conf
    ```
 
 3. Have the profile take the passphrase, as the server's user, and give the unit its drop-in:

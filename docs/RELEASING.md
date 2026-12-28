@@ -97,7 +97,7 @@ On first use, cargo-packager downloads the tools it packages with into the user'
 - `packaging/linux/deb/` has the package's own scripts: they make the `merle` user, start a running server again after an upgrade, and stop it before a removal.
 - `scripts/release/package-server-test.sh <dir>` tests the result with podman, in a clean Ubuntu 24.04 container: it installs, runs and removes the package, and installs it beside the app's. `package.sh` runs it on CI, so a release whose server doesn't install isn't published.
 
-The server has no updater, so its files have no `.sig`. `release.yml` puts them in a release and its `SHA256SUMS` only when it names them twice: `dist/merle-server_*` in the paths it uploads, and `merle-server_*` in the publish step's `files`.
+The server has no updater, so its files have no `.sig`. `release.yml` names them twice: `dist/merle-server_*` in the paths it uploads, and `merle-server_*` in the publish step's `files`, which go into the release and its `SHA256SUMS`.
 
 ### The macOS disk image
 
@@ -117,7 +117,7 @@ Every OS runs the same steps:
 5. Run `scripts/release/package.sh dist` in `bash`.
 6. Upload the installers below as the job's artifact.
 
-The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, `Merle.app.tar.gz` and the `.sig` files) takes the notes from `scripts/release/notes.sh <tag>` and runs `gh release create`. The installers are named `merle_*` and `Merle_*`, and the server's files `merle-server_*`, so the upload and publish globs change with them.
+The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, the server's files, `Merle.app.tar.gz` and the `.sig` files), takes the notes from `scripts/release/notes.sh <tag>` and runs `gh release create`. The installers are named `merle_*` and `Merle_*`, and the server's files `merle-server_*`, so the upload and publish globs change with them.
 
 Every OS's Package step also gets the two update-signing secrets as environment variables, and the jobs upload the signed update packages beside the installers (see "Signing updates"):
 
