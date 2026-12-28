@@ -50,8 +50,9 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip, ToolbarButton,
-    dismiss_undo_toast, mark, status_toast, toast_text, undo_toast, with_offer, wordmark,
+    Avatar, Count, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip, ToastMessage,
+    ToolbarButton, dismiss_undo_toast, mark, status_toast, toast_text, undo_toast, with_message, with_offer,
+    wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
@@ -1063,15 +1064,16 @@ impl Inbox {
             Listing::Nothing | Listing::Search(_) => return Empty::Quiet(Quiet::NoFolders),
         };
         let listed = || self.mailboxes.iter().filter(move |mailbox| place.lists(mailbox));
-        // A POP3 account's mailboxes are local, and one still unfetched once sync has caught up
-        // can't hold mail.
+        // A POP3 account's mailboxes are local, and one never fetched once sync has caught up can't
+        // hold mail.
         let unfetched = |mailbox: &MailboxEntry| {
-            mailbox.uid_validity.is_none()
+            let never = mailbox.uid_validity.is_none()
                 && accounts.iter().any(|state| {
                     state.account.id == mailbox.account
                         && state.account.protocol == Protocol::Imap
                         && state.status != Status::UpToDate
-                })
+                });
+            never || mailbox.history.is_some()
         };
         if listed().any(unfetched) {
             return Empty::Quiet(Quiet::Unfetched);
@@ -1349,7 +1351,7 @@ impl Inbox {
     }
 
     /// Why a body didn't download, and when `account`'s sync last caught up if it has.
-    fn failure(&self, error: String, account: AccountId, cx: &App) -> String {
+    pub(crate) fn failure(&self, error: String, account: AccountId, cx: &App) -> String {
         let accounts = self.mail.read(cx).accounts();
         let synced = accounts
             .iter()
@@ -1731,12 +1733,18 @@ impl Inbox {
             }
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
-            MailEvent::Queued => {
+            MailEvent::Queued(draft) => {
+                self.end_send_window(*draft, window, cx);
                 push_status(window, QUEUED, cx);
             }
-            MailEvent::Sent => {
+            MailEvent::Sent(draft) => {
+                self.end_send_window(*draft, window, cx);
                 push_status(window, "Sent", cx);
                 self.refresh_scheduled(window, cx);
+            }
+            MailEvent::NotSent(draft, problem) => {
+                self.end_send_window(*draft, window, cx);
+                window.push_notification(problem.clone(), cx);
             }
             MailEvent::Inbox(_) => {}
         }
@@ -2240,22 +2248,10 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A send's toast stays for its whole undo window, which `on_sent` ends.
-        let autohide = !matches!(undoable, Undoable::Send(_));
         self.last_undo = Some(undoable);
         self.send_window = None;
-        self.push_undo_toast(done, autohide, window, cx);
-    }
-
-    fn push_undo_toast(
-        &self,
-        done: impl Into<SharedString>,
-        autohide: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let toast = self.undo_toast(done, window, cx);
-        window.push_notification(toast.autohide(autohide), cx);
+        window.push_notification(toast, cx);
     }
 
     fn undo_toast(
@@ -2332,22 +2328,30 @@ impl Inbox {
             return;
         }
         let seconds = sent.window.as_secs().max(1);
-        self.offer_undo(Undoable::Send(sent.draft), sending_in(seconds), window, cx);
+        self.last_undo = Some(Undoable::Send(sent.draft));
+        let mut countdown = self.push_countdown(seconds, window, cx);
         self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
             for left in (1..seconds).rev() {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                this.update_in(cx, |this, window, cx| {
-                    if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
-                        this.push_undo_toast(sending_in(left), false, window, cx);
-                    }
-                })
-                .ok();
+                if countdown
+                    .update(cx, |countdown, cx| countdown.say(sending_in(left), cx))
+                    .is_ok()
+                {
+                    continue;
+                }
+                let pushed = this.update_in(cx, |this, window, cx| {
+                    this.counts_down(sent.draft)
+                        .then(|| this.push_countdown(left, window, cx))
+                });
+                if let Ok(Some(pushed)) = pushed {
+                    countdown = pushed;
+                }
             }
             let last = sent.window.saturating_sub(Duration::from_secs(seconds - 1));
             cx.background_executor().timer(last).await;
             this.update_in(cx, |this, window, cx| {
                 this.send_window = None;
-                if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
+                if this.counts_down(sent.draft) {
                     this.last_undo = None;
                     let sending = this.mail.read(cx).is_sending(sent.draft);
                     push_status(window, if sending { "Sending" } else { QUEUED }, cx);
@@ -2356,6 +2360,31 @@ impl Inbox {
             })
             .ok();
         }));
+    }
+
+    /// Shows the toast of an undo-send window, up until that ends, and returns what it says.
+    fn push_countdown(
+        &self,
+        seconds: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> WeakEntity<ToastMessage> {
+        let message = cx.new(|_| ToastMessage::new(sending_in(seconds)));
+        let shown = message.downgrade();
+        let toast = with_message(self.undo_toast(sending_in(seconds), window, cx), message);
+        window.push_notification(toast.autohide(false), cx);
+        shown
+    }
+
+    fn counts_down(&self, draft: u64) -> bool {
+        matches!(self.last_undo, Some(Undoable::Send(sent)) if sent == draft)
+    }
+
+    /// Ends the undo-send window of `draft` early, as its worker has said what became of it.
+    fn end_send_window(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.counts_down(draft) {
+            self.forget_undo(window, cx);
+        }
     }
 
     pub(crate) fn set_undo_send(&mut self, seconds: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -2581,7 +2610,8 @@ impl Inbox {
                 if let Some(Undoable::Filed(filed)) = &mut self.last_undo {
                     filed.always = Some((sender, before));
                 }
-                self.push_undo_toast(done, true, window, cx);
+                let toast = self.undo_toast(done, window, cx);
+                window.push_notification(toast, cx);
             }
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
         }
@@ -5392,10 +5422,11 @@ impl Render for Inbox {
         self.one_pane = one_pane;
         let covered = self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
         let work_open = self.reading || covered;
-        // The Inbox keeps its list and its reader: mail is about to land in them.
+        // The Inbox keeps its list, its tabs and its reader: mail is about to land in them.
+        let tabs = matches!(self.listing, Listing::Place(_, Some(_)));
         let quiet_folder = self
             .quiet(cx)
-            .filter(|quiet| !covered && !matches!(quiet, Quiet::Inbox { .. } | Quiet::Category(_)));
+            .filter(|quiet| !covered && !tabs && !matches!(quiet, Quiet::Inbox { .. }));
         let (frame, inset) = (theme.sidebar, theme.spacing_tokens().sm);
         let reading = self.reader.focus_handle(cx).contains_focused(window, cx);
         let keyboard = window.last_input_was_keyboard();
@@ -7111,6 +7142,92 @@ mod tests {
         );
     }
 
+    /// Sends a draft as the compose pane does.
+    fn send(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
+        let (draft, window_left) = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let draft = kept_draft(mail.new_draft_id(), account, "Lunch on Friday");
+            let window_left = mail.send(draft.clone(), cx).unwrap();
+            (draft, window_left)
+        });
+        demo.run(cx, &|inbox, window, cx| {
+            let sent = Sent {
+                draft: draft.id,
+                window: window_left,
+                scheduled: None,
+            };
+            inbox.on_sent(sent, window, cx);
+        });
+        draft
+    }
+
+    fn pass_seconds(cx: &mut TestAppContext, seconds: usize) {
+        for _ in 0..seconds {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_countdown_of_a_send_changes_in_the_toast_already_up(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        send(&demo, cx);
+        let slide_in = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(450));
+            cx.run_until_parked();
+        };
+        slide_in(cx);
+        let shown = |cx: &mut TestAppContext| {
+            let toasts = cx
+                .update_window(demo.window, |_, window, cx| window.notifications(cx))
+                .unwrap();
+            let ids: Vec<_> = toasts.iter().map(Entity::entity_id).collect();
+            (label_of(&demo, cx, "toast-message"), ids)
+        };
+        let (first, toast) = shown(cx);
+        let next = [1, 2].map(|seconds| {
+            pass_seconds(cx, seconds);
+            shown(cx)
+        });
+        let says = |seconds: u64| Some(sending_in(seconds));
+        assert_eq!((first, toast.len()), (says(10), 1));
+        assert_eq!(next, [(says(9), toast.clone()), (says(7), toast)]);
+        demo.run(cx, &|_, window, cx| push_status(window, "Sent", cx));
+        pass_seconds(cx, 1);
+        slide_in(cx);
+        let undo = cx
+            .update_window(demo.window, |_, window, _| window.try_find("undo").is_some())
+            .unwrap();
+        assert_eq!(
+            (shown(cx).0, undo),
+            (says(6), true),
+            "back after the toast of an earlier send"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_send_reported_before_its_undo_window_ends_keeps_what_was_said(cx: &mut TestAppContext) {
+        use mail_service::Sending;
+        let demo = Demo::open(cx, 3).await;
+        let outcomes = [
+            (Sending::Sent, Some("Sent")),
+            (Sending::Waiting, Some(QUEUED)),
+            (Sending::Failed("refused".into()), None),
+        ];
+        for (outcome, said) in outcomes {
+            let draft = send(&demo, cx);
+            pass_seconds(cx, 9);
+            let case = format!("{outcome:?}");
+            demo.mail.update(cx, |mail, cx| {
+                mail.sent_or_not(draft.account, draft.id, outcome, cx);
+            });
+            pass_seconds(cx, 2);
+            let shown = (label_of(&demo, cx, "toast-message"), toasts(&demo, cx));
+            assert_eq!(shown, (said.map(str::to_owned), 1), "{case}");
+            pass_seconds(cx, 6);
+        }
+    }
+
     type Step<'a> = &'a dyn Fn(&mut Inbox, &mut Window, &mut Context<Inbox>);
 
     /// An inbox window over a demo account.
@@ -8240,6 +8357,93 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn a_retry_a_busy_server_puts_off_brings_the_strip_and_its_button_back(cx: &mut TestAppContext) {
+        use engine::testing::FakeSession;
+        let demo = Demo::open(cx, 3).await;
+        let (account, silent) = demo.sync_with_a_silent_server(cx);
+        let (wake, wakes) = async_channel::unbounded();
+        let mail = demo.mail.clone();
+        let _watcher = cx.spawn(async move |mut cx| {
+            let directory = tempfile::tempdir().unwrap();
+            let profile = crate::Profile::scratch(directory.path());
+            let mut store = Store::open(&profile.database, &profile.key).unwrap();
+            let busy = Error::Busy {
+                reason: "NO [UNAVAILABLE] try later".into(),
+                wait: None,
+            };
+            engine::watch_inbox(
+                || std::future::ready(Err::<FakeSession, _>(busy.clone())),
+                |_| std::future::pending::<()>(),
+                || async { wakes.recv().await.unwrap() },
+                &mut engine::Pacing::default(),
+                &mut store,
+                account,
+                |event| mail.update(&mut cx, |mail, cx| mail.report_sync(account, event, cx)),
+            )
+            .await
+        });
+        cx.run_until_parked();
+        click(&demo, cx, "retry-sync");
+        let trying = strip_and_button(demo.window, cx, "retry-sync");
+        for asked in demo.mail.update(cx, |mail, _| mail.asked(account)) {
+            wake.try_send(asked).unwrap();
+        }
+        cx.run_until_parked();
+        let put_off = strip_and_button(demo.window, cx, "retry-sync");
+        drop(silent);
+        let strip = |button| Some(labels("Offline. Your changes are kept.", button));
+        assert_eq!([trying, put_off], [strip("Trying…"), strip("Retry")]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_folder_whose_first_fetch_was_cut_off_is_not_called_empty(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            let account = crate::demo::seed(store, 0).unwrap();
+            let (id, inbox) = inbox_of(store, account);
+            store.remove_mailbox(id).unwrap();
+            store
+                .save_mailbox(account, &engine::Mailbox { sync: None, ..inbox })
+                .unwrap();
+        })
+        .await;
+        let full = listed_state(10_000);
+        for (sync, below, headline) in [
+            (None, None, "Not fetched yet."),
+            (Some(full), Some(full.uid_next), "Not fetched yet."),
+            (Some(full), None, "No mail waiting."),
+        ] {
+            demo.mail.update(cx, |mail, cx| {
+                let account = mail.accounts()[0].account.id;
+                let store = mail.store_mut();
+                let (_, inbox) = inbox_of(store, account);
+                let id = store
+                    .save_mailbox(account, &engine::Mailbox { sync, ..inbox })
+                    .unwrap();
+                engine::LocalStore::set_history_below(store, id, below).unwrap();
+                mail.reload(cx);
+            });
+            let offline = label_after(&demo, cx, connection_lost(), "quiet");
+            set_status(&demo, cx, Status::LoginRefused);
+            let refused = label_of(&demo, cx, "quiet");
+            let said = Some(headline.to_owned());
+            assert_eq!((offline, refused), (said.clone(), said), "{sync:?}, {below:?}");
+            let tabs = cx
+                .update_window(demo.window, |_, window, _| {
+                    window.try_find("category-primary").is_some()
+                })
+                .unwrap();
+            assert!(tabs, "{sync:?}, {below:?}: the Inbox keeps its tabs");
+        }
+    }
+
+    fn inbox_of(store: &mail_store::Store, account: AccountId) -> (MailboxId, engine::Mailbox) {
+        let mut mailboxes = store.mailboxes(account).unwrap().into_iter();
+        mailboxes
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap()
+    }
+
     fn set_status(demo: &Demo, cx: &mut TestAppContext, status: Status) {
         demo.mail.update(cx, |mail, cx| {
             let account = mail.accounts()[0].account.id;
@@ -8521,7 +8725,7 @@ mod tests {
         let [row, departure] = labels_of(&demo, cx, [("scheduled", 41_u64).into(), "draft-note".into()]);
         demo.mail.update(cx, |mail, cx| {
             mail.store_mut().remove_draft(41).unwrap();
-            cx.emit(MailEvent::Sent);
+            cx.emit(MailEvent::Sent(41));
         });
         cx.run_until_parked();
         assert!(
@@ -8602,7 +8806,7 @@ mod tests {
         });
         demo.mail.update(cx, |mail, cx| {
             mail.store_mut().remove_draft(41).unwrap();
-            cx.emit(MailEvent::Sent);
+            cx.emit(MailEvent::Sent(41));
         });
         cx.run_until_parked();
         let selected = cx.update(|cx| demo.inbox.read(cx).selected_draft(cx).map(|(draft, _)| draft.id));

@@ -131,15 +131,22 @@ fn gmail_signs_in_with_the_pasted_address_of_the_browser() {
     let home = Home::new();
     let refresh = random_secret();
     let endpoint = TokenEndpoint::start(vec![tokens("access", Some(&refresh))]);
-    let pasting = Pasting::start(at(&mut adding(&home, accepting()), "google", &endpoint));
+    let imap = accepting();
+    // The port is random, so another program can have it, but a command that listened would hold the port of every start.
+    let (pasting, address) = (0..10)
+        .find_map(|_| {
+            let pasting = Pasting::start(at(&mut adding(&home, imap), "google", &endpoint));
+            let address = redirect_of(&pasting.url, "code=c0de");
+            let port = address.split([':', '/']).nth(4).unwrap().parse::<u16>().unwrap();
+            let free = TcpListener::bind((HOST, port)).is_ok() && TcpListener::bind(("::1", port)).is_ok();
+            free.then_some((pasting, address))
+        })
+        .expect("the command listens on the port it names");
     let (_, asked) = pasting.url.split_once('?').unwrap();
     assert_eq!(
         TokenEndpoint::field(asked, "scope").as_deref(),
         Some(Provider::Google.scope())
     );
-    let address = redirect_of(&pasting.url, "code=c0de");
-    let port = address.split([':', '/']).nth(4).unwrap().parse::<u16>().unwrap();
-    assert!(TcpListener::bind((HOST, port)).is_ok() && TcpListener::bind(("::1", port)).is_ok());
     let ended = pasting.paste(&address);
     assert_eq!(ended.code, Some(0), "{}", ended.output);
     assert!(ended.output.contains("account\t1"), "{}", ended.output);
