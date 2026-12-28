@@ -19,6 +19,10 @@ const MARK_WAVE: &[u8] = include_bytes!("../assets/merle-wave.svg");
 pub const WORDMARK_PATH: &str = "merle-wordmark.svg";
 const WORDMARK: &[u8] = include_bytes!("../assets/merle-wordmark.svg");
 
+/// The waves that run off the card of the user's own key, drawn in a tint.
+pub(crate) const KEY_WAVES_PATH: &str = "key-waves.svg";
+const KEY_WAVES: &[u8] = include_bytes!("../assets/key-waves.svg");
+
 /// The logos of the providers that sign in through the browser, each its provider's trademark
 /// (`THIRD_PARTY_NOTICES.md`). Google's SVG blends its colours with CSS, which GPUI can't draw, so
 /// its logo ships drawn from that file at 20, 40 and 80 px.
@@ -180,7 +184,8 @@ icon_assets!(
         Clock,
         Plug,
         Server,
-        Pencil
+        Pencil,
+        Save
     ]
 );
 
@@ -192,6 +197,7 @@ impl AssetSource for AppAssets {
         match path {
             MARK_WAVE_PATH => return Ok(Some(Cow::Borrowed(MARK_WAVE))),
             WORDMARK_PATH => return Ok(Some(Cow::Borrowed(WORDMARK))),
+            KEY_WAVES_PATH => return Ok(Some(Cow::Borrowed(KEY_WAVES))),
             _ => {}
         }
         if let Some((_, logo)) = PROVIDER_LOGOS.iter().find(|(name, _)| *name == path) {
