@@ -53,7 +53,7 @@ UI changes are verified headlessly:
 - `scripts/ui/memory.sh` for memory, CPU time and wake-ups at rest, which it reads with `scripts/rss.sh` (below);
 - `merle --reopen <times>` (driver builds) for the real window closed and opened again that often: the time each took, what the list then showed, and the memory held with it closed.
 
-On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), and so does one whose window is open but has had no key, pointer or scroll for a minute while its mail is quiet, once per rest (#834). Its PSS then is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
+On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), and so does one whose window is open but has had no key, pointer or scroll for a minute while its mail is quiet, once per rest (#834). That rest, a sync that went quiet, closing to the tray and the desktop portal's low-memory warning also release SQLite's page caches and what the allocator kept (#28). Its PSS then is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
 On every system, a window that was minimised for 10 seconds gives back its drawing buffers, the images on the GPU, the painted message and the list rows it read, as soon as no sync, send or import runs (#843). The first frame after it is back makes them again. No check in CI reads the memory of a minimised window: the numbers are in that PR.
 
@@ -85,6 +85,8 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 3. Restart Merle, then leave it for five minutes of rest, with nobody using it.
 4. Run the script. Run it again from step 3 until there are five runs.
 5. Give the median and the range of the five: PSS, private memory and GPU memory.
+
+`scripts/bench/rss.sh` does steps 2 to 5 with a build of its own, and the same for Thunderbird: `docs/BENCHMARKS.md`.
 
 A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
 

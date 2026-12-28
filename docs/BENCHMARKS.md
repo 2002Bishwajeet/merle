@@ -1,0 +1,96 @@
+# Benchmarks
+
+How fast Merle's own parts are, and how much memory it holds next to Thunderbird. Everything here runs from this repository, against generated mail.
+
+The two kinds of number don't mix. The speed benchmarks time Merle's code from the inside, so they tell whether a change made it slower, and no other mail client can be read that way. The memory comparison looks at the running programs from the outside, the same way for each.
+
+## Speed
+
+### Method
+
+[Criterion](https://criterion-rs.github.io/book/) runs each benchmark 100 times (the sync 10 times) after warming up, and compares it with the last run on the same computer.
+
+| Benchmark | What it times | Command |
+|---|---|---|
+| `parse/1000_messages` | the MIME parser on 1,000 messages: the 58 of the fixture (`scripts/fixture/corpus/`) over and over | `cargo bench -p mail-mime --bench parse` |
+| `search_10000/…`, `search_100000/…` | one search over that many messages of random words, with the 50 best matches read from the store | `cargo bench -p mail-store --bench search` |
+| `sync/2000_envelopes` | a first sync of 2,000 messages into an empty store: what the list shows of each, without the bodies. The server is the fixture on the same computer, so podman has to be installed | `cargo bench -p mail-store --bench fixture_envelopes` |
+| `scroll/10000_messages` | one frame of the window while a list of 10,000 messages scrolls by 120 px a frame | `cargo bench -p app --bench scroll` |
+
+- They build with the `bench` profile: release without link-time optimisation.
+- The scroll benchmark runs in GPUI's test window. A frame there reads the rows from the store, lays them out and paints them into a scene, all on the UI thread. It measures text with stand-in glyphs and no GPU draws the scene, so a real frame takes longer.
+- In CI the tests named `perf_*` hold searching and listing to a time limit, on every change.
+
+### Machine
+
+- **Laptop:** AMD Ryzen 5 4600HS, 16 GB, CachyOS with Linux 7.3.9. Builds were running next to the benchmarks, so an idle one is faster.
+- **CI runner:** a GitHub-hosted `ubuntu-24.04` runner with an Intel Xeon 6975P-C.
+
+### Results
+
+Taken on 29 December 2026 with Rust 1.100. The time is Criterion's estimate, with its 95% confidence interval.
+
+| Benchmark | Machine | Time |
+|---|---|---|
+| `parse/1000_messages` | laptop | 5.29 ms (5.23–5.35), 94 MiB/s |
+| `search_10000/word_in_every_message` | laptop | 11.2 ms (10.9–11.5) |
+| `search_10000/filter_alone` | laptop | 14.2 ms (14.0–14.5) |
+| `search_10000/negated_word` | laptop | 15.8 ms (15.5–16.0) |
+| `search_10000/sender_and_either_word` | laptop | 0.57 ms (0.56–0.58) |
+| `search_10000/three_words` | laptop | 0.62 ms (0.61–0.63) |
+| `search_100000/word_in_every_message` | laptop | 146 ms (141–151) |
+| `search_100000/filter_alone` | laptop | 208 ms (204–213) |
+| `search_100000/negated_word` | laptop | 225 ms (222–229) |
+| `search_100000/sender_and_either_word` | laptop | 15.7 ms (15.6–15.9) |
+| `search_100000/three_words` | laptop | 5.4 ms (5.3–5.5) |
+| `sync/2000_envelopes` | laptop | 295 ms (250–339) |
+| `scroll/10000_messages` | CI runner | 3.35 ms (3.35–3.35) a frame |
+
+The spec asks for searches under 50 ms on 10,000 messages and for 60 frames a second, which leaves 16.7 ms a frame. On 100,000 messages the three that match nearly every message take three to five times the 50 ms.
+
+## Memory
+
+### Method
+
+`scripts/bench/rss.sh` measures Merle and, when it is installed, Thunderbird, with the same account on the same computer: the fixture's bob, with 10,000 generated messages in his Inbox. For each client it
+
+1. starts it on an empty profile, adds the account and waits for the first sync to end;
+2. starts it again and leaves it alone for five minutes, its window open;
+3. waits until it has used almost no CPU for 10 seconds (Thunderbird indexes the mail for over five minutes after a start);
+4. reads it and all its child processes with `scripts/rss.sh --gpu`;
+5. repeats steps 2 to 4 until there are five runs, and prints their median, lowest and highest.
+
+It reports these numbers for each client:
+
+- **PSS**, the headline: the memory in use, with what is shared with other programs divided between them.
+- **Private**: what closing the program frees.
+- **RSS**: as PSS, but with all that is shared counted in full, so it says more about the libraries on the system than about the program.
+- **GPU memory**: what the graphics driver reports, on top of the others. It says 0 when the driver reports none, as NVIDIA's own does.
+
+Both keep their default settings, except that Thunderbird's start page, a web page, is off, and its first-run questions are answered. Merle is a release build with its headless driver, which only adds a way to click through the account setup.
+
+Before a number counts:
+
+- It has to come from a real desktop. Without one the script uses Xvfb and Mesa's software renderer, and the last column says so. Such numbers compare two builds of Merle, not Merle with anything else.
+- Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. `scripts/rss.sh` warns when a program is swapped out.
+- Nothing else may be running, and nobody may use the computer meanwhile. The whole script takes about an hour and a half.
+- Numbers from different systems, graphics cards or settings go in tables of their own.
+
+### Machine
+
+A GitHub-hosted `ubuntu-24.04` runner with nothing else on it and no GPU, so Merle draws with Mesa's software renderer (lavapipe). That renderer's code and buffers are part of the numbers.
+
+### Results
+
+MERLE_RESULT
+
+### Next to Thunderbird
+
+To fill from a run on a computer with a GPU, with the table the script prints. It needs `thunderbird` on the path.
+
+Computer, graphics driver, system and date: …
+
+| Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
+|---|---|---|---|---|---|---|
+| Merle | | | | | | |
+| Thunderbird | | | | | | |

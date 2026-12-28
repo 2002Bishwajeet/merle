@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
-#   scripts/rss-test.sh [split|budget|growth|gpu|drivers|swap|wakeups|software|idle]
+#   scripts/rss-test.sh [split|processes|budget|growth|gpu|drivers|swap|wakeups|software|idle]
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
 tmp=$(mktemp -d)
@@ -62,6 +62,16 @@ RENDERER_HEAP=$tmp/renderer check split "splits memory by who holds it" 0 \
   " moved to swap, not in the total 8" \
   " transparent huge pages on this system: always [madvise] never" \
   -- "$pid" 164 "after a restart"
+# A real process with a child and a grandchild, each of which has the memory above.
+bash -c 'bash -c "sleep 60 & wait" & wait' &
+parent=$! child= grandchild=
+for _ in $(seq 100); do
+  child=$(pgrep -P "$parent") && grandchild=$(pgrep -P "$child") && break
+  sleep 0.05
+done
+for p in "$parent" "$child" "$grandchild"; do cp -r "$proc" "$tmp/proc/$p"; done
+check processes "counts the children of children" 0 " total 492 414 315 588" -- "$parent" 500 "with its processes"
+kill "$grandchild" "$child" "$parent"
 check budget "fails over the budget" 1 \
   "memory after a restart: 164 MB PSS, 138 MB private (budget 163 MB PSS)" -- "$pid" 163 "after a restart"
 check budget "fails when the process is gone" 2 \

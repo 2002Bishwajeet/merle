@@ -95,7 +95,8 @@ split_kb() {
     $1 == "SwapPss:" { print row, "swap", $2 }' "$root/proc/$1/smaps"
 }
 [ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure${budget:+ $what}"; exit 2; }
-pids="$pid $(pgrep -P "$pid")"
+tree() { echo "$1"; for child in $(pgrep -P "$1"); do tree "$child"; done; }
+pids=$(tree "$pid")
 for p in $pids; do split_kb "$p" 2>/dev/null; done |
   awk -v budget="$budget" -v what="$what" -v thp="$(cat "$root/sys/kernel/mm/transparent_hugepage/enabled" 2>/dev/null)" \
     -v renderer="$([ -r "${RENDERER_HEAP:-}" ] && od -An -t d8 -N16 "$RENDERER_HEAP")" '
