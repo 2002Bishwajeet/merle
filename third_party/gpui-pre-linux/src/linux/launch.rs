@@ -56,7 +56,6 @@ mod tests {
     fn every_launcher_tried_gets_the_token_and_the_preparation() {
         let directory = launchers();
         fs::create_dir_all(&directory).unwrap();
-        // The first launcher fails, so the next one is tried.
         for (name, status) in [("xdg-open", 1), ("gio", 0)] {
             let script = directory.join(name);
             let body = format!(

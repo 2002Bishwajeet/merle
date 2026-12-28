@@ -348,7 +348,6 @@ mod tests {
     fn gpui_starts_a_program_with_huge_pages_again() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        // An `xdg-open` of our own, first on the path: it writes its status where it was told to.
         let directory = tempfile::tempdir().unwrap();
         let script = directory.path().join("xdg-open");
         let body = "#!/bin/sh\n/bin/cat /proc/self/status > \"$1.part\" && /bin/mv \"$1.part\" \"$1\"\n";
