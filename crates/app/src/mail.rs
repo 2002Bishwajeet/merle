@@ -36,7 +36,7 @@ use crate::agents::{ApprovalFile, approval_files, carries_files};
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
-use crate::profile::{Passwords, Profile};
+use crate::profile::Profile;
 use crate::smime;
 
 mod google_photo;
@@ -470,9 +470,10 @@ pub struct Mail {
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
-    /// The files the waiting send carries, read off the UI thread.
     /// The files the waiting send carries, once all are read.
     pending_files: Option<Vec<ApprovalFile>>,
+    /// How the waiting send would be signed and encrypted, read along with its files.
+    pending_protection: Vec<(&'static str, String)>,
     loading_files: Option<Task<()>>,
     /// Makes the agent watcher check now.
     look_for_agents: async_channel::Sender<()>,
@@ -539,6 +540,7 @@ impl Mail {
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: None,
+                pending_protection: Vec::new(),
                 loading_files: None,
                 look_for_agents,
                 _watching_agents: watching,
@@ -671,24 +673,17 @@ impl Mail {
     /// [`Mail::credential`] for the `secret` the keyring keeps for `account`, where a refresh
     /// token the provider rotates replaces it.
     fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
-        let (passwords, host, username) = (
-            self.profile.passwords.clone(),
-            account.host.clone(),
-            account.username.clone(),
-        );
         Ok(match self.credential(account, secret)? {
-            Credential::OAuth(grant) => Credential::OAuth(grant.kept_by(Arc::new(RotatedToken {
-                passwords,
-                host,
-                username,
-            }))),
+            Credential::OAuth(grant) => {
+                Credential::OAuth(self.profile.passwords.clone().keep_rotated(account, grant))
+            }
             password => password,
         })
     }
 
     /// The public keys of the secret keys in the store.
     pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, String> {
-        openpgp::own_keys(&mut self.store).map_err(|error| error.to_string())
+        openpgp::own_keys(&self.store).map_err(|error| error.to_string())
     }
 
     /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
@@ -814,7 +809,7 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            let own = openpgp::own_keys(&mut store).map_err(|error| error.to_string())?;
+            let own = openpgp::own_keys(&store).map_err(|error| error.to_string())?;
             if !openpgp::mail_uses(&own, &fingerprint, SystemTime::now()) {
                 store
                     .put_secret_key_last(&fingerprint.0)
@@ -1518,31 +1513,40 @@ impl Mail {
         self.pending_files.as_deref()
     }
 
-    /// Lists the files of the waiting send once they are read on a store connection of its own,
-    /// off the UI thread.
+    /// The approval card's lines on signing and encrypting, empty while they are still being read.
+    pub(crate) fn pending_agent_protection(&self) -> &[(&'static str, String)] {
+        &self.pending_protection
+    }
+
+    /// Lists the files of the waiting send, and how it would be protected, once they are read on
+    /// a store connection of its own, off the UI thread.
     fn load_pending_files(&mut self, cx: &mut Context<Self>) {
-        self.show_pending_files(None, cx);
+        self.show_pending_files(None, Vec::new(), cx);
         self.loading_files = None;
         let Some((send, draft)) = &self.pending_send else {
             return;
         };
-        if !carries_files(draft) {
-            self.pending_files = Some(Vec::new());
+        if !carries_files(draft) && !draft.sign && !draft.encrypt {
+            let protection = crate::openpgp::protection_lines(&self.store, draft);
+            self.show_pending_files(Some(Vec::new()), protection, cx);
             return;
         }
         let (send, draft) = (send.id, draft.clone());
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let reading = cx.background_spawn(async move {
-            Store::open(&database, &key).map(|store| approval_files(&store, &draft))
+            Store::open(&database, &key).map(|store| {
+                let protection = crate::openpgp::protection_lines(&store, &draft);
+                (approval_files(&store, &draft), protection)
+            })
         });
         self.loading_files = Some(cx.spawn(async move |this, cx| {
             let read = reading.await;
             this.update(cx, |mail, cx| {
                 mail.loading_files = None;
-                if let Ok(files) = read
+                if let Ok((files, protection)) = read
                     && mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send)
                 {
-                    mail.show_pending_files(Some(files), cx);
+                    mail.show_pending_files(Some(files), protection, cx);
                     cx.notify();
                 }
             })
@@ -1550,21 +1554,24 @@ impl Mail {
         }));
     }
 
-    /// Shows `files` in place of the files listed before, whose thumbnails it frees.
-    fn show_pending_files(&mut self, files: Option<Vec<ApprovalFile>>, cx: &mut Context<Self>) {
+    /// Shows `files` in place of the files listed before, whose thumbnails it frees, with the
+    /// send's `protection` lines.
+    fn show_pending_files(
+        &mut self,
+        files: Option<Vec<ApprovalFile>>,
+        protection: Vec<(&'static str, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_protection = protection;
         let shown = std::mem::replace(&mut self.pending_files, files);
         for preview in shown.into_iter().flatten().filter_map(|file| file.preview) {
             cx.drop_image(preview, None);
         }
     }
 
-    /// How `draft` would be signed and encrypted, and with which keys: the approval card's lines.
-    pub fn protection_lines(&self, draft: &LocalDraft) -> Vec<(&'static str, String)> {
-        crate::openpgp::protection_lines(&self.store, draft)
-    }
-
     /// Sends the message of agent send `send`, as the user approved it: handed over as
     /// [`Mail::send`] does, so it waits out the undo-send window. Its draft and that window.
+    /// Refused, with the new lines shown, when the keys no longer match what the card says.
     pub fn approve_agent_send(
         &mut self,
         send: u64,
@@ -1586,7 +1593,13 @@ impl Mail {
             .is_some_and(|(shown, _)| shown.id == send)
             && self.pending_files.is_some();
         if !listed {
-            return Err("its attachments are still being read".into());
+            return Err("it is still being read".into());
+        }
+        let protection = crate::openpgp::protection_lines(&self.store, &draft);
+        if protection != self.pending_protection {
+            self.pending_protection = protection;
+            cx.notify();
+            return Err("its keys changed, check them again".into());
         }
         if !self
             .store
@@ -2956,24 +2969,6 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Saves a refresh token the provider rotated in the keyring, where the old one was.
-struct RotatedToken {
-    passwords: Passwords,
-    host: String,
-    username: String,
-}
-
-impl oauth::RefreshKeeper for RotatedToken {
-    fn keep(&self, refresh_token: &Secret) {
-        if let Err(error) = self
-            .passwords
-            .set(&self.host, &self.username, refresh_token.expose())
-        {
-            log::warn!("{error}");
-        }
-    }
-}
-
 /// What agents did over MCP, as the watcher sees it: the newest logged call, and the send that
 /// waits for the user with its message, if any.
 struct AgentActivity {
@@ -3482,6 +3477,47 @@ pub(crate) mod tests {
         );
         let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx));
         assert_eq!(approved.map(|_| ()), Ok(()));
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_sends_protection_lines_are_computed_once_off_the_ui_thread(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let send = mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            let store = mail.store_mut();
+            let asked = store.agent_send(send).unwrap().unwrap();
+            let mut draft = store.draft(asked.draft).unwrap().unwrap();
+            draft.sign = true;
+            store.put_draft(&draft).unwrap();
+            mail.check_agents(cx);
+            send
+        });
+        let lines =
+            |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).pending_agent_protection().to_vec());
+        let early = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).is_ok());
+        assert_eq!((lines(cx), early), (Vec::new(), false));
+
+        cx.run_until_parked();
+        let read = vec![("Signed with", "no key".to_owned())];
+        assert_eq!(lines(cx), read);
+
+        mail.update(cx, |mail, _| {
+            let (_, draft) = mail.pending_agent_send().unwrap();
+            let owner = draft.from.clone();
+            mail.generate_key(&owner).unwrap();
+        });
+        log_call(&mail, cx);
+        mail.update(cx, Mail::check_agents);
+        cx.run_until_parked();
+        assert_eq!(lines(cx), read, "read once for the send");
+
+        let stale = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(stale, Err("its keys changed, check them again".to_owned()));
+        assert_ne!(lines(cx), read, "the card shows the key it would sign with");
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(approved, Ok(()));
     }
 
     #[gpui_kit::test]

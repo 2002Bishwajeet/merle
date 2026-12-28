@@ -69,6 +69,7 @@ async fn the_endpoint_runs_while_it_is_configured_and_a_token_exists() {
     with_mail(&home, "Lunch at noon");
     let address = configured(&home);
     let (id, token) = created(asked(&home, "token create notes"));
+    let (other, _) = created(asked(&home, "token create other"));
     let server = home.start();
     wait_until_open(&server, address);
     let client = mcp::join(address, &token, ()).await;
@@ -78,6 +79,7 @@ async fn the_endpoint_runs_while_it_is_configured_and_a_token_exists() {
     asked(&home, &format!("token revoke {id}")).printed();
     let bearer = format!("Authorization: Bearer {token}\r\n");
     assert!(post(address, &bearer, "").starts_with("HTTP/1.1 401 "));
+    asked(&home, &format!("token revoke {other}")).printed();
     wait_until("closed endpoint", || !answers(address), || server.log());
     server.stop("TERM").cleanly();
 }

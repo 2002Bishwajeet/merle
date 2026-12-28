@@ -210,8 +210,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0054_remote_grants.sql"),
     include_str!("../migrations/0055_server_sends.sql"),
     include_str!("../migrations/0056_own_tabs.sql"),
-    include_str!("../migrations/0057_gravatar_answer.sql"),
-    include_str!("../migrations/0058_google_name_offered.sql"),
+    include_str!("../migrations/0057_noted_marks.sql"),
+    include_str!("../migrations/0058_gravatar_answer.sql"),
+    include_str!("../migrations/0059_google_name_offered.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

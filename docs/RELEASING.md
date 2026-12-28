@@ -69,12 +69,14 @@ The channels workflow has no access to the signing secrets. It has the job's own
 | OS | Formats | Files |
 |---|---|---|
 | Linux | AppImage, .deb | `merle_<version>_x86_64.AppImage`, `merle_<version>_amd64.deb` |
+| Linux, the [server](#the-server) | .deb, archive | `merle-server_<version>_amd64.deb`, `merle-server_<version>_x86_64.tar.gz` |
 | macOS | .app, .dmg | `Merle.app`, `Merle_<version>_aarch64.dmg` |
 | Windows | NSIS installer | `merle_<version>_x64-setup.exe` |
 
 It needs:
 - [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) (MIT or Apache-2.0, a build tool, not a dependency): `cargo install cargo-packager --locked --version 0.11.8`;
 - `jq`;
+- on Linux, `dpkg-deb` (in Debian's and Ubuntu's own `dpkg`);
 - on macOS, Python 3.11 or later and the Xcode command line tools. The script installs [dmgbuild](https://github.com/dmgbuild/dmgbuild) (MIT, a build tool), pinned by hash in `scripts/release/dmg-requirements.txt`, into a temporary environment;
 - on Linux, GPUI's system libraries (the list in "What the release workflow runs", below).
 
@@ -86,6 +88,16 @@ The packaging config is `[package.metadata.packager]` in `crates/app/Cargo.toml`
 - the icons in `packaging/icons/`.
 
 On first use, cargo-packager downloads the tools it packages with into the user's cache directory: linuxdeploy and AppRun for the AppImage, and NSIS on Windows. The AppImage builds without FUSE.
+
+### The server
+
+`scripts/release/package-server.sh [out-dir]` builds `merle-server` and packages it. `package.sh` runs it on Linux. It also runs on its own, without cargo-packager and GPUI's system libraries, and needs only `dpkg-deb` and `jq`. The .deb and the archive have the same files, from `packaging/linux/`, at the paths the unit names. The drop-in for a passphrase is in `/usr/share/merle-server`, because beside the unit it would be in force.
+
+- `scripts/release/check-server.sh` stops the packaging when the binary was built with the `testing` feature, or links more than glibc and libgcc.
+- `packaging/linux/deb/` has the package's own scripts: they make the `merle` user, start a running server again after an upgrade, and stop it before a removal.
+- `scripts/release/package-server-test.sh <dir>` tests the result with podman, in a clean Ubuntu 24.04 container: it installs, runs and removes the package, and installs it beside the app's. `package.sh` runs it on CI, so a release whose server doesn't install isn't published.
+
+The server has no updater, so its files have no `.sig`. `release.yml` names them twice: `dist/merle-server_*` in the paths it uploads, and `merle-server_*` in the publish step's `files`, which go into the release and its `SHA256SUMS`.
 
 ### The macOS disk image
 
@@ -105,7 +117,7 @@ Every OS runs the same steps:
 5. Run `scripts/release/package.sh dist` in `bash`.
 6. Upload the installers below as the job's artifact.
 
-The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, `Merle.app.tar.gz` and the `.sig` files) takes the notes from `scripts/release/notes.sh <tag>` and runs `gh release create`. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
+The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, the server's files, `Merle.app.tar.gz` and the `.sig` files), takes the notes from `scripts/release/notes.sh <tag>` and runs `gh release create`. The installers are named `merle_*` and `Merle_*`, and the server's files `merle-server_*`, so the upload and publish globs change with them.
 
 Every OS's Package step also gets the two update-signing secrets as environment variables, and the jobs upload the signed update packages beside the installers (see "Signing updates"):
 
@@ -126,7 +138,7 @@ scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan
 scripts/release/package.sh dist
 ```
 
-Upload `dist/merle_*.AppImage` and `dist/merle_*.deb`.
+Upload `dist/merle_*.AppImage`, `dist/merle_*.deb` and `dist/merle-server_*`.
 
 ### macOS
 

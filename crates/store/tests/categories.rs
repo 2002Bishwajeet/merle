@@ -51,7 +51,9 @@ async fn file(server: &FakeServer, store: &mut Store) {
             return;
         }
         let mut imap = session(server).await;
-        file_lacking(&mut imap, store, round.lacking).await.unwrap();
+        file_lacking(&mut imap, store, round.lacking, &mut 0)
+            .await
+            .unwrap();
     }
 }
 

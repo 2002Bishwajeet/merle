@@ -483,6 +483,18 @@ fn entry(
     keyring_core::Entry::new_in_store(store, KEYRING_SERVICE, &password_login(host, username))
 }
 
+impl Passwords {
+    /// `grant` of `account`, whose refresh token the provider rotates replaces the one saved here.
+    #[must_use]
+    pub fn keep_rotated(self, account: &engine::Account, grant: Grant) -> Grant {
+        grant.kept_by(Arc::new(RotatedToken {
+            passwords: self,
+            host: account.host.clone(),
+            username: account.username.clone(),
+        }))
+    }
+}
+
 /// How `account` signs in, from the secret saved in `passwords` at sign-in: its password, or the
 /// refresh token of its OAuth grant with `client`, which this build may not have. A refresh token
 /// the provider rotates replaces the one in `passwords`.
@@ -499,13 +511,8 @@ pub fn account_credential(
     };
     let client =
         client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
-    let keeper = RotatedToken {
-        passwords,
-        host: account.host.clone(),
-        username: account.username.clone(),
-    };
     Ok(Credential::OAuth(
-        Grant::new(client, secret).kept_by(Arc::new(keeper)),
+        passwords.keep_rotated(account, Grant::new(client, secret)),
     ))
 }
 
