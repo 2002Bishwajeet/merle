@@ -210,53 +210,6 @@ fn a_mailbox_counts_its_messages_and_those_unseen() {
     );
 }
 
-#[test]
-// guard: passes before #796 too; it holds the rows a page had while the query reading them changes
-fn a_row_is_the_same_across_mailboxes_snoozed_mail_and_undated_messages() {
-    let mut fixture = open();
-    let undated = |uid, parent: Option<u32>| {
-        let mut m = message(uid, "Lunch");
-        m.envelope.in_reply_to = parent.map(|parent| format!("{parent}@example.com"));
-        m
-    };
-    // The higher UID is stored first: of messages as new, the lowest UID is the row's.
-    let ids = add(&mut fixture, &[undated(5, None), undated(2, Some(5))]);
-    let tied = add(&mut fixture, &[at(9, "Tied", 100), reply(8, 100, 9)]);
-    let sent = fixture
-        .store
-        .save_mailbox(AccountId(1), &mailbox("Sent"))
-        .unwrap();
-    fixture.store.add_messages(sent, &[reply(7, 300, 9)]).unwrap();
-    let dozing = add(&mut fixture, &[at(3, "Later", 200)]);
-    let dozing = thread_of(&fixture, dozing[0]);
-    fixture
-        .store
-        .snooze(fixture.inbox, dozing, UNIX_EPOCH + Duration::from_secs(1_000))
-        .unwrap();
-    let woken = add(&mut fixture, &[reply(4, 400, 3)]);
-
-    let brief = |row: &ThreadRow| (row.message, row.uid, row.count);
-    let threads = [ids[0], tied[0], woken[0]].map(|id| thread_of(&fixture, id));
-    let listed = fixture.store.thread_rows(fixture.inbox, &threads).unwrap();
-    assert_eq!(
-        listed.iter().map(brief).collect::<Vec<_>>(),
-        [
-            (ids[1], Some(uid(2)), 2),
-            (tied[1], Some(uid(8)), 2),
-            (woken[0], Some(uid(4)), 1),
-        ]
-    );
-    assert_eq!(listed[0].date, None);
-    let snoozed = fixture.store.snoozed().unwrap();
-    assert_eq!(
-        snoozed
-            .iter()
-            .map(|(row, _)| (row.uid, row.count))
-            .collect::<Vec<_>>(),
-        [(Some(uid(3)), 1)]
-    );
-}
-
 /// `listing_reads_only_the_thread_tables_index` in `src/listing.rs` pins the query plan, so that a larger
 /// mailbox takes only as much longer as it has more threads.
 #[test]

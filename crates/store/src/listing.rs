@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn paging_rows_reads_the_threads_messages_and_not_the_mailbox() {
-        let (_dir, store) = store();
+        let (_dir, mut store) = store();
         assert_eq!(
             query_plan(&store, &rows_sql(64), [1u64; 66]),
             [
@@ -590,6 +590,64 @@ mod tests {
                 "SEARCH s USING PRIMARY KEY (message_id=? AND mailbox_id=?)",
             ]
         );
+
+        // The rows that plan reads, for threads in two mailboxes, snoozed mail and undated messages.
+        let [inbox, archive, _] = MAILBOXES;
+        let at = |seconds| Some(UNIX_EPOCH + Duration::from_secs(seconds));
+        let message = |uid: u32, subject: &str, date, parent: Option<u32>| MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: Envelope {
+                subject: Some(subject.into()),
+                date,
+                message_id: Some(format!("{uid}@example.com")),
+                in_reply_to: parent.map(|parent| format!("{parent}@example.com")),
+                ..Envelope::default()
+            },
+            modseq: None,
+        };
+        let mut add = |mailbox, messages: &[_]| store.add_messages(mailbox, messages).unwrap();
+        // The higher UID is stored first: of messages as new, the lowest UID is the row's.
+        let undated = add(
+            inbox,
+            &[
+                message(5, "Lunch", None, None),
+                message(2, "Lunch", None, Some(5)),
+            ],
+        );
+        let tied = add(
+            inbox,
+            &[
+                message(9, "Tied", at(100), None),
+                message(8, "Re: Tied", at(100), Some(9)),
+            ],
+        );
+        add(archive, &[message(7, "Re: Tied", at(300), Some(9))]);
+        let dozing = add(inbox, &[message(3, "Later", at(200), None)]);
+        let thread = |store: &Store, id| store.message(id).unwrap().unwrap().thread;
+        let dozing = thread(&store, dozing[0]);
+        store
+            .snooze(inbox, dozing, UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
+        let woken = store
+            .add_messages(inbox, &[message(4, "Re: Later", at(400), Some(3))])
+            .unwrap();
+
+        let threads = [undated[0], tied[0], woken[0]].map(|id| thread(&store, id));
+        let listed = store.thread_rows(inbox, &threads).unwrap();
+        let brief = |row: &ThreadRow| (row.message, row.uid, row.count);
+        assert_eq!(
+            listed.iter().map(brief).collect::<Vec<_>>(),
+            [
+                (undated[1], Uid::new(2), 2),
+                (tied[1], Uid::new(8), 2),
+                (woken[0], Uid::new(4), 1),
+            ]
+        );
+        assert_eq!(listed[0].date, None);
+        let snoozed = store.snoozed().unwrap();
+        let snoozed: Vec<_> = snoozed.iter().map(|(row, _)| (row.uid, row.count)).collect();
+        assert_eq!(snoozed, [(Uid::new(3), 1)]);
     }
 
     #[test]
