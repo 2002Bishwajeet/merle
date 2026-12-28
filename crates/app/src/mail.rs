@@ -467,6 +467,12 @@ pub struct Mail {
     giving_back: Option<Task<()>>,
     /// A window closed to the tray and the program's code wasn't handed back for it yet.
     pub(crate) code_unused: bool,
+    /// When a window was last used.
+    used_at: Instant,
+    /// Gives the program's code back once the open window has rested.
+    resting: Option<Task<()>>,
+    /// Held by each key import while it runs.
+    importing: Arc<()>,
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
@@ -535,6 +541,9 @@ impl Mail {
                 waking: None,
                 giving_back: None,
                 code_unused: false,
+                used_at: cx.background_executor().now(),
+                resting: None,
+                importing: Arc::default(),
                 announced_report: None,
                 owes_report: false,
                 agent_log_end: 0,
@@ -863,7 +872,9 @@ impl Mail {
             });
         }
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
         cx.background_spawn(async move {
+            let _importing = importing;
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
             openpgp::import_public_key(&mut store, &armored)
         })
@@ -879,7 +890,9 @@ impl Mail {
         cx: &App,
     ) -> Task<Result<PublicKey, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
         cx.background_spawn(async move {
+            let _importing = importing;
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
             mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
                 "Couldn't import the key. Check its passphrase, and that it is an armored secret key."
@@ -904,7 +917,9 @@ impl Mail {
     /// store connection of its own.
     pub fn import_pkcs12(&self, path: PathBuf, password: String, cx: &App) -> Task<Result<String, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
         cx.background_spawn(async move {
+            let _importing = importing;
             let pkcs12 = std::fs::read(&path).map_err(|error| format!("Couldn't read the file: {error}."))?;
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
             smime::import_pkcs12(&mut store, &pkcs12, &password)
@@ -960,6 +975,12 @@ impl Mail {
             || !self.sending.is_empty()
             || !self.removing.is_empty()
             || self.owes_report
+    }
+
+    /// A key import's hold on the mail until it is done, so that nothing counts it as at rest.
+    #[cfg(test)]
+    pub(crate) fn importing(&self) -> Arc<()> {
+        self.importing.clone()
     }
 
     /// Picks up accounts saved in the store since it was opened.
@@ -1464,6 +1485,51 @@ impl Mail {
             })
             .ok();
         }));
+    }
+
+    /// Someone used the window, or it opened: once nobody has for [`memory::REST`] and the mail is
+    /// quiet, the program's code is given back, once until the window is used again.
+    pub(crate) fn window_used(&mut self, cx: &mut Context<Self>) {
+        // Only Linux has code to give back; elsewhere nothing needs to wake for it.
+        if !cfg!(any(all(target_os = "linux", target_env = "gnu"), test)) {
+            return;
+        }
+        self.used_at = cx.background_executor().now();
+        if self.resting.is_some() {
+            return;
+        }
+        // One timer, which looks at `used_at` when it ends, so that input costs no more than the line above.
+        self.resting = Some(cx.spawn(async move |this, cx| {
+            let mut wait = memory::REST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                match this.update(cx, Mail::rest) {
+                    Ok(Some(longer)) => wait = longer,
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    /// Gives the code back if the window has rested and the mail is quiet, or else says when to ask again.
+    fn rest(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let unused = cx.background_executor().now().saturating_duration_since(self.used_at);
+        if unused < memory::REST {
+            return Some(memory::REST - unused);
+        }
+        // A sync or a send keeps the mail busy; reports since the last quiet leave `giving_back` set.
+        if self.busy() || self.giving_back.is_some() || Arc::strong_count(&self.importing) > 1 {
+            return Some(memory::QUIET);
+        }
+        self.resting = None;
+        // With no window left, closing it gave the code back.
+        if !cx.windows().is_empty() {
+            cx.background_spawn(async {
+                memory::give_code_back();
+            })
+            .detach();
+        }
+        None
     }
 
     /// Has the agent watcher check at once, rather than when it next would.
