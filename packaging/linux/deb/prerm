@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stops the server. No script deletes its profile, /var/lib/merle, its root key or its user, not even on a purge.
+set -e
+[ "$1" = remove ] || exit 0
+[ ! -d /run/systemd/system ] || systemctl stop merle-server.service
+systemctl --quiet disable merle-server.service

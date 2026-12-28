@@ -33,16 +33,17 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
-use crate::gravatar::Gravatar;
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
-use crate::profile::{Passwords, Profile};
+use crate::profile::Profile;
 use crate::smime;
 
 mod google_photo;
+mod on_gravatar;
 
 use google_photo::Ask;
+use on_gravatar::OnGravatar;
 
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
@@ -154,6 +155,8 @@ pub struct AccountState {
     pub(crate) photo_from_google: bool,
     /// The user went to Google to change the photo there and hasn't come back yet.
     photo_changing: bool,
+    /// What gravatar.com last answered for the account; [`AccountState::on_gravatar`] says whether it holds.
+    gravatar: Option<OnGravatar>,
     worker: Option<Worker>,
     /// Waiting for the keyring to give the password that starts its stopped sync again.
     restarting: bool,
@@ -191,6 +194,15 @@ impl AccountState {
         let name = self.account.name.clone().or(sender);
         name.filter(|name| !name.is_empty())
             .unwrap_or_else(|| self.email())
+    }
+
+    /// The name others see on the account's mail, or its address when it goes out without one.
+    pub(crate) fn seen_as(&self) -> String {
+        let sender = self.account.identities.default_identity();
+        sender
+            .name
+            .filter(|name| !name.is_empty())
+            .unwrap_or(sender.email)
     }
 
     /// How far a fetch is, or that a check the user asked for is under way.
@@ -460,9 +472,10 @@ pub struct Mail {
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
-    /// The files the waiting send carries, read off the UI thread.
     /// The files the waiting send carries, once all are read.
     pending_files: Option<Vec<ApprovalFile>>,
+    /// How the waiting send would be signed and encrypted, read along with its files.
+    pending_protection: Vec<(&'static str, String)>,
     loading_files: Option<Task<()>>,
     /// Makes the agent watcher check now.
     look_for_agents: async_channel::Sender<()>,
@@ -529,6 +542,7 @@ impl Mail {
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: None,
+                pending_protection: Vec::new(),
                 loading_files: None,
                 look_for_agents,
                 _watching_agents: watching,
@@ -661,24 +675,17 @@ impl Mail {
     /// [`Mail::credential`] for the `secret` the keyring keeps for `account`, where a refresh
     /// token the provider rotates replaces it.
     fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
-        let (passwords, host, username) = (
-            self.profile.passwords.clone(),
-            account.host.clone(),
-            account.username.clone(),
-        );
         Ok(match self.credential(account, secret)? {
-            Credential::OAuth(grant) => Credential::OAuth(grant.kept_by(Arc::new(RotatedToken {
-                passwords,
-                host,
-                username,
-            }))),
+            Credential::OAuth(grant) => {
+                Credential::OAuth(self.profile.passwords.clone().keep_rotated(account, grant))
+            }
             password => password,
         })
     }
 
     /// The public keys of the secret keys in the store.
     pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, String> {
-        openpgp::own_keys(&mut self.store).map_err(|error| error.to_string())
+        openpgp::own_keys(&self.store).map_err(|error| error.to_string())
     }
 
     /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
@@ -804,7 +811,7 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            let own = openpgp::own_keys(&mut store).map_err(|error| error.to_string())?;
+            let own = openpgp::own_keys(&store).map_err(|error| error.to_string())?;
             if !openpgp::mail_uses(&own, &fingerprint, SystemTime::now()) {
                 store
                     .put_secret_key_last(&fingerprint.0)
@@ -976,6 +983,7 @@ impl Mail {
             let password = self.profile.passwords.get(&account.host, &account.username);
             let photo = self.store.account_photo(id).ok().flatten();
             let photo = photo.and_then(|png| Photo::decode(&png));
+            let gravatar = self.store.gravatar_answer(id).ok().flatten();
             self.accounts.push(AccountState {
                 account,
                 status: Status::NoPassword,
@@ -987,6 +995,7 @@ impl Mail {
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
                 photo_changing: false,
+                gravatar: gravatar.map(OnGravatar::kept),
                 photo,
                 worker: None,
                 restarting: false,
@@ -1506,31 +1515,40 @@ impl Mail {
         self.pending_files.as_deref()
     }
 
-    /// Lists the files of the waiting send once they are read on a store connection of its own,
-    /// off the UI thread.
+    /// The approval card's lines on signing and encrypting, empty while they are still being read.
+    pub(crate) fn pending_agent_protection(&self) -> &[(&'static str, String)] {
+        &self.pending_protection
+    }
+
+    /// Lists the files of the waiting send, and how it would be protected, once they are read on
+    /// a store connection of its own, off the UI thread.
     fn load_pending_files(&mut self, cx: &mut Context<Self>) {
-        self.show_pending_files(None, cx);
+        self.show_pending_files(None, Vec::new(), cx);
         self.loading_files = None;
         let Some((send, draft)) = &self.pending_send else {
             return;
         };
-        if !carries_files(draft) {
-            self.pending_files = Some(Vec::new());
+        if !carries_files(draft) && !draft.sign && !draft.encrypt {
+            let protection = crate::openpgp::protection_lines(&self.store, draft);
+            self.show_pending_files(Some(Vec::new()), protection, cx);
             return;
         }
         let (send, draft) = (send.id, draft.clone());
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let reading = cx.background_spawn(async move {
-            Store::open(&database, &key).map(|store| approval_files(&store, &draft))
+            Store::open(&database, &key).map(|store| {
+                let protection = crate::openpgp::protection_lines(&store, &draft);
+                (approval_files(&store, &draft), protection)
+            })
         });
         self.loading_files = Some(cx.spawn(async move |this, cx| {
             let read = reading.await;
             this.update(cx, |mail, cx| {
                 mail.loading_files = None;
-                if let Ok(files) = read
+                if let Ok((files, protection)) = read
                     && mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send)
                 {
-                    mail.show_pending_files(Some(files), cx);
+                    mail.show_pending_files(Some(files), protection, cx);
                     cx.notify();
                 }
             })
@@ -1538,21 +1556,24 @@ impl Mail {
         }));
     }
 
-    /// Shows `files` in place of the files listed before, whose thumbnails it frees.
-    fn show_pending_files(&mut self, files: Option<Vec<ApprovalFile>>, cx: &mut Context<Self>) {
+    /// Shows `files` in place of the files listed before, whose thumbnails it frees, with the
+    /// send's `protection` lines.
+    fn show_pending_files(
+        &mut self,
+        files: Option<Vec<ApprovalFile>>,
+        protection: Vec<(&'static str, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_protection = protection;
         let shown = std::mem::replace(&mut self.pending_files, files);
         for preview in shown.into_iter().flatten().filter_map(|file| file.preview) {
             cx.drop_image(preview, None);
         }
     }
 
-    /// How `draft` would be signed and encrypted, and with which keys: the approval card's lines.
-    pub fn protection_lines(&self, draft: &LocalDraft) -> Vec<(&'static str, String)> {
-        crate::openpgp::protection_lines(&self.store, draft)
-    }
-
     /// Sends the message of agent send `send`, as the user approved it: handed over as
     /// [`Mail::send`] does, so it waits out the undo-send window. Its draft and that window.
+    /// Refused, with the new lines shown, when the keys no longer match what the card says.
     pub fn approve_agent_send(
         &mut self,
         send: u64,
@@ -1574,7 +1595,13 @@ impl Mail {
             .is_some_and(|(shown, _)| shown.id == send)
             && self.pending_files.is_some();
         if !listed {
-            return Err("its attachments are still being read".into());
+            return Err("it is still being read".into());
+        }
+        let protection = crate::openpgp::protection_lines(&self.store, &draft);
+        if protection != self.pending_protection {
+            self.pending_protection = protection;
+            cx.notify();
+            return Err("its keys changed, check them again".into());
         }
         if !self
             .store
@@ -1680,6 +1707,12 @@ impl Mail {
     /// The identities `account` sends as.
     pub fn identities(&self, account: AccountId) -> Option<&Identities> {
         Some(&self.account(account)?.identities)
+    }
+
+    /// Whether `account` has a name only this computer sees.
+    pub(crate) fn named_here(&self, account: AccountId) -> bool {
+        self.account(account)
+            .is_some_and(|account| account.name.is_some())
     }
 
     fn account(&self, account: AccountId) -> Option<&Account> {
@@ -2118,7 +2151,9 @@ impl Mail {
         })
     }
 
-    /// Calls `account` `name`, or by its address when `name` is blank. Sync goes on as it was.
+    /// Has `account` send its mail as `name`, or as its address when `name` is blank. A name only this
+    /// computer saw goes, so the address tells accounts apart that send as the same person. Sync goes on
+    /// as it was.
     pub fn rename_account(
         &mut self,
         account: AccountId,
@@ -2128,7 +2163,12 @@ impl Mail {
         self.change_account(
             account,
             |account| {
-                account.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                let mut identity = account.identities.default_identity();
+                let email = identity.email.clone();
+                identity.name = name;
+                account.identities.replace(&email, identity);
+                account.name = None;
                 Ok(())
             },
             cx,
@@ -2248,11 +2288,6 @@ impl Mail {
         })
     }
 
-    /// Asks gravatar.com for the pictures of accounts.
-    pub(crate) fn gravatar(&self) -> Gravatar {
-        self.profile.gravatar.clone()
-    }
-
     pub fn remove_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
         self.store
             .set_account_photo(account, None)
@@ -2320,9 +2355,13 @@ impl Mail {
         let AccountState {
             account: removed,
             photo,
+            gravatar,
             ..
         } = self.accounts.remove(index);
-        if let Some(photo) = photo {
+        for photo in [photo, gravatar.and_then(|answered| answered.photo)]
+            .into_iter()
+            .flatten()
+        {
             photo.drop_images(cx);
         }
         self.removing.insert(account);
@@ -2479,6 +2518,7 @@ impl Mail {
                     photo: None,
                     photo_from_google: false,
                     photo_changing: false,
+                    gravatar: None,
                     worker: None,
                     restarting: false,
                     opened: HashMap::new(),
@@ -2928,24 +2968,6 @@ struct CancelOnDrop(oauth::CancelSignIn);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
-    }
-}
-
-/// Saves a refresh token the provider rotated in the keyring, where the old one was.
-struct RotatedToken {
-    passwords: Passwords,
-    host: String,
-    username: String,
-}
-
-impl oauth::RefreshKeeper for RotatedToken {
-    fn keep(&self, refresh_token: &Secret) {
-        if let Err(error) = self
-            .passwords
-            .set(&self.host, &self.username, refresh_token.expose())
-        {
-            log::warn!("{error}");
-        }
     }
 }
 
@@ -3460,6 +3482,47 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn an_agent_sends_protection_lines_are_computed_once_off_the_ui_thread(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let send = mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            let store = mail.store_mut();
+            let asked = store.agent_send(send).unwrap().unwrap();
+            let mut draft = store.draft(asked.draft).unwrap().unwrap();
+            draft.sign = true;
+            store.put_draft(&draft).unwrap();
+            mail.check_agents(cx);
+            send
+        });
+        let lines =
+            |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).pending_agent_protection().to_vec());
+        let early = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).is_ok());
+        assert_eq!((lines(cx), early), (Vec::new(), false));
+
+        cx.run_until_parked();
+        let read = vec![("Signed with", "no key".to_owned())];
+        assert_eq!(lines(cx), read);
+
+        mail.update(cx, |mail, _| {
+            let (_, draft) = mail.pending_agent_send().unwrap();
+            let owner = draft.from.clone();
+            mail.generate_key(&owner).unwrap();
+        });
+        log_call(&mail, cx);
+        mail.update(cx, Mail::check_agents);
+        cx.run_until_parked();
+        assert_eq!(lines(cx), read, "read once for the send");
+
+        let stale = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(stale, Err("its keys changed, check them again".to_owned()));
+        assert_ne!(lines(cx), read, "the card shows the key it would sign with");
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(approved, Ok(()));
+    }
+
+    #[gpui_kit::test]
     async fn the_agent_watch_loads_the_pending_message_only_when_it_changes(cx: &mut TestAppContext) {
         let (_directory, mail, send) = asked(cx);
         let (unchanged, logged, changed) = cx.update(|cx| {
@@ -3729,9 +3792,12 @@ pub(crate) mod tests {
             id: AccountId(8),
             ..account.clone()
         };
+        let personal = Account {
+            name: Some("Personal".into()),
+            ..account.clone()
+        };
         mail.update(cx, |mail, cx| {
-            mail.save_account(account.clone(), "old".into(), cx).unwrap();
-            mail.rename_account(account.id, "Personal", cx).unwrap();
+            mail.save_account(personal, "old".into(), cx).unwrap();
             mail.save_identity(account.id, None, work.clone(), cx).unwrap();
             let edited = Account {
                 name: None,

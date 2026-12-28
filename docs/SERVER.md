@@ -1,8 +1,56 @@
 # Running the Merle server
 
-`merle serve` is being built in [#371](https://github.com/2002Bishwajeet/merle/issues/371). How to install and run it lands here with [#382](https://github.com/2002Bishwajeet/merle/issues/382).
+`merle-server` is Merle without a window, for a machine that is always on. It syncs your accounts, sends their mail and gives agents the access you allow.
 
 Don't make it reachable from outside the machine until [#378](https://github.com/2002Bishwajeet/merle/issues/378) is closed. [SECURITY-SERVER.md](SECURITY-SERVER.md) says what the server, its unit and the gateway in front of it must do, and holds the penetration test to run before you switch over.
+
+## Install
+
+You need a machine with an x86_64 processor and a TPM2, running Ubuntu 24.04, Debian 13 or a later version of either. Without a TPM2, use Debian 13 or later with [a passphrase](#a-passphrase-instead-of-the-tpm), which Ubuntu 24.04 is too old for.
+
+1. Download `merle-server_<version>_amd64.deb` and `SHA256SUMS` from [Releases](https://github.com/2002Bishwajeet/merle/releases), into the same directory. Check the package and install it:
+
+   ```sh
+   sha256sum --check --ignore-missing SHA256SUMS
+   sudo apt install ./merle-server_<version>_amd64.deb
+   ```
+
+   This makes the system user `merle`. It starts nothing and opens no port. The package needs no display and no graphics libraries, and can be installed beside the app.
+
+   If the newest release doesn't have the package, build it from source with [`scripts/release/package-server.sh`](RELEASING.md#the-server) and install that.
+
+2. Make the [root key](#the-root-key), sealed to this machine. Do this only once: a new key doesn't open what the first one closed. As root:
+
+   ```sh
+   mkdir -p -m 700 /etc/credstore.encrypted
+   head -c 32 /dev/urandom | systemd-creds encrypt --with-key=host+tpm2 --name=merle-root-key \
+       - /etc/credstore.encrypted/merle-root-key
+   ```
+
+3. Add an account and start the server, now and whenever the machine starts. As root:
+
+   ```sh
+   merle-ctl account add you@example.org
+   systemctl enable --now merle-server
+   ```
+
+   For Gmail and Outlook, see [below](#gmail-and-outlook). `merle-server --help` lists the other commands, and `journalctl -u merle-server` shows the log.
+
+4. [Keep an export](#keep-an-export) of the root key.
+
+To upgrade, install the newer package. A running server starts again with it, and asks for its passphrase if it has one. `apt remove merle-server` and `apt purge merle-server` both stop the server and keep the profile in `/var/lib/merle`, the root key and the user.
+
+### From the archive
+
+On another distribution with systemd 254 and glibc 2.39 or later, `merle-server_<version>_x86_64.tar.gz` has the same files at the same paths. As root:
+
+```sh
+tar -xzf merle-server_<version>_x86_64.tar.gz -C /
+systemd-sysusers merle-server.conf
+systemctl daemon-reload
+```
+
+Then go on with step 2.
 
 ## Gmail and Outlook
 
@@ -49,7 +97,7 @@ It asks for a passphrase twice. Six random words are a good one: whoever has the
 
 ### Restore it on new hardware
 
-1. Install the server, and put the backup of the profile in `/var/lib/merle`, owned by `merle`. Don't start the server yet.
+1. [Install](#install) the server, step 1 only, and put the backup of the profile in `/var/lib/merle`, owned by `merle`. Don't start the server yet.
 
    If its `merle.conf` says `unlock = device-unlock`, don't follow steps 2 to 4, and don't run the import as root: it would leave `mail.keys` owned by root, and the server couldn't read it. Follow steps 3 and 4 of [A passphrase instead of the TPM](#a-passphrase-instead-of-the-tpm), which import as `sudo -u merle`. That import prints no command. The export's passphrase unlocks the server from then on.
 2. In bash, as root:
@@ -92,20 +140,22 @@ By default, whoever takes the whole machine can start it and read the mail. The 
 This needs systemd 257 or later, the first with which a user other than root can be asked for a password.
 
 1. Make an export, as above. Its passphrase becomes the one that unlocks the server.
-2. Put this line in `/var/lib/merle/merle.conf`:
+2. Put `unlock = device-unlock` in `/var/lib/merle/merle.conf`. The directory is there once the server has started; before that, the first line makes it. As root:
 
-   ```
-   unlock = device-unlock
+   ```sh
+   install -d -o merle -g merle -m 700 /var/lib/merle
+   echo "unlock = device-unlock" >> /var/lib/merle/merle.conf
+   chown merle:merle /var/lib/merle/merle.conf
    ```
 
-3. Have the profile take the passphrase, as the server's user, and give the unit its drop-in from `packaging/linux/`:
+3. Have the profile take the passphrase, as the server's user, and give the unit its drop-in:
 
    ```sh
    systemctl stop merle-server
    install -o merle -m 600 merle-root-key.txt /run/merle-root-key.txt
    sudo -u merle merle-server key import /run/merle-root-key.txt --profile /var/lib/merle
    rm /run/merle-root-key.txt
-   cp -r merle-server.service.d /etc/systemd/system/
+   cp -r /usr/share/merle-server/merle-server.service.d /etc/systemd/system/
    systemctl daemon-reload
    systemctl start merle-server
    ```

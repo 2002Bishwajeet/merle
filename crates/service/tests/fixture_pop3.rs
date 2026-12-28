@@ -137,13 +137,19 @@ fn key() -> Key {
 }
 
 async fn deliver(subject: &str) {
+    deliver_with(subject, "").await;
+}
+
+/// As [`deliver`], with the header lines `headers` before the others.
+async fn deliver_with(subject: &str, headers: &str) {
     let mut imap = imap::Session::connect(fixture::HOST, fixture::IMAPS_PORT, fixture::tls_config())
         .await
         .unwrap();
     imap.login(ALICE.email, ALICE.password).await.unwrap();
+    let id = subject.replace(' ', "-");
     let message = format!(
-        "From: Bob <bob@rust-mail.test>\r\nTo: Alice <alice@rust-mail.test>\r\nSubject: {subject}\r\n\
-         Message-ID: <asked-for@rust-mail.test>\r\n\r\nHello\r\n"
+        "{headers}From: Bob <bob@rust-mail.test>\r\nTo: Alice <alice@rust-mail.test>\r\nSubject: {subject}\r\n\
+         Message-ID: <{id}@rust-mail.test>\r\n\r\nHello\r\n"
     );
     imap.append("INBOX", message.as_bytes(), &Flags::default())
         .await
@@ -176,6 +182,34 @@ fn the_worker_downloads_the_maildrop_and_polls_again_when_asked() {
             Some("Asked for"),
             vec![Some("Asked for".to_owned())]
         )
+    );
+}
+
+#[test]
+fn the_worker_moves_new_junk_and_announces_only_the_good_mail() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut running = Running::start(ALICE.password);
+    running.wait_until_up_to_date();
+    let mut store = Running::open(&running.database).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.junk.trust_server(ACCOUNT, true);
+    store.save_settings(&settings).unwrap();
+    running.runtime.block_on(async {
+        deliver_with("Spam", "X-Spam-Flag: YES\r\n").await;
+        deliver("Good").await;
+    });
+    running.worker.ask(Wake::Everything);
+    let arrived: Vec<_> = running.wait_for(|report| match report {
+        Report::Inbox(InboxChange::Arrived(mail)) => {
+            Some(mail.into_iter().map(|mail| mail.subject).collect())
+        }
+        _ => None,
+    });
+    assert_eq!(
+        (arrived, running.subjects(MailboxRole::Junk)),
+        (vec![Some("Good".to_owned())], vec![Some("Spam".to_owned())])
     );
 }
 

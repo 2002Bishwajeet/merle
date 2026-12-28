@@ -177,9 +177,12 @@ pub struct SettingsScreen {
     /// The row that is open.
     opened: Option<SharedString>,
     checks: HashMap<AccountId, Check>,
-    /// The focus of each account's `⋯` button, and of its row in Agents.
-    menus: HashMap<AccountId, FocusHandle>,
-    renaming: Option<accounts::Renaming>,
+    /// What became of asking gravatar.com about an account, unless it answered.
+    lookups: HashMap<AccountId, Check>,
+    /// The focus of each account's row, in Accounts and in Agents.
+    rows: HashMap<AccountId, FocusHandle>,
+    /// The account that is open in Accounts.
+    account: Option<accounts::OpenAccount>,
     identity: Option<identities::IdentityForm>,
     keys: Vec<PublicKey>,
     /// When the last backup of each of `keys` was written.
@@ -229,6 +232,12 @@ impl SettingsScreen {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let categories = mail.read(cx).settings().categories.clone();
+        cx.on_release(|this, cx| {
+            if let Some(Err(error)) = this.keep_name(cx) {
+                log::warn!("an account's name wasn't saved: {error}");
+            }
+        })
+        .detach();
         let mut category_names = Vec::new();
         for category in Category::BUILT_IN {
             let input = cx.new(|cx| {
@@ -257,8 +266,9 @@ impl SettingsScreen {
             failed: None,
             opened: None,
             checks: HashMap::new(),
-            menus: HashMap::new(),
-            renaming: None,
+            lookups: HashMap::new(),
+            rows: HashMap::new(),
+            account: None,
             identity: None,
             keys: Vec::new(),
             backups: HashMap::new(),
@@ -290,6 +300,7 @@ impl SettingsScreen {
 
     /// Shows `area`'s view, with the focus in it so Esc returns to the mail.
     pub fn show(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_account(window, cx);
         self.area = area;
         self.scroll = ScrollHandle::new();
         self.saved = None;
@@ -297,7 +308,6 @@ impl SettingsScreen {
         self.opened = None;
         self.widening = None;
         self.extras_open = false;
-        self.renaming = None;
         self.identity = None;
         self.key_opened = false;
         self.key_form = None;
@@ -355,10 +365,13 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// Whether a connection test, work on a key, a certificate import, a key lookup, or reading
-    /// contacts' keys and certificates is under way, or About's print isn't here yet.
+    /// Whether a connection test, a question to gravatar.com, work on a key, a certificate import, a key
+    /// lookup, or reading contacts' keys and certificates is under way, or About's print isn't here yet.
     pub fn checking(&self, cx: &App) -> bool {
-        self.checks.values().any(|check| matches!(check, Check::Running))
+        self.checks
+            .values()
+            .chain(self.lookups.values())
+            .any(|check| matches!(check, Check::Running))
             || self.key_work.is_some()
             || self.loading_contacts.is_some()
             || self
@@ -445,7 +458,9 @@ impl SettingsScreen {
     }
 
     fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        self.account = None;
         self.checks.remove(&account);
+        self.lookups.remove(&account);
         self.mail
             .update(cx, |mail, cx| mail.remove_account(account, cx))
             .detach();
@@ -509,7 +524,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::Arc;
 
-    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
         WindowOptions, px, size,
@@ -596,6 +611,10 @@ mod tests {
         let mut tall = crate::theme::window_size();
         tall.height *= 4.;
         cx.simulate_window_resize(window, tall);
+        // A field says that it was left only in the active window.
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
         Opened {
             _directory: directory,
             window,
@@ -686,9 +705,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inbox_area_sets_junk_filtering_per_account_and_says_pop3_ones_have_none(
-        cx: &mut TestAppContext,
-    ) {
+    async fn the_inbox_area_sets_junk_filtering_per_account_pop3_ones_too(cx: &mut TestAppContext) {
         let mut accounts = Vec::new();
         let opened = open_settings(cx, |store| {
             accounts.extend([(); 2].map(|()| crate::demo::seed(store, 0).unwrap()));
@@ -704,11 +721,12 @@ mod tests {
             .map(|&account| (kept.filters(account), kept.trusts_server(account)))
             .collect();
         assert_eq!(kept, [(true, false), (false, true)]);
-        assert!(opened.find("junk-pop3", cx).is_none(), "no account uses POP3");
 
+        let mut pop3 = None;
         let with_pop3 = open_settings(cx, |store| {
             one_account(store);
             let mut account = store.accounts().unwrap().remove(0);
+            pop3 = Some(account.id);
             account.protocol = engine::Protocol::Pop3 {
                 delete_after_days: None,
             };
@@ -716,7 +734,8 @@ mod tests {
         })
         .await;
         with_pop3.show(Area::Inbox, cx);
-        assert!(with_pop3.find("junk-pop3", cx).is_some());
+        let pop3 = pop3.unwrap().0;
+        assert!(with_pop3.find(&format!("junk-filter-{pop3}"), cx).is_some());
     }
 
     #[gpui_kit::test]
@@ -1372,6 +1391,286 @@ mod tests {
                 true
             )
         );
+    }
+
+    /// Settings on Accounts over two demo accounts, whose names others see are empty.
+    async fn on_accounts(cx: &mut TestAppContext) -> (Opened, [AccountId; 2]) {
+        let mut accounts = [AccountId(0); 2];
+        let opened = open_settings(cx, |store| {
+            accounts = accounts.map(|_| crate::demo::seed(store, 0).unwrap());
+        })
+        .await;
+        for account in accounts {
+            opened
+                .mail
+                .update(cx, |mail, cx| mail.rename_account(account, "", cx))
+                .unwrap();
+        }
+        opened.show(Area::Accounts, cx);
+        (opened, accounts)
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_opens_to_all_its_menu_had_one_at_a_time(cx: &mut TestAppContext) {
+        let (opened, accounts) = on_accounts(cx).await;
+        let rows = accounts.map(|account| format!("account-{}", account.0));
+        let inside = |cx: &mut TestAppContext| {
+            accounts.map(|account| {
+                ["photo", "edit", "test", "remove"]
+                    .iter()
+                    .filter(|part| {
+                        opened
+                            .find(&format!("{part}-account-{}", account.0), cx)
+                            .is_some()
+                    })
+                    .count()
+            })
+        };
+        let state = |cx: &mut TestAppContext| (rows.each_ref().map(|row| opened.row(row, cx).0), inside(cx));
+        let closed = ([Some(false); 2], [0, 0]);
+        let first = ([Some(true), Some(false)], [4, 0]);
+        assert_eq!(state(cx), closed);
+        assert!(opened.find("account-menu-1", cx).is_none());
+        opened.click(&rows[1], cx);
+        assert_eq!(state(cx), ([Some(false), Some(true)], [0, 4]));
+        opened.click(&rows[0], cx);
+        assert_eq!(state(cx), first);
+        for key in ["space", "enter"] {
+            assert_eq!(
+                opened.row(&rows[0], cx).1,
+                Some(true),
+                "{key}: the row has the focus"
+            );
+            opened.press(key, cx);
+            assert_eq!(state(cx), closed, "{key}");
+            opened.press(key, cx);
+            assert_eq!(state(cx), first, "{key}");
+        }
+        opened.click(&rows[0], cx);
+        assert_eq!(state(cx), closed);
+    }
+
+    #[gpui_kit::test]
+    async fn trouble_and_its_fix_show_on_a_closed_and_on_an_open_account(cx: &mut TestAppContext) {
+        let (opened, _) = on_accounts(cx).await;
+        for _ in 0..2 {
+            assert_eq!(
+                (
+                    label(&opened, "account-1", cx).as_deref(),
+                    label(&opened, "fix-account-1", cx).as_deref()
+                ),
+                (
+                    Some("demo1@example.org, No password saved"),
+                    Some("Update password")
+                )
+            );
+            opened.click("account-1", cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_name_others_see_saves_on_return_and_on_leaving_and_escape_brings_it_back(
+        cx: &mut TestAppContext,
+    ) {
+        let (opened, [first, other]) = on_accounts(cx).await;
+        let left = Rc::new(Cell::new(0));
+        let counted = left.clone();
+        cx.update(|cx| {
+            cx.subscribe(&opened.screen, move |_, event, _| {
+                counted.set(counted.get() + usize::from(*event == SettingsEvent::Close));
+            })
+            .detach();
+        });
+        let row = format!("account-{}", first.0);
+        let stored = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let identities = opened.mail.read(cx).store().identities(first).unwrap();
+                identities.default_identity().name.unwrap_or_default()
+            })
+        };
+        let type_name = |name: &str, cx: &mut TestAppContext| {
+            if opened.row(&row, cx).0 == Some(false) {
+                opened.click(&row, cx);
+            }
+            opened.click("account-name", cx);
+            opened.press("ctrl-a", cx);
+            opened.act(cx, |window, cx| window.input(name, cx));
+        };
+
+        type_name("Bea", cx);
+        opened.press("enter", cx);
+        assert_eq!(stored(cx), "Bea", "Return");
+        assert!(opened.find("settings-saved", cx).is_some());
+
+        type_name("Someone else", cx);
+        opened.press("escape", cx);
+        assert_eq!(left.get(), 0, "Esc only brings the name back");
+        opened.press("tab", cx);
+        assert_eq!(stored(cx), "Bea", "Esc");
+        opened.click("account-name", cx);
+        opened.press("escape", cx);
+        assert_eq!(left.get(), 1, "with nothing typed Esc leaves");
+
+        type_name("Bea Moreau", cx);
+        opened.press("tab", cx);
+        assert_eq!(stored(cx), "Bea Moreau", "Tab");
+
+        type_name("Bea M", cx);
+        opened.click(&format!("account-{}", other.0), cx);
+        assert_eq!(stored(cx), "Bea M", "another account");
+
+        type_name("B Moreau", cx);
+        opened.show(Area::Inbox, cx);
+        assert_eq!(stored(cx), "B Moreau", "another page");
+    }
+
+    /// The first account opened in Settings, called "Work" here since before others saw a name of it.
+    async fn on_work(cx: &mut TestAppContext) -> Opened {
+        let opened = open_settings(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            let mut account = store.accounts().unwrap().remove(0);
+            let mut unnamed = account.identities.default_identity();
+            let email = unnamed.email.clone();
+            unnamed.name = None;
+            account.identities.replace(&email, unnamed);
+            account.name = Some("Work".into());
+            store.save_account(&account).unwrap();
+        })
+        .await;
+        opened.show(Area::Accounts, cx);
+        opened.click("account-1", cx);
+        opened
+    }
+
+    #[gpui_kit::test]
+    async fn an_old_name_only_seen_here_goes_with_an_empty_field(cx: &mut TestAppContext) {
+        let called = |opened: &Opened, cx: &mut TestAppContext| {
+            cx.update(|cx| opened.mail.read(cx).accounts()[0].label())
+        };
+        for typed_first in [false, true] {
+            let opened = on_work(cx).await;
+            opened.click("account-name", cx);
+            opened.press("tab", cx);
+            assert_eq!(called(&opened, cx), "Work", "only passing the field");
+            opened.click("account-name", cx);
+            if typed_first {
+                opened.act(cx, |window, cx| window.input("B", cx));
+                opened.press("backspace", cx);
+                opened.press("tab", cx);
+            } else {
+                opened.press("enter", cx);
+            }
+            assert_eq!(called(&opened, cx), "demo1@example.org", "{typed_first}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn accounts_that_send_as_the_same_person_are_told_apart_by_their_address(cx: &mut TestAppContext) {
+        let (opened, accounts) = on_accounts(cx).await;
+        for account in accounts {
+            opened.click(&format!("account-{}", account.0), cx);
+            opened.click("account-name", cx);
+            opened.act(cx, |window, cx| window.input("Bea Moreau", cx));
+            opened.press("enter", cx);
+        }
+        let shown = cx.update(|cx| {
+            let mail = opened.mail.read(cx);
+            mail.accounts()
+                .iter()
+                .map(|state| (state.title(), state.label()))
+                .collect::<Vec<_>>()
+        });
+        let named = |address: &str| ("Bea Moreau".to_owned(), address.to_owned());
+        assert_eq!(shown, [named("demo1@example.org"), named("demo2@example.org")]);
+        opened.click(&format!("remove-account-{}", accounts[1].0), cx);
+        let asked = cx
+            .update_window(opened.window, |_, window, _| {
+                let dialogs = window.find_all_by_role(Role::AlertDialog);
+                dialogs.first()?.label().map(str::to_owned)
+            })
+            .unwrap();
+        assert_eq!(
+            asked.as_deref(),
+            Some("Remove \u{201c}demo2@example.org\u{201d}?")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_name_changed_elsewhere_shows_in_the_open_account_but_not_over_one_being_typed(
+        cx: &mut TestAppContext,
+    ) {
+        let (opened, [first, _]) = on_accounts(cx).await;
+        opened.click("account-1", cx);
+        let rename = |name: &str, cx: &mut TestAppContext| {
+            opened.act(cx, |_, cx| {
+                opened
+                    .mail
+                    .update(cx, |mail, cx| mail.rename_account(first, name, cx))
+                    .unwrap();
+            });
+            opened.screen.read_with(cx, |screen, cx| {
+                screen.account.as_ref().expect("it is open").typed(cx)
+            })
+        };
+        assert_eq!(rename("Ada", cx), "Ada");
+        opened.click("account-name", cx);
+        opened.press("ctrl-a", cx);
+        opened.act(cx, |window, cx| window.input("Bea", cx));
+        assert_eq!(rename("Ada Lovelace", cx), "Bea");
+    }
+
+    #[gpui_kit::test]
+    async fn a_name_that_is_not_kept_goes_back_and_says_why_under_it(cx: &mut TestAppContext) {
+        let (opened, _) = on_accounts(cx).await;
+        opened.click("account-1", cx);
+        cx.update(|cx| opened.mail.read(cx).store().refuse_writes());
+        opened.click("account-name", cx);
+        opened.act(cx, |window, cx| window.input("Bea", cx));
+        opened.press("enter", cx);
+        let reason = opened.find("failed/account-1", cx).expect("the reason shows");
+        let field = opened.find("account-name", cx).expect("the field shows");
+        assert!(reason.label().unwrap_or_default().starts_with("Not saved: "));
+        assert!(reason.bounds().top() >= field.bounds().bottom());
+        opened.press("tab", cx);
+        assert_eq!(
+            label(&opened, "account-1", cx).as_deref(),
+            Some("demo1@example.org, No password saved")
+        );
+        let typed = opened.screen.read_with(cx, |screen, cx| {
+            let open = screen.account.as_ref().expect("the account is open");
+            open.typed(cx)
+        });
+        assert_eq!(typed, "");
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_opened_low_in_the_window_comes_into_view(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, |store| {
+            for _ in 0..10 {
+                crate::demo::seed(store, 0).unwrap();
+            }
+        })
+        .await;
+        opened.show(Area::Accounts, cx);
+        let low = crate::theme::window_size().map(|side| side * 0.875);
+        cx.simulate_window_resize(opened.window, low);
+        for account in [1, 7, 10, 1] {
+            let row = &format!("account-{account}");
+            opened.act(cx, |window, cx| {
+                opened.screen.update(cx, |screen, cx| {
+                    screen.open_account(AccountId(account), window, cx);
+                });
+            });
+            opened.act(cx, |_, _| {});
+            let view = opened.find("settings-view/Accounts", cx).unwrap().bounds();
+            let head = opened.find(row, cx).unwrap().bounds();
+            let last = format!("remove-{row}");
+            let foot = opened.find(&last, cx).unwrap().bounds();
+            assert!(
+                head.top() >= view.top() && foot.bottom() <= view.bottom(),
+                "{row}: {head:?} to {foot:?} in {view:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]

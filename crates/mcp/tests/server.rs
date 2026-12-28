@@ -17,7 +17,7 @@ use engine::{
 use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
 use mail_pgp::testing::TestKey;
-use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
+use mail_pgp::{Fingerprint, Protection, SecretKeyStore, SignatureStatus, generate_key, protect};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Key, Store};
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
 use serde_json::{Value, json};
@@ -2243,6 +2243,34 @@ async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
     assert_eq!((saved.sign, saved.encrypt), (true, true), "{}", text(&drafted));
     let (_, (_, sent)) = tokio::join!(call(&client, "send_email", args), decide(&setup, false));
     assert_eq!((sent.sign, sent.encrypt), (true, true));
+}
+
+#[tokio::test]
+async fn a_created_draft_goes_out_signed_and_encrypted_to_the_recipient() {
+    let setup = setup();
+    let (bob, bob_keys) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args).await;
+    let mut store = setup.store();
+    let draft = store.agent_draft(unfenced_draft(&drafted)).unwrap().unwrap().1;
+    let built = mail_service::approval::built(&store, &draft).unwrap();
+    let raw = mail_service::openpgp::outgoing(&mut store, &built, &draft).unwrap();
+    let ada = mail_service::openpgp::own_keys(&store).unwrap();
+    let opened = mail_pgp::open(&raw, &ada, &bob_keys).unwrap();
+    let plain = opened.message.text.unwrap_or_default();
+    assert_eq!(
+        (
+            opened.encrypted,
+            opened.signature.map(|check| check.status),
+            plain.contains(&draft.text)
+        ),
+        (true, Some(SignatureStatus::Valid), true),
+        "{plain}"
+    );
 }
 
 fn unfenced_draft(result: &rmcp::model::CallToolResult) -> u64 {

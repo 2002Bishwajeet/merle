@@ -514,6 +514,7 @@ impl<S: Pop3Store, F: FnMut(InboxChange)> Pop3Store for InboxChanges<S, F> {
     }
 
     fn arrived(&mut self, mail: Vec<NewMail>) {
+        self.store.arrived(mail.clone());
         (self.on_change)(InboxChange::Arrived(mail));
     }
 

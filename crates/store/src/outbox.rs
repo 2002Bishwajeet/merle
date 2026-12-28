@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
@@ -45,11 +45,14 @@ impl Store {
         let tx = self.write()?;
         if let Action::Junk { messages, junk } = action {
             let mailbox = current_mailbox(&tx, account, messages)?;
-            for (_, message) in messages_at(&tx, mailbox, &messages.uids)? {
+            for message in distinct(&messages_at(&tx, mailbox, &messages.uids)?) {
                 note_mark(&tx, message, *junk)?;
             }
         }
         let undo = queue_in(&tx, account, action)?;
+        if matches!(action, Action::Junk { .. }) {
+            tx.execute("UPDATE outbox SET noted = 1 WHERE id = ?1", [undo.queued])?;
+        }
         tx.commit()?;
         Ok(undo)
     }
@@ -274,15 +277,22 @@ impl Store {
         )?;
         let refused = tx
             .query_row(
-                &format!("SELECT {ACTION_COLUMNS}, o.moved, o.account_id FROM outbox o WHERE o.id = ?1"),
+                &format!(
+                    "SELECT {ACTION_COLUMNS}, o.moved, o.account_id, o.noted FROM outbox o WHERE o.id = ?1"
+                ),
                 [id],
                 |row| {
                     let (target, changed): (Option<String>, Option<String>) = (row.get(8)?, row.get(12)?);
-                    Ok((queued(row)?, target, changed, AccountId(row.get(13)?)))
+                    Ok((
+                        (queued(row)?, row.get(14)?),
+                        target,
+                        changed,
+                        AccountId(row.get(13)?),
+                    ))
                 },
             )
             .optional()?;
-        if let Some((action, target, changed, account)) = refused.filter(|_| kept == 0) {
+        if let Some(((action, noted), target, changed, account)) = refused.filter(|_| kept == 0) {
             tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
             let later: HashSet<u64> = tx
                 .prepare_cached("SELECT moved FROM outbox WHERE account_id = ?1 AND id > ?2")?
@@ -296,7 +306,7 @@ impl Store {
                 .into_iter()
                 .filter(|(_, message)| !later.contains(message))
                 .collect();
-            revert(&tx, account, &action, target.as_deref(), &newest)?;
+            revert(&tx, account, (&action, noted), target.as_deref(), &newest)?;
             restore_trashed_drafts(&tx, id)?;
         }
         tx.commit()?;
@@ -406,11 +416,13 @@ impl Store {
 pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
     let unclaimed = tx
         .query_row(
-            &format!("SELECT {ACTION_COLUMNS}, o.moved FROM outbox o WHERE o.id = ?1 AND o.claimed = 0"),
+            &format!(
+                "SELECT {ACTION_COLUMNS}, o.moved, o.noted FROM outbox o WHERE o.id = ?1 AND o.claimed = 0"
+            ),
             [undo.queued],
             |row| {
                 Ok((
-                    queued(row)?,
+                    (queued(row)?, row.get(13)?),
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(12)?,
                 ))
@@ -418,15 +430,15 @@ pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
         )
         .optional()?;
     match (unclaimed, &undo.reverse) {
-        (Some((action, target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
+        (Some(((action, _), target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
             return Err(Error::Irreversible);
         }
-        (Some((action, target, changed)), _) => {
+        (Some(((action, noted), target, changed)), _) => {
             tx.execute("DELETE FROM outbox WHERE id = ?1", [undo.queued])?;
             revert(
                 tx,
                 undo.account,
-                &action,
+                (&action, noted),
                 target.as_deref(),
                 &pairs(changed.as_deref()),
             )?;
@@ -854,6 +866,11 @@ const NOT_QUEUED: u64 = 0;
 /// took it by UID.
 type Changed = (Option<Uid>, u64);
 
+/// The messages in `changed`, each once though the mailbox held several copies of it.
+fn distinct(changed: &[Changed]) -> BTreeSet<u64> {
+    changed.iter().map(|&(_, message)| message).collect()
+}
+
 /// The move that takes `moved` back from `from` to `to` on the server, finding them by
 /// Message-ID: impossible when one of them has none.
 fn move_back(tx: &Transaction, moved: &[Changed], from: &str, to: &str) -> Result<Reverse> {
@@ -917,7 +934,7 @@ fn unmarking(
         }
     }
     Ok(Reverse::Unmark {
-        messages: marked.iter().map(|(_, message)| MessageId(*message)).collect(),
+        messages: distinct(marked).into_iter().map(MessageId).collect(),
         actions,
     })
 }
@@ -1042,11 +1059,12 @@ fn create_junk(tx: &Transaction, account: AccountId) -> Result<(MailboxId, Strin
 }
 
 /// Takes back the local change `action` made to the messages in `changed`; `filed_under` is
-/// where a trash or archive put them.
+/// where a trash or archive put them. With `noted`, [`Store::queue`] noted the user's junk mark
+/// with it, which the junk filter's own moves have none of.
 fn revert(
     tx: &Transaction,
     account: AccountId,
-    action: &Action,
+    (action, noted): (&Action, bool),
     filed_under: Option<&str>,
     changed: &[Changed],
 ) -> Result<()> {
@@ -1098,11 +1116,11 @@ fn revert(
                 )?;
             }
             let mailbox = current_mailbox(tx, account, messages).ok();
-            for (_, message) in changed {
-                let swapped = take_back_mark(tx, *message)?;
+            for message in distinct(changed) {
+                let swapped = noted && take_back_mark(tx, message)?;
                 if let Some(mailbox) = mailbox {
                     let restored = swapped.then(|| keyword_of(!*junk));
-                    swap_keywords(tx, mailbox, *message, keyword_of(*junk), restored)?;
+                    swap_keywords(tx, mailbox, message, keyword_of(*junk), restored)?;
                 }
             }
         }

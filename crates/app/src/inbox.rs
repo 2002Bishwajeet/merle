@@ -4754,7 +4754,7 @@ impl Inbox {
             .filter(|preview| preview.send == send.id);
         let cut_off = preview.and_then(|preview| preview.cut_off(cx));
         let mut fields = agents::approval_fields(draft);
-        fields.extend(self.mail.read(cx).protection_lines(draft));
+        fields.extend_from_slice(mail.pending_agent_protection());
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
@@ -5937,9 +5937,10 @@ mod tests {
                 gained(&[Some(0), Some(6), Some(7)]),
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
+                gained(&[Some(0), Some(1), Some(7), Some(8), Some(9)]),
                 rows_gained_above(20, &[Some(0), Some(1), Some(22), Some(23)]),
             ),
-            (2., -2., 0., 0., 0., 0.)
+            (2., -2., 0., 0., 0., 0., 0.)
         );
     }
 
@@ -9543,32 +9544,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_renamed_account_is_listed_under_its_new_name(cx: &mut TestAppContext) {
+    async fn a_renamed_account_sends_under_its_new_name_and_is_listed_by_its_address(
+        cx: &mut TestAppContext,
+    ) {
         let (_directory, _window, view, _) = unified_inbox(cx).await;
         let mail = cx.update(|cx| view.read(cx).mail.clone());
-        mail.update(cx, |mail, cx| mail.rename_account(AccountId(2), "  Work  ", cx))
-            .unwrap();
-        cx.run_until_parked();
-        let labels = |cx: &mut TestAppContext| {
-            mail.update(cx, |mail, _| {
-                mail.accounts()
-                    .iter()
-                    .map(super::super::mail::AccountState::label)
-                    .collect::<Vec<_>>()
+        let mut rename = |name: &str| {
+            mail.update(cx, |mail, cx| {
+                mail.rename_account(AccountId(2), name, cx).unwrap();
+                let state = &mail.accounts()[1];
+                let kept = mail.store().identities(AccountId(2)).unwrap();
+                (state.title(), state.label(), kept.default_identity().name)
             })
         };
-        let named = labels(cx);
-        let kept = cx.update(|cx| mail.read(cx).store().accounts().unwrap()[1].name.clone());
-        mail.update(cx, |mail, cx| mail.rename_account(AccountId(2), " ", cx))
-            .unwrap();
+        let address = || "demo2@example.org".to_owned();
         assert_eq!(
-            (named, kept, labels(cx)),
-            (
-                vec!["demo1@example.org".to_owned(), "Work".to_owned()],
-                Some("Work".to_owned()),
-                vec!["demo1@example.org".to_owned(), "demo2@example.org".to_owned()],
-            )
+            rename("  Work  "),
+            ("Work".to_owned(), address(), Some("Work".to_owned()))
         );
+        assert_eq!(rename(" "), (address(), address(), None));
     }
 
     #[gpui_kit::test]
@@ -9879,7 +9873,7 @@ mod tests {
         let demo = two_accounts(cx).await;
         archive_everything(&demo, cx);
         demo.run(cx, &|inbox, window, cx| inbox.show_settings(window, cx));
-        click(&demo, cx, "account-menu-2");
+        click(&demo, cx, "account-2");
         click(&demo, cx, "remove-account-2");
         demo.press(cx, "enter");
         let accounts = cx.update(|cx| demo.mail.read(cx).accounts().len());

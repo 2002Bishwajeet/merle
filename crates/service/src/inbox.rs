@@ -4,7 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use engine::{
-    AccountId, CategoryStore as _, Filed, ImapSession, InboxChange, JunkStore as _, file_lacking, filter_junk,
+    AccountId, CategoryStore as _, Filed, ImapSession, InboxChange, JunkStore as _, file_lacking,
+    filter_junk, filter_stored_junk,
 };
 use mail_store::{Key, Store};
 use tokio::sync::Notify;
@@ -22,10 +23,11 @@ const FILED_PER_BATCH: usize = 50;
 /// Passes on what sync changed in the Inbox, once the junk filter has judged the mail that
 /// arrived and moved the junk among it, which is left out: junk raises no notification. Mail that
 /// can't be judged now, as when offline, is passed on and judged when more arrives. What an
-/// earlier run of the app left is judged before any change.
+/// earlier run of the app left is judged before any change. `connect` is `None` for a POP3
+/// account, whose mail is stored whole.
 pub(crate) async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Result<S>>>(
     account: AccountId,
-    connect: impl Fn() -> C,
+    connect: Option<impl Fn() -> C>,
     (database, key): (&Path, &Key),
     mut changes: UnboundedReceiver<InboxChange>,
     wake: &Notify,
@@ -41,7 +43,10 @@ pub(crate) async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Resu
                 if store.junk_wanted(account)?.is_empty() {
                     return Ok(());
                 }
-                filter_junk(&mut connect().await?, store, account, &mut moved).await
+                match &connect {
+                    Some(connect) => filter_junk(&mut connect().await?, store, account, &mut moved).await,
+                    None => filter_stored_junk(store, account, &mut moved),
+                }
             };
             if let Err(error) = answer_within(FILTER_TIMEOUT, judging).await {
                 log::warn!("new mail wasn't checked for junk: {}", error.kind());
@@ -89,8 +94,16 @@ pub(crate) async fn file_inbox(
 ) {
     let mut store = None;
     loop {
-        let filing =
-            async { file_due(account, login, opened(&mut store, database, key)?, wake, reports).await };
+        let filing = async {
+            file_due(
+                account,
+                || login.connect(),
+                opened(&mut store, database, key)?,
+                wake,
+                reports,
+            )
+            .await
+        };
         if let Err(error) = filing.await {
             log::warn!("mail wasn't filed under a category yet: {}", error.kind());
         }
@@ -98,9 +111,9 @@ pub(crate) async fn file_inbox(
     }
 }
 
-pub(crate) async fn file_due(
+pub(crate) async fn file_due<S: ImapSession, C: Future<Output = engine::Result<S>>>(
     account: AccountId,
-    login: &Login,
+    connect: impl Fn() -> C,
     store: &mut Store,
     wake: &Notify,
     reports: &UnboundedSender<Report>,
@@ -111,18 +124,19 @@ pub(crate) async fn file_due(
         if batch == Filed::default() {
             return Ok(());
         }
+        let mut filed = batch.filed;
         let mut fetched = Ok(());
         if !batch.lacking.is_empty() {
             let fetching = async {
                 let imap = match &mut session {
                     Some(imap) => imap,
-                    None => session.insert(login.connect().await?),
+                    None => session.insert(connect().await?),
                 };
-                file_lacking(imap, store, batch.lacking).await
+                file_lacking(imap, store, batch.lacking, &mut filed).await
             };
             fetched = answer_within(FILTER_TIMEOUT, fetching).await;
         }
-        if batch.filed > 0 || fetched.is_ok() {
+        if filed > 0 || fetched.is_ok() {
             if store.next_action(account)?.is_some() {
                 wake.notify_one();
             }
