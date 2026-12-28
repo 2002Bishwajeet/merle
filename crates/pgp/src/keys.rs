@@ -18,7 +18,7 @@ use pgp::types::{
 };
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::{Error, Result};
+use crate::{Error, Result, leading_zeros};
 
 /// Upper-case hex fingerprint of an OpenPGP key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -228,7 +228,7 @@ pub fn import_secret_key(
     passphrase: &str,
     store: &mut dyn SecretKeyStore,
 ) -> Result<PublicKey> {
-    let (mut key, _) = SignedSecretKey::from_reader_single(armored.as_bytes())?;
+    let mut key = read_secret_key(armored)?;
     drop_foreign_certifications(&key.primary_key, &mut key.details);
     key.verify_bindings()?;
     let passphrase = Password::from(passphrase);
@@ -237,6 +237,17 @@ pub fn import_secret_key(
         subkey.key.remove_password(&passphrase)?;
     }
     save(&key, store)
+}
+
+/// Parses the first armored secret key, one that `gpg` wrote with leading zeros too.
+fn read_secret_key(armored: &str) -> Result<SignedSecretKey> {
+    match SignedSecretKey::from_reader_single(armored.as_bytes()) {
+        Ok((key, _)) => Ok(key),
+        Err(error) => match leading_zeros::strip(armored) {
+            Some(packets) => Ok(SignedSecretKey::from_bytes(packets.as_slice())?),
+            None => Err(error.into()),
+        },
+    }
 }
 
 /// Removes the certifications and direct key signatures that name an issuer other than
