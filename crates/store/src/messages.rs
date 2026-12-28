@@ -807,7 +807,7 @@ fn add_messages(
 /// history, mail that was there before the account was, or was judged already: by the filter, by
 /// the user, or by whoever filed it in Junk. One that the filter or the user put in Junk is junk
 /// again when it arrives again.
-fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
+pub(crate) fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
     tx.prepare_cached(
         "UPDATE messages SET junk_due = iif(junk_due > 0, min(junk_due, ?3), ?3) WHERE id = ?1
          AND CASE WHEN ?4 THEN coalesce((SELECT marked FROM junk_marks WHERE message_id = ?1), junk_due = 0)

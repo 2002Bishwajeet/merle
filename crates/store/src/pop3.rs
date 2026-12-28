@@ -6,7 +6,7 @@ use engine::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::messages::{add_own_message, non_zero, remove_copies, role_name, write_body};
+use crate::messages::{add_own_message, junk_due, non_zero, remove_copies, role_name, write_body};
 use crate::outbox::{add_draft_versions, draft_versions};
 use crate::{Error, Result, Store};
 
@@ -91,6 +91,24 @@ impl Store {
         Ok(uid)
     }
 
+    /// Leaves the `mail` a poll just stored for the junk filter.
+    fn leave_for_filter(&mut self, mail: &[NewMail]) -> Result<()> {
+        let tx = self.write()?;
+        let mut id =
+            tx.prepare("SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?;
+        for NewMail { key, .. } in mail {
+            let found = id
+                .query_row(params![key.mailbox.0, key.uid.get()], |row| row.get(0))
+                .optional()?;
+            if let Some(found) = found {
+                junk_due(&tx, key.mailbox, key.uid, found)?;
+            }
+        }
+        drop(id);
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Drops the download records of `uidls`.
     pub fn forget_downloads(&mut self, account: AccountId, uidls: &[String]) -> Result<()> {
         let tx = self.write()?;
@@ -111,6 +129,12 @@ impl Pop3Store for Store {
 
     fn save_download(&mut self, account: AccountId, listed: &Listed, raw: &[u8]) -> engine::Result<NewMail> {
         Ok(Store::save_download(self, account, listed, raw)?)
+    }
+
+    fn arrived(&mut self, mail: Vec<NewMail>) {
+        if let Err(error) = self.leave_for_filter(&mail) {
+            log::warn!("new mail won't be checked for junk: {error}");
+        }
     }
 
     fn forget_downloads(&mut self, account: AccountId, uidls: &[String]) -> engine::Result<()> {
