@@ -106,6 +106,8 @@ const TRUNCATED_NOTICE: &str =
 /// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
 const OVERSCAN_TILES: u32 = 1;
 
+/// How long the first frame of a window that is back from being minimised waits for the page.
+const REPAINT: Duration = Duration::from_millis(50);
 /// How long the tiles beyond the viewport are kept after the last scroll.
 const IDLE: Duration = Duration::from_secs(5);
 
@@ -1375,6 +1377,38 @@ impl Reader {
             cx.background_executor().timer(IDLE).await;
             this.update(cx, |this, cx| this.keep_tiles(visible, cx)).ok();
         }));
+    }
+
+    /// Frees the page's tiles while the window is minimised.
+    pub(crate) fn drop_tiles(&mut self, cx: &mut Context<Self>) {
+        self._idle = None;
+        self.keep_tiles(0..0, cx);
+    }
+
+    /// Paints the tiles [`Reader::drop_tiles`] freed for the window's first frame, which waits
+    /// [`REPAINT`] for them at most.
+    pub(crate) fn restore_tiles(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.page.as_mut().filter(|page| page.kept.is_empty()) else {
+            return;
+        };
+        let (document, visible) = (page.document.clone(), page.visible.clone());
+        let tiles = visible.clone();
+        let paint = cx.background_executor().spawn(async move {
+            let paint = |index| Some((index, render_image(document.paint(index).ok()??)?));
+            tiles.filter_map(paint).collect::<Vec<_>>()
+        });
+        if let Ok(tiles) = cx.foreground_executor().block_with_timeout(REPAINT, paint) {
+            page.tiles.extend(tiles);
+        }
+        self.show_tiles(visible, cx);
+        cx.notify();
+    }
+
+    /// The tiles the viewport shows and those held, while a page is on screen.
+    #[cfg(test)]
+    pub(crate) fn tiles_held(&self) -> Option<(Range<u32>, Vec<u32>)> {
+        let page = self.page.as_ref()?;
+        Some((page.visible.clone(), page.tiles.keys().copied().collect()))
     }
 
     /// Frees the tiles outside `kept` and paints those of it that aren't yet.
@@ -5076,6 +5110,35 @@ mod tests {
             ),
             (2., true, true, true, true),
             "visible {visible:?}, held {scrolled:?} ({bytes} bytes), idle {idle:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_first_frame_after_restoring_has_the_page(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // Plenty of steps, so that the wait for the page isn't cut short.
+        cx.executor().set_block_on_ticks(100_000..=100_000);
+        let (window, reader) =
+            open_reader(cx, html(1, r#"<div style="height:3000px"></div>"#, Vec::new())).await;
+        reader.update(cx, |reader, cx| reader.scroll_by(Pixels::from(1000.), cx));
+        settle_tiles(cx, window, &reader);
+        let (_, before, ..) = held_tiles(cx, &reader);
+        reader.update(cx, super::Reader::drop_tiles);
+        cx.executor().advance_clock(IDLE);
+        settle_tiles(cx, window, &reader);
+        let (_, _, dropped, _) = held_tiles(cx, &reader);
+        let restored = reader.update(cx, |reader, cx| {
+            reader.restore_tiles(cx);
+            let page = reader.page.as_ref().expect("a page");
+            (
+                page.visible.clone(),
+                page.tiles.keys().copied().collect::<Vec<_>>(),
+            )
+        });
+        assert!(before.start > 0, "{before:?}");
+        assert_eq!(
+            (dropped, restored),
+            (Vec::new(), (before.clone(), before.collect()))
         );
     }
 

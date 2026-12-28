@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::App;
+use gpui_kit::{App, Window};
 
 /// How long the mail stays quiet before memory is given back. By then the account's idle jobs have
 /// closed their store connections, so the pages those cached go too.
@@ -10,6 +10,9 @@ pub(crate) const QUIET: Duration = mail_service::IDLE_STORE.saturating_add(Durat
 
 /// How long an open window goes unused before the program's code is given back.
 pub(crate) const REST: Duration = Duration::from_secs(60);
+
+/// How long a window is minimised before what it draws with is given back.
+pub(crate) const MINIMISED: Duration = Duration::from_secs(10);
 
 /// Has glibc hand large buffers back as they are freed. By itself it raises the size it does that from
 /// each time one is freed, up to 32 MB, and keeps twice as much free at the end of every thread's heap,
@@ -80,6 +83,29 @@ pub fn give_back_soon(cx: &mut App) {
             mail.give_memory_back_soon(cx);
         });
     }
+}
+
+/// Whether `window` is put away, so that nothing shows it. macOS also calls a window hidden while others
+/// cover it, but Mission Control shows it then.
+pub(crate) fn minimised(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    if !crate::desktop::any_window_miniaturized() {
+        return false;
+    }
+    !window.is_visible()
+}
+
+/// Gives back the buffers and the images on the GPU that minimised windows drew with. They make them
+/// again for the next frame, all of which has to be drawn anew. Call it on the UI thread.
+pub(crate) fn give_graphics_back() {
+    #[cfg(test)]
+    GRAPHICS_GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    gpui_linux::release_hidden_graphics();
+    #[cfg(target_os = "macos")]
+    gpui_apple::release_hidden_graphics();
+    #[cfg(windows)]
+    gpui_d3d11::release_hidden_graphics();
 }
 
 /// Gives freed memory back to the system, where the allocator keeps it: glibc and macOS. It walks
@@ -211,11 +237,19 @@ fn unchanged_code(smaps: &str, ours: usize) -> Vec<std::ops::Range<usize>> {
 static GIVEN_BACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
 static CODE_GIVEN_BACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static GRAPHICS_GIVEN_BACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How often this process gave memory back.
 #[cfg(test)]
 pub(crate) fn given_back() -> usize {
     GIVEN_BACK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How often this process gave back what minimised windows drew with.
+#[cfg(test)]
+pub(crate) fn graphics_given_back() -> usize {
+    GRAPHICS_GIVEN_BACK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -224,7 +258,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-        VisualTestContext, point,
+        VisualTestContext, WindowVisibility, point,
     };
 
     use super::*;
@@ -537,6 +571,102 @@ mod tests {
         mail.update(cx, |mail, cx| mail.unsend(2, cx)).unwrap();
         let taken_back = after(cx, 2 * QUIET);
         assert_eq!([during_send, sent, during_scheduled, taken_back], [1, 2, 2, 3]);
+    }
+
+    /// How often a minimised window's graphics were given back once `time` more has passed.
+    fn graphics_given_back_after(cx: &mut TestAppContext, time: Duration) -> usize {
+        given_back_after(cx, time);
+        graphics_given_back()
+    }
+
+    #[gpui_kit::test]
+    fn a_minimised_window_gives_memory_back_after_ten_seconds(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account) = in_tray(cx);
+        let window = open_window(cx);
+        given_back_after(cx, 2 * QUIET);
+        let before = given_back();
+        cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+        let second = Duration::from_secs(1);
+        let graphics = [
+            graphics_given_back_after(cx, MINIMISED - second),
+            graphics_given_back_after(cx, second),
+        ];
+        let heap = given_back_after(cx, QUIET) - before;
+        let later = graphics_given_back_after(cx, 10 * REST);
+        cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
+        cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+        let again = graphics_given_back_after(cx, MINIMISED);
+        assert_eq!((graphics, heap, later, again), ([0, 1], 1, 1, 2));
+    }
+
+    #[gpui_kit::test]
+    fn minimising_and_restoring_quickly_gives_nothing_back(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account) = in_tray(cx);
+        let window = open_window(cx);
+        given_back_after(cx, 2 * QUIET);
+        for _ in 0..5 {
+            cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+            given_back_after(cx, MINIMISED - Duration::from_secs(1));
+            cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
+            given_back_after(cx, Duration::from_millis(100));
+        }
+        assert_eq!(graphics_given_back_after(cx, 2 * MINIMISED), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_minimised_window_waits_for_a_sync_a_send_and_an_import(cx: &mut TestAppContext) {
+        let (_directory, mail, account) = in_tray(cx);
+        let window = open_window(cx);
+        given_back_after(cx, 2 * QUIET);
+        let minimised = |cx: &mut TestAppContext| {
+            cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+            graphics_given_back_after(cx, 3 * MINIMISED)
+        };
+        let ended = |cx: &mut TestAppContext| {
+            let given = graphics_given_back_after(cx, 3 * QUIET);
+            cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
+            given_back_after(cx, 2 * QUIET);
+            given
+        };
+        let report = |cx: &mut TestAppContext, event| {
+            mail.update(cx, |mail, cx| mail.report_sync(account, event, cx));
+        };
+        let importing = mail.read_with(cx, |mail, _| mail.importing());
+        let during_import = minimised(cx);
+        drop(importing);
+        let imported = ended(cx);
+        let done = SyncEvent::Progress {
+            mailbox: "INBOX".into(),
+            done: 1,
+            total: 2,
+        };
+        report(cx, done);
+        let during_sync = minimised(cx);
+        report(cx, SyncEvent::Watching);
+        let synced = ended(cx);
+
+        cx.executor().allow_parking();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        mail.update(cx, |mail, _| mail.sync_with(&server));
+        report(cx, SyncEvent::Watching);
+        let address = |email: &str| engine::Address {
+            name: None,
+            email: email.into(),
+        };
+        let draft = engine::LocalDraft {
+            to: vec![address("grace@example.org")],
+            ..engine::LocalDraft::new(1, account, address("ada@example.org"))
+        };
+        mail.update(cx, |mail, cx| mail.send(draft, cx)).unwrap();
+        let during_send = minimised(cx);
+        mail.update(cx, |mail, cx| {
+            mail.sent_or_not(account, 1, mail_service::Sending::Sent, cx);
+        });
+        let sent = ended(cx);
+        assert_eq!(
+            [during_import, imported, during_sync, synced, during_send, sent],
+            [0, 1, 1, 2, 2, 3]
+        );
     }
 
     #[test]

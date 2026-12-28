@@ -16,6 +16,7 @@ proptest = "1"
 # Our patched copies of published crates: third_party/README.md says why and how to upgrade them.
 [patch.crates-io]
 gpui-pre-apple = { path = "third_party/gpui-pre-apple" }
+gpui-pre-d3d11 = { path = "third_party/gpui-pre-d3d11" }
 gpui-pre-linux = { path = "third_party/gpui-pre-linux" }
 gpui-pre-wgpu = { path = "third_party/gpui-pre-wgpu" }
 
@@ -99,10 +100,16 @@ codegen-units = 1
 strip = "debuginfo"
 
 # Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into
-# many codegen units and without link-time optimisation, so rebuilds take seconds instead of minutes. CI keeps
-# the plain release profile.
+# many codegen units and without link-time optimisation, so rebuilds take seconds instead of minutes.
 [profile.ui]
 inherits = "release"
 lto = false
 incremental = true
 codegen-units = 256
+
+# CI's UI checks: the release build without what only makes it smaller. Fat LTO took their build from 3 minutes to
+# between 10 and 24.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16

@@ -275,8 +275,8 @@ fn bring_up(show: Option<Show>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, WindowVisibility};
 
     use super::*;
 
@@ -358,5 +358,72 @@ mod tests {
         assert!(moved.selected > Some(0) && moved.scroll < 0., "{moved:?}");
         assert!(first.1.len() > 100 && first.1.iter().all(Option::is_some));
         assert_eq!(shown(cx), first);
+    }
+
+    #[gpui_kit::test]
+    async fn a_restored_window_shows_what_it_showed(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            mail.update(cx, |mail, cx| {
+                demo::seed(mail.store_mut(), 200).unwrap();
+                mail.reload(cx);
+            });
+            keep_mail(mail, cx);
+            open_inbox(None, cx);
+        });
+        let settle = |cx: &mut TestAppContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                let window = cx.windows()[0];
+                cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        settle(cx);
+        let window = cx.windows()[0];
+        for _ in 0..30 {
+            cx.update_window(window, |_, window, cx| window.press("j", cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(window, |_, window, cx| window.press("c", cx))
+            .unwrap();
+        settle(cx);
+        cx.update_window(window, |_, window, cx| window.input("grace", cx))
+            .unwrap();
+        settle(cx);
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let list = reopen::shown(cx).unwrap();
+                let Some(MainWindow::Open { inbox, .. }) = cx.try_global::<MainWindow>() else {
+                    panic!("no Inbox window");
+                };
+                let inbox = inbox.upgrade().unwrap();
+                let row = list
+                    .selected
+                    .and_then(|row| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)));
+                let inbox = inbox.read(cx);
+                let reader = inbox.reader().read(cx);
+                let unsent = inbox.compose().map(|compose| compose.read(cx).draft(cx));
+                (list, row, inbox.current_mailbox(), reader.shown(), unsent)
+            })
+        };
+        let before = shown(cx);
+        cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+        cx.executor().advance_clock(memory::MINIMISED);
+        cx.run_until_parked();
+        assert_eq!(memory::graphics_given_back(), 1);
+        cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
+        assert_eq!(shown(cx), before, "at once");
+        settle(cx);
+        assert_eq!(shown(cx), before, "settled");
+        let (list, row, mailbox, opened, unsent) = before;
+        assert!(list.selected > Some(0) && list.scroll < 0., "{list:?}");
+        assert!(row.is_some() && mailbox.is_some() && opened.is_some());
+        assert!(format!("{unsent:?}").contains("grace"), "{unsent:?}");
     }
 }

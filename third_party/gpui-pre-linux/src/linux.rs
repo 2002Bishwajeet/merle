@@ -1,6 +1,8 @@
 mod dispatcher;
 mod display_connection;
 mod headless;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod hidden; // Modified by Merle: lets go of what hidden windows draw with (#843).
 mod keyboard;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -19,6 +21,8 @@ mod xdg_desktop_portal;
 pub use dispatcher::*;
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub use hidden::release_hidden_graphics;
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]

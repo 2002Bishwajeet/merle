@@ -13,7 +13,7 @@ use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{panel_takes, show_about_panel};
+pub(crate) use macos::{any_window_miniaturized, panel_takes, show_about_panel};
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

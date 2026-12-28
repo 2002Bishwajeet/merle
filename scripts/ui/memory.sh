@@ -5,12 +5,12 @@
 # user does: the onboarding, bob's account, and the first sync of his 10,000 messages. Runs under Xvfb with a session
 # bus of its own (scripts/ui-check.sh). It resets the mail fixture, which has to be up, and uses a profile of its own.
 #   scripts/ui/memory.sh <app>
-# The memory budgets, in MB of PSS, are about 10% over what CI's release build measures, and the ones at rest, in % of
+# The memory budgets, in MB of PSS, are about 10% over what CI's build (the `ci` profile) measures, and the ones at rest, in % of
 # one core and wake-ups a second, 20%. docs/HARNESS.md says what each is for.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
-synced_budget=219 closed_budget=105 restart_budget=145 started_budget=197
+synced_budget=219 closed_budget=108 restart_budget=145 started_budget=207
 tray_cpu=0.0042 tray_wakes=0.6 open_cpu=0.2 open_wakes=12
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap

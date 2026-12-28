@@ -1,4 +1,5 @@
-// Modified by Merle: a window tells its refresh loop when it wants frames (third_party/README.md, #814).
+// Modified by Merle: a window tells its refresh loop when it wants frames, and lets go of its graphics while hidden
+// (third_party/README.md, #814, #843).
 
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
@@ -885,6 +886,17 @@ impl X11WindowState {
     fn content_size(&self) -> Size<Pixels> {
         self.bounds.size
     }
+
+    fn release_if_hidden(&mut self) {
+        if self.visibility != WindowVisibility::Hidden {
+            return;
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        renderer.release_graphics();
+        self.force_render_after_recovery = true;
+    }
 }
 
 pub(crate) struct X11Window(pub X11WindowStatePtr);
@@ -974,6 +986,15 @@ impl X11Window {
 
         let state = ptr.state.borrow_mut();
         ptr.set_wm_properties(state)?;
+
+        let state = Rc::downgrade(&ptr.state);
+        crate::linux::hidden::track(move || {
+            let Some(state) = state.upgrade() else {
+                return false;
+            };
+            state.borrow_mut().release_if_hidden();
+            true
+        });
 
         Ok(Self(ptr))
     }
@@ -1805,16 +1826,16 @@ impl PlatformWindow for X11Window {
             return;
         };
 
+        let raw_window = || RawWindow {
+            connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
+                &*self.0.xcb,
+            ) as *mut _,
+            screen_id: inner.x_screen_index,
+            window_id: self.0.x_window,
+            visual_id: inner.visual_id,
+        };
         if renderer.device_lost() {
-            let raw_window = RawWindow {
-                connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
-                    &*self.0.xcb,
-                ) as *mut _,
-                screen_id: inner.x_screen_index,
-                window_id: self.0.x_window,
-                visual_id: inner.visual_id,
-            };
-            match renderer.recover(&raw_window) {
+            match renderer.recover(&raw_window()) {
                 Ok(()) => {}
                 Err(err) => {
                     log::warn!("GPU recovery failed, will retry on next frame: {err}");
@@ -1823,6 +1844,17 @@ impl PlatformWindow for X11Window {
 
             inner.force_render_after_recovery = true;
             return;
+        }
+        if renderer.is_released() {
+            if inner.visibility == WindowVisibility::Hidden {
+                inner.force_render_after_recovery = true;
+                return;
+            }
+            if let Err(error) = renderer.resume(&raw_window()) {
+                log::warn!("no surface for a window that is shown again, will retry: {error:#}");
+                inner.force_render_after_recovery = true;
+                return;
+            }
         }
 
         renderer.draw(scene);

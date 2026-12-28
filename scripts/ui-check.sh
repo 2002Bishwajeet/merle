@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The UI checks CI's `ui` job runs (ADR-0007). Builds the app (release on CI, the faster `ui` profile locally) with
+# The UI checks CI's `ui` job runs (ADR-0007). Builds the app (the `ci` profile on CI, the faster `ui` locally) with
 # its headless driver, plays every scripts/ui/*.txt flow through it under xvfb-run, writing screenshots into
 # $EVIDENCE_DIR, then the scripts/ui/fixture/*.txt flows against the local mail fixture when podman is installed (a
 # fixture that doesn't start fails the check), after the first-launch/ ones, which each start from an empty profile.
@@ -20,9 +20,9 @@ lavapipe=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1)
 [ -n "$lavapipe" ] && export VK_ICD_FILENAMES=$lavapipe
 xvfb=(xvfb-run -a -s '-screen 0 1280x800x24')
 
-# CI builds the real release profile. Locally the `ui` profile (Cargo.toml) rebuilds much faster.
-# Its readings are only a warning; the release build on CI is the one that counts.
-cargo_profile=${UI_CHECK_PROFILE:-$([ -n "${CI:-}" ] && echo release || echo ui)}
+# CI builds the `ci` profile (Cargo.toml), which is release without the slow link. Locally `ui` rebuilds much faster;
+# its readings are only a warning, CI's count.
+cargo_profile=${UI_CHECK_PROFILE:-$([ -n "${CI:-}" ] && echo ci || echo ui)}
 fixture=0
 if command -v podman >/dev/null; then
   exec 9>/tmp/rust-mail-fixture.lock

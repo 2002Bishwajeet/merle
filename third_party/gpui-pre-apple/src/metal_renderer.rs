@@ -1,4 +1,5 @@
-// Modified by Merle (see third_party/README.md): the instance buffers are let go when a window closes.
+// Modified by Merle (see third_party/README.md): the instance buffers are let go when a window closes, and
+// all that a window draws with once it is minimised.
 use crate::buffer_pool::BufferPool;
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
@@ -38,7 +39,16 @@ use parking_lot::Mutex;
 
 #[cfg(feature = "bench-support")]
 use std::collections::VecDeque;
-use std::{cell::Cell, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    mem,
+    mem::MaybeUninit,
+    ops::Range,
+    ptr,
+    rc::Rc,
+    slice,
+    sync::Arc,
+};
 
 #[cfg(not(feature = "runtime_shaders"))]
 const SHADERS_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
@@ -98,6 +108,14 @@ impl InstanceBufferPool {
     }
 }
 
+/// What a minimised window lets go of, but for what its layer, atlas and buffer pool hold.
+#[derive(Default)]
+struct Releasable {
+    depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    /// The size the layer's drawables had when they were let go, for the next frame.
+    drawable_size: Option<CGSize>,
+}
+
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     layer: Option<Retained<CAMetalLayer>>,
@@ -120,7 +138,7 @@ pub struct MetalRenderer {
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
-    depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    releasable: Rc<RefCell<Releasable>>,
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
@@ -140,7 +158,47 @@ impl MetalRenderer {
         let device = Self::create_device()?;
         let layer = CAMetalLayer::new();
         Self::configure_layer(&layer, &device, transparent, use_display_p3);
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
+        let renderer = Self::new_internal(
+            device,
+            Some(layer.clone()),
+            !transparent,
+            instance_buffer_pool,
+        )?;
+        #[cfg(target_os = "macos")]
+        renderer.release_when_minimised(&layer);
+        Ok(renderer)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn release_when_minimised(&self, layer: &Retained<CAMetalLayer>) {
+        use gpui::PlatformAtlas as _;
+
+        let layer = objc2::rc::Weak::from_retained(layer);
+        let releasable = Rc::downgrade(&self.releasable);
+        let instance_buffer_pool = Arc::downgrade(&self.instance_buffer_pool);
+        let sprite_atlas = Arc::downgrade(&self.sprite_atlas);
+        crate::hidden::track(move || {
+            let (Some(layer), Some(releasable), Some(instance_buffer_pool), Some(sprite_atlas)) = (
+                layer.load(),
+                releasable.upgrade(),
+                instance_buffer_pool.upgrade(),
+                sprite_atlas.upgrade(),
+            ) else {
+                return false;
+            };
+            if crate::hidden::is_miniaturized(&layer) {
+                let mut releasable = releasable.borrow_mut();
+                releasable
+                    .drawable_size
+                    .get_or_insert_with(|| layer.drawableSize());
+                releasable.depth_texture = None;
+                // The layer frees its drawables when their size changes, but for the one it shows.
+                layer.setDrawableSize(CGSize::new(1., 1.));
+                instance_buffer_pool.lock().window_closed();
+                sprite_atlas.remove_where(&mut |_| true);
+            }
+            true
+        });
     }
 
     /// Creates a renderer for a CAMetalLayer owned by a platform view, such as
@@ -387,7 +445,7 @@ impl MetalRenderer {
             native_views_pipeline_state,
             depth_write_state,
             depth_test_state,
-            depth_texture: None,
+            releasable: Rc::default(),
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
@@ -424,6 +482,7 @@ impl MetalRenderer {
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
         if let Some(layer) = &self.layer {
+            self.releasable.borrow_mut().drawable_size = None;
             layer.setDrawableSize(CGSize::new(size.width.0 as f64, size.height.0 as f64));
         }
     }
@@ -455,6 +514,9 @@ impl MetalRenderer {
         if shows_native_views != self.shows_native_views {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
+        }
+        if let Some(size) = self.releasable.borrow_mut().drawable_size.take() {
+            layer.setDrawableSize(size);
         }
         let Some(drawable) = layer.nextDrawable() else {
             log::error!(
@@ -818,7 +880,7 @@ impl MetalRenderer {
         &mut self,
         target: &ProtocolObject<dyn MTLTexture>,
     ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
-        if let Some(depth_texture) = &self.depth_texture
+        if let Some(depth_texture) = &self.releasable.borrow().depth_texture
             && depth_texture.width() == target.width()
             && depth_texture.height() == target.height()
         {
@@ -843,7 +905,7 @@ impl MetalRenderer {
             .device
             .newTextureWithDescriptor(&descriptor)
             .context("allocating depth texture")?;
-        self.depth_texture = Some(depth_texture.clone());
+        self.releasable.borrow_mut().depth_texture = Some(depth_texture.clone());
         Ok(depth_texture)
     }
 

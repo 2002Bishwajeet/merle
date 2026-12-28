@@ -55,6 +55,8 @@ UI changes are verified headlessly:
 
 On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), and so does one whose window is open but has had no key, pointer or scroll for a minute while its mail is quiet, once per rest (#834). Its PSS then is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
+On every system, a window that was minimised for 10 seconds gives back its drawing buffers, the images on the GPU, the painted message and the list rows it read, as soon as no sync, send or import runs (#843). The first frame after it is back makes them again. No check in CI reads the memory of a minimised window: the numbers are in that PR.
+
 ### Memory
 
 `scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it four times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:
@@ -70,7 +72,7 @@ The check also fails when the first sync leaves over 25 MB more private memory t
 
 CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle. A number to publish is taken as below.
 
-Each budget is about 10% over what CI's release build measured when it was set. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
+Each budget is about 10% over what CI's build measured when it was set. That is the `ci` profile: release without link-time optimisation, whose build takes minutes longer and whose code is a few MB smaller. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
 
@@ -97,7 +99,7 @@ AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alon
 | the window closed to the tray | 0.0042% of one core, 0.6 wake-ups a second | under 0.1% of one core and under 2 wake-ups a second |
 | the window open, after a restart | 0.2% of one core, 12 wake-ups a second | under 0.2% of one core |
 
-The budgets with the window closed are what CI's release build measured plus 20%, and change like the memory ones. The CPU one is the highest reading, 0.0035%, plus 20%: CI's runners read from 0.0024% up to it for the same 0.5 wake-ups a second. With the window open, the CPU budget is the spec's goal, as CI's runners differ too much for a closer one: they read from 0.14% to 0.37% for the same 63 wake-ups a second. Under X11, the published GPUI wakes the main thread at the display's refresh rate for as long as a window shows; our copy of `gpui-pre-linux` looks at a resting window 4 times a second (`third_party/README.md`), and the wake-up budget fails when that stops working.
+The budgets with the window closed are what CI's build measured plus 20%, and change like the memory ones. The CPU one is the highest reading, 0.0035%, plus 20%: CI's runners read from 0.0024% up to it for the same 0.5 wake-ups a second. With the window open, the CPU budget is the spec's goal, as CI's runners differ too much for a closer one: they read from 0.14% to 0.37% for the same 63 wake-ups a second. Under X11, the published GPUI wakes the main thread at the display's refresh rate for as long as a window shows; our copy of `gpui-pre-linux` looks at a resting window 4 times a second (`third_party/README.md`), and the wake-up budget fails when that stops working.
 
 On an installed Merle, `scripts/rss.sh --idle <pid>` prints the same without a budget, and `--gpu` ends with it.
 
