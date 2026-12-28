@@ -53,17 +53,18 @@ UI changes are verified headlessly:
 - `scripts/ui/memory.sh` for memory, CPU time and wake-ups at rest, which it reads with `scripts/rss.sh` (below);
 - `merle --reopen <times>` (driver builds) for the real window closed and opened again that often: the time each took, what the list then showed, and the memory held with it closed.
 
-On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), so its PSS there is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
+On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), and so does one whose window is open but has had no key, pointer or scroll for a minute while its mail is quiet, once per rest (#834). Its PSS then is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
 ### Memory
 
-`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it three times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own:
+`scripts/ui-check.sh` ends with the memory of the real window. `scripts/ui/memory.sh` goes through a first launch, with bob's account and 10,000 messages from the fixture, and reads it four times. Each reading waits until the app has been idle for 10 seconds, prints PSS and private memory with a split of who holds them, and has a PSS budget of its own (the first one after a restart shares the first sync's):
 
 | Reading | What its budget is for |
 |---|---|
 | after a first sync | what the onboarding and the sync leave behind, and growth of the open window |
 | the same process, its window closed to the tray | what has to go with the window |
-| after a restart, with the same mail | what a start loads and an open window keeps |
+| after a restart, with the same mail | what a start loads; a first sync is told against it |
+| the same process, a minute later | what an open window nobody uses keeps |
 
 The check also fails when the first sync leaves over 25 MB more private memory than a restart holds: the window shows the same mail, so that is memory the app didn't give back.
 

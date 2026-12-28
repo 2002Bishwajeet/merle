@@ -1513,7 +1513,10 @@ impl Mail {
 
     /// Gives the code back if the window has rested and the mail is quiet, or else says when to ask again.
     fn rest(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let unused = cx.background_executor().now().saturating_duration_since(self.used_at);
+        let unused = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(self.used_at);
         if unused < memory::REST {
             return Some(memory::REST - unused);
         }

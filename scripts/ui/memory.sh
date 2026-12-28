@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures the real window's memory (scripts/rss.sh) at three points and fails when one is over its budget or a first
+# Measures the real window's memory (scripts/rss.sh) at four points and fails when one is over its budget or a first
 # sync leaves too much behind. Closed to the tray and after the restart, it also watches for a minute what the app does
 # at rest, and fails when that takes more CPU time or wake-ups than its budgets. It goes through a first launch as a
 # user does: the onboarding, bob's account, and the first sync of his 10,000 messages. Runs under Xvfb with a session
@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
-synced_budget=222 closed_budget=108 restart_budget=207
+synced_budget=222 closed_budget=108 restart_budget=145
 tray_cpu=0.0042 tray_wakes=0.6 open_cpu=0.2 open_wakes=12
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
@@ -102,7 +102,11 @@ measure $closed_budget "with the window closed"
 rest $tray_cpu $tray_wakes "with the window closed"
 kill "$pid"; wait "$pid"
 launch
-measure $restart_budget "after a restart"
+# Read twice: at once, as a first sync's leftovers are told against it, and once nobody has used the window for a
+# minute, when the program's code has been given back (crates/app/src/memory.rs, `REST`).
+measure $synced_budget "after a restart"
+sleep 60
+measure $restart_budget "after a restart, at rest"
 rest $open_cpu $open_wakes "with the window open"
 scripts/rss.sh growth "$work/after a first sync" "$work/after a restart" 25 || { echo "FAIL memory left over from a first sync"; fail=1; }
 exit $fail
