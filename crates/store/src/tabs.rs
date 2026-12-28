@@ -393,7 +393,7 @@ mod tests {
         store.set_tab_rules(users, &rules).unwrap();
         let step = store.file_due(ACCOUNT, 10).unwrap();
         let waiting = filed(&store);
-        file_lacking(&mut imap, &mut store, step.lacking.clone())
+        file_lacking(&mut imap, &mut store, step.lacking.clone(), &mut 0)
             .await
             .unwrap();
         let fetched = filed(&store);

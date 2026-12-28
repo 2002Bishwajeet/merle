@@ -1,4 +1,4 @@
-use engine::{Category, Error, InboxChange, InboxChanges};
+use engine::{Category, CategoryStore as _, Error, ImapSession, InboxChange, InboxChanges};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -101,7 +101,13 @@ fn new_mail_is_filed_in_the_background_and_reported() {
     let login = login(&account, &profile);
     let (reports, mut reported) = unbounded_channel();
     runtime()
-        .block_on(file_due(account.id, &login, &mut store, &Notify::new(), &reports))
+        .block_on(file_due(
+            account.id,
+            || login.connect(),
+            &mut store,
+            &Notify::new(),
+            &reports,
+        ))
         .unwrap();
     assert_eq!(
         (
@@ -115,7 +121,7 @@ fn new_mail_is_filed_in_the_background_and_reported() {
 #[test]
 fn mail_filed_before_the_connection_failed_is_reported_and_its_keyword_sent() {
     let (_directory, mut store, message, login) = offline_with_one_message_to_fetch();
-    let round = filing_round(&mut store, &login);
+    let round = filing_round(&mut store, || login.connect());
     assert_eq!(
         (round, store.category(message).unwrap()),
         (
@@ -132,16 +138,48 @@ fn mail_filed_before_the_connection_failed_is_reported_and_its_keyword_sent() {
 #[test]
 fn a_round_that_files_nothing_wakes_no_sync_though_an_action_is_queued() {
     let (_directory, mut store, _, login) = offline_with_one_message_to_fetch();
-    filing_round(&mut store, &login);
+    filing_round(&mut store, || login.connect());
     let account = store.accounts().unwrap().remove(0).id;
     assert!(store.next_action(account).unwrap().is_some());
     assert_eq!(
-        filing_round(&mut store, &login),
+        filing_round(&mut store, || login.connect()),
         Round {
             failed: true,
             reported: false,
             woken: false
         }
+    );
+}
+
+#[test]
+fn mail_filed_before_the_connection_was_lost_is_reported() {
+    let (_directory, _, mut store, server, _) = synced_with(b"Subject: Old\r\n\r\nOld");
+    let account = store.accounts().unwrap().remove(0).id;
+    assert_eq!(store.file_due(account, 10).unwrap().filed, 1);
+    for subject in ["Lunch", "Dinner"] {
+        let raw = format!("From: <bob@example.org>\r\nSubject: {subject}\r\n\r\n{subject}?");
+        server.deliver("INBOX", raw.as_bytes()).unwrap();
+    }
+    first_synced(&server, &mut store, account);
+    let lost = server.clone();
+    server.after_next("fetch_structures", move || {
+        lost.fail_next("select", Error::Network("lost".into()));
+    });
+    let round = filing_round(&mut store, async || {
+        let mut imap = server.session();
+        imap.login("demo1@example.org", "secret").await?;
+        Ok(imap)
+    });
+    assert_eq!(
+        (round, store.file_due(account, 10).unwrap().lacking.len()),
+        (
+            Round {
+                failed: true,
+                reported: true,
+                woken: false
+            },
+            1
+        )
     );
 }
 
@@ -152,13 +190,16 @@ struct Round {
     woken: bool,
 }
 
-fn filing_round(store: &mut Store, login: &Login) -> Round {
+fn filing_round<S: ImapSession, C: Future<Output = engine::Result<S>>>(
+    store: &mut Store,
+    connect: impl Fn() -> C,
+) -> Round {
     let account = store.accounts().unwrap().remove(0).id;
     let (reports, mut reported) = unbounded_channel();
     let wake = Notify::new();
     runtime().block_on(async {
         Round {
-            failed: file_due(account, login, store, &wake, &reports).await.is_err(),
+            failed: file_due(account, connect, store, &wake, &reports).await.is_err(),
             reported: matches!(reported.try_recv(), Ok(Report::Filtered)),
             woken: tokio::time::timeout(Duration::ZERO, wake.notified())
                 .await
