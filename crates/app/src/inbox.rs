@@ -6774,8 +6774,8 @@ mod tests {
         assert_eq!(plain_text(cx), None, "the preview goes once the send is decided");
     }
 
-    /// Draws the approval card until its HTML is built, laid out and painted.
-    fn settle_card(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
+    /// Draws the window until its HTML is built, laid out and painted.
+    fn settle_html(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
         for _ in 0..4 {
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| window.render_frame(cx))
@@ -6791,7 +6791,7 @@ mod tests {
     #[gpui_kit::test]
     async fn an_agents_html_cannot_be_approved_before_it_is_shown(cx: &mut TestAppContext) {
         let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
-        settle_card(cx, window);
+        settle_html(cx, window);
         let rendering = cx
             .update_window(window, |_, window, cx| {
                 view.update(cx, |inbox, cx| {
@@ -6812,7 +6812,7 @@ mod tests {
                 })
             })
             .unwrap();
-        settle_card(cx, window);
+        settle_html(cx, window);
         let shown = cx
             .update_window(window, |_, window, cx| {
                 let disabled = window.find("approve-agent-send").disabled();
@@ -6841,7 +6841,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
-        settle_card(cx, window);
+        settle_html(cx, window);
         let signed = |inbox: &Inbox, cx: &App| {
             let preview = inbox.agent_preview.as_ref().unwrap();
             let html = preview.reader.read(cx).body_html();
@@ -6873,7 +6873,7 @@ mod tests {
                 })
             })
             .unwrap();
-        settle_card(cx, window);
+        settle_html(cx, window);
         let after = cx.update(|cx| {
             let inbox = view.read(cx);
             (inbox.agent_card_settled(cx), signed(inbox, cx))
@@ -8776,10 +8776,10 @@ mod tests {
         });
         // By the end the message is marked read, the mail at rest and only the tiles in view are left.
         for _ in 0..4 {
-            settle_card(cx, demo.window);
+            settle_html(cx, demo.window);
             cx.executor().advance_clock(memory::QUIET);
         }
-        settle_card(cx, demo.window);
+        settle_html(cx, demo.window);
         demo.run(cx, &|inbox, _, cx| {
             for row in [60, 120] {
                 assert!(inbox.message_at_row(row, cx).is_some());
@@ -8807,7 +8807,7 @@ mod tests {
         assert_eq!(held(cx), (vec![0], visible.clone(), Vec::new()), "minimised");
 
         cx.simulate_window_visibility_change(demo.window, WindowVisibility::Visible);
-        settle_card(cx, demo.window);
+        settle_html(cx, demo.window);
         let (_, shown, tiles) = held(cx);
         assert_eq!(shown, visible);
         assert!(visible.into_iter().all(|tile| tiles.contains(&tile)), "{tiles:?}");
@@ -9713,12 +9713,8 @@ mod tests {
         });
         let seen = [openpgp, smime, plain].map(|key| {
             demo.run(cx, &move |inbox, window, cx| inbox.open_message(key, window, cx));
-            // The pictures are asked for once the body is drawn.
-            for _ in 0..4 {
-                cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.run_until_parked();
-            }
+            settle_html(cx, demo.window);
+            cx.run_until_parked();
             cx.update(|cx| {
                 let reader = demo.inbox.read(cx).reader().read(cx);
                 assert_eq!(reader.key(), Some(key));

@@ -786,7 +786,8 @@ pub(crate) mod tests {
     /// Ann's messages to Bob, whose secret key and certificate are kept in `store`, each encrypted
     /// and signed and showing the picture at `url`: one with OpenPGP, one with S/MIME.
     pub(crate) fn encrypted_with_picture(store: &mut Store, url: &str) -> [Vec<u8>; 2] {
-        let ((_openpgp_dir, mut openpgp, _), (_smime_dir, mut smime)) = (with_key(&ann()), self::store());
+        let (_openpgp_dir, mut openpgp, _) = with_key(&ann());
+        let (_smime_dir, mut smime) = self::store();
         let bob_key = mail_pgp::generate_key(&bob(), &mut Keys(store)).unwrap();
         openpgp
             .import_public_key("bob@example.org", &bob_key.to_bytes().unwrap())
