@@ -20,3 +20,6 @@ time	run	lane	peak	command
 2026-12-26T02:57:22+05:30	2026-12-26T15:51:21+05:30	base	6144M	bash -c cargo nextest run --workspace --no-fail-fast -E 'test(=photo_dialog::tests::googles_late_answer_changes_nothing_once_the_user_did_something_else)'	20261225T235048-2294823	1900210448
 2026-12-26T05:44:06+05:30	2026-12-26T15:51:21+05:30	761	3072M	bash /tmp/claude-1000/s/898610632177/scratchpad/stress.sh	20261225T235048-2294823	1900210448
 2026-12-26T06:35:25+05:30	2026-12-26T15:51:21+05:30	380	2677M	scripts/fuzz.sh 20 authorization	20261225T235048-2294823	1900210448
+2026-12-26T09:39:16+05:30	2026-12-27T00:27:09+05:30	664	3072M	cargo nextest run --no-fail-fast -p mail-mcp -E binary(remote) + test(scope) + test(limits) + test(client::) + binary(http)	20261226T082647-2777289	162037705
+2026-12-26T11:53:33+05:30	2026-12-27T00:27:09+05:30	base	2609M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261226T082647-2777289	162037705
+2026-12-26T11:58:09+05:30	2026-12-27T00:27:09+05:30	687	2133M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261226T082647-2777289	162037705
