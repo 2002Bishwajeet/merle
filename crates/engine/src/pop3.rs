@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::pin::pin;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::sync::{INBOX, POLL_INTERVAL, first_of, sleep_through, slept, wait_out, woken};
