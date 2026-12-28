@@ -1201,10 +1201,9 @@ mod tests {
         );
     }
 
-    /// Notes whether the styles lock was held while it parsed.
-    struct SeesStyles(Arc<Fetcher>, Arc<Mutex<Vec<bool>>>);
+    struct RecordsStylesLock(Arc<Fetcher>, Arc<Mutex<Vec<bool>>>);
 
-    impl NetHandler for SeesStyles {
+    impl NetHandler for RecordsStylesLock {
         fn bytes(self: Box<Self>, _: String, _: Bytes) {
             let held = matches!(self.0.styles.try_lock(), Err(TryLockError::WouldBlock));
             self.1.lock().unwrap().push(held);
@@ -1219,7 +1218,7 @@ mod tests {
         let net = remote_net(&[url], Arc::default(), AbortSignal::default());
         let held = Arc::new(Mutex::new(Vec::new()));
         fetch_all(&net, 1, || {
-            Box::new(SeesStyles(Arc::clone(&net.fetcher), Arc::clone(&held)))
+            Box::new(RecordsStylesLock(Arc::clone(&net.fetcher), Arc::clone(&held)))
         });
         wait_until(|| net.in_flight() == 0);
         assert_eq!(*held.lock().unwrap(), [true]);
