@@ -424,6 +424,18 @@ mod tests {
         );
     }
 
+    /// The test above tells `strip` apart only in a release build, which the gate's tests aren't.
+    #[test]
+    fn releases_keep_the_symbols_that_name_a_crash() {
+        let strip = include_str!("../../../Cargo.toml")
+            .lines()
+            .skip_while(|line| *line != "[profile.release]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .find_map(|line| line.strip_prefix("strip = "));
+        assert_eq!(strip, Some("\"debuginfo\""));
+    }
+
     #[test]
     fn only_the_newest_crash_reports_are_kept() {
         let profile = TempDir::new().unwrap();

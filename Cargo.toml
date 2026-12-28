@@ -91,9 +91,10 @@ opt-level = 3
 opt-level = 3
 
 # Smaller code holds less memory and downloads faster (#792). `strip = "debuginfo"` keeps the symbol table,
-# which names the functions in a crash report; `true` would drop it.
+# which names the functions in a crash report; `true` would drop it. Fat LTO needs more than 6 GB to link `merle`:
+# where that is too much, set CARGO_PROFILE_RELEASE_LTO=thin.
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
 
