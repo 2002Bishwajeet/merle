@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::messages::{add_own_message, copy_at, junk_due, non_zero, remove_copies, role_name, write_body};
 use crate::outbox::{add_draft_versions, draft_versions};
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, meetings};
 
 /// The mailboxes of a POP3 account (SPEC §3.2a). None is on a server, so each numbers its own
 /// messages, under this UIDVALIDITY.
@@ -184,7 +184,7 @@ pub(crate) fn number_local_copies(tx: &Transaction, account: AccountId) -> Resul
         .collect::<rusqlite::Result<_>>()?;
     for (copy, mailbox) in unnumbered {
         let uid = next_uid(tx, mailbox)?;
-        tx.prepare_cached("UPDATE mailbox_messages SET uid = ?2 WHERE rowid = ?1")?
+        tx.prepare_cached("UPDATE mailbox_messages SET uid = ?2, ruled = 1 WHERE rowid = ?1")?
             .execute(params![copy, uid.get()])?;
     }
     Ok(())
@@ -236,6 +236,9 @@ fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Res
     };
     let id = add_own_message(tx, mailbox, &summary)?;
     write_body(tx, id, raw, &text, &parsed.attachments, sealed, true)?;
+    if let Some(invitation) = &parsed.invitation {
+        meetings::note(tx, id, invitation)?;
+    }
     Ok((uid, summary.envelope))
 }
 

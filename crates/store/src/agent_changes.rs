@@ -142,7 +142,7 @@ impl Store {
         let undos: Vec<Undo> = tx
             .prepare(
                 "SELECT queued, action, mailbox, uid_validity, uids, mode, flags, keywords, target, NULL,
-                 NULL, message_ids, reverse, account_id
+                 NULL, message_ids, NULL, reverse, account_id
                  FROM agent_change_actions WHERE change_id = ?1 ORDER BY rowid DESC",
             )?
             .query_map([id], undo_of)?
@@ -233,9 +233,9 @@ fn over_limit(tx: &Transaction, agent: &Agent, now: SystemTime) -> Result<Option
 }
 
 fn undo_of(row: &Row) -> rusqlite::Result<Undo> {
-    let reverse: String = row.get(12)?;
+    let reverse: String = row.get(13)?;
     Ok(Undo {
-        account: AccountId(row.get(13)?),
+        account: AccountId(row.get(14)?),
         queued: row.get(0)?,
         reverse: match reverse.as_str() {
             "queue" => Reverse::Queue(queued(row)?),

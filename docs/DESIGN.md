@@ -102,6 +102,11 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Junk banner.** One line above the attachments of mail in Junk or marked junk, 28 px on `field` in `ink`: "This looks like junk · Not junk". Its images never load.
 - **Reply.** A fixed 60 px bar at the foot of the reader, with a 1 px `line` over it only while more of the message is beneath: `Reply` (outline), `Reply all` and `Forward`. Mail in Drafts has `Edit draft` (outline) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
+- **Invitation.** A meeting invitation shows as a card over the note bar, 12 px round with a 1 px `line` edge and no fill, at most 640 px wide.
+  - On the left a 48 px calendar leaf: the month in `mute` on `field`, the day at 22/600. Beside it the title at 16/600, when it is in the reader's time zone in `ink`, then how it repeats, the place and "Organised by Marek Dvořák, 3 guests" in `mute`.
+  - What needs care stands in one line each, with a glyph: "This meeting is cancelled." (its time struck through), "The meeting changed after this message. Answer the newest invitation to it.", a sender who isn't the organiser. None of it is in `error`.
+  - "Your answer goes to marek@choir.example" stands over the answers, before one is given: `Accept` `Maybe` `Decline`, all outline, as no answer is suggested. The one given has a tick and an `active` fill, and the line reads "You accepted. A new answer goes to …". `Open in calendar` follows as a ghost button. An answer gets the undo-send toast.
+  - A message a newer one replaced, a cancelled meeting, and one the user isn't a guest of or organises have no answers. The calendar file isn't listed among the attachments while the card shows.
 
 ## Inbox tabs
 
@@ -169,7 +174,7 @@ A new message opens in a panel over the window, so the message beside it stays r
 
 ## Settings
 
-It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area** (owner, 25 Dec 2026): Accounts, Appearance, Inbox, Notifications, Compose, Encryption, Agents, About. `Back to mail` stands in Compose's place, and Esc goes back too. The area's name is the view's title at 24/600.
+It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area** (owner, 25 Dec 2026): Accounts, Appearance, Inbox, Rules, Notifications, Compose, Encryption, Agents, About. `Back to mail` stands in Compose's place, and Esc goes back too. The area's name is the view's title at 24/600.
 
 **Every view opens on the thing itself**: the mail window, the notification, the key, what agents can do now. Its choices follow, then its switches.
 
@@ -206,6 +211,11 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - `Logos of companies`: "Asks the company's own domain, only when its mail proves it came from there." Off by default.
 - Junk mail: the filter on this computer, and trusting the server's; per account once there are several.
 - `Wait before downloading`, with its size.
+
+**Rules** (#163). "New Inbox mail goes through these from the top down, while Merle is running." Then a list per account, titled with it once there are several.
+- A row for each rule: its name over what it looks for and does ("From contains “invoice” · move to Receipts"), a toggle, and a menu with `Edit`, `Move up`, `Move down` and `Delete…`, which asks in a dialog. A rule whose folder is gone says "Its folder is gone" and does nothing until it is given another.
+- `Add rule` stands under the list, and beside it, once a rule is on, `Run now on` with a menu of the account's folders. What a run did is one toast with `Undo`; a run that changed nothing says so.
+- `Edit` and `Add rule` open the form in place, with one Save, since a rule counts once it is whole: the name, the account when there are several, `When` (all conditions or any of them) and `Do this`. A condition or action is a line of menus and a field that wraps when it is narrow, with a remove button at its end.
 
 **Notifications** ([picture](design/settings-notifications.webp)).
 - `What it shows`, three radios: `Sender and subject` ("An encrypted message shows only its sender"), `Sender only`, `Only that mail came`. Beside them a 372×200 desktop with the notification as it would look and the number on the icon.

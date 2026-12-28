@@ -6301,6 +6301,7 @@ dependencies = [
  "html5ever 0.40.1",
  "idna",
  "insta",
+ "jiff 1.1.1",
  "mail-builder",
  "mail-parser",
  "markdown",

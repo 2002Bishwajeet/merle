@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{Address, Envelope, HeaderMarks, header_fields, list_id};
 use mail_parser::{AddressList, Charset, Encoding, Message, MessageParser, MessagePart, PartKind};
 
+use crate::invitation::{Invitation, MAX_CALENDAR_BYTES};
 use crate::rich::escape_html;
 use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
@@ -32,6 +33,8 @@ pub struct ParsedMessage {
     pub protected_headers: bool,
     /// How to leave the mailing list it came from, when its header says.
     pub unsubscribe: Option<Unsubscribe>,
+    /// The meeting it invites to, changes or cancels. Its calendar part is among the attachments too.
+    pub invitation: Option<Box<Invitation>>,
 }
 
 impl ParsedMessage {
@@ -114,6 +117,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     let root = message.root_part();
     let pgp = pgp_mime(&root).or_else(|| text.as_deref().and_then(inline_pgp));
     let fields = header_fields(raw);
+    let invitation = attachments.iter().find_map(invitation).map(Box::new);
     ParsedMessage {
         envelope: Envelope {
             from: addresses(message.from()),
@@ -145,6 +149,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         protected_part: protected_part(root),
         protected_headers: root.content_type().is_some_and(|ct| ct.attribute("hp").is_some()),
         unsubscribe: Unsubscribe::from_fields(&fields),
+        invitation,
     }
 }
 
@@ -190,6 +195,22 @@ fn attachment_parts<'m>(message: &'m Message<'_>) -> Vec<MessagePart<'m>> {
     parts.sort_by_key(MessagePart::id);
     parts.dedup_by_key(|part| part.id());
     parts
+}
+
+/// Whether a raw message has an attachment by the test its BODYSTRUCTURE allows without the message: a
+/// part with a file name or the `attachment` disposition. An image its HTML shows is none.
+pub fn has_attachment(raw: &[u8]) -> bool {
+    fn is_attached(part: &MessagePart<'_>) -> bool {
+        if part.is_multipart() {
+            return part.children().any(|part| is_attached(&part));
+        }
+        part.attachment_name().is_some()
+            || part
+                .content_disposition()
+                .is_some_and(|d| d.ctype().eq_ignore_ascii_case("attachment"))
+    }
+    let message = MessageParser::new().parse(raw);
+    message.is_some_and(|message| is_attached(&message.root_part()))
 }
 
 /// A `multipart/*` part that could not be split, e.g. for want of a `boundary` parameter.
@@ -246,6 +267,16 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
         stored: decoded > 0 || announced.is_none_or(|size| size == 0),
         body: offset(part.offset_body())..offset(part.offset_end()),
     }
+}
+
+/// The invitation a `text/calendar` part holds (RFC 6047 §2.4).
+fn invitation(part: &MessagePart<'_>) -> Option<Invitation> {
+    if !part.is_content_type("text", "calendar") || part.decoded_len() > MAX_CALENDAR_BYTES {
+        return None;
+    }
+    let parameter = |name| part.content_type().and_then(|ct| ct.attribute(name));
+    let text = decode_text(parameter("charset"), &content(part));
+    Invitation::read(&text, parameter("method"), path(part))
 }
 
 fn offset(at: impl TryInto<usize>) -> usize {

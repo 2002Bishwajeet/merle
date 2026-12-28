@@ -280,6 +280,7 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         junk: false,
         draft: false,
         unsubscribe: None,
+        invitation: None,
         attachments: parsed.attachments,
         thread: Vec::new(),
         trust: None,

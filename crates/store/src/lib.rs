@@ -14,6 +14,7 @@ mod junk;
 mod key;
 mod listing;
 mod local;
+mod meetings;
 mod messages;
 mod outbox;
 mod parts;
@@ -22,6 +23,7 @@ mod passphrase;
 mod places;
 mod pop3;
 mod remote;
+mod rules;
 mod sealed;
 mod search;
 mod sends;
@@ -62,6 +64,7 @@ pub use key::{
 #[cfg(any(test, feature = "testing"))]
 pub use key::{TestKey, open_server_profile};
 pub use listing::{DatedThread, ThreadRow};
+pub use meetings::{Meeting, MeetingChange};
 #[cfg(any(test, feature = "testing"))]
 pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
@@ -103,6 +106,8 @@ pub enum Error {
     InUse { holder: Holder, pid: u32 },
     #[error(transparent)]
     Tab(#[from] engine::TabRefused),
+    #[error(transparent)]
+    Rule(#[from] engine::RuleRefused),
     #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("no password saved for account {0}")]
@@ -213,6 +218,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0057_noted_marks.sql"),
     include_str!("../migrations/0058_gravatar_answer.sql"),
     include_str!("../migrations/0059_google_name_offered.sql"),
+    include_str!("../migrations/0060_meetings.sql"),
+    include_str!("../migrations/0061_rules.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -473,7 +480,7 @@ mod tests {
 
     use super::*;
 
-    fn test_key() -> Key {
+    pub(crate) fn test_key() -> Key {
         TestKey.key().unwrap()
     }
 

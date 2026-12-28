@@ -10,11 +10,13 @@ mod error;
 mod identity;
 mod imap;
 mod junk;
+mod meeting;
 mod notifications;
 pub mod oauth;
 mod pacing;
 mod pop3;
 pub mod public;
+mod rules;
 mod search;
 mod secret;
 mod send;
@@ -48,6 +50,7 @@ pub use junk::{
     JUNK, JUNK_ABOVE, JunkStore, LEARN_FROM, Learned, NOT_JUNK, filter_junk, filter_stored_junk, holds_junk,
     junk_score, junk_tokens, server_verdict,
 };
+pub use meeting::Attendance;
 pub use notifications::{
     Alert, AlertId, AlertKind, FILING_WAIT, InboxChange, InboxChanges, MailKey, NewMail, Notifier,
     SUMMARY_OVER, is_automated,
@@ -55,6 +58,10 @@ pub use notifications::{
 pub use oauth::{Credential, Provider};
 pub use pacing::{Check, Pacing, server_busy};
 pub use pop3::{Download, Listed, Pop3Session, Pop3Store, poll_pop3, watch_pop3};
+pub use rules::{
+    Condition, Matches, Operator, Rule, RuleAction, RuleBatch, RuleId, RuleMail, RuleNeeds, RuleRefused,
+    RuleRun, RuleScope, RuleStore, TextField, run_rules,
+};
 pub use search::{Day, Query, Searchable, Term};
 pub use secret::Secret;
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};

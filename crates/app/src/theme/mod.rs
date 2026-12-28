@@ -752,6 +752,11 @@ pub fn segment_inset() -> Pixels {
     px(2.)
 }
 
+/// The width of the calendar leaf that says the day of a meeting.
+pub fn leaf_width() -> Rems {
+    rems(48. / REM_SIZE)
+}
+
 /// The height of the bar at the reader's foot that holds Reply.
 pub fn reader_footer_height() -> Rems {
     rems(60. / REM_SIZE)
@@ -836,6 +841,11 @@ pub fn category_tab_max_width() -> Rems {
 /// How wide the field is that renames a category.
 pub fn category_name_width() -> Rems {
     rems(320. / REM_SIZE)
+}
+
+/// The least a text field of a rule gets beside its menus: with less room it wraps under them.
+pub fn rule_value_width() -> Rems {
+    rems(160. / REM_SIZE)
 }
 
 /// The least of the approval card the HTML an agent asks to send gets: past it the card scrolls.
