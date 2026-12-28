@@ -6,7 +6,7 @@ use engine::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::messages::{add_own_message, junk_due, non_zero, remove_copies, role_name, write_body};
+use crate::messages::{add_own_message, copy_at, junk_due, non_zero, remove_copies, role_name, write_body};
 use crate::outbox::{add_draft_versions, draft_versions};
 use crate::{Error, Result, Store};
 
@@ -94,17 +94,11 @@ impl Store {
     /// Leaves the `mail` a poll just stored for the junk filter.
     fn leave_for_filter(&mut self, mail: &[NewMail]) -> Result<()> {
         let tx = self.write()?;
-        let mut id =
-            tx.prepare("SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?;
         for NewMail { key, .. } in mail {
-            let found = id
-                .query_row(params![key.mailbox.0, key.uid.get()], |row| row.get(0))
-                .optional()?;
-            if let Some(found) = found {
-                junk_due(&tx, key.mailbox, key.uid, found)?;
+            if let Some(id) = copy_at(&tx, key.mailbox, key.uid)? {
+                junk_due(&tx, key.mailbox, key.uid, id)?;
             }
         }
-        drop(id);
         tx.commit()?;
         Ok(())
     }

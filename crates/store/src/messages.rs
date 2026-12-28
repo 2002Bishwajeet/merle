@@ -928,7 +928,7 @@ fn existing(tx: &Transaction, account: AccountId, envelope: &Envelope) -> Result
         .optional()?)
 }
 
-fn copy_at(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<Option<u64>> {
+pub(crate) fn copy_at(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<Option<u64>> {
     Ok(tx
         .prepare_cached("SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?
         .query_row(params![mailbox.0, uid.get()], |row| row.get(0))
