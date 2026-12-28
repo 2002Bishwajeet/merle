@@ -615,7 +615,10 @@ fn we_read_the_photo_gpg_added_and_gpg_reads_no_expiry_once_we_remove_it_from_th
 fn imports_a_gpg_key_whose_secret_has_a_leading_zero() {
     let mut store = MemoryStore::default();
     let key = import_secret_key(&fixture("leading-zero.sec.asc"), "", &mut store).unwrap();
-    let message = draft(address("T", "t267@example.org"), address("Bob", "bob@example.org"));
+    let message = draft(
+        address("T", "t267@example.org"),
+        address("Bob", "bob@example.org"),
+    );
     let raw = protect(&message, Protection::Sign, &[], &store).unwrap();
     let signature = open(&raw, &[key], &store).unwrap().signature.unwrap();
     assert_eq!(signature.status, SignatureStatus::Valid);

@@ -76,7 +76,10 @@ fn secret_body(body: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut numbers = Zeroizing::new(Vec::with_capacity(secret.len()));
     let mut unread = secret;
     while !unread.is_empty() {
-        Mpi::try_from_reader(&mut unread).ok()?.to_writer(&mut *numbers).ok()?;
+        Mpi::try_from_reader(&mut unread)
+            .ok()?
+            .to_writer(&mut *numbers)
+            .ok()?;
     }
     if numbers.as_slice() == secret {
         return None;
