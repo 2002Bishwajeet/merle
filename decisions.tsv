@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-12-29T03:05:44+05:30	start	new branch from origin/main	no earlier work	4ce6b68c	ok
+2026-12-29T03:05:44+05:30	design	verdicts are cached per word, not per line or range	underlines don't flicker while a line is typed, and only new words reach the checker	crates/app/src/spelling.rs	planned
+2026-12-29T03:05:44+05:30	design	own words live in the settings table, no migration	one row in the encrypted store is enough; migrations are a contended resource	crates/store/src/settings.rs	planned
+2026-12-29T03:05:44+05:30	design	a message's own language lasts while it is open	issue asks for one setting and no draft field	issue #827 Scope	planned
+2026-12-29T03:05:44+05:30	measure	spellbook 0.4.2 en_US: 10 ms to load, 2.2 MB, 9-30 ms a suggestion	suggestions are asked for off the UI thread when the menu opens	/tmp/ergane-merle-827-bench.log	ok
