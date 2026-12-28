@@ -118,8 +118,8 @@ pub enum Action {
 }
 
 impl Action {
-    /// The messages the action changes by UID; `None` for a move back, taking a copy back, a draft save or a change
-    /// to a mailbox.
+    /// The messages the action changes by UID; `None` for a move back, taking a copy back, a draft
+    /// save or a change to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
             Self::Flag { messages, .. }

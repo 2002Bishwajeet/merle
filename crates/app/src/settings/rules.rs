@@ -369,15 +369,10 @@ impl SettingsScreen {
                 operator: how,
                 value: text,
             }) => {
-                field = match on {
-                    TextField::From => Field::From,
-                    TextField::Recipients => Field::Recipients,
-                    TextField::Subject => Field::Subject,
-                    TextField::Header(name) => {
-                        header.clone_from(name);
-                        Field::Header
-                    }
-                };
+                field = field_of(on);
+                if let TextField::Header(name) = on {
+                    header.clone_from(name);
+                }
                 operator = *how;
                 value.clone_from(text);
             }
@@ -909,6 +904,15 @@ fn less(id: SharedString, label: &'static str, enabled: bool, cx: &Context<Setti
         .hint(Hint::new(label), cx)
 }
 
+fn field_of(field: &TextField) -> Field {
+    match field {
+        TextField::From => Field::From,
+        TextField::Recipients => Field::Recipients,
+        TextField::Subject => Field::Subject,
+        TextField::Header(_) => Field::Header,
+    }
+}
+
 fn label_of<T: PartialEq>(options: &[(T, &'static str)], value: &T) -> &'static str {
     let option = options.iter().find(|(option, _)| option == value);
     option.map_or("", |(_, label)| label)
@@ -923,10 +927,8 @@ fn summary(rule: &Rule, folders: &[(MailboxId, Mailbox)]) -> String {
             value,
         } => {
             let field = match field {
-                TextField::From => "From",
-                TextField::Recipients => "To or Cc",
-                TextField::Subject => "Subject",
                 TextField::Header(name) => name,
+                field => label_of(&FIELDS, &field_of(field)),
             };
             format!(
                 "{field} {} \u{201c}{value}\u{201d}",
