@@ -14,7 +14,7 @@ use mail_pgp::{
     Error, Fingerprint, KeyClient, Opened, PublicKey, ReadOnlyKeys, SignatureStatus, Unusable,
     own_encryption_key, own_signing_key,
 };
-use mail_service::openpgp::{Contact, contact_key, recipient_key};
+use mail_service::openpgp::{Contact, contact_key, usable_keys};
 pub use mail_service::openpgp::{Keys, outgoing, own_keys};
 use mail_service::{put_in_place, staged};
 use mail_store::Store;
@@ -542,8 +542,9 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
     let now = SystemTime::now();
-    let signs = own_signing_key(&own, from, now).is_some();
-    let encrypts = own_encryption_key(&own, from, now).is_some();
+    let usable = usable_keys(store, &own, from, recipients);
+    let signs = usable.signing.is_some();
+    let encrypts = usable.encryption.is_some();
     if !signs
         && !encrypts
         && let Some(status) = smime::key_status(store, from, recipients)
@@ -551,8 +552,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         return status;
     }
     let mut status = KeyStatus::default();
-    for address in recipients {
-        let email = &address.email;
+    for (email, key) in &usable.recipients {
         if store
             .public_key(email)
             .ok()
@@ -561,7 +561,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         {
             status.pending.push(email.clone());
         }
-        if recipient_key(store, &own, email).is_some_and(|key| key.encrypts_for(email, now)) {
+        if key.is_some() {
             continue;
         }
         status.missing.push(email.clone());
@@ -587,29 +587,27 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
     if !draft.sign && !draft.encrypt {
         return vec![("Protection", "Not signed, not encrypted".to_owned())];
     }
-    let own = store
-        .secret_keys()
-        .map_err(|error| error.to_string())
-        .and_then(|keys| mail_pgp::public_keys(&ReadOnlyKeys(keys)).map_err(|error| error.to_string()))
+    let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
-    let fingerprint =
-        |key: Option<&PublicKey>| key.map_or_else(|| "no key".to_owned(), |key| key.fingerprint().0);
-    let now = SystemTime::now();
+    let recipients = draft.to.iter().chain(&draft.cc);
+    let usable = usable_keys(store, &own, &draft.from.email, recipients);
     let mut lines = Vec::new();
     if draft.sign {
-        let key = own_signing_key(&own, &draft.from.email, now);
-        lines.push(("Signed with", fingerprint(key)));
+        let key = usable.signing.map(|key| key.fingerprint().0);
+        lines.push(("Signed with", key.unwrap_or_else(|| "no key".to_owned())));
     }
     if draft.encrypt {
-        let to = own_encryption_key(&own, &draft.from.email, now)
-            .map(|key| (draft.from.email.clone(), key.clone()))
+        let to = usable
+            .encryption
+            .map(|key| (draft.from.email.clone(), key.fingerprint()))
             .into_iter()
-            .chain(draft.to.iter().chain(&draft.cc).filter_map(|address| {
-                let key = recipient_key(store, &own, &address.email)
-                    .filter(|key| key.encrypts_for(&address.email, now))?;
-                Some((address.email.clone(), key))
-            }));
+            .chain(
+                usable
+                    .recipients
+                    .into_iter()
+                    .filter_map(|(email, key)| Some((email, key?.fingerprint()))),
+            );
         let mut seen = Vec::new();
         for (email, key) in to {
             if !seen.contains(&email) {
@@ -617,7 +615,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
                     name: None,
                     email: email.clone(),
                 });
-                lines.push(("Encrypted to", format!("{shown}: {}", fingerprint(Some(&key)))));
+                lines.push(("Encrypted to", format!("{shown}: {}", key.0)));
                 seen.push(email);
             }
         }
@@ -628,6 +626,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
 #[cfg(test)]
 mod tests {
     use mail_mime::Draft;
+    use mail_service::openpgp::recipient_key;
     use mail_smime::testing::{Ca, pkcs12};
     use mail_store::Key;
     use tempfile::TempDir;
@@ -1479,7 +1478,7 @@ mod tests {
             .unwrap();
         offer(&mut store, &forged, 200);
         let status = key_status(&mut store, "ann@example.org", &[bob()]);
-        let own = own_keys(&mut store).unwrap();
+        let own = own_keys(&store).unwrap();
         assert_eq!(
             (
                 status.pending,

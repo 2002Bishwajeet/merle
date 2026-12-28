@@ -4724,7 +4724,7 @@ impl Inbox {
             .filter(|preview| preview.send == send.id);
         let cut_off = preview.and_then(|preview| preview.cut_off(cx));
         let mut fields = agents::approval_fields(draft);
-        fields.extend(self.mail.read(cx).protection_lines(draft));
+        fields.extend_from_slice(mail.pending_agent_protection());
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
