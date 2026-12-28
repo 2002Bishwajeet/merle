@@ -155,7 +155,8 @@ fn both(places: &[&str]) -> (Vec<String>, Vec<String>) {
 async fn each_condition_picks_the_new_mail_it_names() {
     let big = format!(
         "From: Bob <bob@work.example>\r\nTo: <alice1@example.com>\r\nCc: <team@work.example>\r\n\
-         Subject: big\r\nMessage-ID: <big@example.org>\r\nX-Kind: report\r\nMIME-Version: 1.0\r\n\
+         Subject: big\r\nMessage-ID: <big@example.org>\r\nX-Kind: report\r\n\
+         Reply-To: =?UTF-8?Q?J=C3=BCrgen?= <j@work.example>\r\nMIME-Version: 1.0\r\n\
          Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nHi\r\n--b\r\n\
          Content-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\n\
          {}\r\n--b--\r\n",
@@ -171,6 +172,10 @@ async fn each_condition_picks_the_new_mail_it_names() {
         ),
         (text(TextField::Subject, Operator::BeginsWith, "sm"), "small"),
         (text(header, Operator::EndsWith, "port"), "big"),
+        (
+            text(TextField::Header("Reply-To".into()), Operator::Contains, "Jürgen"),
+            "big",
+        ),
         (Condition::LargerThan(2000), "big"),
         (Condition::SmallerThan(2000), "small"),
         (Condition::Attachment(true), "big"),

@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use mail_parser::HeaderForm;
+
 use crate::actions::select;
 use crate::bodies::Isolating;
 use crate::{
@@ -262,7 +264,7 @@ pub struct RuleMail {
     pub flags: Flags,
     /// The names of the folders that hold it.
     pub folders: Vec<String>,
-    /// Its header fields; like the size and the attachment, `None` while they aren't stored.
+    /// Its header fields as written; like the size and the attachment, `None` while they aren't stored.
     pub header: Option<Vec<(String, String)>>,
     pub size: Option<u64>,
     pub attachment: Option<bool>,
@@ -283,11 +285,17 @@ impl RuleMail {
                 let fields = self.header.as_ref()?.iter();
                 fields
                     .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
-                    .map(|(_, value)| value.clone())
+                    .map(|(_, value)| decoded(value))
                     .collect()
             }
         })
     }
+}
+
+/// A header value with its encoded words (RFC 2047) decoded, as the envelope has them.
+fn decoded(value: &str) -> String {
+    let parsed = HeaderForm::Text.parse(value.as_bytes());
+    parsed.value().as_text().unwrap_or_default().to_owned()
 }
 
 /// An address as it may be looked for: alone, by its name, and as a header has it.
@@ -608,6 +616,10 @@ mod tests {
             header: Some(vec![
                 ("X-Mailer".into(), "Teapot 1".into()),
                 ("X-Mailer".into(), "Kettle 2".into()),
+                (
+                    "Reply-To".into(),
+                    "=?UTF-8?Q?J=C3=BCrgen?= =?ISO-8859-1?Q?_M=FCller?= <j@x.example>".into(),
+                ),
             ]),
             size: Some(5000),
             attachment: Some(true),
@@ -638,6 +650,7 @@ mod tests {
         use Operator::{BeginsWith, Contains, ContainsNot, EndsWith, Is};
         use TextField::{From, Header, Recipients, Subject};
         let mailer = || Header("x-mailer".into());
+        let reply_to = || Header("Reply-To".into());
         let absent = || Header("X-Priority".into());
         for (condition, met) in [
             (text(From, Contains, "SHOP"), true),
@@ -665,6 +678,8 @@ mod tests {
             (text(mailer(), Contains, "kettle"), true),
             (text(mailer(), Is, "teapot 1"), true),
             (text(mailer(), ContainsNot, "kettle"), false),
+            (text(reply_to(), Is, "Jürgen Müller <j@x.example>"), true),
+            (text(reply_to(), ContainsNot, "jürgen"), false),
             (text(absent(), Contains, "1"), false),
             (text(absent(), ContainsNot, "1"), true),
             (Condition::LargerThan(4999), true),
