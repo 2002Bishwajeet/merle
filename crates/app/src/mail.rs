@@ -1564,6 +1564,7 @@ impl Mail {
 
     /// Sends the message of agent send `send`, as the user approved it: handed over as
     /// [`Mail::send`] does, so it waits out the undo-send window. Its draft and that window.
+    /// Refused, with the new lines shown, when the keys no longer match what the card says.
     pub fn approve_agent_send(
         &mut self,
         send: u64,
@@ -1586,6 +1587,12 @@ impl Mail {
             && self.pending_files.is_some();
         if !listed {
             return Err("it is still being read".into());
+        }
+        let protection = crate::openpgp::protection_lines(&self.store, &draft);
+        if protection != self.pending_protection {
+            self.pending_protection = protection;
+            cx.notify();
+            return Err("its keys changed, check them again".into());
         }
         if !self
             .store
@@ -3541,6 +3548,12 @@ pub(crate) mod tests {
         mail.update(cx, Mail::check_agents);
         cx.run_until_parked();
         assert_eq!(lines(cx), read, "read once for the send");
+
+        let stale = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(stale, Err("its keys changed, check them again".to_owned()));
+        assert_ne!(lines(cx), read, "the card shows the key it would sign with");
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(approved, Ok(()));
     }
 
     #[gpui_kit::test]
