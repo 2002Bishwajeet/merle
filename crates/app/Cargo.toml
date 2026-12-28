@@ -64,9 +64,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde_json = "1"
 # The code gravatar.com knows an address by.
 sha2 = "0.10"
-# Private directories for attachments handed to the system's default app.
 # The languages the system is set to; GPUI Kit already builds it.
 sys-locale = "0.3"
+# Private directories for attachments handed to the system's default app.
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
