@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags, Identities,
-    LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
+    AccountId, Action as MailAction, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags,
+    Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
     ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo, counted_messages,
 };
 use gpui_kit::assets::IconName;
@@ -54,15 +54,17 @@ use crate::components::{
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
+use crate::meeting::{self, Card};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
-    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp,
-    LoadAllRemoteContent, NewestMessage, NextInThread, NextMessage, OpenMessage, PageDown, PageUp, Parsed,
-    Placeholder, PreviousInThread, PreviousMessage, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom,
-    ScrollTop, ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    self, AcceptInvitation, AlwaysLoadRemoteContent, Body, CopySelection, DeclineInvitation, FindInMessage,
+    LineDown, LineUp, LoadAllRemoteContent, MaybeInvitation, NewestMessage, NextInThread, NextMessage,
+    OpenInCalendar, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
+    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
+    ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -357,6 +359,8 @@ enum Undoable {
     Send(u64),
     /// The draft scheduled to be sent later.
     Scheduled(u64),
+    /// The answer to the invitation a message holds, by its account and draft, waiting out its undo-send window.
+    Answer(AccountId, u64, MessageId),
     /// Threads just snoozed, by account and mailbox.
     Snooze(Vec<(AccountId, MailboxId, ThreadId)>),
     Filed(FiledUnder),
@@ -1294,6 +1298,7 @@ impl Inbox {
             junk,
             draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
+            invitation: None,
             attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
             trust: None,
@@ -1318,6 +1323,57 @@ impl Inbox {
             reader.show(message, cx);
             reader.set_flagged(flagged, cx);
         });
+        self.refresh_card(cx);
+    }
+
+    /// Has the reader say what is known now of the meeting the shown message invites to.
+    fn refresh_card(&mut self, cx: &mut Context<Self>) {
+        let Some((key, message, invitation, _)) = self.reader.read(cx).invitation() else {
+            return;
+        };
+        let mail = self.mail.read(cx);
+        let stored = mail.store().message(message).ok().flatten();
+        let mut accounts = mail.accounts().iter();
+        let (Some(stored), Some(state)) = (stored, accounts.find(|state| state.account.id == key.account))
+        else {
+            return;
+        };
+        let card = Card::new(
+            &invitation,
+            &stored.envelope,
+            &state.account.identities,
+            &mail.meeting(message, &invitation),
+            SystemTime::now(),
+            &self.zone,
+        );
+        self.reader.update(cx, |reader, cx| reader.set_card(card, cx));
+    }
+
+    /// Sends `answer` to the invitation the shown message holds, in place of one that can still be taken back.
+    fn answer_invitation(&mut self, answer: Attendance, window: &mut Window, cx: &mut Context<Self>) {
+        let reader = self.reader.read(cx);
+        let offered = reader
+            .card()
+            .is_some_and(|card| card.answers.is_some() && card.answer != Some(answer));
+        let Some((key, message, invitation, encrypted)) = reader.invitation().filter(|_| offered) else {
+            return;
+        };
+        let sent = self.mail.update(cx, |mail, cx| {
+            if let Some(Undoable::Answer(account, draft, answered)) = self.last_undo
+                && answered == message
+            {
+                mail.delete_scheduled(account, draft, cx)?;
+            }
+            meeting::answer(mail, key.account, message, &invitation, encrypted, answer, cx)
+        });
+        match sent {
+            Ok((draft, hold)) => {
+                let undoable = Undoable::Answer(key.account, draft, message);
+                self.offer_unsend(undoable, draft, hold, window, cx);
+            }
+            Err(error) => window.push_notification(format!("Your answer wasn't sent: {error}."), cx),
+        }
+        self.refresh_card(cx);
     }
 
     fn holds_junk(&self, mailbox: MailboxId) -> bool {
@@ -1430,8 +1486,13 @@ impl Inbox {
             let previewed = wanted.len();
             let inline = parsed.attachments.to_fetch();
             let shown = this.update(cx, |this, cx| {
+                if let Some(invitation) = &parsed.invitation {
+                    this.mail
+                        .update(cx, |mail, _| mail.note_meeting(message, invitation));
+                }
                 this.reader
                     .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
+                this.refresh_card(cx);
             });
             if shown.is_ok() && !wanted.is_empty() {
                 let previews = cx
@@ -1887,6 +1948,7 @@ impl Inbox {
                     cx,
                 );
             }
+            &ReaderEvent::Answer(answer) => self.answer_invitation(answer, window, cx),
             &ReaderEvent::NotJunk(key) => {
                 let message = self.mail.read(cx).store().message_at(key.mailbox, key.uid);
                 let row = message.ok().flatten().map(thread_list::found);
@@ -2231,8 +2293,8 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A send's toast stays for its whole undo window, which `on_sent` ends.
-        let autohide = !matches!(undoable, Undoable::Send(_));
+        // A send's toast stays for its whole undo window, which `offer_unsend` ends.
+        let autohide = !matches!(undoable, Undoable::Send(_) | Undoable::Answer(..));
         self.last_undo = Some(undoable);
         self.send_window = None;
         self.push_undo_toast(done, autohide, window, cx);
@@ -2291,6 +2353,16 @@ impl Inbox {
                     Err(error) => Err(error),
                 }
             }
+            Undoable::Answer(account, draft, _) => {
+                match self
+                    .mail
+                    .update(cx, |mail, cx| mail.delete_scheduled(account, draft, cx))
+                {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err("the answer is already on its way".into()),
+                    Err(error) => Err(error),
+                }
+            }
             Undoable::Filed(filed) => self.mail.update(cx, |mail, cx| {
                 if let Some((sender, before)) = filed.always {
                     mail.always_file(&sender, before)?;
@@ -2322,25 +2394,41 @@ impl Inbox {
             );
             return;
         }
-        let seconds = sent.window.as_secs().max(1);
-        self.offer_undo(Undoable::Send(sent.draft), sending_in(seconds), window, cx);
+        self.offer_unsend(Undoable::Send(sent.draft), sent.draft, sent.window, window, cx);
+    }
+
+    /// Offers to take back `draft`, just handed over to be sent, until the `hold` ends.
+    fn offer_unsend(
+        &mut self,
+        undoable: Undoable,
+        draft: u64,
+        hold: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waits = move |inbox: &Self| match inbox.last_undo {
+            Some(Undoable::Send(waiting) | Undoable::Answer(_, waiting, _)) => waiting == draft,
+            _ => false,
+        };
+        let seconds = hold.as_secs().max(1);
+        self.offer_undo(undoable, sending_in(seconds), window, cx);
         self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
             for left in (1..seconds).rev() {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 this.update_in(cx, |this, window, cx| {
-                    if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
+                    if waits(this) {
                         this.push_undo_toast(sending_in(left), false, window, cx);
                     }
                 })
                 .ok();
             }
-            let last = sent.window.saturating_sub(Duration::from_secs(seconds - 1));
+            let last = hold.saturating_sub(Duration::from_secs(seconds - 1));
             cx.background_executor().timer(last).await;
             this.update_in(cx, |this, window, cx| {
                 this.send_window = None;
-                if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
+                if waits(this) {
                     this.last_undo = None;
-                    let sending = this.mail.read(cx).is_sending(sent.draft);
+                    let sending = this.mail.read(cx).is_sending(draft);
                     push_status(window, if sending { "Sending" } else { QUEUED }, cx);
                     this.refresh_scheduled(window, cx);
                 }
@@ -3724,6 +3812,18 @@ impl Inbox {
             false => Vec::new(),
             true => self.mail_entries(),
         };
+        if let Some(card) = self.reader.read(cx).card().filter(|_| self.shows_mail()) {
+            if card.answers.is_some() {
+                entries.extend([
+                    Entry::action("Accept the invitation", AcceptInvitation),
+                    Entry::action("Answer the invitation with maybe", MaybeInvitation),
+                    Entry::action("Decline the invitation", DeclineInvitation),
+                ]);
+            }
+            if card.current {
+                entries.push(Entry::action("Open in calendar", OpenInCalendar));
+            }
+        }
         entries.push(Entry::action("Search", FocusSearch));
         entries.push(Entry::action("Check for new mail", CheckForMail));
         let do_not_disturb = if crate::desktop::notifies(cx) {
@@ -5479,6 +5579,19 @@ impl Render for Inbox {
                     }))
                     .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
                         this.reader.update(cx, super::reader::Reader::unsubscribe);
+                    }))
+                    .on_action(cx.listener(|this, _: &AcceptInvitation, window, cx| {
+                        this.answer_invitation(Attendance::Accepted, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &MaybeInvitation, window, cx| {
+                        this.answer_invitation(Attendance::Tentative, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &DeclineInvitation, window, cx| {
+                        this.answer_invitation(Attendance::Declined, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenInCalendar, window, cx| {
+                        this.reader
+                            .update(cx, |reader, cx| reader.open_in_calendar(window, cx));
                     }))
                     .on_action(cx.listener(|this, _: &FindInMessage, window, cx| {
                         this.reader.update(cx, |reader, cx| reader.open_find(window, cx));
@@ -9709,6 +9822,214 @@ mod tests {
             labels,
             ["Inbox", "Sent", "Drafts", "Archive", "Trash", "Lists", "Projects"]
         );
+    }
+
+    /// The window with `raw` delivered to the first demo account, then opened.
+    async fn invited(cx: &mut TestAppContext, raw: &'static [u8]) -> Demo {
+        let demo = Demo::open(cx, 2).await;
+        receive(&demo, cx, raw);
+        demo
+    }
+
+    /// Puts `raw` atop the Inbox and opens it.
+    fn receive(demo: &Demo, cx: &mut TestAppContext, raw: &[u8]) {
+        demo.mail.update(cx, |mail, cx| {
+            crate::demo::deliver(mail.store_mut(), raw).unwrap();
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+        demo.run(cx, &select_first);
+    }
+
+    /// The answer shown as given on the card, and what is said beside the answers.
+    fn answered(demo: &Demo, cx: &mut TestAppContext) -> (Option<Attendance>, Option<String>) {
+        cx.update(|cx| {
+            let card = demo.inbox.read(cx).reader().read(cx).card().unwrap();
+            (card.answer, card.answers.as_ref().map(ToString::to_string))
+        })
+    }
+
+    /// The drafts on their way: who from and to, the subject and the answer in their calendar.
+    fn answers_on_their_way(demo: &Demo, cx: &mut TestAppContext) -> Vec<[String; 4]> {
+        cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let store = mail.store();
+            let account = mail.accounts()[0].account.id;
+            let queued = store.drafts_to_send(account).unwrap();
+            queued
+                .into_iter()
+                .map(|draft| {
+                    let kept = draft.attachments[0].kept.unwrap();
+                    let (content_type, calendar) = store.kept_file(kept).unwrap().unwrap();
+                    let calendar = String::from_utf8(calendar).unwrap();
+                    assert_eq!(content_type, "text/calendar; method=REPLY");
+                    let status = calendar.split("PARTSTAT=").nth(1).unwrap();
+                    [
+                        draft.from.email,
+                        draft.to[0].email.clone(),
+                        draft.subject,
+                        status.split(';').next().unwrap().to_owned(),
+                    ]
+                })
+                .collect()
+        })
+    }
+
+    fn on_its_way(word: &str, status: &str) -> [String; 4] {
+        [
+            "demo1@example.org".to_owned(),
+            "marek@choir.example".to_owned(),
+            format!("{word}: Rehearsal for the spring concert"),
+            status.to_owned(),
+        ]
+    }
+
+    #[gpui_kit::test]
+    async fn an_invitation_shows_a_card_over_the_body(cx: &mut TestAppContext) {
+        let demo = invited(cx, crate::demo::INVITATION).await;
+        let bounds = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).map(|found| found.bounds())
+            })
+            .unwrap()
+        };
+        let card = bounds(cx, "invitation").unwrap();
+        for id in [
+            "answer-goes-to",
+            "answer-accept",
+            "answer-maybe",
+            "answer-decline",
+            "open-in-calendar",
+        ] {
+            let inside = bounds(cx, id).unwrap();
+            assert!(card.contains(&inside.origin), "{id}");
+        }
+        let shown = cx.update(|cx| demo.inbox.read(cx).reader().read(cx).card().cloned().unwrap());
+        assert_eq!(
+            (shown.title.as_ref(), shown.people.as_deref()),
+            (
+                "Rehearsal for the spring concert",
+                Some("Organised by Marek Dvořák, 3 guests")
+            )
+        );
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(1)), window, cx);
+            });
+        });
+        assert_eq!(bounds(cx, "invitation"), None);
+    }
+
+    #[gpui_kit::test]
+    async fn opening_an_invitation_sends_nothing(cx: &mut TestAppContext) {
+        let demo = invited(cx, crate::demo::INVITATION).await;
+        demo.run(cx, &|inbox, window, cx| inbox.open_selected(window, cx));
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        assert_eq!(answers_on_their_way(&demo, cx), Vec::<[String; 4]>::new());
+        let drafts = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let account = mail.accounts()[0].account.id;
+            mail.store().drafts_kept_here(account).unwrap().len()
+        });
+        assert_eq!(drafts, 0);
+    }
+
+    #[gpui_kit::test]
+    async fn accepting_sends_a_reply_from_the_invited_address_until_undone(cx: &mut TestAppContext) {
+        let demo = invited(cx, crate::demo::INVITATION).await;
+        let asks = Some("Your answer goes to marek@choir.example".to_owned());
+        assert_eq!(answered(&demo, cx), (None, asks.clone()));
+        click(&demo, cx, "answer-accept");
+        assert_eq!(
+            (answers_on_their_way(&demo, cx), answered(&demo, cx).0),
+            (
+                vec![on_its_way("Accepted", "ACCEPTED")],
+                Some(Attendance::Accepted)
+            )
+        );
+        demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        assert_eq!(
+            (answers_on_their_way(&demo, cx), answered(&demo, cx)),
+            (Vec::new(), (None, asks))
+        );
+        let written = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            let kept = mail
+                .store()
+                .drafts_kept_here(mail.accounts()[0].account.id)
+                .unwrap();
+            (kept.len(), demo.inbox.read(cx).compose.is_some())
+        });
+        assert_eq!(
+            written,
+            (0, false),
+            "an answer taken back leaves nothing to write on"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_answer_shows_when_opened_again_and_can_be_changed(cx: &mut TestAppContext) {
+        let demo = invited(cx, crate::demo::INVITATION).await;
+        click(&demo, cx, "answer-accept");
+        click(&demo, cx, "answer-maybe");
+        assert_eq!(
+            answers_on_their_way(&demo, cx),
+            [on_its_way("Tentative", "TENTATIVE")],
+            "within the undo window the later answer takes the place of the first"
+        );
+        demo.mail.update(cx, |mail, _| {
+            let account = mail.accounts()[0].account.id;
+            let sent = mail.store().drafts_to_send(account).unwrap().remove(0).id;
+            mail.store_mut().remove_draft(sent).unwrap();
+        });
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.forget_undo(window, cx);
+            inbox.list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(1)), window, cx);
+            });
+        });
+        demo.run(cx, &select_first);
+        let given = Some("You answered maybe. A new answer goes to marek@choir.example".to_owned());
+        assert_eq!(answered(&demo, cx), (Some(Attendance::Tentative), given));
+        click(&demo, cx, "answer-maybe");
+        assert_eq!(
+            answers_on_their_way(&demo, cx).len(),
+            0,
+            "the same answer isn't sent twice"
+        );
+        click(&demo, cx, "answer-decline");
+        assert_eq!(
+            answers_on_their_way(&demo, cx),
+            [on_its_way("Declined", "DECLINED")]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_first_invitation_shows_what_became_of_the_meeting(cx: &mut TestAppContext) {
+        let demo = invited(cx, crate::demo::INVITATION).await;
+        let first = cx.update(|cx| demo.inbox.read(cx).reader().read(cx).invitation().unwrap().1);
+        let card = |cx: &mut TestAppContext| {
+            demo.run(cx, &move |inbox, window, cx| {
+                inbox.opened = Some(first);
+                let key = inbox.mail.read(cx).store().message(first).unwrap().unwrap();
+                let key = MailKey {
+                    account: inbox.mail.read(cx).accounts()[0].account.id,
+                    mailbox: key.mailbox,
+                    uid: key.uid.unwrap(),
+                };
+                inbox.open_message(key, window, cx);
+            });
+            cx.update(|cx| demo.inbox.read(cx).reader().read(cx).card().cloned().unwrap())
+        };
+        let before = card(cx);
+        receive(&demo, cx, crate::demo::INVITATION_UPDATE);
+        let updated = card(cx);
+        receive(&demo, cx, crate::demo::INVITATION_CANCELLED);
+        let cancelled = card(cx);
+        assert!(before.answers.is_some() && updated.answers.is_none() && cancelled.answers.is_none());
+        assert!(before.when != updated.when && !updated.cancelled && cancelled.cancelled);
     }
 
     #[test]

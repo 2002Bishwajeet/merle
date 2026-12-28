@@ -38,6 +38,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 - Three-pane layout: sidebar (accounts, mailboxes, unread counts), virtualised message list (threads), reader.
 - Plain text and HTML. HTML is sanitised; remote content (images, CSS, fonts) is blocked by default with a per-message "load remote content" action. Rendering per ADR-0004.
 - Attachments listed with name, type and size; save to disk on demand.
+- Meeting invitations: what, when, where and who, answered with Accept, Maybe or Decline. Nothing is sent without a click.
 
 ### 3.4 Act
 - Mark read/unread, flag, archive, move, delete (to Trash), with keyboard shortcuts.

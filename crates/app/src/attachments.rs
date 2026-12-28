@@ -37,6 +37,9 @@ pub struct File {
     /// What `attachment:N` URLs of the HTML body load it as, by N, when the body shows it: it is
     /// then listed only while the body isn't laid out as sent.
     pub inline: Option<usize>,
+    /// The calendar the message's invitation was read from, or a copy of it: it isn't listed while the
+    /// invitation's card shows it.
+    pub invitation: bool,
     pub preview: Option<Arc<RenderImage>>,
 }
 
@@ -104,6 +107,7 @@ impl Attachments {
                 images[index] = content.map(|content| Bytes::from(content.into_owned()));
             }
         });
+        let invitation = invitation_parts(raw, message);
         let (mut files, inline): (Vec<File>, Vec<File>) = message
             .attachments
             .iter()
@@ -111,6 +115,7 @@ impl Attachments {
             .map(|(index, attachment)| File {
                 attachment: attachment.clone(),
                 inline: inline.contains(&index).then_some(index),
+                invitation: invitation.contains(&attachment.part.as_slice()),
                 preview: None,
             })
             .partition(|file| file.inline.is_none());
@@ -330,6 +335,34 @@ fn private_dir() -> tempfile::Builder<'static, 'static> {
     builder
 }
 
+/// Where the calendar with the invitation of `message` is, and each attached copy of it, as Google sends one.
+fn invitation_parts<'m>(raw: &[u8], message: &'m ParsedMessage) -> Vec<&'m [u32]> {
+    let Some(invitation) = &message.invitation else {
+        return Vec::new();
+    };
+    let copies = message.attachments.iter().filter(|file| {
+        file.stored
+            && file.part != invitation.part
+            && matches!(file.content_type.as_str(), "text/calendar" | "application/ics")
+    });
+    let own = message
+        .attachments
+        .iter()
+        .filter(|file| file.part == invitation.part);
+    let parts: Vec<&[u32]> = own.chain(copies).map(|file| file.part.as_slice()).collect();
+    let mut calendar = None;
+    let mut same = Vec::with_capacity(parts.len());
+    mail_mime::with_part_contents(raw, &parts, |content| {
+        let content = content.unwrap_or_default();
+        same.push(calendar.get_or_insert_with(|| content.clone().into_owned()) == content.as_ref());
+    });
+    parts
+        .into_iter()
+        .zip(same)
+        .filter_map(|(part, same)| same.then_some(part))
+        .collect()
+}
+
 /// `name` made safe to save under on this platform, as [`mail_mime::sanitize_filename`] says.
 pub fn sanitize_filename(name: &str) -> String {
     mail_mime::sanitize_filename(name, cfg!(windows))
@@ -351,6 +384,36 @@ mod tests {
             .read_to_end(&mut out)
             .unwrap();
         assert_eq!(out, b"a=");
+    }
+
+    #[test]
+    fn the_calendar_of_an_invitation_and_its_copy_are_told_from_other_files() {
+        let google = include_bytes!("../../mime/tests/corpus/34-invitation-google.eml");
+        let told = |raw: &[u8]| {
+            let files = read(raw).files;
+            files
+                .iter()
+                .map(|file| (file.name(), file.invitation))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            told(google),
+            [("attachment".to_owned(), true), ("invite.ics".to_owned(), true)]
+        );
+        let (invitation, attached) = std::str::from_utf8(google)
+            .unwrap()
+            .split_once("name=\"invite.ics\"")
+            .unwrap();
+        let other = |part: &str| part.replacen("QkVHSU46VkNBTEVOREFS", "QkVHSU46VkNBTEVOREFT", 1);
+        let another_attached = format!("{invitation}name=\"invite.ics\"{}", other(attached));
+        let unreadable = format!("{}name=\"invite.ics\"{attached}", other(invitation));
+        assert_eq!(
+            [another_attached, unreadable].map(|raw| told(raw.as_bytes())
+                .into_iter()
+                .map(|(_, is)| is)
+                .collect::<Vec<_>>()),
+            [vec![true, false], vec![false, false]]
+        );
     }
 
     fn newsletter() -> Vec<u8> {

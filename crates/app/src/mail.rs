@@ -13,14 +13,14 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, IconNumber, Identities,
-    Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Provider, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, UidValidity, Undo,
-    Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, AttachedFile, Attendance, Category, Credential, Error,
+    IconNumber, Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
+    Messages, Protocol, Provider, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode,
+    UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, Subscription, Task};
 use image::RgbaImage;
-use mail_mime::Attachment;
+use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Worker, draft_save, kept, put_in_place, runtime, staged, wait_for,
@@ -28,7 +28,7 @@ use mail_service::{
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
-use mail_store::{AgentSend, FormerCategory, Holder, Key, PasswordError, Store, SyncLock};
+use mail_store::{AgentSend, FormerCategory, Holder, Key, Meeting, PasswordError, Store, SyncLock};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -1640,6 +1640,47 @@ impl Mail {
         self.store
             .set_undo_send_seconds(seconds)
             .map_err(|error| error.to_string())
+    }
+
+    /// What is known of the meeting that `invitation`, which message `id` holds, is to.
+    pub(crate) fn meeting(&self, id: MessageId, invitation: &Invitation) -> Meeting {
+        self.store
+            .meeting(id, invitation)
+            .inspect_err(|error| log::warn!("what became of a meeting can't be read: {error}"))
+            .unwrap_or_default()
+    }
+
+    /// Notes what `invitation` says of its meeting, as it was only read now that message `id` was opened.
+    pub(crate) fn note_meeting(&mut self, id: MessageId, invitation: &Invitation) {
+        if let Err(error) = self.store.note_meeting(id, invitation) {
+            log::warn!("a meeting wasn't noted: {error}");
+        }
+    }
+
+    /// Sends `draft` as [`Mail::send`] does, with `calendar`, which says the user's `answer` to the `invitation`
+    /// message `id` holds, and remembers it.
+    pub(crate) fn send_attendance(
+        &mut self,
+        mut draft: LocalDraft,
+        calendar: &NewAttachment,
+        (id, invitation): (MessageId, &Invitation),
+        answer: Attendance,
+        cx: &mut Context<Self>,
+    ) -> Result<Duration, String> {
+        let kept = self
+            .store
+            .keep_file(&calendar.content_type, calendar.data.as_slice())
+            .map_err(|error| error.to_string())?;
+        draft.attachments = vec![AttachedFile {
+            path: String::new(),
+            name: calendar.name.clone(),
+            size: calendar.data.len() as u64,
+            kept: Some(kept),
+        }];
+        self.store
+            .answer_meeting(id, invitation, answer, draft.id)
+            .map_err(|error| error.to_string())?;
+        self.send(draft, cx)
     }
 
     /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or

@@ -16,6 +16,7 @@ None of the three is a full model for us. All of them store mail unencrypted, tw
 | Offline op queue: enqueue in the same transaction as the local edit, merge adjacent ops, count attempts on claim, cap each drain | Spool | `crates/store/src/outbox.rs`, `crates/net/src/outbox.rs` | #8 |
 | Outbox ordering and retry: undo-send as a deferred deadline, no resend after a dropped connection, retry on SMTP 4xx, detached drains | Aviary (Apache-2.0) | `src/runtime/operation_store.rs`, `operations.rs`, `retry.rs` | #8, #21 |
 | Two-way drafts sync: baseline to tell local and remote edits apart, stable Message-ID, keep both on conflict | Overlook | `overlook-app/src/draft_sync.rs`, `provider/src/imap/drafts.rs` | #20 |
+| Bounded iCalendar reader for invitations: unfolding, parameters, time zones, no recurrence expanded | Overlook | `overlook-core/src/ics.rs` | #825. On jiff, not chrono |
 | Large messages fetched part by part from BODYSTRUCTURE (over 2 MiB) | Overlook | `provider/src/imap/structure.rs` | #8, #24 |
 | Scripted fake IMAP server (CONDSTORE, QRESYNC, IDLE, APPENDUID, dropped connections) | Overlook | `provider/src/imap/fake.rs` | #8 tests, alongside our Stalwart fixture |
 | FTS5: contentless with `contentless_delete=1`, `remove_diacritics 2`, guarded triggers, 64 KB body cap; search-operator parser | Overlook V23 / Aviary | `overlook-store/src/schema.rs`; Aviary `runtime/mail_cache.rs`, `search_query.rs` | #6 |

@@ -102,6 +102,11 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Junk banner.** One line above the attachments of mail in Junk or marked junk, 28 px on `field` in `ink`: "This looks like junk · Not junk". Its images never load.
 - **Reply.** A fixed 60 px bar at the foot of the reader, with a 1 px `line` over it only while more of the message is beneath: `Reply` (outline), `Reply all` and `Forward`. Mail in Drafts has `Edit draft` (outline) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
+- **Invitation.** A meeting invitation shows as a card over the note bar, 12 px round with a 1 px `line` edge and no fill, at most 640 px wide.
+  - On the left a 48 px calendar leaf: the month in `mute` on `field`, the day at 22/600. Beside it the title at 16/600, when it is in the reader's time zone in `ink`, then how it repeats, the place and "Organised by Marek Dvořák, 3 guests" in `mute`.
+  - What needs care stands in one line each, with a glyph: "This meeting is cancelled." (its time struck through), "The meeting changed after this message. Answer the newest invitation to it.", a sender who isn't the organiser. None of it is in `error`.
+  - "Your answer goes to marek@choir.example" stands over the answers, before one is given: `Accept` `Maybe` `Decline`, all outline, as no answer is suggested. The one given has a tick and an `active` fill, and the line reads "You accepted. A new answer goes to …". `Open in calendar` follows as a ghost button. An answer gets the undo-send toast.
+  - A message a newer one replaced, a cancelled meeting, and one the user isn't a guest of or organises have no answers. The calendar file isn't listed among the attachments while the card shows.
 
 ## Inbox tabs
 
