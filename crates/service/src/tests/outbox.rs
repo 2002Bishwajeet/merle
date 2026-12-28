@@ -120,6 +120,53 @@ fn an_agent_kept_attachment_is_sent_byte_for_byte() {
 }
 
 #[test]
+fn an_answer_to_an_invitation_leaves_as_an_itip_reply() {
+    let (directory, _profile, mut store, submission) = handed_over();
+    let asked = mail_mime::parse(include_bytes!(
+        "../../../mime/tests/corpus/34-invitation-google.eml"
+    ));
+    let identity = submission.account.identities.default_identity();
+    let answer = mail_mime::Draft::attendance(
+        asked.invitation.as_deref().unwrap(),
+        &asked.envelope,
+        &identity,
+        engine::Attendance::Accepted,
+        SystemTime::now(),
+    )
+    .unwrap();
+    let [reply] = answer.attachments.as_slice() else {
+        panic!("one calendar: {:?}", answer.attachments);
+    };
+    let mut draft = store.draft(41).unwrap().unwrap();
+    draft.to = answer.to;
+    draft.text = answer.text;
+    draft.attachments = vec![engine::AttachedFile {
+        path: String::new(),
+        name: reply.name.clone(),
+        size: reply.data.len() as u64,
+        kept: Some(
+            store
+                .keep_file(&reply.content_type, reply.data.as_slice())
+                .unwrap(),
+        ),
+    }];
+    store.put_draft(&draft).unwrap();
+    let (_directory, _store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    let written = String::from_utf8_lossy(&given[0]);
+    assert!(
+        written.contains("Content-Type: text/calendar; method=REPLY"),
+        "{written}"
+    );
+    assert!(!written.contains("multipart/mixed"), "{written}");
+    let sent = mail_mime::parse(&given[0]);
+    let part = mail_mime::part_content(&given[0], &sent.attachments[0].part);
+    assert_eq!(
+        (outcomes, sent.envelope.to, part),
+        (vec![Sending::Sent], draft.to, Some(reply.data.clone()))
+    );
+}
+
+#[test]
 fn a_send_that_fails_is_given_back() {
     let (_directory, _profile, mut store, submission) = handed_over();
     let mut draft = LocalDraft {

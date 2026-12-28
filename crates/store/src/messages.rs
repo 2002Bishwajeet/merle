@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::outbox::{files_queued, queued_on};
 use crate::parts::section;
 use crate::places::encoding_name;
-use crate::{Error, Result, Store, contacts, pop3, thread};
+use crate::{Error, Result, Store, contacts, meetings, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
 /// `modseq` are that copy's.
@@ -532,7 +532,10 @@ impl Store {
     /// Stores the raw message compressed and indexes `text`, its readable body, as a message
     /// without attachments.
     pub fn set_body(&mut self, id: MessageId, raw: &[u8], text: &str) -> Result<()> {
-        self.write_body(id, raw, text, &[], false, true)
+        let tx = self.write()?;
+        write_body(&tx, id, raw, text, &[], false, true)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Whether bodies stored before messages had a snippet may still lack one, for
@@ -628,42 +631,31 @@ impl Store {
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
-        let parsed = mail_mime::parse(raw);
-        self.write_body(
-            id,
-            raw,
-            &parsed.agent_text().text,
-            &parsed.attachments,
-            parsed.is_encrypted(),
-            true,
-        )
+        self.save_parsed(id, raw, true)
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
     /// attachments, unless the raw message is stored already.
     pub fn save_text_parts(&mut self, id: MessageId, readable: &[u8]) -> Result<()> {
-        let parsed = mail_mime::parse(readable);
-        self.write_body(
-            id,
-            readable,
-            &parsed.agent_text().text,
-            &parsed.attachments,
-            parsed.is_encrypted(),
-            false,
-        )
+        self.save_parsed(id, readable, false)
     }
 
-    fn write_body(
-        &mut self,
-        id: MessageId,
-        body: &[u8],
-        text: &str,
-        attachments: &[Attachment],
-        sealed: bool,
-        complete: bool,
-    ) -> Result<()> {
+    fn save_parsed(&mut self, id: MessageId, body: &[u8], complete: bool) -> Result<()> {
+        let parsed = mail_mime::parse(body);
+        let text = parsed.agent_text().text;
         let tx = self.write()?;
-        write_body(&tx, id, body, text, attachments, sealed, complete)?;
+        write_body(
+            &tx,
+            id,
+            body,
+            &text,
+            &parsed.attachments,
+            parsed.is_encrypted(),
+            complete,
+        )?;
+        if let Some(invitation) = &parsed.invitation {
+            meetings::note(&tx, id, invitation)?;
+        }
         tx.commit()?;
         Ok(())
     }
