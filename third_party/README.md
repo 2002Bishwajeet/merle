@@ -25,7 +25,7 @@ Why: textures share blocks of memory, and the published crate's setting lets tho
 
 Why: a window that nobody sees keeps its buffers, its depth texture and the images on the GPU until it closes. We drop them on request and make them again for the next frame. The device and the pipelines stay, as making those is slow.
 
-- `src/wgpu_renderer.rs`: `release_graphics`, `is_released` and `resume`, which gpui-pre-linux calls.
+- `src/wgpu_renderer.rs`: `release_graphics`, `is_released` and `resume`, which gpui-pre-linux calls. A new surface keeps the old one's transparency: the published `recover` can take an opaque one for transparent, which compiles every pipeline again.
 
 ## gpui-pre-apple 0.3.16
 
