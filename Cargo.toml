@@ -99,10 +99,16 @@ codegen-units = 1
 strip = "debuginfo"
 
 # Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into
-# many codegen units and without link-time optimisation, so rebuilds take seconds instead of minutes. CI keeps
-# the plain release profile.
+# many codegen units and without link-time optimisation, so rebuilds take seconds instead of minutes.
 [profile.ui]
 inherits = "release"
 lto = false
 incremental = true
 codegen-units = 256
+
+# CI's UI checks: the release build without what only makes it smaller. Fat LTO took their build from 3 minutes to
+# between 10 and 24.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
