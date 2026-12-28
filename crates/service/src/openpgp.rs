@@ -80,26 +80,26 @@ pub fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<Pu
 
 /// The keys a message can use now, as the composer, the approval card and the MCP server all
 /// resolve them.
-pub struct Usable {
+pub struct Usable<'k> {
     /// The sender's own key that signs.
-    pub signing: Option<PublicKey>,
+    pub signing: Option<&'k PublicKey>,
     /// The sender's own key that encrypts, for the copy they keep.
-    pub encryption: Option<PublicKey>,
+    pub encryption: Option<&'k PublicKey>,
     /// Each recipient's address, with the key it can be encrypted to.
     pub recipients: Vec<(String, Option<PublicKey>)>,
 }
 
 /// The keys for a message from `from` to `recipients`, where `own` are [`own_keys`].
-pub fn usable_keys<'a>(
+pub fn usable_keys<'k, 'a>(
     store: &Store,
-    own: &[PublicKey],
+    own: &'k [PublicKey],
     from: &str,
     recipients: impl IntoIterator<Item = &'a Address>,
-) -> Usable {
+) -> Usable<'k> {
     let now = SystemTime::now();
     Usable {
-        signing: own_signing_key(own, from, now).cloned(),
-        encryption: own_encryption_key(own, from, now).cloned(),
+        signing: own_signing_key(own, from, now),
+        encryption: own_encryption_key(own, from, now),
         recipients: recipients
             .into_iter()
             .map(|address| {
@@ -195,15 +195,14 @@ mod tests {
         .map(address);
         let own = own_keys(&store).unwrap();
         let usable = usable_keys(&store, &own, "ann@example.org", &recipients);
-        let found = |key: Option<PublicKey>| key.map(|key| key.fingerprint());
         assert_eq!(
             (
-                found(usable.signing),
-                found(usable.encryption),
+                usable.signing.map(PublicKey::fingerprint),
+                usable.encryption.map(PublicKey::fingerprint),
                 usable
                     .recipients
                     .into_iter()
-                    .map(|(_, key)| found(key))
+                    .map(|(_, key)| key.map(|key| key.fingerprint()))
                     .collect::<Vec<_>>()
             ),
             (

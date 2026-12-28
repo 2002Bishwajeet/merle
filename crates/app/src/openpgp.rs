@@ -592,22 +592,21 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
         .unwrap_or_default();
     let recipients = draft.to.iter().chain(&draft.cc);
     let usable = usable_keys(store, &own, &draft.from.email, recipients);
-    let fingerprint =
-        |key: Option<&PublicKey>| key.map_or_else(|| "no key".to_owned(), |key| key.fingerprint().0);
     let mut lines = Vec::new();
     if draft.sign {
-        lines.push(("Signed with", fingerprint(usable.signing.as_ref())));
+        let key = usable.signing.map(|key| key.fingerprint().0);
+        lines.push(("Signed with", key.unwrap_or_else(|| "no key".to_owned())));
     }
     if draft.encrypt {
         let to = usable
             .encryption
-            .map(|key| (draft.from.email.clone(), key))
+            .map(|key| (draft.from.email.clone(), key.fingerprint()))
             .into_iter()
             .chain(
                 usable
                     .recipients
                     .into_iter()
-                    .filter_map(|(email, key)| Some((email, key?))),
+                    .filter_map(|(email, key)| Some((email, key?.fingerprint()))),
             );
         let mut seen = Vec::new();
         for (email, key) in to {
@@ -616,7 +615,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
                     name: None,
                     email: email.clone(),
                 });
-                lines.push(("Encrypted to", format!("{shown}: {}", fingerprint(Some(&key)))));
+                lines.push(("Encrypted to", format!("{shown}: {}", key.0)));
                 seen.push(email);
             }
         }

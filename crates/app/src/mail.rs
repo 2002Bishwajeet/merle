@@ -458,7 +458,6 @@ pub struct Mail {
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
-    /// The files the waiting send carries, read off the UI thread.
     /// The files the waiting send carries, once all are read.
     pending_files: Option<Vec<ApprovalFile>>,
     /// How the waiting send would be signed and encrypted, read along with its files.
