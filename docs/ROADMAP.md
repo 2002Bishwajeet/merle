@@ -43,9 +43,11 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Autocrypt headers and key gossip | Thunderbird, Delta Chat | ✓ |
 | S/MIME: verify, decrypt, sign, encrypt; PKCS#12 import; correspondents' certificates (owner, 15 Dec 2026: Thunderbird parity) | Thunderbird, Apple Mail, Outlook | ✓ |
 | Find recipients' keys (WKD, then keys.openpgp.org) and key acceptance | Thunderbird | ✓ (#160; Thunderbird parity, owner 2026-12-15) |
-| Import from Thunderbird/Apple Mail accounts | Thunderbird | ✓ |
+| Import from Thunderbird/Apple Mail accounts | Thunderbird | ✓ (#830, mail files: mbox, Maildir, .eml; before the full launch) |
+| Spell check while writing | all | ✓ (#827; before the full launch) |
+| Print a message or save it as a PDF | all | ✓ (#828; before the full launch) |
 | Packaging: Flatpak, AppImage; macOS .app; Windows MSI; auto-update | all | ✓ |
-| Localisation | all | ✓ |
+| Localisation | all | ✓ (#829, #831, #832; before the full launch) |
 
 ## M3 — Mobile and web
 - Mobile: a Flutter app over the engine through `flutter_rust_bridge` (#393, ADR-0005).
