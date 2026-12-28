@@ -452,6 +452,10 @@ fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, St
 
 /// Whether closing the last window leaves the app running in the tray.
 pub fn keeps_running(cx: &App) -> bool {
+    #[cfg(feature = "driver")]
+    if crate::reopen::times().is_some() {
+        return true;
+    }
     cx.try_global::<Desktop>()
         .is_some_and(|desktop| desktop.keep_running && desktop.has_tray())
 }
