@@ -153,7 +153,9 @@ impl Invitation {
             organizer: event.organizer.as_ref().and_then(Property::person),
             guests: event.guests,
             repeats: match event.rule {
-                Some(rule) => Some(in_words(rule)),
+                Some(rule) => Some(in_words(rule, |until| {
+                    last_day(until, event.starts.as_ref(), &zones)
+                })),
                 None => event.repeats.then(|| "Repeats".to_owned()),
             },
             starts,
@@ -290,9 +292,7 @@ impl<'t> Property<'t> {
             return Some(Moment::At(Offset::UTC.to_timestamp(civil(utc)?).ok()?));
         }
         let at = civil(self.value)?;
-        let zone = self
-            .param("TZID")
-            .filter(|zone| !zone.is_empty() && zone.len() <= MAX_ID && !zone.contains(char::is_control));
+        let zone = self.zone();
         let known = zone.and_then(|id| match TimeZone::get(id) {
             Ok(zone) => Some(at.to_zoned_datetime(zone).ok()?.timestamp()),
             Err(_) => {
@@ -307,6 +307,23 @@ impl<'t> Property<'t> {
                 zone: zone.and_then(shown),
             },
         })
+    }
+
+    fn zone(&self) -> Option<&'t str> {
+        self.param("TZID")
+            .filter(|zone| !zone.is_empty() && zone.len() <= MAX_ID && !zone.contains(char::is_control))
+    }
+
+    /// What a clock shows at `utc` in the zone it names, which one of `zones` may describe.
+    fn clock(&self, utc: DateTime, zones: &[Zone<'_>]) -> Option<DateTime> {
+        let id = self.zone()?;
+        let at = Offset::UTC.to_timestamp(utc).ok()?;
+        if let Ok(zone) = TimeZone::get(id) {
+            return Some(at.to_zoned_datetime(zone).datetime());
+        }
+        let zone = zones.iter().find(|zone| zone.id == Some(id))?;
+        let near = zone.offset(utc)?.to_datetime(at);
+        Some(zone.offset(near)?.to_datetime(at))
     }
 
     /// The person a `mailto:` names.
@@ -585,9 +602,21 @@ fn weekday(text: &str) -> Option<(Option<i8>, Weekday)> {
     }
 }
 
-/// How often `rule` has the meeting, as far as a sentence can say it. The day of a meeting once a week is left out:
-/// the date says it, where the reader is.
-fn in_words(rule: &str) -> String {
+/// The day a rule's `until` is on where the meeting `starts`: it is written in UTC, often as the last second of that day.
+fn last_day(until: &str, starts: Option<&Property<'_>>, zones: &[Zone<'_>]) -> Option<Date> {
+    let there = until
+        .strip_suffix('Z')
+        .and_then(civil)
+        .and_then(|utc| starts?.clock(utc, zones));
+    match there {
+        Some(there) => Some(there.date()),
+        None => Date::strptime("%Y%m%d", until.get(..8)?).ok(),
+    }
+}
+
+/// How often `rule` has the meeting, as far as a sentence can say it, with the `last_day` of its end. The day of a
+/// meeting once a week is left out: the date says it, where the reader is.
+fn in_words(rule: &str, last_day: impl Fn(&str) -> Option<Date>) -> String {
     let rule = Rule::read(rule);
     let unit = match rule.every.to_ascii_uppercase().as_str() {
         "DAILY" if rule.days.is_empty() => "day",
@@ -619,9 +648,7 @@ fn in_words(rule: &str) -> String {
         }
         _ => None,
     };
-    let until = rule
-        .until
-        .and_then(|until| Date::strptime("%Y%m%d", until.get(..8)?).ok());
+    let until = rule.until.and_then(last_day);
     let end = match (rule.count, until) {
         (Some(1), _) => ", once".to_owned(),
         (Some(count), _) => format!(", {count} times"),
@@ -969,6 +996,44 @@ mod tests {
             ),
             (Some("Repeats"), None)
         );
+    }
+
+    #[test]
+    fn a_repeat_ends_on_the_day_it_does_where_the_meeting_is() {
+        let eastern = "BEGIN:VTIMEZONE\nTZID:Eastern Standard Time\n\
+             BEGIN:STANDARD\nDTSTART:16010101T020000\nTZOFFSETTO:-0500\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11\nEND:STANDARD\n\
+             BEGIN:DAYLIGHT\nDTSTART:16010101T020000\nTZOFFSETTO:-0400\nRRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3\nEND:DAYLIGHT\n\
+             END:VTIMEZONE\n";
+        for (starts, until, day) in [
+            (";TZID=America/New_York:20270601T140000", "20270630T035959Z", "29"),
+            (";TZID=America/New_York:20270601T140000", "20270630T040000Z", "30"),
+            (
+                ";TZID=Eastern Standard Time:20270601T140000",
+                "20270630T035959Z",
+                "29",
+            ),
+            (
+                ";TZID=Eastern Standard Time:20270601T140000",
+                "20270630T040000Z",
+                "30",
+            ),
+            (";TZID=Asia/Tokyo:20270601T090000", "20270629T145959Z", "29"),
+            (";TZID=Asia/Tokyo:20270601T080000", "20270628T230000Z", "29"),
+            (";TZID=America/New_York:20270601T140000", "20270629", "29"),
+            (
+                ";TZID=Mars Standard Time:20270601T140000",
+                "20270629T140000Z",
+                "29",
+            ),
+            (":20270601T140000Z", "20270629T140000Z", "29"),
+        ] {
+            let lines = format!("DTSTART{starts}\nRRULE:FREQ=WEEKLY;UNTIL={until}");
+            assert_eq!(
+                read(&calendar(eastern, &lines)).unwrap().repeats,
+                Some(format!("Every week, until {day} June 2027")),
+                "{starts} {until}"
+            );
+        }
     }
 
     #[test]

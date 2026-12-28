@@ -50,8 +50,8 @@ const SUGGESTIONS: usize = 8;
 const OPENED_AGAIN: Duration = Duration::from_secs(5);
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
-/// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
-const SNIPPETS_PER_BATCH: usize = 50;
+/// How many older bodies [`Mail::read_older_bodies`] parses between its writes to the store.
+const BODIES_PER_BATCH: usize = 50;
 /// How often the store is checked for what agents did over MCP, which runs in its own process:
 /// every [`AGENT_CHECK`] for [`AGENT_AWAKE`] after the last activity seen, else every
 /// [`AGENT_IDLE_CHECK`].
@@ -553,7 +553,7 @@ impl Mail {
             if let Err(error) = mail.store.forget_trashed_drafts() {
                 log::warn!("drafts moved to Trash weren't removed: {error}");
             }
-            mail.fill_owed_snippets(cx);
+            mail.read_older_bodies(cx);
             mail.save_owed_drafts(cx);
             mail.wake_snoozed(cx);
             mail.check_agents(cx);
@@ -1224,11 +1224,12 @@ impl Mail {
         })
     }
 
-    /// Fills, off the UI thread and on a connection of its own so the reader never waits for it,
-    /// the snippets of bodies stored before messages had one; then lists them. It pauses after
+    /// Reads, off the UI thread and on a connection of its own so the reader never waits for it, what bodies stored by
+    /// older versions still owe: the meetings they invite to, then their snippets. Then it shows them. It pauses after
     /// each batch to let the UI thread's writes in.
-    fn fill_owed_snippets(&self, cx: &mut Context<Self>) {
-        if !self.store.owes_snippets().unwrap_or(false) {
+    fn read_older_bodies(&self, cx: &mut Context<Self>) {
+        let owes = [self.store.owes_meetings(), self.store.owes_snippets()];
+        if !owes.into_iter().any(|owes| owes.unwrap_or(false)) {
             return;
         }
         let bodies = self.bodies.clone();
@@ -1238,25 +1239,28 @@ impl Mail {
             let mut store = match bodies.own_store() {
                 Ok(store) => store,
                 Err(error) => {
-                    log::warn!("snippets of older mail weren't filled: {error}");
+                    log::warn!("older mail wasn't read: {error}");
                     return filled;
                 }
             };
-            loop {
-                match store.fill_owed_snippets(SNIPPETS_PER_BATCH) {
-                    Ok(count) => {
-                        filled |= count > 0;
-                        if count < SNIPPETS_PER_BATCH {
-                            return filled;
+            for read in [Store::note_owed_meetings, Store::fill_owed_snippets] {
+                loop {
+                    match read(&mut store, BODIES_PER_BATCH) {
+                        Ok(count) => {
+                            filled |= count > 0;
+                            if count < BODIES_PER_BATCH {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!("older mail wasn't read: {error}");
+                            break;
                         }
                     }
-                    Err(error) => {
-                        log::warn!("snippets of older mail weren't filled: {error}");
-                        return filled;
-                    }
+                    timers.timer(BATCH_PAUSE).await;
                 }
-                timers.timer(BATCH_PAUSE).await;
             }
+            filled
         });
         cx.spawn(async move |this, cx| {
             if filling.await {
@@ -3651,7 +3655,7 @@ pub(crate) mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
         let mut store = Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
+        crate::demo::seed(&mut store, BODIES_PER_BATCH + 10).unwrap();
         store.forget_snippets().unwrap();
         drop(store);
         let snippets = |mail: &Mail| {

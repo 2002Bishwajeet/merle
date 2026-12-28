@@ -15,18 +15,22 @@ CREATE TABLE meetings (
     PRIMARY KEY (account_id, uid, occurrence, organizer, sender)
 ) WITHOUT ROWID;
 
--- The answers given to invitations, the newest last. One counts from when its `draft` is handed over to be sent;
+-- The invitations in bodies stored before now are still to be noted (`Store::note_owed_meetings`).
+INSERT INTO settings (name, value) VALUES ('meetings_owed', '0');
+
+-- The answers given to invitations, the newest last, each told to the `organizer` it names. One counts from when its `draft` is handed over to be sent;
 -- `draft` is NULL once it was.
 CREATE TABLE meeting_answers (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     uid TEXT NOT NULL,
     occurrence TEXT NOT NULL,
+    organizer TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     answer TEXT NOT NULL,
     draft INTEGER
 );
-CREATE INDEX meeting_answers_by_meeting ON meeting_answers (account_id, uid, occurrence);
+CREATE INDEX meeting_answers_by_meeting ON meeting_answers (account_id, uid, occurrence, organizer);
 -- As for kept_files: a REPLACE fires no delete trigger, so these run only when a draft goes.
 CREATE TRIGGER meeting_answer_sent AFTER DELETE ON drafts WHEN OLD.sending != 0 BEGIN
     UPDATE meeting_answers SET draft = NULL WHERE draft = OLD.id;

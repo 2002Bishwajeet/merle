@@ -476,7 +476,7 @@ mod tests {
 
     use super::*;
 
-    fn test_key() -> Key {
+    pub(crate) fn test_key() -> Key {
         TestKey.key().unwrap()
     }
 
