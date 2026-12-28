@@ -247,9 +247,13 @@ fn lengthen_library() {
     ONCE.call_once(|| component::_rust_i18n_extend(&Library, "component"));
 }
 
-/// `text` about a third longer, in accented letters and brackets, with its placeholders as they are.
+/// `text` about a third longer, in accented letters and brackets, with its placeholders as they are. What
+/// has no letters, as the comma of a number, stays.
 #[cfg(any(test, feature = "driver"))]
 fn lengthened(text: &str) -> String {
+    if !text.contains(char::is_alphabetic) {
+        return text.to_owned();
+    }
     let mut long = String::from("[");
     let mut rest = text;
     while let Some(start) = rest.find("%{") {
@@ -466,6 +470,7 @@ pub(crate) mod tests {
         let long = lengthened(text);
         assert_eq!(long, "[Ûp ţöö ðååţéé, çhééçķééð %{when}]");
         assert!(long.chars().count() * 4 >= text.len() * 5);
+        assert_eq!(lengthened(","), ",");
     }
 
     #[test]

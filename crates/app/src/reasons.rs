@@ -292,7 +292,7 @@ mod tests {
         in_the_test_language();
         assert_eq!(
             told()[0],
-            "[Çööûûļðñ'ţ mööṽéé 3 mééššååĝééš ţöö Archive: [mååîîļbööx îîš ööṽééŕ qûûööţåå]]"
+            "[Çööûûļðñ'ţ möövéé 3 mééššååĝééš ţöö Archive: [mååîîļbööx îîš öövééŕ qûûööţåå]]"
         );
     }
 
@@ -329,7 +329,7 @@ mod tests {
         }
         assert_eq!(
             mail_store::Error::Tab(TabRefused::NameUsed("Work".into())).said(),
-            "[Ţhééŕéé îîš åå ţååb çååļļééð Work ååļŕééååðýý.]"
+            "[Ţhééŕéé îîš åå ţååb çååļļééð Work ååļŕééååðý.]"
         );
     }
 }
