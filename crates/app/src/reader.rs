@@ -1403,6 +1403,13 @@ impl Reader {
         cx.notify();
     }
 
+    /// The tiles the viewport shows and those held, while a page is on screen.
+    #[cfg(test)]
+    pub(crate) fn tiles_held(&self) -> Option<(Range<u32>, Vec<u32>)> {
+        let page = self.page.as_ref()?;
+        Some((page.visible.clone(), page.tiles.keys().copied().collect()))
+    }
+
     /// Frees the tiles outside `kept` and paints those of it that aren't yet.
     fn keep_tiles(&mut self, kept: Range<u32>, cx: &mut Context<Self>) {
         let Some(page) = &mut self.page else {

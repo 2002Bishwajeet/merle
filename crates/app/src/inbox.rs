@@ -8766,6 +8766,54 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_minimised_window_lets_go_of_its_rows_and_page_and_has_the_page_back_unscrolled(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 200).await;
+        demo.run(cx, &|inbox, window, cx| {
+            select_first(inbox, window, cx);
+            inbox.show_selected(cx);
+        });
+        // By the end the message is marked read, the mail at rest and only the tiles in view are left.
+        for _ in 0..4 {
+            settle_card(cx, demo.window);
+            cx.executor().advance_clock(memory::QUIET);
+        }
+        settle_card(cx, demo.window);
+        demo.run(cx, &|inbox, _, cx| {
+            for row in [60, 120] {
+                assert!(inbox.message_at_row(row, cx).is_some());
+            }
+        });
+        let held = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let (visible, tiles) = inbox.reader.read(cx).tiles_held().expect("a page");
+                (inbox.list.read(cx).delegate().pages_held(), visible, tiles)
+            })
+        };
+        let second = Duration::from_secs(1);
+        cx.simulate_window_visibility_change(demo.window, WindowVisibility::Hidden);
+        cx.executor().advance_clock(memory::MINIMISED - second);
+        cx.run_until_parked();
+        let (pages, visible, tiles) = held(cx);
+        let in_view: Vec<u32> = visible.clone().collect();
+        assert!(!in_view.is_empty());
+        assert_eq!((pages, tiles), (vec![0, 1, 2], in_view), "before its time");
+
+        cx.executor().advance_clock(second);
+        cx.run_until_parked();
+        // Tests draw a hidden window too, which reads the rows in view again.
+        assert_eq!(held(cx), (vec![0], visible.clone(), Vec::new()), "minimised");
+
+        cx.simulate_window_visibility_change(demo.window, WindowVisibility::Visible);
+        settle_card(cx, demo.window);
+        let (_, shown, tiles) = held(cx);
+        assert_eq!(shown, visible);
+        assert!(visible.into_iter().all(|tile| tiles.contains(&tile)), "{tiles:?}");
+    }
+
+    #[gpui_kit::test]
     async fn mail_actions_and_the_search_change_nothing_while_settings_is_open(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         demo.run(cx, &select_first);

@@ -421,6 +421,14 @@ impl ThreadList {
         self.pages = Vec::new();
     }
 
+    /// The pages of rows held, in order.
+    #[cfg(test)]
+    pub(crate) fn pages_held(&self) -> Vec<usize> {
+        let mut pages: Vec<_> = self.pages.iter().map(|&(page, _)| page).collect();
+        pages.sort_unstable();
+        pages
+    }
+
     pub(crate) fn checked_count(&self) -> usize {
         self.checked.len()
     }
