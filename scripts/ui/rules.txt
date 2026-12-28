@@ -1,0 +1,112 @@
+# Rules (#163) on a demo account, which never syncs: Settings › Rules is empty; write a rule, which
+# asks for the folder it lacks; add a second one, turn it off and move it up; look at the menu and the
+# question before a rule is deleted. Then run the rules on the Inbox and take that back from the
+# toast. Light and dark at each step, at 1280x800, then the form at 900x700.
+seed 30
+wait-idle
+appearance light
+key ctrl-,
+click settings/Rules
+expect-label settings-title Rules
+expect add-rule-1
+expect-gone run-rules-1
+screenshot rules-01-empty-light.png
+appearance dark
+screenshot rules-01-empty-dark.png
+click add-rule-1
+type Reports
+click rule-condition-0-value
+type sender1@
+click add-condition
+click rule-condition-1-field
+wait 300
+screenshot rules-02-condition-menu-dark.png
+appearance light
+screenshot rules-02-condition-menu-light.png
+click rule-condition-1-field-5
+click rule-condition-1-attached
+click rule-condition-1-attached-1
+wait 300
+click finish-rule
+wait-idle
+expect rule-error
+screenshot rules-03-no-folder-light.png
+appearance dark
+screenshot rules-03-no-folder-dark.png
+click rule-action-0-folder
+click rule-action-0-folder-Archive
+click add-action
+click rule-action-1-deed
+click rule-action-1-deed-4
+click rule-action-1-tag
+type reports
+wait 300
+screenshot rules-04-form-dark.png
+appearance light
+screenshot rules-04-form-light.png
+click finish-rule
+wait-idle
+expect rule-1
+expect settings-saved
+click add-rule-1
+type Large files
+click rule-condition-0-field
+click rule-condition-0-field-4
+click rule-condition-0-value
+type 10 MB
+click rule-action-0-deed
+click rule-action-0-deed-3
+click finish-rule
+wait-idle
+expect-gone rule-error
+expect rule-2
+click rule-on-2
+click rule-menu-2
+wait 300
+expect delete-rule-2
+screenshot rules-05-menu-light.png
+appearance dark
+screenshot rules-05-menu-dark.png
+click raise-rule-2
+wait 300
+screenshot rules-06-list-dark.png
+appearance light
+screenshot rules-06-list-light.png
+click rule-menu-2
+click delete-rule-2
+wait 500
+expect dialog
+screenshot rules-07-delete-light.png
+appearance dark
+screenshot rules-07-delete-dark.png
+key escape
+wait 500
+expect rule-2
+click run-rules-1
+wait 300
+screenshot rules-08-run-menu-dark.png
+appearance light
+screenshot rules-08-run-menu-light.png
+click run-rules-1-1
+wait-idle
+wait 500
+expect undo
+screenshot rules-09-ran-light.png
+appearance dark
+screenshot rules-09-ran-dark.png
+click undo
+wait-idle
+wait 500
+expect-gone undo
+screenshot rules-10-undone-dark.png
+resize 900x700
+wait-idle
+key ctrl-,
+click settings/Rules
+click rule-menu-1
+click edit-rule-1
+wait 300
+expect finish-rule
+screenshot rules-11-900x700-form-dark.png
+appearance light
+screenshot rules-11-900x700-form-light.png

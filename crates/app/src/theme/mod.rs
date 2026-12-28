@@ -838,6 +838,11 @@ pub fn category_name_width() -> Rems {
     rems(320. / REM_SIZE)
 }
 
+/// The least a text field of a rule gets beside its menus: with less room it wraps under them.
+pub fn rule_value_width() -> Rems {
+    rems(160. / REM_SIZE)
+}
+
 /// The least of the approval card the HTML an agent asks to send gets: past it the card scrolls.
 pub fn agent_preview_min_height() -> Rems {
     rems(280. / REM_SIZE)
