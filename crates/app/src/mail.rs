@@ -4703,16 +4703,7 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
-        let heard = Rc::new(RefCell::new(Vec::new()));
-        cx.update(|cx| {
-            let heard = heard.clone();
-            cx.subscribe(&mail, move |_, event: &MailEvent, _| {
-                if let MailEvent::Problem(problem) = event {
-                    heard.borrow_mut().push(problem.clone());
-                }
-            })
-            .detach();
-        });
+        let heard = problems(&mail, cx);
         let to_trash = Action::Move {
             messages: messages(1),
             to: "Trash".into(),
@@ -4747,6 +4738,21 @@ pub(crate) mod tests {
         );
     }
 
+    /// Every problem `mail` announces from now on.
+    fn problems(mail: &Entity<Mail>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let heard = heard.clone();
+            cx.subscribe(mail, move |_, event: &MailEvent, _| {
+                if let MailEvent::Problem(problem) = event {
+                    heard.borrow_mut().push(problem.clone());
+                }
+            })
+            .detach();
+        });
+        heard
+    }
+
     fn messages(count: u32) -> Messages {
         Messages {
             mailbox: "INBOX".into(),
@@ -4755,8 +4761,10 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_refused_flag_change_says_what_it_would_have_done() {
+    #[gpui_kit::test]
+    async fn a_refused_flag_change_says_what_it_would_have_done(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let heard = problems(&mail, cx);
         let error = Error::Protocol("NO".into());
         let flag = |mode, flags| Action::Flag {
             messages: messages(2),
@@ -4771,11 +4779,19 @@ pub(crate) mod tests {
             flagged: true,
             ..engine::Flags::default()
         };
+        let refused =
+            [flag(StoreMode::Remove, seen), flag(StoreMode::Add, flagged)].map(|action| SyncEvent::Refused {
+                summary: action.refusal(&error),
+                action,
+                error: Error::Protocol("NO".into()),
+            });
+        mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            let reports = refused.map(|event| Report::Sync(account, event));
+            mail.receive(reports.into(), cx);
+        });
         assert_eq!(
-            [
-                flag(StoreMode::Remove, seen).refusal(&error),
-                flag(StoreMode::Add, flagged).refusal(&error),
-            ],
+            heard.take(),
             [
                 "Couldn't mark 2 messages as unread: the server refused",
                 "Couldn't star 2 messages: the server refused",
