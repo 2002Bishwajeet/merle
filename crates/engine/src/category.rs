@@ -399,11 +399,18 @@ type Copies = Vec<(Uid, MessageId)>;
 /// Fetches what each of `lacking` lacks and files it. One the server doesn't give it for is filed
 /// by what is stored. All are messages of the account `imap` is logged in to. Only a lost
 /// connection, a refused login, a busy server or a store error stops it, leaving the rest due.
+/// Adds each message filed to `filed`, which counts them even when it stops early.
 pub async fn file_lacking(
     imap: &mut impl ImapSession,
     store: &mut impl CategoryStore,
     lacking: Vec<Lacking>,
+    filed: &mut usize,
 ) -> Result<()> {
+    let mut file = |store: &mut _, message, header| -> Result<()> {
+        CategoryStore::file(store, message, header)?;
+        *filed += 1;
+        Ok(())
+    };
     let mut by_mailbox: Vec<(Mailbox, Copies)> = Vec::new();
     for lacking in lacking {
         match lacking {
@@ -411,7 +418,7 @@ pub async fn file_lacking(
                 Err(error) if error.ends_session() || matches!(error, Error::Store(_)) => {
                     return Err(error);
                 }
-                Ok(_) | Err(_) => store.file(message, None)?,
+                Ok(_) | Err(_) => file(store, message, None)?,
             },
             Lacking::Header(message) => match store.copy_of(message)? {
                 Some((_, mailbox, uid)) => {
@@ -420,7 +427,7 @@ pub async fn file_lacking(
                         None => by_mailbox.push((mailbox, vec![(uid, message)])),
                     }
                 }
-                None => store.file(message, None)?,
+                None => file(store, message, None)?,
             },
         }
     }
@@ -432,7 +439,7 @@ pub async fn file_lacking(
         };
         for (uid, message) in copies {
             let found = headers.iter().position(|header| header.uid == uid);
-            store.file(message, found.map(|at| headers.swap_remove(at).envelope))?;
+            file(store, message, found.map(|at| headers.swap_remove(at).envelope))?;
         }
     }
     Ok(())

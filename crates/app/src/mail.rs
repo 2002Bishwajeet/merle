@@ -33,16 +33,17 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
-use crate::gravatar::Gravatar;
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
-use crate::profile::{Passwords, Profile};
+use crate::profile::Profile;
 use crate::smime;
 
 mod google_photo;
+mod on_gravatar;
 
 use google_photo::Ask;
+use on_gravatar::OnGravatar;
 
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
@@ -154,6 +155,8 @@ pub struct AccountState {
     pub(crate) photo_from_google: bool,
     /// The user went to Google to change the photo there and hasn't come back yet.
     photo_changing: bool,
+    /// What gravatar.com last answered for the account; [`AccountState::on_gravatar`] says whether it holds.
+    gravatar: Option<OnGravatar>,
     worker: Option<Worker>,
     /// Waiting for the keyring to give the password that starts its stopped sync again.
     restarting: bool,
@@ -191,6 +194,15 @@ impl AccountState {
         let name = self.account.name.clone().or(sender);
         name.filter(|name| !name.is_empty())
             .unwrap_or_else(|| self.email())
+    }
+
+    /// The name others see on the account's mail, or its address when it goes out without one.
+    pub(crate) fn seen_as(&self) -> String {
+        let sender = self.account.identities.default_identity();
+        sender
+            .name
+            .filter(|name| !name.is_empty())
+            .unwrap_or(sender.email)
     }
 
     /// How far a fetch is, or that a check the user asked for is under way.
@@ -661,17 +673,10 @@ impl Mail {
     /// [`Mail::credential`] for the `secret` the keyring keeps for `account`, where a refresh
     /// token the provider rotates replaces it.
     fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
-        let (passwords, host, username) = (
-            self.profile.passwords.clone(),
-            account.host.clone(),
-            account.username.clone(),
-        );
         Ok(match self.credential(account, secret)? {
-            Credential::OAuth(grant) => Credential::OAuth(grant.kept_by(Arc::new(RotatedToken {
-                passwords,
-                host,
-                username,
-            }))),
+            Credential::OAuth(grant) => {
+                Credential::OAuth(self.profile.passwords.clone().keep_rotated(account, grant))
+            }
             password => password,
         })
     }
@@ -976,6 +981,7 @@ impl Mail {
             let password = self.profile.passwords.get(&account.host, &account.username);
             let photo = self.store.account_photo(id).ok().flatten();
             let photo = photo.and_then(|png| Photo::decode(&png));
+            let gravatar = self.store.gravatar_answer(id).ok().flatten();
             self.accounts.push(AccountState {
                 account,
                 status: Status::NoPassword,
@@ -987,6 +993,7 @@ impl Mail {
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
                 photo_changing: false,
+                gravatar: gravatar.map(OnGravatar::kept),
                 photo,
                 worker: None,
                 restarting: false,
@@ -1700,6 +1707,12 @@ impl Mail {
         Some(&self.account(account)?.identities)
     }
 
+    /// Whether `account` has a name only this computer sees.
+    pub(crate) fn named_here(&self, account: AccountId) -> bool {
+        self.account(account)
+            .is_some_and(|account| account.name.is_some())
+    }
+
     fn account(&self, account: AccountId) -> Option<&Account> {
         let state = self.accounts.iter().find(|state| state.account.id == account)?;
         Some(&state.account)
@@ -2136,7 +2149,9 @@ impl Mail {
         })
     }
 
-    /// Calls `account` `name`, or by its address when `name` is blank. Sync goes on as it was.
+    /// Has `account` send its mail as `name`, or as its address when `name` is blank. A name only this
+    /// computer saw goes, so the address tells accounts apart that send as the same person. Sync goes on
+    /// as it was.
     pub fn rename_account(
         &mut self,
         account: AccountId,
@@ -2146,7 +2161,12 @@ impl Mail {
         self.change_account(
             account,
             |account| {
-                account.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                let mut identity = account.identities.default_identity();
+                let email = identity.email.clone();
+                identity.name = name;
+                account.identities.replace(&email, identity);
+                account.name = None;
                 Ok(())
             },
             cx,
@@ -2266,11 +2286,6 @@ impl Mail {
         })
     }
 
-    /// Asks gravatar.com for the pictures of accounts.
-    pub(crate) fn gravatar(&self) -> Gravatar {
-        self.profile.gravatar.clone()
-    }
-
     pub fn remove_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
         self.store
             .set_account_photo(account, None)
@@ -2338,9 +2353,13 @@ impl Mail {
         let AccountState {
             account: removed,
             photo,
+            gravatar,
             ..
         } = self.accounts.remove(index);
-        if let Some(photo) = photo {
+        for photo in [photo, gravatar.and_then(|answered| answered.photo)]
+            .into_iter()
+            .flatten()
+        {
             photo.drop_images(cx);
         }
         self.removing.insert(account);
@@ -2497,6 +2516,7 @@ impl Mail {
                     photo: None,
                     photo_from_google: false,
                     photo_changing: false,
+                    gravatar: None,
                     worker: None,
                     restarting: false,
                     opened: HashMap::new(),
@@ -2946,24 +2966,6 @@ struct CancelOnDrop(oauth::CancelSignIn);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
-    }
-}
-
-/// Saves a refresh token the provider rotated in the keyring, where the old one was.
-struct RotatedToken {
-    passwords: Passwords,
-    host: String,
-    username: String,
-}
-
-impl oauth::RefreshKeeper for RotatedToken {
-    fn keep(&self, refresh_token: &Secret) {
-        if let Err(error) = self
-            .passwords
-            .set(&self.host, &self.username, refresh_token.expose())
-        {
-            log::warn!("{error}");
-        }
     }
 }
 
@@ -3788,9 +3790,12 @@ pub(crate) mod tests {
             id: AccountId(8),
             ..account.clone()
         };
+        let personal = Account {
+            name: Some("Personal".into()),
+            ..account.clone()
+        };
         mail.update(cx, |mail, cx| {
-            mail.save_account(account.clone(), "old".into(), cx).unwrap();
-            mail.rename_account(account.id, "Personal", cx).unwrap();
+            mail.save_account(personal, "old".into(), cx).unwrap();
             mail.save_identity(account.id, None, work.clone(), cx).unwrap();
             let edited = Account {
                 name: None,

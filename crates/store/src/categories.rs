@@ -660,7 +660,9 @@ mod tests {
             .collect();
         let mut imap = server.session();
         imap.login("ada", "secret").await.unwrap();
-        file_lacking(&mut imap, &mut store, round.lacking).await.unwrap();
+        file_lacking(&mut imap, &mut store, round.lacking, &mut 0)
+            .await
+            .unwrap();
         assert_eq!(store.file_due(ACCOUNT, 10).unwrap(), Filed::default());
         let categories = messages.iter().map(|&message| store.category(message).unwrap());
         (messages.len(), categories.collect())

@@ -431,6 +431,38 @@ async fn training_as_good_survives_a_junk_taken_back() {
 }
 
 #[tokio::test]
+async fn training_as_junk_survives_a_move_of_the_filter_the_server_refused() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    store.learn_junk_marks(ACCOUNT).unwrap();
+    let again = arrives(&server, store, &raw("junk1", "shop@pills.example", "", PILLS)).await;
+    server.fail_next("move_messages", Error::Protocol("NO [NOPERM]".into()));
+    let replayed = replay(&mut session(&server).await, store, ACCOUNT).await;
+    assert_eq!((again, replayed.refused.len()), (1, 1));
+    assert_eq!(arrives(&server, store, &new_junk()).await, 1);
+}
+
+#[tokio::test]
+async fn training_as_good_survives_a_junk_of_two_copies_taken_back() {
+    let mut moved = Vec::new();
+    for replayed in [false, true] {
+        let (server, mut fixture) = trained().await;
+        let store = &mut fixture.store;
+        let second = raw("good20", "bob@example.com", "", LUNCH);
+        assert_eq!(arrives(&server, store, &second).await, 0);
+        let undo = store.queue(ACCOUNT, &mark("INBOX", [20, 21], true)).unwrap();
+        if replayed {
+            sync(&server, store).await;
+            store.learn_junk_marks(ACCOUNT).unwrap();
+        }
+        let left = count(store, "INBOX");
+        store.undo(&undo).unwrap();
+        moved.push((left, arrives(&server, store, &new_junk()).await));
+    }
+    assert_eq!(moved, [(9, 1), (9, 1)]);
+}
+
+#[tokio::test]
 async fn undoing_a_mark_puts_the_earlier_keyword_back_here_and_on_the_server() {
     let mut found = Vec::new();
     for replayed in [false, true] {
