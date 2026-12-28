@@ -208,7 +208,7 @@ impl Store {
         Ok(report)
     }
 
-    /// Makes the owner of imported mail, with the folders that deleting and archiving it need.
+    /// Makes the owner of imported mail, with the folders that archiving, deleting and marking it junk need.
     fn own_imported_mail(&mut self) -> Result<()> {
         let tx = self.write()?;
         tx.execute(
@@ -216,7 +216,11 @@ impl Store {
              VALUES (?1, '', 0, 'plain', '', 'import')",
             [IMPORTED.0],
         )?;
-        for (name, role) in [("Archive", MailboxRole::Archive), ("Trash", MailboxRole::Trash)] {
+        for (name, role) in [
+            ("Archive", MailboxRole::Archive),
+            ("Junk", MailboxRole::Junk),
+            ("Trash", MailboxRole::Trash),
+        ] {
             tx.execute(
                 "UPDATE mailboxes SET role = ?3 WHERE id = ?1 AND NOT EXISTS
                  (SELECT 1 FROM mailboxes WHERE account_id = ?2 AND role = ?3)",

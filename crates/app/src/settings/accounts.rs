@@ -61,20 +61,45 @@ impl SettingsScreen {
         let listed = accounts
             .iter()
             .map(|state| self.account_row(state, window, cx).into_any_element());
-        vec![Group::default().child(rows(listed.chain([Self::add_row(cx)]), cx))]
+        vec![Group::default().child(rows(
+            listed.chain([
+                Self::add_row(
+                    "settings-add-account",
+                    IconName::Plus,
+                    "Add account",
+                    SettingsEvent::AddAccount,
+                    cx,
+                ),
+                Self::add_row(
+                    "settings-import-mail",
+                    IconName::FolderInput,
+                    "Import mail\u{2026}",
+                    SettingsEvent::ImportMail,
+                    cx,
+                ),
+            ]),
+            cx,
+        ))]
     }
 
-    fn add_row(cx: &Context<Self>) -> AnyElement {
+    /// A row that brings more mail in, by asking for `event`.
+    fn add_row(
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        event: SettingsEvent,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let button = Button::new("settings-add-account")
+        let button = Button::new(id)
             .ghost()
             .mt(space.sm)
             .ml(-space.sm)
             .h(theme::accounts::settings_add_height())
             .px(space.sm)
             .rounded(theme::accounts::control_radius())
-            .accessibility_label("Add account")
+            .accessibility_label(label)
             .child(
                 h_flex()
                     .gap(space.md)
@@ -87,11 +112,11 @@ impl SettingsScreen {
                             .size(theme::accounts::settings_avatar())
                             .rounded(theme.radius_full())
                             .bg(theme.muted)
-                            .child(Icon::new(IconName::Plus)),
+                            .child(Icon::new(icon)),
                     )
-                    .child(div().text_role(TextRole::Label).child("Add account")),
+                    .child(div().text_role(TextRole::Label).child(label)),
             )
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::AddAccount)));
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)));
         h_flex().child(button).into_any_element()
     }
 

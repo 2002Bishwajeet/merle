@@ -267,6 +267,17 @@ fn imported_mail_belongs_to_no_account_and_queues_nothing() {
         },
     };
     store.queue(IMPORTED, &unread).unwrap();
+    let junk = Action::Junk {
+        messages: messages.clone(),
+        junk: true,
+    };
+    let marked = store.queue(IMPORTED, &junk).unwrap();
+    assert!(!self::messages(store, "Junk").is_empty());
+    store.undo(&marked).unwrap();
+    let messages = Messages {
+        uids: self::messages(store, "Inbox").remove(0).uid.into_iter().collect(),
+        ..messages
+    };
     let trashed = store.queue(IMPORTED, &Action::Trash { messages }).unwrap();
     assert_eq!(store.next_action(IMPORTED).unwrap(), None);
     assert_eq!(store.message_count(folder(store, "Trash")).unwrap(), 1);

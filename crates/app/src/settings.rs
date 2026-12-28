@@ -100,6 +100,7 @@ pub(crate) fn show_keys(cx: &App) -> bool {
 pub enum SettingsEvent {
     Close,
     AddAccount,
+    ImportMail,
     EditAccount(AccountId),
     /// Do what ends the account's trouble.
     FixAccount(AccountId, Fix),

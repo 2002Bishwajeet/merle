@@ -3,6 +3,7 @@
 //! (SPEC §3.3–3.6).
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -41,7 +42,7 @@ use gpui_kit::{
     list, point, prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
-use mail_store::{AgentSend, Departure, FormerCategory, Order, Store, StoredMessage, ThreadRow};
+use mail_store::{AgentSend, Departure, FormerCategory, IMPORTED, Order, Store, StoredMessage, ThreadRow};
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
@@ -50,11 +51,12 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip, ToastMessage,
-    ToolbarButton, dismiss_undo_toast, mark, status_toast, toast_text, undo_toast, with_message, with_offer,
-    wordmark,
+    Avatar, Count, DraggedIn, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip,
+    TakesFiles, ToastMessage, ToolbarButton, dismiss_undo_toast, mark, on_files, status_toast, toast_text,
+    undo_toast, with_message, with_offer, wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
+use crate::import_dialog;
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::meeting::{self, Card};
 use crate::memory;
@@ -113,6 +115,8 @@ actions!(
         SearchOnServer,
         OpenPalette,
         AddAccount,
+        /// Brings in the mail another app keeps in files.
+        ImportMail,
         FocusMessageList,
         NewMessage,
         Reply,
@@ -447,6 +451,8 @@ pub struct Inbox {
     /// the drop saves it.
     dragging_list: Option<u32>,
     account_button: FocusHandle,
+    /// Files another app's drag holds over the window, to import the mail in them.
+    dragged_in: DraggedIn,
     /// Gives back what the window draws with, while it is hidden.
     hidden: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -594,6 +600,7 @@ impl Inbox {
             one_pane: false,
             dragging_list: None,
             account_button: cx.focus_handle(),
+            dragged_in: None,
             hidden: None,
             _subscriptions: subscriptions,
         };
@@ -1322,10 +1329,12 @@ impl Inbox {
             uid,
         };
         let sender_email = shown.from.first().map(|from| from.email.clone());
-        let loads_remote_content = sender_email.as_deref().is_some_and(|email| {
-            let store = self.mail.read(cx).store();
-            store.loads_remote_content(email).unwrap_or(false)
-        });
+        let imported = account == IMPORTED;
+        let loads_remote_content = !imported
+            && sender_email.as_deref().is_some_and(|email| {
+                let store = self.mail.read(cx).store();
+                store.loads_remote_content(email).unwrap_or(false)
+            });
         let junk = self.looks_like_junk(key, cx);
         let mut message = OpenMessage {
             key,
@@ -1347,7 +1356,7 @@ impl Inbox {
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
-            load_pictures: self.mail.read(cx).settings().load_pictures,
+            load_pictures: !imported && self.mail.read(cx).settings().load_pictures,
             junk,
             draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
@@ -1518,10 +1527,14 @@ impl Inbox {
         let parsing = cx.background_spawn(async move {
             match bodies.open(message) {
                 Ok(Some(readable)) => {
-                    let parsed = Parsed {
+                    let mut parsed = Parsed {
                         trust: Some(readable.trust),
                         ..Body::read(&readable.raw, readable.message)
                     };
+                    // No account here gets that sender's mail.
+                    if key.account == IMPORTED {
+                        parsed.unsubscribe = None;
+                    }
                     (parsed, readable.raw)
                 }
                 Ok(None) => (
@@ -1756,6 +1769,16 @@ impl Inbox {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
+    /// Opens the dialog that imports the mail in `paths`, or asks where it is.
+    fn import_mail(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let opener = match (self.setup(), &self.settings) {
+            (Some(page), _) => page.focus_handle(cx),
+            (None, Some(settings)) => settings.focus_handle(cx),
+            (None, None) => self.list.focus_handle(cx),
+        };
+        import_dialog::open(self.mail.clone(), paths, &opener, window, cx);
+    }
+
     /// Focuses the account page or the settings when they are open, else the message list.
     fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.setup() {
@@ -1785,6 +1808,7 @@ impl Inbox {
             |this, _, event: &SettingsEvent, window, cx| match *event {
                 SettingsEvent::Close => this.close_settings(window, cx),
                 SettingsEvent::AddAccount => this.add_account(&AddAccount, window, cx),
+                SettingsEvent::ImportMail => this.import_mail(Vec::new(), window, cx),
                 SettingsEvent::EditAccount(account) => {
                     this.open_account_page(Purpose::Edit(account), window, cx);
                 }
@@ -2985,13 +3009,17 @@ impl Inbox {
             return;
         }
         let messages = counted_messages(count);
+        let places = match doomed.iter().all(|(account, _)| *account == IMPORTED) {
+            true => "this computer",
+            false => "the server and from this computer",
+        };
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
             alert
                 .title(format!("{verb}?"))
                 .description(format!(
-                    "{messages} will be deleted from the server and from this computer. This can't be undone."
+                    "{messages} will be deleted from {places}. This can't be undone."
                 ))
                 .ok_text(verb)
                 .ok_variant(ButtonVariant::Danger)
@@ -3058,7 +3086,10 @@ impl Inbox {
     /// Marks `targets` as junk and moves them to Junk, or as not junk and moves those in Junk to
     /// the Inbox. The junk filter learns from it.
     fn mark_junk(&mut self, targets: Vec<Target>, junk: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let from_junk = targets.iter().any(|(row, ..)| self.holds_junk(row.mailbox));
+        // Imported mail has no Inbox to go back to.
+        let from_junk = targets
+            .iter()
+            .any(|(row, account, _)| *account != IMPORTED && self.holds_junk(row.mailbox));
         let done = match (junk, from_junk) {
             (true, _) => "Moved to Junk",
             (false, true) => "Moved to Inbox",
@@ -3432,13 +3463,14 @@ impl Inbox {
             .current_mailbox()
             .and_then(|current| self.account_of(current))
             .map(|mailbox| mailbox.account);
-        shown.or_else(|| {
-            self.mail
-                .read(cx)
-                .accounts()
-                .first()
-                .map(|state| state.account.id)
-        })
+        self.writes_from(shown, cx)
+    }
+
+    /// `account`, or the first one where it can't send: imported mail is in none that can.
+    fn writes_from(&self, account: Option<AccountId>, cx: &App) -> Option<AccountId> {
+        let accounts = self.mail.read(cx).accounts();
+        let sends = accounts.iter().find(|state| Some(state.account.id) == account);
+        sends.or(accounts.first()).map(|state| state.account.id)
     }
 
     /// Opens a new message in the place of what is shown, Settings and the account page included,
@@ -3478,17 +3510,16 @@ impl Inbox {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
         };
+        let Some(account) = self.writes_from(Some(key.account), cx) else {
+            return;
+        };
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        if let Some(draft) = mail.draft_for(key.account, Some((message, answer))) {
+        if let Some(draft) = mail.draft_for(account, Some((message, answer))) {
             self.open_compose(draft, window, cx);
             return;
         }
-        let Some(state) = mail
-            .accounts()
-            .iter()
-            .find(|state| state.account.id == key.account)
-        else {
+        let Some(state) = mail.accounts().iter().find(|state| state.account.id == account) else {
             return;
         };
         let identities = state.account.identities.clone();
@@ -3520,7 +3551,7 @@ impl Inbox {
                 match prepared {
                     Ok((draft, encrypted)) => {
                         let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
-                        let mut draft = compose::local_draft(id, key.account, Some((message, answer)), draft);
+                        let mut draft = compose::local_draft(id, account, Some((message, answer)), draft);
                         draft.encrypt = encrypted;
                         draft.sign = encrypted;
                         this.open_compose(draft, window, cx);
@@ -3873,7 +3904,7 @@ impl Inbox {
             .store()
             .uids(folder.id)
             .map_or(0, |uids| uids.len());
-        let description = delete_folder_warning(count);
+        let description = delete_folder_warning(count, folder.account);
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, name) = (this.clone(), folder.name.clone());
@@ -3928,6 +3959,7 @@ impl Inbox {
         };
         entries.push(Entry::action(do_not_disturb, ToggleDoNotDisturb));
         entries.push(Entry::action("Add an account", AddAccount));
+        entries.push(Entry::action("Import mail from another app", ImportMail));
         if self.settings.is_none() {
             entries.push(Entry::action("Settings", OpenSettings));
         }
@@ -4136,26 +4168,7 @@ impl Inbox {
                 .collect();
             let rows = folders
                 .iter()
-                .map(|mailbox| {
-                    let (id, place) = (mailbox.id, Place::Mailbox(mailbox.id));
-                    let label = mailbox.label();
-                    let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-                        let rows = match dragged.marked {
-                            true => this
-                                .list
-                                .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
-                            false => vec![dragged.row.clone()],
-                        };
-                        this.move_dragged(rows, id, window, cx);
-                    });
-                    MailboxRow::new(label.clone(), mailbox.icon())
-                        .id(SharedString::from(format!("{email}/{label}")))
-                        .count(sidebar_count(mailbox.role, mailbox.unread, mailbox.total))
-                        .active(shown(place))
-                        .on_drop(drop)
-                        .item(cx)
-                        .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
-                })
+                .map(|mailbox| Self::sidebar_row(mailbox, &email, shown(Place::Mailbox(mailbox.id)), cx))
                 .collect();
             let inbox = folders
                 .iter()
@@ -4201,6 +4214,16 @@ impl Inbox {
                     .children(line)
                     .child(SidebarBlock::Menu(Box::new(menu))),
             );
+        }
+        let imported: Vec<_> = self
+            .mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.account == IMPORTED && (mailbox.role.is_none() || mailbox.total > 0))
+            .map(|mailbox| Self::sidebar_row(mailbox, "imported", shown(Place::Mailbox(mailbox.id)), cx))
+            .collect();
+        if !imported.is_empty() {
+            let menu = SidebarMenu::new().children(imported);
+            groups.push(SidebarGroup::new("Imported").child(SidebarBlock::Menu(Box::new(menu))));
         }
         if !local.is_empty() {
             let menu = SidebarMenu::new().children(local);
@@ -4286,6 +4309,35 @@ impl Inbox {
                     .vertical_scrollbar(&folders),
             )
             .child(div().flex_shrink_0().p(space.md).child(settings))
+    }
+
+    /// The row of `mailbox`, one of `owner`'s, that shows it and takes the mail dropped on it.
+    fn sidebar_row(
+        mailbox: &MailboxEntry,
+        owner: &str,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> SidebarMenuItem {
+        let id = mailbox.id;
+        let label = mailbox.label();
+        let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
+            let rows = match dragged.marked {
+                true => this
+                    .list
+                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+                false => vec![dragged.row.clone()],
+            };
+            this.move_dragged(rows, id, window, cx);
+        });
+        MailboxRow::new(label.clone(), mailbox.icon())
+            .id(SharedString::from(format!("{owner}/{label}")))
+            .count(sidebar_count(mailbox.role, mailbox.unread, mailbox.total))
+            .active(active)
+            .on_drop(drop)
+            .item(cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select(Place::Mailbox(id), window, cx);
+            }))
     }
 
     /// While Settings is open, the sidebar lists its areas under a way back to the mail
@@ -5553,6 +5605,10 @@ impl Inbox {
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_agent_scroll(window, cx);
+        // The drag left the window again.
+        if !cx.has_active_drag() {
+            self.dragged_in = None;
+        }
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         let onboarding = self.onboarding.clone().filter(|_| self.shows_mail());
@@ -5612,12 +5668,34 @@ impl Render for Inbox {
                 .border_1()
                 .border_color(theme.ring)
         });
+        let drop_edge = self.dragged_in.as_ref().map(|_| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.drop_target)
+                .border_1()
+                .border_color(theme.primary)
+                .text_role(TextRole::Label)
+                .child("Drop to import mail")
+        });
         v_flex()
+            .relative()
+            // Files dropped on a message being written are attached to it.
+            .map(|shell| match self.compose {
+                None => on_files(shell, cx),
+                Some(_) => shell,
+            })
             .key_context(WINDOW_KEY_CONTEXT)
             .child(use_probe(self.mail.downgrade()))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
+            .on_action(cx.listener(|this, _: &ImportMail, window, cx| {
+                this.import_mail(Vec::new(), window, cx);
+            }))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(|this, _: &CheckForMail, _, cx| {
                 this.mail.update(cx, Mail::check_mail);
@@ -5802,7 +5880,18 @@ impl Render for Inbox {
                             }),
                     ),
             )
+            .children(drop_edge)
             .into_any_element()
+    }
+}
+
+impl TakesFiles for Inbox {
+    fn dragged_in(&mut self) -> &mut DraggedIn {
+        &mut self.dragged_in
+    }
+
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_mail(paths, window, cx);
     }
 }
 
@@ -6039,7 +6128,8 @@ impl SidebarItem for SidebarBlock {
 }
 
 fn mailboxes(mail: &mut Mail) -> Vec<MailboxEntry> {
-    let accounts: Vec<_> = mail.accounts().iter().map(|state| state.account.id).collect();
+    let accounts = mail.accounts().iter().map(|state| state.account.id);
+    let accounts: Vec<_> = accounts.chain([IMPORTED]).collect();
     let mut entries = Vec::new();
     for account in accounts {
         let listed = mail.store().mailboxes_with_unread(account).unwrap_or_default();
@@ -6062,6 +6152,7 @@ fn mailboxes(mail: &mut Mail) -> Vec<MailboxEntry> {
                             store.message_count(id).unwrap_or_default()
                                 + store.count_drafts_kept_here(account).unwrap_or_default()
                         }
+                        _ if account == IMPORTED => store.message_count(id).unwrap_or_default(),
                         _ => 0,
                     },
                     name: mailbox.name,
@@ -6119,9 +6210,13 @@ fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
     (listed + gone) as f32 - (first + at) as f32
 }
 
-fn delete_folder_warning(count: usize) -> String {
+fn delete_folder_warning(count: usize, account: AccountId) -> String {
     let messages = counted_messages(count);
-    format!("The folder and its {messages} are deleted from the server. This can't be undone.")
+    let place = match account {
+        IMPORTED => "this computer",
+        _ => "the server",
+    };
+    format!("The folder and its {messages} are deleted from {place}. This can't be undone.")
 }
 
 #[cfg(test)]
@@ -6551,8 +6646,8 @@ mod tests {
 
     #[test]
     fn deleting_a_folder_counts_its_messages_in_the_singular_or_plural() {
-        assert!(delete_folder_warning(1).contains("its 1 message are"));
-        assert!(delete_folder_warning(2).contains("its 2 messages are"));
+        assert!(delete_folder_warning(1, AccountId(1)).contains("its 1 message are"));
+        assert!(delete_folder_warning(2, AccountId(1)).contains("its 2 messages are"));
     }
 
     struct Probe {
