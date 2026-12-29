@@ -36,7 +36,7 @@ use tokio::net::windows::named_pipe::ServerOptions;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::{Desktop, Notice, Request, TrayState, unread_label, update_tray};
+use super::{Desktop, Notice, Request, TrayState, pause_label, pause_request, unread_label, update_tray};
 
 const APP_NAME: &str = "Merle";
 /// The AppUserModelID toasts show under. An unpackaged app has none until it registers one, and
@@ -51,6 +51,7 @@ const TRAY_ICON: &[u8] = include_bytes!("../../../../docs/brand/icons/merle-32.p
 
 const OPEN: &str = "open";
 const QUIET: &str = "quiet";
+const PAUSE: &str = "pause";
 const KEEP_RUNNING: &str = "keep-running";
 const QUIT: &str = "quit";
 
@@ -417,10 +418,11 @@ async fn serve(name: &str, requests: &Sender<Request>) {
     }
 }
 
-/// The tray icon and the menu items whose checkmarks follow the settings.
+/// The tray icon and the menu items that follow the settings.
 pub(super) struct Tray {
     icon: TrayIcon,
     quiet: CheckMenuItem,
+    pause: MenuItem,
     keep_running: CheckMenuItem,
     /// The settings as last shown, for the menu handler to negate: it can't reach [`Desktop`].
     switches: Arc<Switches>,
@@ -429,17 +431,20 @@ pub(super) struct Tray {
 #[derive(Default)]
 struct Switches {
     quiet: AtomicBool,
+    paused: AtomicBool,
     keep_running: AtomicBool,
 }
 
 impl Tray {
     fn new(switches: Arc<Switches>) -> Result<Tray, String> {
         let quiet = CheckMenuItem::with_id(QUIET, "Do not disturb", true, false, None);
+        let pause = MenuItem::with_id(PAUSE, pause_label(false), true, None);
         let keep_running = CheckMenuItem::with_id(KEEP_RUNNING, "Keep running when closed", true, true, None);
         let menu = Menu::with_items(&[
             &MenuItem::with_id(OPEN, "Open Merle", true, None),
             &PredefinedMenuItem::separator(),
             &quiet,
+            &pause,
             &keep_running,
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id(QUIT, "Quit", true, None),
@@ -460,6 +465,7 @@ impl Tray {
         Ok(Tray {
             icon,
             quiet,
+            pause,
             keep_running,
             switches,
         })
@@ -467,10 +473,12 @@ impl Tray {
 
     pub(super) fn show(&self, state: TrayState) {
         self.switches.quiet.store(state.quiet, Ordering::Relaxed);
+        self.switches.paused.store(state.paused, Ordering::Relaxed);
         self.switches
             .keep_running
             .store(state.keep_running, Ordering::Relaxed);
         self.quiet.set_checked(state.quiet);
+        self.pause.set_text(pause_label(state.paused));
         self.keep_running.set_checked(state.keep_running);
         let tooltip = format!("{APP_NAME}\n{}", unread_label(state.unread));
         if let Err(error) = self.icon.set_tooltip(Some(tooltip.trim_end())) {
@@ -500,6 +508,8 @@ fn spawn_tray(requests: Sender<Request>, cx: &mut App) {
             Request::Open(None)
         } else if event.id == QUIET {
             Request::SetQuiet(!flipped.quiet.load(Ordering::Relaxed))
+        } else if event.id == PAUSE {
+            pause_request(!flipped.paused.load(Ordering::Relaxed))
         } else if event.id == KEEP_RUNNING {
             Request::SetKeepRunning(!flipped.keep_running.load(Ordering::Relaxed))
         } else if event.id == QUIT {

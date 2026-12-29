@@ -1,0 +1,15 @@
+# A small dictionary for Merle's own checks, written for them: Merle ships none.
+SET UTF-8
+TRY esianrtolcdugmphbyfvkwz'
+MAP 1
+MAP eé
+REP 1
+REP teh the
+
+SFX S Y 2
+SFX S y ies y
+SFX S 0 s [^y]
+
+SFX D Y 2
+SFX D 0 d e
+SFX D 0 ed [^ey]

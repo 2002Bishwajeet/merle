@@ -16,7 +16,7 @@ use mail_render::{Bytes, Sheet};
 use notify_rust::{Hint, Notification};
 use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle};
 
-use super::{Desktop, Notice, Request, TrayState, unread_label, update_tray};
+use super::{Desktop, Notice, Request, TrayState, pause_label, pause_request, unread_label, update_tray};
 
 const APP_NAME: &str = "Merle";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -216,6 +216,12 @@ impl ksni::Tray for Tray {
                 ..CheckmarkItem::default()
             }
             .into(),
+            StandardItem {
+                label: pause_label(self.state.paused).into(),
+                activate: Box::new(|tray: &mut Self| tray.request(pause_request(!tray.state.paused))),
+                ..StandardItem::default()
+            }
+            .into(),
             CheckmarkItem {
                 label: "Keep running when closed".into(),
                 checked: self.state.keep_running,
@@ -241,7 +247,33 @@ mod tests {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
 
+    use ksni::Tray as _;
+
     use super::*;
+
+    #[test]
+    fn the_tray_pauses_until_tomorrow_and_resumes() {
+        let (requests, asked) = async_channel::unbounded();
+        let mut tray = Tray {
+            requests,
+            state: TrayState::default(),
+        };
+        for (paused, label, request) in [
+            (false, "Pause until tomorrow", Request::PauseUntilTomorrow),
+            (true, "Resume", Request::Resume),
+        ] {
+            tray.state.paused = paused;
+            let items = tray.menu().into_iter().filter_map(|item| match item {
+                MenuItem::Standard(item) if item.label == label => Some(item),
+                _ => None,
+            });
+            let [item] = &items.collect::<Vec<_>>()[..] else {
+                panic!("one item is {label}");
+            };
+            (item.activate)(&mut tray);
+            assert_eq!(asked.try_recv(), Ok(request));
+        }
+    }
 
     #[test]
     fn the_file_the_print_dialog_gets_is_private_and_has_no_name() {

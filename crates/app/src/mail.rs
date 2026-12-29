@@ -686,6 +686,14 @@ impl Mail {
         Ok(())
     }
 
+    /// Adds `word` to the user's own dictionary.
+    pub(crate) fn add_own_word(&mut self, word: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.store.add_own_word(word) {
+            let problem = format!("\u{201c}{word}\u{201d} wasn't added to the dictionary: {error}");
+            cx.emit(MailEvent::Problem(problem));
+        }
+    }
+
     /// Where the profile keeps its mail, as Settings shows it.
     pub fn database(&self) -> &Path {
         &self.profile.database
