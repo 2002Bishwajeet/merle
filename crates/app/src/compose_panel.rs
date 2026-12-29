@@ -394,16 +394,10 @@ mod tests {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         let message = opened.shown(cx);
         opened.press(cx, &["c"]);
-        let letters = |cx: &mut TestAppContext| {
-            for letter in ["j", "k", "e"] {
-                opened.press(cx, &[letter]);
-                opened.write(cx, letter);
-            }
-        };
-        opened.click(cx, "compose-subject");
-        letters(cx);
-        opened.click(cx, "compose-body");
-        letters(cx);
+        for field in ["compose-subject", "compose-body"] {
+            opened.click(cx, field);
+            opened.press(cx, &["j", "k", "e"]);
+        }
         let draft = opened.draft(cx).expect("still open");
         assert_eq!((draft.subject.as_str(), draft.text.as_str()), ("jke", "jke"));
         assert_eq!(opened.shown(cx), message);
@@ -574,7 +568,7 @@ mod tests {
                 inbox.focus_main(window, cx);
                 inbox.mail().clone().update(cx, |mail, cx| {
                     let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
-                    mail.reload(cx);
+                    mail.check_agents(cx);
                     send
                 })
             })
