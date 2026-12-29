@@ -4,3 +4,7 @@ ts	phase	decision	why	evidence	result
 2026-12-29T03:05:44+05:30	design	own words live in the settings table, no migration	one row in the encrypted store is enough; migrations are a contended resource	crates/store/src/settings.rs	planned
 2026-12-29T03:05:44+05:30	design	a message's own language lasts while it is open	issue asks for one setting and no draft field	issue #827 Scope	planned
 2026-12-29T03:05:44+05:30	measure	spellbook 0.4.2 en_US: 10 ms to load, 2.2 MB, 9-30 ms a suggestion	suggestions are asked for off the UI thread when the menu opens	/tmp/ergane-merle-827-bench.log	ok
+2026-12-29T08:36:18+05:30	start	picked up the saved work at 171733ac, merged origin/main	the earlier session died before its gate; reviewing all of it first	dcc7021b	ok
+2026-12-29T09:21:54+05:30	verify	clippy clean for app, mail-store, engine	fixed two lints left by the earlier session	/tmp/ergane-merle-827-clippy.log	ok
+2026-12-29T09:21:54+05:30	verify	driver flow plays; every screenshot opened	light, dark and 900x700 are clean, the missing dictionary too	scripts/ui/spelling/spelling.txt	ok
+2026-12-29T09:21:54+05:30	fix	suggestions take a curly apostrophe as a straight one	the check did, the suggestions did not	crates/app/src/spelling/linux.rs	ok
