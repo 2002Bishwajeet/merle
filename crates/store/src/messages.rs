@@ -57,7 +57,7 @@ pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
 
 pub(crate) const MAILBOX_COLUMNS: &str = "b.id, b.name, b.delimiter, b.role, b.uid_validity, b.uid_next, \
-    IIF((SELECT protocol FROM accounts WHERE id = b.account_id) = 'pop3', \
+    IIF((SELECT protocol FROM accounts WHERE id = b.account_id) != 'imap', \
         (SELECT count(*) FROM mailbox_messages WHERE mailbox_id = b.id), b.message_count), \
     b.highest_modseq, b.spare_role";
 
@@ -186,10 +186,11 @@ impl Store {
         Ok(all)
     }
 
+    /// The accounts with a server, which leaves out the owner of [imported](crate::IMPORTED) mail.
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut accounts = self.conn.prepare(
             "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username,
-             protocol, pop3_delete_after_days, oauth FROM accounts ORDER BY id",
+             protocol, pop3_delete_after_days, oauth FROM accounts WHERE protocol != 'import' ORDER BY id",
         )?;
         let rows = accounts.query_map([], |row| {
             let protocol = match row.get_ref(10)?.as_str()? {

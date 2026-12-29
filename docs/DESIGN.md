@@ -195,7 +195,10 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - `On Gravatar` ("Found for this address. Change it at gravatar.com.", or "Not found." or "Not looked up yet." with `Look now`), and the switch `In your key` ("Goes out with your key. People who have it see it, and no one else is asked."), only for an account with a key;
 - `Servers and password…`, `Test the connection`, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button.
 
-`Add account` is the last row.
+`Add account` and `Import mail…` are the last rows.
+
+- **Dialog** "Import mail", 480 px wide, the same one from Settings, the command palette and files dropped on the window ("Drop to import mail"). It goes through four steps in place: what it reads, with `Choose files…` and `Choose a folder…`; "Looking for mail…" with the count so far; the folders found with their counts, over `Import 1,234 messages`; a bar with "Importing 312 of 1,234". Escape and `Cancel` stop an import, and the dialog stays to say what came in. The end names every message that couldn't be imported, up to 100. It never opens a folder or a message by itself.
+- The folders stand in a sidebar group of their own, Imported, after the accounts. Its Archive, Junk and Trash show once they hold mail. The palette says where they are: `Go to Inbox – Imported`. Images in imported mail wait for `Load` in every message: the bar offers no `Always for this sender`.
 
 **Appearance** ([picture](design/settings-appearance.webp)). On the left, 360 px: theme tiles two by two (System, Light, Dark, Dusk; 92 px high, 12 px round, each drawn in its own colours), Colour as three discs with names, Rows as two 56 px tiles (Comfortable, Compact), Text size as a slider of five steps (Smaller, Default, Larger, Large, Largest; it scales the app's text and rows, and mail with it), Language as a button with a menu (System default, then each language by its own name; a change shows at once), and `Show keys on buttons`. On the right, the mail window at about 70% with the settings in force, running off the sheet's right and bottom edges; it is sample mail, can't be clicked and is hidden from screen readers. Below 1000 px it stands over the choices, 236 px high, and the theme tiles go four across ([picture](design/settings-appearance-900.webp)).
 

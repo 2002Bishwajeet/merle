@@ -38,6 +38,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Invitation, SanitizedHtml};
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
+use mail_store::IMPORTED;
 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
@@ -298,6 +299,8 @@ pub struct OpenMessage {
     pub load_pictures: bool,
     /// It is in Junk or marked junk: its remote content never loads, and a banner says so.
     pub junk: bool,
+    /// It is imported mail in Junk, which has no Inbox to go back to: the banner offers no way out.
+    pub imported_junk: bool,
     /// It is in Drafts: it is edited, not answered.
     pub draft: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
@@ -326,6 +329,11 @@ impl OpenMessage {
     /// Encrypted mail, and junk, whose sender would learn that the address is read.
     fn never_loads_remote(&self) -> bool {
         self.junk || self.decrypted()
+    }
+
+    /// Imported mail asks each time, whatever was chosen for its sender.
+    fn asks_each_time(&self) -> bool {
+        self.key.account == IMPORTED
     }
 
     /// Whether its remote content loads without the user asking for it.
@@ -606,6 +614,7 @@ impl Reader {
             current.date = message.date;
             current.thread = message.thread;
             current.junk = message.junk;
+            current.imported_junk = message.imported_junk;
             current.load_pictures = message.load_pictures;
             let loads_by_itself = current.loads_by_itself();
             let drops_remote = current.junk && self.remote == Remote::Allowed;
@@ -822,7 +831,7 @@ impl Reader {
         let Some(message) = self.message.as_mut() else {
             return;
         };
-        let Some(sender) = message.sender_email.clone() else {
+        let Some(sender) = message.sender_email.clone().filter(|_| !message.asks_each_time()) else {
             return;
         };
         message.loads_remote_content = load;
@@ -2274,20 +2283,21 @@ impl Reader {
                     .text_color(theme.foreground)
                     .child(Icon::new(IconName::OctagonAlert).small())
                     .child(div().min_w_0().truncate().child("This looks like junk"))
-                    .child(div().flex_shrink_0().child("·"))
-                    .child(
-                        Button::new("not-junk-banner")
-                            .ghost()
-                            .small()
-                            .label("Not junk")
-                            .hint(
-                                Hint::new("Mark as not junk")
-                                    .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
-                                    .beside_label(true),
-                                cx,
-                            )
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
-                    ),
+                    .when(!message.imported_junk, |bar| {
+                        bar.child(div().flex_shrink_0().child("·")).child(
+                            Button::new("not-junk-banner")
+                                .ghost()
+                                .small()
+                                .label("Not junk")
+                                .hint(
+                                    Hint::new("Mark as not junk")
+                                        .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
+                                        .beside_label(true),
+                                    cx,
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
+                        )
+                    }),
             ),
         )
     }
@@ -2431,6 +2441,7 @@ impl Reader {
         let sender = message.sender_email.clone();
         let decrypted = message.decrypted();
         let never = message.never_loads_remote();
+        let asks_each_time = message.asks_each_time();
         let always = message.loads_remote_content && !in_all_mail && self.remote == Remote::Allowed;
         let text: Cow<str> = match (&state, &sender) {
             (RemoteState::Blocked, _) if decrypted => "Images never load in encrypted mail".into(),
@@ -2511,23 +2522,26 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
                 })
-                .when(sender.is_some() && blocked && !never && !in_all_mail, |bar| {
-                    let name = "Always for this sender";
-                    let shortened = message.body.quotes();
-                    let label = if shortened { "Always" } else { name };
-                    bar.child(dot()).child(
-                        button("always-load-remote-content", label, name)
-                            .hint(
-                                Hint::new(name)
-                                    .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
-                                    .beside_label(!shortened),
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_remote_content_from_sender(true, cx);
-                            })),
-                    )
-                })
+                .when(
+                    sender.is_some() && blocked && !never && !in_all_mail && !asks_each_time,
+                    |bar| {
+                        let name = "Always for this sender";
+                        let shortened = message.body.quotes();
+                        let label = if shortened { "Always" } else { name };
+                        bar.child(dot()).child(
+                            button("always-load-remote-content", label, name)
+                                .hint(
+                                    Hint::new(name)
+                                        .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
+                                        .beside_label(!shortened),
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_remote_content_from_sender(true, cx);
+                                })),
+                        )
+                    },
+                )
                 .when(always, |bar| {
                     bar.child(dot()).child(
                         button("ask-remote-content", "Ask every time", "Ask every time").on_click(
@@ -2537,7 +2551,7 @@ impl Reader {
                         ),
                     )
                 })
-                .when(!never && !self.preview, |bar| {
+                .when(!never && !asks_each_time && !self.preview, |bar| {
                     let leads = "Choose for all mail in Settings";
                     bar.child(
                         Button::new("pictures-setting")
@@ -3323,6 +3337,7 @@ pub(crate) mod tests {
             loads_remote_content: false,
             load_pictures: false,
             junk: false,
+            imported_junk: false,
             draft: false,
             unsubscribe: None,
             invitation: None,
