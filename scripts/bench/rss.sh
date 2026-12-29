@@ -7,6 +7,7 @@
 #   scripts/bench/rss.sh [merle] [thunderbird]   both when none is named
 #   RUNS=5 REST=300                              how often each is read, and after how many seconds
 #   MERLE=<path>                                 a driver build of Merle to measure instead of building one
+#   CARGO_PROFILE_RELEASE_LTO=thin               builds Merle where the over 6 GB its release build needs is too much
 # A Thunderbird that isn't installed is skipped. Merle is built with its headless driver, which takes the account from
 # this script and trusts the fixture's certificate. The windows open on the desktop this runs on, so leave the computer
 # alone meanwhile. Without a desktop they open in Xvfb with Mesa's software renderer, whose numbers say nothing about a

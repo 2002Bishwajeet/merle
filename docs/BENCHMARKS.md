@@ -69,6 +69,8 @@ It reports these numbers for each client:
 
 Both keep their default settings, except that Thunderbird's start page, a web page, is off, and its first-run questions are answered. Merle is a release build with its headless driver, which only adds a way to click through the account setup.
 
+Building it takes more than 6 GB of free memory. With less the build is killed, so set `CARGO_PROFILE_RELEASE_LTO=thin`, or give the script a driver build made elsewhere with `MERLE=<path>`. Thin link-time optimisation makes a slightly different program, so say so next to its numbers.
+
 Before a number counts:
 
 - It has to come from a real desktop. Without one the script uses Xvfb and Mesa's software renderer, and the last column says so. Such numbers compare two builds of Merle, not Merle with anything else.
