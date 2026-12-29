@@ -27,3 +27,5 @@ Fourth attempt, fix stage: origin/main merged (print dialog, #877), both sides k
 Fifth fix stage: docs only, the queue command in docs/HARNESS.md. origin/main now conflicts in crates/app/src/desktop/linux.rs (quiet hours, #879); not merged here.
 
 Sixth fix stage: origin/main merged (quiet hours, #879), clippy passes. The driver build with thin LTO passes here with HEAVY_EXCLUSIVE=1. The throttle refuses scripts/bench/rss.sh in this lane for the rest of the wave (one cap kill), so it has no reading on the merged head. Only the CI gate is left.
+
+Seventh fix stage: no code change. CI is green on 62f4e6a (run 52552187965) and origin/main merges cleanly. The throttle still refuses scripts/bench/rss.sh for this wave, so that head has no reading. Harness stop: the command needs a wave with a higher cap, or a person running it outside a lane (docs/HARNESS.md).
