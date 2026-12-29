@@ -1792,7 +1792,9 @@ impl Inbox {
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
                 SettingsEvent::ReadAgentSend => {
                     this.close_settings(window, cx);
-                    this.uncover_reader(window, cx);
+                    // The card takes the compose pane's place, even over a reply to the message shown.
+                    this.compose_events.clear();
+                    this.close_compose(cx);
                 }
             },
         ));
@@ -6835,6 +6837,51 @@ mod tests {
                 Some(mail_store::AgentSendState::Pending)
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn read_it_closes_a_reply_to_the_message_shown_and_keeps_its_draft(cx: &mut TestAppContext) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        let (account, answered) = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    select_first(inbox, window, cx);
+                    inbox.show_selected(cx);
+                    let (key, message) = inbox.reader.read(cx).shown().expect("a message is shown");
+                    let mail = inbox.mail.read(cx);
+                    let state = mail.accounts().iter().find(|state| state.account.id == key.account);
+                    let address = state.unwrap().account.identities.default_identity().address();
+                    let draft = engine::LocalDraft {
+                        answers: Some((message, Answer::Reply)),
+                        // A reply with someone to go to opens in its text.
+                        to: vec![address.clone()],
+                        ..engine::LocalDraft::new(0, key.account, address)
+                    };
+                    inbox.open_compose(draft, window, cx);
+                    (key.account, message)
+                })
+            })
+            .unwrap();
+        settle_card(cx, window);
+        cx.update_window(window, |_, window, cx| window.input("Kept", cx))
+            .unwrap();
+        settle_card(cx, window);
+        open_agents(cx, window, &view);
+        click_in(cx, window, "agents-read-send");
+
+        let read = cx.update(|cx| {
+            let inbox = view.read(cx);
+            let draft = inbox
+                .mail
+                .read(cx)
+                .draft_for(account, Some((answered, Answer::Reply)));
+            (
+                inbox.compose.is_some(),
+                inbox.shown_agent_send(cx),
+                draft.map(|draft| draft.text),
+            )
+        });
+        assert_eq!(read, (false, Some(send), Some("Kept".to_owned())));
     }
 
     #[gpui_kit::test]
