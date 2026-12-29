@@ -3680,7 +3680,11 @@ impl Inbox {
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
                 this.compose_events.clear();
-                this.list.update(cx, |list, cx| list.focus(window, cx));
+                if this.one_pane && this.reading {
+                    this.reader.focus_handle(cx).focus(window, cx);
+                } else {
+                    this.list.update(cx, |list, cx| list.focus(window, cx));
+                }
                 cx.notify();
             }),
         ];

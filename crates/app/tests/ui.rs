@@ -3546,6 +3546,21 @@ async fn show_keys_on_buttons_is_the_setting_the_keys_are_shown_by(cx: &mut Test
 }
 
 #[gpui_kit::test]
+async fn closing_a_reply_in_a_narrow_window_leaves_the_windows_keys_working(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    press(cx, *window, "r");
+    settle(cx, *window);
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    press(cx, *window, "ctrl-,");
+    settle(cx, *window);
+    assert!(is_shown(cx, *window, "settings-title"));
+}
+
+#[gpui_kit::test]
 async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_with(cx, |store| {
         app::demo::seed(store, GENERATED).unwrap();
@@ -3562,7 +3577,7 @@ async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAp
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
                 .map(|element| (element.path().to_vec(), element.bounds()))
-                .filter(|(_, bounds)| bounds.origin.x < px(900.) && bounds.right() > px(900.5))
+                .filter(|(_, bounds)| bounds.right() > px(900.5))
                 .collect()
         })
         .unwrap()

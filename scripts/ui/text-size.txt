@@ -25,6 +25,11 @@ seed 30
 resize 900x700
 wait-idle
 screenshot largest-05-list.png
+click account
+wait 300
+screenshot largest-05-account-menu.png
+key escape
+wait-idle
 key j
 key enter
 wait-idle
