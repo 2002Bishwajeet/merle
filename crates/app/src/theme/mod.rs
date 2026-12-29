@@ -827,10 +827,14 @@ pub fn compose_label_width() -> Rems {
     rems(56. / REM_SIZE)
 }
 
-/// The height of a To, Cc, Bcc or Subject row in the compose pane: the 40 px control height of
-/// forms and Compose in docs/DESIGN.md.
+/// The height of a To, Cc, Bcc or Subject row in the compose pane (docs/DESIGN.md, "Compose").
 pub fn compose_row_height() -> Rems {
-    rems(40. / REM_SIZE)
+    rems(44. / REM_SIZE)
+}
+
+/// The height of the compose pane's bottom bar.
+pub fn compose_bar_height() -> Rems {
+    rems(56. / REM_SIZE)
 }
 
 /// The widest a category's name is over the list before it is cut short.

@@ -1,6 +1,7 @@
 //! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
 //! collapsed into one line until focused, the user's text above the quoted original, the
-//! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store
+//! attached files, the bar that says in words whether it goes encrypted, and the checks before
+//! sending. The draft is kept in the store
 //! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
 use std::collections::HashSet;
@@ -28,8 +29,10 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
+use jiff::tz::TimeZone;
 
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
+use crate::dates;
 use crate::keys;
 use crate::labels;
 use crate::mail::{Mail, MailEvent};
@@ -228,7 +231,39 @@ fn encrypt_offered(keys: &KeyStatus) -> bool {
     (keys.own || keys.encrypts) && !(keys.smime && !keys.missing.is_empty())
 }
 
-/// The lines about encryption under the headers, each with whether it stops the draft being sent.
+fn key_word(keys: &KeyStatus) -> &'static str {
+    if keys.smime { "certificate" } else { "key" }
+}
+
+/// Which recipients' keys are missing, and why, as far as that is known.
+fn lacking(keys: &KeyStatus) -> String {
+    let without_keys: Vec<&str> = keys
+        .missing
+        .iter()
+        .filter(|email| {
+            !keys.unaccepted.contains(email) && !keys.unusable.iter().any(|(unusable, _)| unusable == *email)
+        })
+        .map(String::as_str)
+        .collect();
+    let mut lacking = Vec::new();
+    if !without_keys.is_empty() {
+        lacking.push(format!("No {} for {}.", key_word(keys), without_keys.join(", ")));
+    }
+    if !keys.unaccepted.is_empty() {
+        lacking.push(format!(
+            "The key found for {} isn't accepted yet.",
+            keys.unaccepted.join(", ")
+        ));
+    }
+    lacking.extend(
+        keys.unusable
+            .iter()
+            .map(|(email, why)| format!("The key for {email} {why}.")),
+    );
+    lacking.join(" ")
+}
+
+/// The lines about encryption over the bottom bar, each with whether it stops the draft being sent.
 fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
     let mut notes = Vec::new();
     if keys.lapsed {
@@ -289,29 +324,9 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
         ));
     }
     let missing = keys.missing.join(", ");
-    let key = if keys.smime { "certificate" } else { "key" };
+    let key = key_word(keys);
     let unaccepted = keys.unaccepted.join(", ");
-    let without_keys: Vec<&str> = keys
-        .missing
-        .iter()
-        .filter(|email| {
-            !keys.unaccepted.contains(email) && !keys.unusable.iter().any(|(unusable, _)| unusable == *email)
-        })
-        .map(String::as_str)
-        .collect();
-    let mut lacking = Vec::new();
-    if !without_keys.is_empty() {
-        lacking.push(format!("No {key} for {}.", without_keys.join(", ")));
-    }
-    if !unaccepted.is_empty() {
-        lacking.push(format!("The key found for {unaccepted} isn't accepted yet."));
-    }
-    lacking.extend(
-        keys.unusable
-            .iter()
-            .map(|(email, why)| format!("The key for {email} {why}.")),
-    );
-    let lacking = lacking.join(" ");
+    let lacking = lacking(keys);
     if draft.encrypt && !keys.missing.is_empty() {
         let fix = if keys.smime {
             "Ask them to send you signed mail, or turn off Encrypt."
@@ -429,6 +444,10 @@ pub struct Compose {
     unsaved_on_server: Option<u32>,
     /// The autosaves in a row that couldn't keep it; the second is reported.
     failed_keeps: u32,
+    /// The time of day it was last kept at.
+    saved: Option<String>,
+    /// Why the last Send didn't go, until the recipients change.
+    problem: Option<String>,
     dragged_in: DraggedIn,
     /// They are over the message's text, where images go inline.
     over_text: bool,
@@ -497,6 +516,7 @@ impl Compose {
                     window,
                     |this, _, event: &RecipientEvent, _, cx| match event {
                         RecipientEvent::Changed => {
+                            this.problem = None;
                             this.check_keys(cx);
                             this.changed(cx);
                         }
@@ -561,6 +581,8 @@ impl Compose {
             unkept: false,
             unsaved_on_server: None,
             failed_keeps: 0,
+            saved: None,
+            problem: None,
             dragged_in: None,
             over_text: false,
             keys: KeyStatus::default(),
@@ -819,12 +841,12 @@ impl Compose {
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
         if self.unkept {
-            if let Err(problem) = self.keep(cx) {
-                self.failed_keeps += 1;
-                if self.failed_keeps == 2 {
-                    self.report(&problem, cx);
-                }
+            if let Err(problem) = self.keep(cx)
+                && self.failed_keeps == 2
+            {
+                self.report(&problem, cx);
             }
+            cx.notify();
         } else if let Some(quiet) = self.unsaved_on_server.as_mut() {
             *quiet += 1;
             if *quiet >= PAUSE {
@@ -835,7 +857,11 @@ impl Compose {
 
     fn keep(&mut self, cx: &mut App) -> Result<(), String> {
         let draft = self.draft(cx);
-        self.mail.update(cx, |mail, _| mail.keep_draft(&draft))?;
+        if let Err(problem) = self.mail.update(cx, |mail, _| mail.keep_draft(&draft)) {
+            self.failed_keeps += 1;
+            return Err(problem);
+        }
+        self.saved = Some(dates::time(SystemTime::now(), &TimeZone::system()));
         self.unkept = false;
         self.unsaved_on_server = Some(0);
         self.failed_keeps = 0;
@@ -875,6 +901,31 @@ impl Compose {
         cx.emit(Closed);
     }
 
+    /// [`Self::close`] as the user asks for it: a draft that can't be saved is closed only once
+    /// they say so.
+    fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.unkept || self.keep(cx).is_ok() {
+            self.close(cx);
+            return;
+        }
+        cx.notify();
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("Close without saving?")
+                .description("The draft couldn't be saved, so what you wrote may be lost.")
+                .ok_text("Close anyway")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep editing")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, Self::close).ok();
+                    true
+                })
+        });
+    }
+
     /// Asks when to send the draft, then sends it then.
     fn send_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
@@ -902,7 +953,8 @@ impl Compose {
         let checks = match before_sending(&draft) {
             Ok(checks) => checks,
             Err(problem) => {
-                window.push_notification(problem, cx);
+                self.problem = Some(problem);
+                cx.notify();
                 self.edit_recipients(window, cx);
                 return;
             }
@@ -1216,51 +1268,60 @@ impl Compose {
                     .icon(Icon::new(IconName::Close))
                     .accessibility_label("Close and keep the draft")
                     .hint(Hint::new("Close and keep the draft").key(&Close, KEY_CONTEXT), cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx))),
             )
     }
 
-    /// What the Encrypt toggle's tooltip says: its state, or why it can't be turned on.
-    fn encrypt_tooltip(&self) -> &'static str {
+    /// What the lock's tooltip says: what being encrypted means, or why it isn't.
+    fn encrypt_tooltip(&self) -> String {
         if self.draft.encrypt {
-            "Encrypted: only the recipients can read it"
-        } else if encrypt_offered(&self.keys) {
-            "Not encrypted"
-        } else if self.keys.own {
-            "Not encrypted: every recipient needs a certificate to encrypt"
+            "Encrypted: only the recipients can read it".into()
+        } else if !encrypt_offered(&self.keys) && !self.keys.own {
+            "Not encrypted: generate a key in Settings to encrypt and sign".into()
+        } else if !self.keys.missing.is_empty() {
+            format!("Not encrypted. {}", lacking(&self.keys))
         } else {
-            "Not encrypted: generate a key in Settings to encrypt and sign"
+            "Not encrypted".into()
         }
     }
 
-    fn sign_tooltip(&self) -> &'static str {
-        match (self.draft.sign, self.keys.own) {
-            (true, false) => "Can't be signed: generate a key in Settings, or turn off Sign",
-            (true, true) => "Signed: recipients can tell it's from you",
-            (false, true) => "Not signed",
-            (false, false) => "Not signed: generate a key in Settings to sign",
-        }
+    /// When the draft was saved, or that it couldn't be.
+    fn render_saved(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme();
+        let (words, colour) = if self.failed_keeps > 0 {
+            ("Not saved".to_owned(), theme.danger)
+        } else {
+            (format!("Saved {}", self.saved.as_ref()?), theme.muted_foreground)
+        };
+        Some(
+            div()
+                .id("compose-saved")
+                .test_support()
+                .aria_label(words.clone())
+                .flex_none()
+                .whitespace_nowrap()
+                .text_role(TextRole::Meta)
+                .text_color(colour)
+                .child(words),
+        )
     }
 
-    /// Send with its split arrow for Send later, attach, formatting, Encrypt and Sign, and
-    /// Discard at the far right.
+    /// Send with its split arrow for Send later, attach, formatting, the lock with whether the
+    /// message goes encrypted, and at the far right when it was saved and Discard.
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
-        let toggle = |id: &'static str, icon: IconName, label: &'static str, on: bool| {
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(Icon::new(icon))
-                .accessibility_label(label)
-                .selected(on)
-                .toggled(on)
+        let theme = cx.theme();
+        let (word, lock, colour) = if self.draft.encrypt {
+            ("Encrypted", IconName::Lock, theme.success)
+        } else {
+            ("Not encrypted", IconName::LockOpen, theme.muted_foreground)
         };
         h_flex()
             .id("compose-bar")
             .test_support()
             .flex_none()
+            .h(theme::compose_bar_height())
             .px(space.xl)
-            .py(space.md)
             .gap(space.xs)
             .child(
                 ButtonGroup::new("compose-send-group")
@@ -1291,43 +1352,37 @@ impl Compose {
                     .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
             )
             .child(
-                toggle(
-                    "compose-formatting",
-                    IconName::ALargeSmall,
-                    "Formatting",
-                    self.formatting,
-                )
-                .hint(Hint::new("Formatting"), cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.formatting = !this.formatting;
-                    cx.notify();
-                })),
+                Button::new("compose-formatting")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ALargeSmall))
+                    .accessibility_label("Formatting")
+                    .selected(self.formatting)
+                    .toggled(self.formatting)
+                    .hint(Hint::new("Formatting"), cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.formatting = !this.formatting;
+                        cx.notify();
+                    })),
             )
             .child(
-                toggle(
-                    "compose-encrypt",
-                    if self.draft.encrypt {
-                        IconName::Lock
-                    } else {
-                        IconName::LockOpen
-                    },
-                    "Encrypt",
-                    self.draft.encrypt,
-                )
-                .disabled(!encrypt_offered(&self.keys) && !self.draft.encrypt)
-                .hint(
-                    Hint::new(self.encrypt_tooltip()).key(&ToggleEncrypt, KEY_CONTEXT),
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
-            )
-            .child(
-                toggle("compose-sign", IconName::ShieldCheck, "Sign", self.draft.sign)
-                    .disabled(!self.keys.own && !self.draft.sign)
-                    .hint(Hint::new(self.sign_tooltip()).key(&ToggleSign, KEY_CONTEXT), cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
+                Button::new("compose-encrypt")
+                    .ghost()
+                    .small()
+                    .flex_none()
+                    .accessibility_label(word)
+                    .toggled(self.draft.encrypt)
+                    .child(Icon::new(lock).small().text_color(colour))
+                    .child(div().whitespace_nowrap().text_color(colour).child(word))
+                    .disabled(!encrypt_offered(&self.keys) && !self.draft.encrypt)
+                    .hint(
+                        Hint::new(self.encrypt_tooltip()).key(&ToggleEncrypt, KEY_CONTEXT),
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
             )
             .child(div().flex_1())
+            .children(self.render_saved(cx))
             .child(
                 Button::new("compose-discard")
                     .ghost()
@@ -1564,8 +1619,9 @@ impl Compose {
         )
     }
 
-    /// [`key_notes`], and a warning when `draft` still goes out encrypted and unsigned as it
-    /// opened, though a key can sign it: a reply started while none could.
+    /// [`key_notes`], and a line where the signature differs from what the bar's word says: a
+    /// signed message that isn't encrypted, or one that still goes out encrypted and unsigned as
+    /// it opened though a key can sign it, as a reply started while none could.
     fn notes(&self, draft: &LocalDraft) -> Vec<(String, bool)> {
         let mut notes = key_notes(draft, &self.keys);
         if draft.encrypt && !draft.sign && self.keys.own && self.opened_unsigned {
@@ -1573,12 +1629,15 @@ impl Compose {
                 "Sign is off: this message goes out encrypted but not signed.".into(),
                 false,
             ));
+        } else if draft.sign && !draft.encrypt && self.keys.own {
+            notes.push(("Signed, but not encrypted.".into(), false));
         }
         notes
     }
 
     fn render_key_notes(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let notes = self.notes(&self.headers(cx));
+        let mut notes = self.notes(&self.headers(cx));
+        notes.extend(self.problem.clone().map(|problem| (problem, true)));
         if notes.is_empty() {
             return None;
         }
@@ -1592,7 +1651,26 @@ impl Compose {
                 .label("Open Settings")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenKeySettings)))
         });
+        let sign = if self.draft.sign {
+            "Turn off Sign"
+        } else {
+            "Turn on Sign"
+        };
+        let mut sign_toggle = Some(
+            Button::new("compose-sign")
+                .ghost()
+                .small()
+                .flex_none()
+                .label(sign)
+                .hint(
+                    Hint::new(sign).key(&ToggleSign, KEY_CONTEXT).beside_label(true),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
+        );
+        let theme = cx.theme();
         let rows = notes.into_iter().map(|(note, blocks)| {
+            let sign_toggle = note.contains("Sign").then(|| sign_toggle.take()).flatten();
             h_flex()
                 .gap(space.xs)
                 .items_start()
@@ -1604,6 +1682,7 @@ impl Compose {
                         .child(Icon::new(IconName::TriangleAlert).small()),
                 )
                 .child(div().flex_1().min_w_0().child(note))
+                .children(sign_toggle)
                 .children(open_settings.take())
         });
         Some(
@@ -1765,8 +1844,8 @@ impl Render for Compose {
                     this.send(&[], None, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.ask_close(window, cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.ask_close(window, cx)))
             .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
@@ -1786,8 +1865,6 @@ impl Render for Compose {
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .child(self.render_title(cx))
             .child(self.render_headers(window, cx))
-            .children(self.render_key_notes(cx))
-            .children(self.render_formatting_note(cx))
             .child(
                 div()
                     .id("compose-body")
@@ -1809,6 +1886,8 @@ impl Render for Compose {
             .children(self.render_signature(cx))
             .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
             .children(self.render_attachments(cx))
+            .children(self.render_key_notes(cx))
+            .children(self.render_formatting_note(cx))
             .children(self.render_formatting(cx))
             .child(self.render_bottom_bar(cx));
         on_files(pane, cx)
@@ -1822,7 +1901,7 @@ mod tests {
 
     use engine::Address;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
+    use gpui_kit::{AnyWindowHandle, Bounds, Pixels, TestAppContext, WindowOptions, px, size};
     use mail_pgp::Unusable;
 
     use super::*;
@@ -3276,6 +3355,215 @@ mod tests {
                 (blocked, send(cx)),
                 (((encrypt, true), (false, encrypt, true)), (true, encrypt, true))
             );
+        }
+    }
+
+    /// The label of the element `id`, and where it is, if it is on screen.
+    fn shown(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        id: &'static str,
+    ) -> Option<(Option<String>, Bounds<Pixels>)> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(id)
+                .map(|element| (element.label().map(str::to_owned), element.bounds()))
+        })
+        .unwrap()
+    }
+
+    fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<String> {
+        shown(cx, window, id).and_then(|(label, _)| label)
+    }
+
+    fn autosaved(cx: &mut TestAppContext, compose: &Entity<Compose>) {
+        cx.update(|cx| {
+            compose.update(cx, |compose, cx| {
+                compose.changed(cx);
+                compose.autosave(cx);
+            });
+        });
+    }
+
+    const BAR: [&str; 7] = [
+        "compose-send",
+        "compose-send-later",
+        "compose-attach",
+        "compose-formatting",
+        "compose-encrypt",
+        "compose-saved",
+        "compose-discard",
+    ];
+
+    /// Where everything in the bar is, after checking that it stands left to right in order, on
+    /// one line and inside the bar.
+    fn bar(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Bounds<Pixels>> {
+        let (_, bar) = shown(cx, window, "compose-bar").expect("the bar");
+        let parts = BAR.map(|id| shown(cx, window, id).expect(id).1);
+        for (part, id) in parts.iter().zip(BAR) {
+            assert!(
+                part.left() >= bar.left()
+                    && part.right() <= bar.right()
+                    && part.top() >= bar.top()
+                    && part.bottom() <= bar.bottom(),
+                "{id} is cut off: {part:?} in {bar:?}"
+            );
+            assert!(
+                (part.center().y - bar.center().y).abs() <= px(1.),
+                "{id} is off the line: {part:?} in {bar:?}"
+            );
+        }
+        for (pair, ids) in parts.windows(2).zip(BAR.windows(2)) {
+            assert!(pair[0].right() <= pair[1].left() + px(1.), "{ids:?}: {pair:?}");
+        }
+        parts.to_vec()
+    }
+
+    #[gpui_kit::test]
+    async fn the_bar_is_send_attach_formatting_the_word_then_the_saved_time_and_discard(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, _mail, _account, window, compose) =
+            opened(cx, |_, account, _| to_ada(account)).await;
+        assert_eq!(shown(cx, window, "compose-saved"), None);
+        autosaved(cx, &compose);
+        let parts = bar(cx, window);
+        let (word, saved) = (parts[4], parts[5]);
+        assert!(saved.left() - word.right() > px(40.), "{word:?} {saved:?}");
+        assert!(shown(cx, window, "compose-sign").is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn the_word_follows_a_recipient_without_a_key_and_its_tooltip_names_them(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            mail.change_settings(|settings| settings.find_keys = false, cx)
+                .unwrap();
+            to_ada(account)
+        })
+        .await;
+        let before = label(cx, window, "compose-encrypt");
+        add(cx, window, "bob@example.org, ");
+        cx.run_until_parked();
+        let tooltip = cx.update(|cx| compose.read(cx).encrypt_tooltip());
+        assert_eq!(
+            (
+                before.as_deref(),
+                label(cx, window, "compose-encrypt").as_deref(),
+                tooltip.as_str()
+            ),
+            (
+                Some("Encrypted"),
+                Some("Not encrypted"),
+                "Not encrypted. No key for bob@example.org."
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_word_is_what_is_sent(cx: &mut TestAppContext) {
+        for (clicked, word) in [(false, "Encrypted"), (true, "Not encrypted")] {
+            let (_directory, mail, _account, window, compose) = opened(cx, |mail, account, cx| {
+                ada_with_a_key(mail, true, cx);
+                to_ada(account)
+            })
+            .await;
+            if clicked {
+                cx.update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.click("compose-encrypt", cx);
+                })
+                .unwrap();
+            }
+            let said = label(cx, window, "compose-encrypt");
+            let id = cx.update(|cx| compose.read(cx).draft.id);
+            cx.update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| compose.send(&[], None, window, cx));
+            })
+            .unwrap();
+            let left = mail.update(cx, |mail, _| {
+                let draft = mail.store().draft(id).unwrap().unwrap();
+                assert!(draft.sending);
+                let built = mail_service::approval::built(mail.store(), &draft).unwrap();
+                let message = crate::openpgp::outgoing(mail.store_mut(), &built, &draft).unwrap();
+                String::from_utf8_lossy(&message).into_owned()
+            });
+            assert_eq!(
+                (
+                    said.as_deref(),
+                    left.contains("multipart/encrypted"),
+                    left.contains("Here they are.")
+                ),
+                (Some(word), !clicked, clicked),
+                "{left}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_failed_save_says_not_saved_and_closing_asks_first(cx: &mut TestAppContext) {
+        for (account, fails) in [(None, false), (Some(AccountId(999)), true)] {
+            let (_directory, _mail, _account, window, compose) = opened(cx, move |_, own, _| LocalDraft {
+                account: account.unwrap_or(own),
+                ..to_ada(own)
+            })
+            .await;
+            let closed = Rc::new(Cell::new(false));
+            cx.update(|cx| {
+                let closed = closed.clone();
+                cx.subscribe(&compose, move |_, _: &Closed, _| closed.set(true))
+                    .detach();
+            });
+            autosaved(cx, &compose);
+            let said = label(cx, window, "compose-saved").unwrap();
+            assert_eq!(said == "Not saved", fails, "{said}");
+            assert_eq!(said.starts_with("Saved "), !fails, "{said}");
+            autosaved(cx, &compose);
+            press(window, &["escape"], cx);
+            cx.run_until_parked();
+            let asked = cx
+                .update_window(window, |_, window, cx| window.has_active_dialog(cx))
+                .unwrap();
+            assert_eq!((asked, closed.get()), (fails, !fails));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_refused_recipient_is_said_in_a_line_over_the_bar(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |_, account, _| LocalDraft {
+            to: vec![Address {
+                name: None,
+                email: "grace at example.org".into(),
+            }],
+            ..to_ada(account)
+        })
+        .await;
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| compose.send(&[], None, window, cx));
+        })
+        .unwrap();
+        let problem = cx.update(|cx| compose.read(cx).problem.clone());
+        let (_, note) = shown(cx, window, "compose-key-note").expect("the line");
+        let (_, bar) = shown(cx, window, "compose-bar").expect("the bar");
+        assert!(problem.is_some_and(|problem| problem.contains("isn't an email address")));
+        assert!(note.bottom() <= bar.top(), "{note:?} {bar:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn at_560_px_nothing_in_the_bar_wraps_or_is_cut_off(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, cx| {
+            theme::show_largest_text(cx);
+            ada_with_a_key(mail, false, cx);
+            to_ada(account)
+        })
+        .await;
+        cx.simulate_window_resize(window, size(px(560.), px(700.)));
+        autosaved(cx, &compose);
+        for word in ["Not encrypted", "Encrypted"] {
+            assert_eq!(label(cx, window, "compose-encrypt").as_deref(), Some(word));
+            bar(cx, window);
+            cx.update(|cx| compose.update(cx, Compose::toggle_encrypt));
         }
     }
 
