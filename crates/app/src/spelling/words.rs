@@ -8,6 +8,9 @@ use unicode_segmentation::UnicodeSegmentation as _;
 /// A word all in capitals up to this long is taken for an abbreviation.
 const ABBREVIATION: usize = 6;
 
+/// Scripts without spaces between words. Only a dictionary could find those, so none of them is checked.
+const UNSPACED: [Script; 4] = [Script::Khmer, Script::Lao, Script::Myanmar, Script::Thai];
+
 /// A word of a text, at `range` in bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Word<'a> {
@@ -123,6 +126,7 @@ fn is_checked(word: &str, script: Option<Script>) -> bool {
     several
         && !abbreviation
         && !word.contains(char::is_numeric)
+        && !letters.clone().any(|char| UNSPACED.contains(&char.script()))
         && script.is_none_or(|script| {
             letters.all(|char| {
                 matches!(char.script(), Script::Common | Script::Inherited) || char.script() == script
@@ -230,9 +234,14 @@ mod tests {
             ("en_US", "hello Привет 你好 नमस्ते", &["hello"]),
             ("ru", "Привет hello", &["Привет"]),
             ("sr_Latn_RS", "dobar дан", &["dobar"]),
+            ("th_TH", "ภาษาไทยเป็นภาษา hello", &[]),
+            ("lo_LA", "ພາສາລາວ", &[]),
+            ("km_KH", "ភាសាខ្មែរ", &[]),
+            ("my_MM", "မြန်မာဘာသာ", &[]),
         ] {
             assert_eq!(found(text, script_of(language)), words, "{text}");
         }
+        assert_eq!(words("ภาษาไทย hello", None).count(), 1);
     }
 
     #[test]

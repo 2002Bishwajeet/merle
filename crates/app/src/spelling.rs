@@ -77,7 +77,6 @@ impl Languages {
 
     /// The installed language `wanted`, else the same one of another region, first where it is at home.
     fn nearest(&self, wanted: &str) -> Option<&str> {
-        let same = |a: &str, b: &str| a.replace('-', "_").eq_ignore_ascii_case(&b.replace('-', "_"));
         let language = primary(wanted);
         let home = match language {
             "en" => "en_US".to_owned(),
@@ -85,7 +84,7 @@ impl Languages {
         };
         [wanted, &home, language]
             .into_iter()
-            .find_map(|wanted| self.installed.iter().find(|installed| same(installed, wanted)))
+            .find_map(|wanted| self.installed.iter().find(|installed| is_same(installed, wanted)))
             .or_else(|| {
                 self.installed
                     .iter()
@@ -144,6 +143,11 @@ impl Languages {
         }
         Some(system::missing(wanted, &name(lacking)))
     }
+}
+
+/// Whether two codes are for the same language and region, however they are written.
+fn is_same(a: &str, b: &str) -> bool {
+    a.replace('-', "_").eq_ignore_ascii_case(&b.replace('-', "_"))
 }
 
 /// The language in `code`, without its region.

@@ -1,7 +1,7 @@
 //! The Hunspell dictionaries installed on the system, checked with spellbook. The user's own words are
 //! kept in Merle's store: Hunspell has no place for them that programs share.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use gpui_kit::SharedString;
 
 use super::words::{script_of, words};
-use super::{SUGGESTIONS, primary};
+use super::{SUGGESTIONS, is_same, primary};
 
 /// The system keeps no words of the user's, so the store does.
 pub(super) const KEEPS_WORDS: bool = false;
@@ -33,8 +33,7 @@ fn directories() -> Vec<PathBuf> {
     }
 }
 
-/// The languages with a dictionary in `directories`, and where each is. Of one that is there under
-/// several names, as `en_US` is on many systems, only its own is listed.
+/// Every name a dictionary in `directories` has, and where it is.
 fn installed(directories: &[PathBuf]) -> BTreeMap<String, PathBuf> {
     let mut found = BTreeMap::new();
     for directory in directories {
@@ -50,18 +49,21 @@ fn installed(directories: &[PathBuf]) -> BTreeMap<String, PathBuf> {
             }
         }
     }
-    let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
-    let own_names: HashSet<PathBuf> = found
-        .iter()
-        .map(|(name, path)| (name, real(path)))
-        .filter(|(name, real)| real.file_stem().is_some_and(|stem| stem == name.as_str()))
-        .map(|(_, real)| real)
-        .collect();
-    found.retain(|name, path| {
-        let real = real(path);
-        !own_names.contains(&real) || real.file_stem().is_some_and(|stem| stem == name.as_str())
-    });
     found
+}
+
+/// The one name to list the dictionary called `name` under, as the same file has several on many systems:
+/// its own, or that without the variant when the file has it too (`en_US` for `en_US-large`).
+fn listed(name: &str, installed: &BTreeMap<String, PathBuf>) -> String {
+    let file = |name: &str| installed.get(name)?.canonicalize().ok();
+    let real = file(name);
+    let own = real.as_deref().and_then(|real| real.file_stem()?.to_str());
+    let plain = own.and_then(|own| {
+        let (plain, _) = own.split_once('-')?;
+        (script_of(plain) == script_of(own)).then_some(plain)
+    });
+    let better = plain.into_iter().chain(own).find(|better| file(better) == real);
+    better.unwrap_or(name).to_owned()
 }
 
 /// What the system says of its distribution. Read along with the languages, off the UI thread.
@@ -70,25 +72,28 @@ static RELEASE: LazyLock<String> =
 
 pub(super) async fn languages() -> Vec<String> {
     LazyLock::force(&RELEASE);
-    installed(&directories()).into_keys().collect()
+    let installed = installed(&directories());
+    let listed: BTreeSet<String> = installed.keys().map(|name| listed(name, &installed)).collect();
+    listed.into_iter().collect()
 }
 
-/// The language the system is set to; English when it is set to none.
+/// The language the system is set to, by the name its dictionary is listed under; English when it is set
+/// to none.
 pub(super) fn system_language() -> Option<String> {
-    let variables: &[&str] = if cfg!(test) {
-        &[]
+    let set = if cfg!(test) {
+        None
     } else {
-        &["LC_ALL", "LC_MESSAGES", "LANG"]
+        sys_locale::get_locale()
     };
-    let set = variables
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|locale| !locale.is_empty()));
-    let locale = set.unwrap_or_default();
-    let language = locale.split(['.', '@']).next();
-    language
-        .filter(|language| !matches!(*language, "" | "C" | "POSIX"))
-        .or(Some("en_US"))
-        .map(str::to_owned)
+    let language = set.filter(|language| !matches!(language.as_str(), "" | "C" | "POSIX"));
+    let language = language.map_or_else(|| "en_US".to_owned(), |language| language.replace('-', "_"));
+    known_as(&language, &installed(&directories())).or(Some(language))
+}
+
+/// The name the dictionary for `language` is listed under, whichever of its names that is.
+fn known_as(language: &str, installed: &BTreeMap<String, PathBuf>) -> Option<String> {
+    let name = installed.keys().find(|name| is_same(name, language))?;
+    Some(listed(name, installed))
 }
 
 /// Says that the dictionary for `language`, called `name`, is missing, and its package as this distribution
@@ -264,25 +269,57 @@ pub(crate) mod tests {
         assert_eq!(english.suggestions(line, 10..19).await, ["doesn't"]);
     }
 
-    #[test]
-    fn each_dictionary_is_listed_once() {
-        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        dictionary(first.path(), "en_US", b"", b"0\n");
-        dictionary(second.path(), "en_US", b"", b"0\n");
-        dictionary(second.path(), "f3b1", b"", b"0\n");
-        std::fs::write(first.path().join("hyph_fr.dic"), b"").unwrap();
-        let first = first.path();
+    fn link(directory: &Path, target: &Path, name: &str) {
         for kind in ["aff", "dic"] {
-            let link = |target: PathBuf, name: &str| {
-                std::os::unix::fs::symlink(target.with_extension(kind), first.join(name).with_extension(kind))
-            };
-            link(first.join("en_US"), "en_PH").unwrap();
-            link(second.path().join("f3b1"), "de_DE").unwrap();
+            let link = directory.join(name).with_extension(kind);
+            std::os::unix::fs::symlink(target.with_extension(kind), link).unwrap();
         }
-        let found = installed(&[first.to_owned(), first.join("missing")]);
-        assert_eq!(found.into_keys().collect::<Vec<_>>(), ["de_DE", "en_US"]);
-        let both = installed(&[first.to_owned(), second.path().to_owned()]);
+    }
+
+    #[gpui_kit::test]
+    async fn each_dictionary_is_listed_once(_: &mut gpui_kit::TestAppContext) {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (first, second) = (first.path(), second.path());
+        for name in ["en_US", "en_GB-large", "sr-Latn"] {
+            dictionary(first, name, b"", b"0\n");
+        }
+        dictionary(second, "en_US", b"", b"0\n");
+        dictionary(second, "f3b1", b"", b"0\n");
+        std::fs::write(first.join("hyph_fr.dic"), b"").unwrap();
+        link(first, &first.join("en_US"), "en_PH");
+        link(first, &first.join("en_GB-large"), "en_GB");
+        link(first, &first.join("sr-Latn"), "sr");
+        link(first, &second.join("f3b1"), "de_DE");
+        let both = installed(&[first.to_owned(), first.join("missing"), second.to_owned()]);
         assert_eq!(both["en_US"], first.join("en_US.dic"));
+        DICTIONARIES.set(first.to_owned()).unwrap();
+        assert_eq!(languages().await, ["de_DE", "en_GB", "en_US", "sr-Latn"]);
+    }
+
+    #[test]
+    fn the_systems_language_is_found_under_every_name_of_its_dictionary() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        for (name, others) in [
+            ("en_AU-large", &["en_AU"][..]),
+            ("en_GB-large", &["en_GB", "en_IN"]),
+            ("en_US-large", &["en_US"]),
+        ] {
+            dictionary(directory, name, b"", b"0\n");
+            for other in others {
+                link(directory, &directory.join(name), other);
+            }
+        }
+        let installed = installed(&[directory.to_owned()]);
+        for (system, name) in [
+            ("en_US", Some("en_US")),
+            ("en_GB", Some("en_GB")),
+            ("en_IN", Some("en_GB")),
+            ("en_us", Some("en_US")),
+            ("en_NZ", None),
+        ] {
+            assert_eq!(known_as(system, &installed).as_deref(), name, "{system}");
+        }
     }
 
     #[test]
