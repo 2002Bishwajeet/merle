@@ -1,5 +1,7 @@
 //! Reading: a conversation, and one email of it decrypted, checked and ready to show.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
@@ -101,10 +103,11 @@ impl MailStore {
     /// and what is only in Trash or Junk.
     pub fn conversation(&self, folder: u64, thread: u64) -> Result<Conversation, MailError> {
         let store = self.lock();
-        let folder = MailboxId(folder);
+        let (folder, thread) = (MailboxId(folder), ThreadId(thread));
         let mut messages = Vec::new();
-        for message in store.thread(ThreadId(thread))? {
-            if let Some(here) = copy_in(&store, folder, message.clone())? {
+        let mut held = HashMap::from([(folder, store.thread_messages(folder, thread)?)]);
+        for message in store.thread(thread)? {
+            if let Some(here) = shown_as(copies_of(message.id, &held[&folder])) {
                 messages.push(here);
                 continue;
             }
@@ -116,7 +119,11 @@ impl MailStore {
                 if aside || holds_junk(&store, mailbox)? {
                     continue;
                 }
-                let elsewhere = copy_in(&store, mailbox, message)?;
+                let elsewhere = match held.entry(mailbox) {
+                    Entry::Occupied(found) => found.into_mut(),
+                    Entry::Vacant(place) => place.insert(store.thread_messages(mailbox, thread)?),
+                };
+                let elsewhere = shown_as(copies_of(message.id, elsewhere));
                 messages.extend(elsewhere.filter(|copy| !copy.flags.draft));
                 break;
             }
@@ -252,17 +259,19 @@ pub(crate) fn preview(snippet: String, encrypted: bool) -> String {
     if encrypted { String::new() } else { snippet }
 }
 
-/// `message` with the marks of its copy in `folder`; `None` when it isn't there.
-pub(crate) fn copy_in(
-    store: &Store,
-    folder: MailboxId,
-    message: StoredMessage,
-) -> Result<Option<StoredMessage>, MailError> {
-    if message.mailbox == folder {
-        return Ok(Some(message));
+/// The copies of email `id` among `messages`: a folder can hold two, as when it came both directly and from a list.
+pub(crate) fn copies_of(id: MessageId, messages: &[StoredMessage]) -> impl Iterator<Item = &StoredMessage> {
+    messages.iter().filter(move |copy| copy.id == id)
+}
+
+/// The copies of one email in a folder as one: unread or starred while any of them is, as the list counts them.
+fn shown_as<'a>(mut copies: impl Iterator<Item = &'a StoredMessage>) -> Option<StoredMessage> {
+    let mut shown = copies.next()?.clone();
+    for copy in copies {
+        shown.flags.seen &= copy.flags.seen;
+        shown.flags.flagged |= copy.flags.flagged;
     }
-    let mut copies = store.thread_messages(folder, message.thread)?.into_iter();
-    Ok(copies.find(|copy| copy.id == message.id))
+    Some(shown)
 }
 
 /// Whether any copy of `stored` is in a Junk folder, or marked as junk where it is.
@@ -271,12 +280,14 @@ fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
         if holds_junk(store, mailbox)? {
             return Ok(true);
         }
-        let copy = copy_in(store, mailbox, stored.clone())?;
-        let marked = |mark: &str| {
-            let mut keywords = copy.iter().flat_map(|copy| &copy.flags.keywords);
+        let messages = store.thread_messages(mailbox, stored.thread)?;
+        let marked = |copy: &StoredMessage, mark: &str| {
+            let mut keywords = copy.flags.keywords.iter();
             keywords.any(|keyword| keyword.eq_ignore_ascii_case(mark))
         };
-        if marked(engine::JUNK) && !marked(engine::NOT_JUNK) {
+        if copies_of(stored.id, &messages)
+            .any(|copy| marked(copy, engine::JUNK) && !marked(copy, engine::NOT_JUNK))
+        {
             return Ok(true);
         }
     }
@@ -356,7 +367,7 @@ fn page(html: &str, loads_images: bool) -> String {
          style-src 'unsafe-inline'{styles}{upgrade}\">\
          <meta name=\"referrer\" content=\"no-referrer\">\
          <meta name=\"viewport\" content=\"width=device-width\">\
-         <style>:root{{color-scheme:light}}body{{margin:0;background:#fff;color:#19202a;\
+         <style>:root{{color-scheme:light}}body{{position:relative;margin:0;background:#fff;color:#19202a;\
          font:16px/1.5 system-ui,sans-serif;overflow-wrap:break-word}}\
          body *{{max-width:100%}}img{{height:auto}}\
          table:not([width*='%'],[style*='%']){{width:auto!important}}a{{color:#1f5fa6}}pre{{white-space:pre-wrap}}\
@@ -442,6 +453,27 @@ mod tests {
             ..Flags::default()
         };
         let (_directory, mail, message, _) = copied("INBOX", "Atelier", "Archive", junk);
+        let opened = mail.open_message(message.id.0, true).unwrap();
+        assert_eq!(opened.images, RemoteImages::NeverInJunk);
+    }
+
+    #[test]
+    fn a_folder_with_two_copies_of_an_email_is_read_and_checked_for_junk_by_both() {
+        let (_directory, mail, message, [inbox, _]) = copied("INBOX", "Atelier", "INBOX", Flags::default());
+        let unread = || {
+            let conversation = mail.conversation(inbox, message.thread.0).unwrap();
+            conversation.messages.iter().any(|message| message.unread)
+        };
+        assert!(unread());
+        mail.mark_read(inbox, message.id.0, true).unwrap();
+        assert!(!unread());
+        assert!(!mail.threads(inbox, vec![message.thread.0]).unwrap()[0].unread);
+
+        let junk = Flags {
+            keywords: vec![engine::JUNK.to_owned()],
+            ..Flags::default()
+        };
+        let (_directory, mail, message, _) = copied("INBOX", "Atelier", "INBOX", junk);
         let opened = mail.open_message(message.id.0, true).unwrap();
         assert_eq!(opened.images, RemoteImages::NeverInJunk);
     }

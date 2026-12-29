@@ -21,6 +21,9 @@ struct MailPage: View {
         return page.replacingCharacters(in: style, with: "<style>html{-webkit-text-size-adjust:\(Int(percent))%}")
     }
 
+    fileprivate static let mostChanges = 100
+    fileprivate static let tallest: CGFloat = 200_000
+
     static func opens(_ url: URL) -> Bool { ["http", "https", "mailto"].contains(url.scheme?.lowercased()) }
 }
 
@@ -39,7 +42,6 @@ private struct MailWebView: UIViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.allowsLinkPreview = false
-        view.scrollView.isScrollEnabled = false
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
@@ -62,14 +64,23 @@ private struct MailWebView: UIViewRepresentable {
         var width: CGFloat = 0
         var grow: (CGFloat) -> Void = { _ in }
         private var watching: NSKeyValueObservation?
+        private var changes = 0
 
-        /// The page is as tall as its content, which grows as its images come in.
+        /// The page is as tall as its content, which grows as its images come in. One that measures itself by the
+        /// view would grow with it without end, so in the end it stays as it is and scrolls instead.
         func watch(_ view: WKWebView) {
+            changes = 0
+            view.scrollView.isScrollEnabled = false
             watching = view.scrollView.observe(\.contentSize) { [weak self] scroll, _ in
                 MainActor.assumeIsolated {
                     let height = scroll.contentSize.height
-                    guard height > 1 else { return }
-                    Task { @MainActor in self?.grow(height) }
+                    guard let self, height > 1 else { return }
+                    self.changes += 1
+                    guard self.changes <= MailPage.mostChanges, height <= MailPage.tallest else {
+                        scroll.isScrollEnabled = true
+                        return
+                    }
+                    Task { @MainActor in self.grow(height) }
                 }
             }
         }

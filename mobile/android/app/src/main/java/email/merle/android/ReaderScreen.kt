@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -66,6 +67,8 @@ import email.merle.core.OpenedMessage
 import email.merle.core.Protection
 import email.merle.core.RemoteImages
 import email.merle.core.TrustTone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** A conversation: its letters on one white sheet, and what to do with them on the frame below. */
 @Composable
@@ -108,7 +111,7 @@ fun ReaderScreen(reader: ReaderState, mail: Mail) {
             }
             for (part in reader.parts) {
                 when (part) {
-                    is ReaderState.Part.Folded -> Folded(part.message) { mail.open(reader, part.message.id) }
+                    is ReaderState.Part.Folded -> Folded(part.message) { mail.open(reader, part.message) }
                     is ReaderState.Part.More -> More(part.count, mail::showAll)
                     is ReaderState.Part.Open -> key(part.message.id) { Letter(part.message, reader, mail) }
                 }
@@ -315,7 +318,11 @@ private val paragraph = Regex("\\r?\\n[ \\t]*\\r?\\n\\s*")
 @Composable
 private fun PlainText(text: String) = SelectionContainer {
     val link = TextLinkStyles(SpanStyle(Merle.colors.cta, textDecoration = TextDecoration.Underline))
-    val paragraphs = remember(text, link) { text.trim().split(paragraph).map { linked(it, link) } }
+    val plain = remember(text) { text.trim().split(paragraph) }
+    // Looking for addresses in a long email takes longer than a frame, so its text shows first.
+    val paragraphs by produceState(plain.map(::AnnotatedString), plain, link) {
+        value = withContext(Dispatchers.Default) { plain.map { linked(it, link) } }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         for (part in paragraphs) Text(part, style = reading, color = Merle.colors.ink)
     }

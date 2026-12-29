@@ -5,7 +5,7 @@ use std::sync::Arc;
 use engine::{Action, Flags, MailboxId, MailboxRole, MessageId, Messages, StoreMode, ThreadId, Undo};
 use mail_store::Store;
 
-use crate::reader::copy_in;
+use crate::reader::copies_of;
 use crate::{MailError, MailStore, place_of, role_of};
 
 /// A change that can be taken back with [`MailStore::undo`].
@@ -19,16 +19,19 @@ impl MailStore {
         let mut store = self.lock();
         let folder = MailboxId(folder);
         let stored = store.message(MessageId(message))?.ok_or(MailError::Gone)?;
-        let stored = copy_in(&store, folder, stored)?.ok_or(MailError::Gone)?;
+        let messages = store.thread_messages(folder, stored.thread)?;
+        let mut copies = copies_of(stored.id, &messages).peekable();
+        copies.peek().ok_or(MailError::Gone)?;
         // One whose move is still on its way has no number on the server to flag it by.
-        let Some(uid) = stored.uid.filter(|_| stored.flags.seen != read) else {
-            return Ok(());
-        };
+        let uids = copies
+            .filter(|copy| copy.flags.seen != read)
+            .filter_map(|copy| copy.uid);
+        let uids = uids.collect();
         let seen = Flags {
             seen: true,
             ..Flags::default()
         };
-        flag(&mut store, folder, vec![uid], read, seen)
+        flag(&mut store, folder, uids, read, seen)
     }
 
     /// Stars the conversation `thread` in `folder`, or takes its star off.

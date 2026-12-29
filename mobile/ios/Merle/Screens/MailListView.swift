@@ -33,7 +33,12 @@ struct MailListView: View {
                 if list.lines.isEmpty, let folder = list.folder {
                     QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
                 }
-                ForEach(list.lines) { line($0).plainRow() }
+                // One container a line: a bare `switch` has List build every line to count its rows.
+                ForEach(list.lines) { item in
+                    VStack(spacing: 0) { line(item) }
+                        .swipeActions(edge: .trailing) { archive(item) }
+                        .plainRow()
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -53,6 +58,7 @@ struct MailListView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Color.mute)
                 .padding(EdgeInsets(top: 6, leading: 24, bottom: 4, trailing: 24))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
         case .thread(let id):
             let row = list.rows[id]
@@ -60,11 +66,12 @@ struct MailListView: View {
                 .buttonStyle(RowButtonStyle())
                 .padding(.horizontal, 4)
                 .task(id: row == nil) { await list.show(line.position) }
-                .swipeActions(edge: .trailing) {
-                    if list.folder?.canArchive == true {
-                        Button { Task { await list.archive(id) } } label: { Label("Archive", image: "archive") }.tint(.swipe)
-                    }
-                }
+        }
+    }
+
+    @ViewBuilder private func archive(_ line: MailList.Line) -> some View {
+        if case .thread(let id) = line.id, list.folder?.canArchive == true {
+            Button { Task { await list.archive(id) } } label: { Label("Archive", image: "archive") }.tint(.swipe)
         }
     }
 
@@ -111,11 +118,11 @@ struct MailListView: View {
             Button { list.notBuilt("Search") } label: {
                 HStack(spacing: 10) {
                     Icon("search", size: 20)
-                    Text("Search mail").lineLimit(1)
+                    Text("Search mail").lineLimit(1).minimumScaleFactor(0.6)
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(Color.mute)
-                .padding(.horizontal, 16)
+                .padding(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 .frame(minHeight: 48)
                 .background(Color.field, in: .rect(cornerRadius: 12))
             }
@@ -123,12 +130,14 @@ struct MailListView: View {
             Button { list.notBuilt("Compose") } label: {
                 Icon("square-pen")
                     .foregroundStyle(Color.ctaInk)
+                    .padding(12)
                     .frame(minWidth: 48, minHeight: 48)
                     .background(Color.cta, in: .rect(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Compose")
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .padding(EdgeInsets(top: 8, leading: 24, bottom: 8, trailing: 24))
         .background(Color.frame)
         .overlay(alignment: .top) { Color.line.frame(height: 1) }
@@ -193,7 +202,7 @@ struct ThreadRow: View {
         .padding(.horizontal, 20)
         .overlay(alignment: .topLeading) {
             if unread {
-                Circle().fill(Color.cta).frame(width: 8, height: 8).padding(EdgeInsets(top: textSize.isAccessibilitySize ? 32 : 32, leading: 4, bottom: 0, trailing: 0))
+                Circle().fill(Color.cta).frame(width: 8, height: 8).padding(EdgeInsets(top: 32, leading: 4, bottom: 0, trailing: 0))
             }
         }
         .redacted(reason: thread == nil ? .placeholder : [])

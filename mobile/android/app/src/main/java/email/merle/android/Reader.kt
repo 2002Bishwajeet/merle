@@ -2,6 +2,7 @@ package email.merle.android
 
 import email.merle.core.Conversation
 import email.merle.core.Folder
+import email.merle.core.MailStore
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.RemoteImages
@@ -45,5 +46,12 @@ private const val OPENS_AT_ONCE = 5
 /** The emails a conversation opens with: the newest, and of the unread ones as many as fit in memory. */
 fun opensWith(messages: List<MessageSummary>): List<MessageSummary> =
     messages.dropLast(1).filter(MessageSummary::unread).takeLast(OPENS_AT_ONCE - 1) + messages.takeLast(1)
+
+/** Opens an email, which is then read. */
+fun MailStore.read(message: MessageSummary): OpenedMessage {
+    val shown = openMessage(message.id, false)
+    if (message.unread) markRead(message.folder, message.id, true)
+    return shown
+}
 
 val RemoteImages.areLoaded get() = this == RemoteImages.LOADED

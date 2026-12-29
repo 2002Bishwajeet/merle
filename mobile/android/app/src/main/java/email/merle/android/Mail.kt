@@ -11,6 +11,7 @@ import email.merle.core.Listed
 import email.merle.core.MailAccount
 import email.merle.core.MailException
 import email.merle.core.MailStore
+import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.SenderKey
 import email.merle.core.ThreadSummary
@@ -211,11 +212,7 @@ class Mail(application: Application) : AndroidViewModel(application) {
         readers.value = ReaderState(thread, folder)
         inReader(thread) { store ->
             val conversation = store.conversation(folder.id, thread)
-            val opened = opensWith(conversation.messages).associate { message ->
-                val shown = store.openMessage(message.id, false)
-                if (message.unread) store.markRead(message.folder, message.id, true)
-                message.id to shown
-            }
+            val opened = opensWith(conversation.messages).associate { it.id to store.read(it) }
             val change: (ReaderState) -> ReaderState = { it.copy(conversation = conversation, opened = opened) }
             change
         }
@@ -225,9 +222,9 @@ class Mail(application: Application) : AndroidViewModel(application) {
         readers.value = null
     }
 
-    fun open(reader: ReaderState, message: ULong) = inReader(reader.thread) { store ->
-        val shown = store.openMessage(message, false)
-        val change: (ReaderState) -> ReaderState = { it.copy(opened = it.opened + (message to shown)) }
+    fun open(reader: ReaderState, message: MessageSummary) = inReader(reader.thread) { store ->
+        val shown = store.read(message)
+        val change: (ReaderState) -> ReaderState = { it.copy(opened = it.opened + (message.id to shown)) }
         change
     }
 

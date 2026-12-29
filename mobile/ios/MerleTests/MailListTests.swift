@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import Merle
@@ -48,6 +49,31 @@ struct MailListTests {
         for position in stride(from: 0, to: 1_000, by: MailList.page) { await list.show(position) }
         #expect(list.rows[first.id] == nil)
         #expect(list.rows.count <= 2 * MailList.kept)
+    }
+
+    @Test func onlyTheRowsOnScreenAreBuilt() async throws {
+        let list = await list()
+        #expect(list.lines.count > 9_000)
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let before = footprint()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: MailListView(list: list) { _ in })
+        window.isHidden = false
+        try await Task.sleep(for: .seconds(2))
+        #expect(!list.rows.isEmpty)
+        #expect(footprint() - before < 40_000_000)
+        window.isHidden = true
+    }
+
+    private func footprint() -> Int64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let read = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return read == KERN_SUCCESS ? Int64(info.phys_footprint) : .max / 2
     }
 
     @Test func anEncryptedEmailOpensCheckedAndIsThenRead() async throws {

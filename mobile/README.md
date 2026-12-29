@@ -7,8 +7,10 @@ Two native apps, SwiftUI for iPhone and Jetpack Compose for Android, on the engi
 | `../crates/mobile-core` | The calls both apps make, as plain records and one object. UniFFI writes the Swift and Kotlin for it. |
 | `ios/` | The iPhone app. `project.yml` describes the Xcode project. |
 | `android/` | The Android app. |
+| `icons.py` | Copies the desktop's icons into both apps. |
+| `SCREENS.md` | Every desktop screen, and where its phone form stands. |
 
-Today both apps open an encrypted store on the phone and page through 10,000 made-up conversations. There is no account yet: see [#393](https://github.com/2002Bishwajeet/merle/issues/393).
+Today both apps open an encrypted store on the phone, page through 10,000 made-up conversations, and open, decrypt and check email, plain or HTML. There is no account and no sync yet: see [#393](https://github.com/2002Bishwajeet/merle/issues/393).
 
 ## iPhone
 
@@ -32,6 +34,12 @@ cd mobile/android
 export ANDROID_SERIAL=<serial>   # from `adb devices`; without it Gradle installs on every connected phone
 ./gradlew installDebug
 ./gradlew connectedDebugAndroidTest
+```
+
+To see the app in light, dark or at 200% text without changing the phone's settings, start `LightActivity`, `DarkActivity` or `LargeTextActivity`, which debug builds have:
+
+```sh
+adb shell am start -n email.merle.android/.DarkActivity
 ```
 
 Test on a phone. The emulator `merle` is for what an older phone doesn't have, such as 16 KB memory pages: `emulator -avd merle`.

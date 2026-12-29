@@ -78,7 +78,12 @@ struct ReaderView: View {
     @ViewBuilder private func part(_ part: Reader.Part) -> some View {
         switch part {
         case .folded(let message):
-            Button { Task { await reader.open(message) } } label: { FoldedMessage(message: message) }.buttonStyle(.plain)
+            Button {
+                Task {
+                    await reader.open(message)
+                    await list.refresh(reader.thread)
+                }
+            } label: { FoldedMessage(message: message) }.buttonStyle(.plain)
             Color.line.frame(height: 1)
         case .more(let count):
             Button { reader.showAll() } label: {

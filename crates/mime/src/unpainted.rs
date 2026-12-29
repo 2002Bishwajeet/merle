@@ -186,10 +186,8 @@ pub fn without_window_heights(html: &str) -> String {
         rest = after;
         match attribute(tag, "style").filter(|style| by_window_height(style)) {
             Some(style) => {
-                let kept: Vec<&str> = style
-                    .split(';')
-                    .filter(|declaration| !by_window_height(declaration))
-                    .collect();
+                let mut kept = declarations(style);
+                kept.retain(|declaration| !by_window_height(declaration));
                 let written = |style: &str| format!(" style=\"{style}\"");
                 out.push_str(&tag.replacen(&written(style), &written(&kept.join(";")), 1));
             }
@@ -200,14 +198,30 @@ pub fn without_window_heights(html: &str) -> String {
     out
 }
 
-/// Whether `css` has a length like `100vh`, `50.5dvh` or `1vmin`.
+/// The declarations of `style`, still escaped as an attribute: the `;` that ends an `&quot;` is not between two.
+fn declarations(style: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (at, _) in style.match_indices(';') {
+        let entity = style[start..at].rsplit_once('&').map(|(_, name)| name);
+        if entity.is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '#')) {
+            continue;
+        }
+        found.push(&style[start..at]);
+        start = at + 1;
+    }
+    found.push(&style[start..]);
+    found
+}
+
+/// Whether `css` has a length like `100vh`, `50.5dvh`, `1vmin` or `100cqh`, which is the window's outside a container.
 fn by_window_height(css: &str) -> bool {
     let css = css.to_ascii_lowercase();
     let is_length = |at: usize| {
         let number = css[..at].trim_end_matches(['s', 'l', 'd']);
         number.ends_with(|c: char| c.is_ascii_digit() || c == '.')
     };
-    ["vh", "vb", "vmin", "vmax"]
+    ["vh", "vb", "vmin", "vmax", "cqh", "cqb", "cqmin", "cqmax"]
         .iter()
         .any(|unit| css.match_indices(unit).any(|(at, _)| is_length(at)))
 }
@@ -340,6 +354,11 @@ mod tests {
             without_window_heights(html),
             "<div title=\"height:100vh style=\" style=\"color:red\">100vh</div>\
              <p style=\"height:9px;width:50vw\">vh</p>"
+        );
+        let quoted = "<p style=\"font:700 8vh/1 &quot;Arial&quot;;color:#fff;height:100cqh;background:url(a?b&amp;c)\">x</p>";
+        assert_eq!(
+            without_window_heights(quoted),
+            "<p style=\"color:#fff;background:url(a?b&amp;c)\">x</p>"
         );
     }
 

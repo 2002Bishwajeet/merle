@@ -52,6 +52,18 @@ class StoreTest {
     }
 
     @Test
+    fun anUnfoldedEmailIsReadOnceOpened() = withSampleMail { store ->
+        val inbox = store.folders().first { it.role == FolderRole.INBOX }
+        val ids = store.conversations(inbox.id, null).take(PAGE).map(Listed::id)
+        val nora = store.threads(inbox.id, ids).first { it.person.name.startsWith("Nora") }
+        fun first() = store.conversation(inbox.id, nora.id).messages.first { it.folder == inbox.id }
+        store.markRead(inbox.id, first().id, false)
+        assertTrue(first().unread)
+        store.read(first())
+        assertFalse(first().unread)
+    }
+
+    @Test
     fun earlierEmailsAreFoldedUntilAskedFor() = withSampleMail { store ->
         val inbox = store.folders().first { it.role == FolderRole.INBOX }
         val ids = store.conversations(inbox.id, null).take(PAGE).map(Listed::id)
