@@ -3655,7 +3655,10 @@ mod tests {
         press(window, &["enter"], cx);
         assert_eq!(
             (protection(&compose, cx), shown_notes(&compose, cx)),
-            ((false, true), vec![("Signed, but not encrypted.".to_owned(), false)])
+            (
+                (false, true),
+                vec![("Signed, but not encrypted.".to_owned(), false)]
+            )
         );
     }
 
@@ -3675,7 +3678,10 @@ mod tests {
         add(cx, window, "b");
         cx.run_until_parked();
         assert_eq!(
-            (refused.is_some(), cx.update(|cx| compose.read(cx).problem.clone())),
+            (
+                refused.is_some(),
+                cx.update(|cx| compose.read(cx).problem.clone())
+            ),
             (true, None)
         );
     }
