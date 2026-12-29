@@ -39,6 +39,35 @@ pub enum Accent {
     Orange,
 }
 
+/// The language a message's spelling is checked in while it is written, if it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SpellCheck {
+    #[default]
+    System,
+    Off,
+    /// The system's name for one of its dictionaries, such as `en_GB`.
+    Language(String),
+}
+
+impl SpellCheck {
+    /// The name it is stored under.
+    pub fn key(&self) -> &str {
+        match self {
+            SpellCheck::System => "system",
+            SpellCheck::Off => "off",
+            SpellCheck::Language(language) => language,
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "system" => SpellCheck::System,
+            "off" => SpellCheck::Off,
+            language => SpellCheck::Language(language.to_owned()),
+        }
+    }
+}
+
 /// Which releases Merle updates to (docs/RELEASING.md, "Channels and versions"), from the most
 /// stable to the least. Each offers its own releases and those of the channels before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -274,6 +303,7 @@ pub struct Settings {
     pub find_keys: bool,
     /// New messages are written in plain text, without formatting.
     pub compose_plain: bool,
+    pub spell_check: SpellCheck,
     /// The reader downloads a message up to this many bytes; a larger one waits until asked for.
     pub max_body: u64,
     /// Check for a new release once a day, and download it to install on restart.
@@ -375,6 +405,7 @@ impl Default for Settings {
             auto_encrypt: true,
             find_keys: true,
             compose_plain: false,
+            spell_check: SpellCheck::default(),
             max_body: DEFAULT_MAX_BODY,
             check_updates: true,
             update_channel: None,

@@ -171,7 +171,11 @@ pub(crate) fn time(date: SystemTime, zone: &TimeZone) -> String {
 /// A day as the list heads it: "Today", "Yesterday", "Tuesday 8 December", and with the year
 /// outside this one.
 pub(crate) fn day(date: Date, now: SystemTime, zone: &TimeZone) -> String {
-    let today = local(now, zone).map(|now| now.date());
+    day_seen(date, local(now, zone).map(|now| now.date()))
+}
+
+/// [`day`] as a list that is read `today` heads it.
+pub(crate) fn day_seen(date: Date, today: Option<Date>) -> String {
     match today {
         Some(today) if today == date => return text!("date.today").into(),
         Some(today) if today.yesterday().is_ok_and(|yesterday| yesterday == date) => {

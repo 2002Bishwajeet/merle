@@ -5,8 +5,8 @@ use engine::{
     Accent, Acceptance, AccountAccess, AccountId, Action, AgentAccess, AgentTool, Agents, Appearance,
     Categories, Category, ComposeCorner, ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk,
     KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, MailboxRole, Messages, NotifyAccounts,
-    NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings, SyncState, TextSize,
-    ToolAccess, Uid, UidValidity, UpdateChannel,
+    NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings, SpellCheck, SyncState,
+    TextSize, ToolAccess, Uid, UidValidity, UpdateChannel,
 };
 use mail_store::{KeptKey, Store};
 
@@ -18,6 +18,7 @@ fn changed() -> Settings {
         auto_encrypt: false,
         find_keys: false,
         compose_plain: true,
+        spell_check: SpellCheck::Off,
         max_body: 10 * 1024 * 1024,
         check_updates: false,
         update_channel: Some(UpdateChannel::Stable),
@@ -1227,4 +1228,34 @@ fn a_change_keeps_what_another_process_saved_before_it() {
         ),
         (true, NotifyMail::Primary, changed)
     );
+}
+
+#[test]
+fn the_spelling_language_is_kept() {
+    let mut fixture = open();
+    let kept = [
+        SpellCheck::Language("en_GB".into()),
+        SpellCheck::Off,
+        SpellCheck::System,
+    ]
+    .map(|choice| {
+        let changed = |settings: &mut Settings| settings.spell_check = choice.clone();
+        fixture.store.change_settings(changed).unwrap();
+        fixture.store.settings().unwrap().spell_check == choice
+    });
+    assert_eq!(kept, [true; 3]);
+}
+
+#[test]
+fn the_users_own_words_are_kept_once_each() {
+    let mut fixture = open();
+    for word in ["Merle", "Zürcher", "Merle"] {
+        fixture.store.add_own_word(word).unwrap();
+    }
+    fixture
+        .store
+        .change_settings(|settings| settings.show_keys = true)
+        .unwrap();
+    let store = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(store.own_words().unwrap(), ["Merle", "Zürcher"]);
 }

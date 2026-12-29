@@ -7,11 +7,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{
     ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu,
 };
-use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeStyled as _, WindowExt as _, h_flex};
 use gpui_kit::{
-    App, Context, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
-    Window, actions, div, prelude::FluentBuilder as _,
+    App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
 };
 
 use crate::components::{Hint, Hinted as _};
@@ -278,32 +278,36 @@ impl Inbox {
             .when(active, |tab| {
                 tab.track_focus(&self.tabs_focus)
                     .text_color(theme.foreground)
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left(theme::tab_padding())
-                            .right(theme::tab_padding())
-                            .h(theme::tab_underline())
-                            .bg(theme.primary),
-                    )
+                    .child(tab_underline(theme))
                     .when(focused, |tab| tab.focus_ring_style(window, cx))
             })
             .when(label.cut, |tab| tab.tooltip(Hint::new(label.name.clone()).view()))
             // Styled here and not on the tab, whose menu would take the weight on.
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_role(TextRole::Label)
-                    .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .child(label.name.clone()),
-            )
+            .child(tab_name(label.name.clone(), active).min_w_0().truncate())
             // A press leaves the focus where it is, as on a button.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, window, cx| this.show_category(category, window, cx)))
             .context_menu(move |menu, _, _| tab_menu(menu, category, inbox.clone()))
     }
+}
+
+/// The name on a tab, heavier on the one shown.
+pub(crate) fn tab_name(name: SharedString, shown: bool) -> Div {
+    div()
+        .text_role(TextRole::Label)
+        .when(shown, |label| label.font_weight(FontWeight::SEMIBOLD))
+        .child(name)
+}
+
+/// The line under the tab shown, which is placed at the foot of its tab.
+pub(crate) fn tab_underline(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left(theme::tab_padding())
+        .right(theme::tab_padding())
+        .h(theme::tab_underline())
+        .bg(theme.primary)
 }
 
 fn tab_menu(menu: PopupMenu, category: Category, inbox: WeakEntity<Inbox>) -> PopupMenu {

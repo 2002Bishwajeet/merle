@@ -27,6 +27,11 @@ fn main() {
         println!("merle {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    #[cfg(debug_assertions)]
+    if std::env::args_os().skip(1).eq(["--check-spelling"]) {
+        app::check_system_spelling();
+        return;
+    }
     app::diagnostics::start();
     if let Err(error) = huge_pages {
         log::debug!("transparent huge pages stay as the system has them: {error}");

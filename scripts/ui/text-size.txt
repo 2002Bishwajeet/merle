@@ -1,5 +1,6 @@
 # The text size (#672): Appearance's tiles and slider, then every view at Largest and 900x700, from
-# the first launch on. The slider is clicked in its middle and moved by the arrow keys.
+# the first launch on. The slider is clicked in its middle and moved by the arrow keys. Then the mail window
+# beside Appearance's choices, or over them at 900x700, in light, dark and Dusk (#673).
 text-size largest
 resize 900x700
 wait-idle
@@ -80,6 +81,7 @@ resize 1280x800
 wait-idle
 key ctrl-,
 click settings/Appearance
+expect mail-picture
 appearance light
 screenshot appearance-light.png
 appearance dark
@@ -101,7 +103,10 @@ resize 900x700
 wait-idle
 key ctrl-,
 click settings/Appearance
+expect mail-picture
 appearance light
 screenshot appearance-900-light.png
 appearance dark
 screenshot appearance-900-dark.png
+appearance dusk
+screenshot appearance-900-dusk.png
