@@ -1827,6 +1827,11 @@ impl Inbox {
                 }
                 SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
+                SettingsEvent::ReadAgentSend => {
+                    this.close_settings(window, cx);
+                    this.compose_events.clear();
+                    this.close_compose(cx);
+                }
             },
         ));
         self.settings = Some(settings);
@@ -6912,6 +6917,141 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(plain_text(cx), None, "the preview goes once the send is decided");
+    }
+
+    /// Opens Settings at Agents over the window `view` is in.
+    fn open_agents(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, view: &Entity<Inbox>) {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| inbox.show_settings_at(Area::Agents, window, cx));
+        })
+        .unwrap();
+        settle_html(cx, window);
+    }
+
+    fn click_in(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str) {
+        cx.update_window(window, |_, window, cx| window.click(id, cx))
+            .unwrap();
+        settle_html(cx, window);
+    }
+
+    #[gpui_kit::test]
+    async fn read_it_goes_to_the_approval_card_and_settings_cannot_approve(cx: &mut TestAppContext) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                let account = inbox.mail.read(cx).accounts()[0].account.clone();
+                let address = account.identities.default_identity().address();
+                inbox.open_compose(engine::LocalDraft::new(0, account.id, address), window, cx);
+            });
+        })
+        .unwrap();
+        open_agents(cx, window, &view);
+        let on_the_page = cx
+            .update_window(window, |_, window, cx| {
+                let approve = window.try_find("approve-agent-send").is_some();
+                view.update(cx, |inbox, cx| {
+                    inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+                    (approve, agent_send_state(inbox, send, cx))
+                })
+            })
+            .unwrap();
+        assert_eq!(on_the_page, (false, Some(mail_store::AgentSendState::Pending)));
+
+        click_in(cx, window, "agents-read-send");
+        let read = cx.update(|cx| {
+            let inbox = view.read(cx);
+            (
+                inbox.settings.is_some(),
+                inbox.compose.is_some(),
+                inbox.shown_agent_send(cx),
+                agent_send_state(inbox, send, cx),
+            )
+        });
+        assert_eq!(
+            read,
+            (
+                false,
+                false,
+                Some(send),
+                Some(mail_store::AgentSendState::Pending)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn read_it_closes_a_reply_to_the_message_shown_and_keeps_its_draft(cx: &mut TestAppContext) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        let (account, answered) = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    select_first(inbox, window, cx);
+                    inbox.show_selected(cx);
+                    let (key, message) = inbox.reader.read(cx).shown().expect("a message is shown");
+                    let mail = inbox.mail.read(cx);
+                    let state = mail
+                        .accounts()
+                        .iter()
+                        .find(|state| state.account.id == key.account);
+                    let address = state.unwrap().account.identities.default_identity().address();
+                    let draft = engine::LocalDraft {
+                        answers: Some((message, Answer::Reply)),
+                        to: vec![address.clone()],
+                        ..engine::LocalDraft::new(0, key.account, address)
+                    };
+                    inbox.open_compose(draft, window, cx);
+                    (key.account, message)
+                })
+            })
+            .unwrap();
+        settle_html(cx, window);
+        cx.update_window(window, |_, window, cx| window.input("Kept", cx))
+            .unwrap();
+        settle_html(cx, window);
+        open_agents(cx, window, &view);
+        click_in(cx, window, "agents-read-send");
+
+        let read = cx.update(|cx| {
+            let inbox = view.read(cx);
+            let draft = inbox
+                .mail
+                .read(cx)
+                .draft_for(account, Some((answered, Answer::Reply)));
+            (
+                inbox.compose.is_some(),
+                inbox.shown_agent_send(cx),
+                draft.map(|draft| draft.text),
+            )
+        });
+        assert_eq!(read, (false, Some(send), Some("Kept".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    async fn several_waiting_messages_say_how_many_and_read_it_opens_the_first(cx: &mut TestAppContext) {
+        let (_directory, window, view, first) = inbox_with_agent_send(cx, "").await;
+        cx.update(|cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.mail.update(cx, |mail, _| {
+                    let account = mail.accounts()[0].account.clone();
+                    let address = account.identities.default_identity().address();
+                    let mut draft = engine::LocalDraft::new(0, account.id, address);
+                    mail.store_mut()
+                        .keep_waiting_send(&mut draft, "second-agent")
+                        .unwrap();
+                });
+            });
+        });
+        open_agents(cx, window, &view);
+        let said = cx
+            .update_window(window, |_, window, _| {
+                window.find("agents-waiting").label().map(str::to_owned)
+            })
+            .unwrap();
+        assert_eq!(
+            said.as_deref(),
+            Some("my-agent asks to send a message to grace@example.org and 1 other \u{b7} 2 messages wait")
+        );
+        click_in(cx, window, "agents-read-send");
+        assert_eq!(cx.update(|cx| view.read(cx).shown_agent_send(cx)), Some(first));
     }
 
     /// Draws the window until its HTML is built, laid out and painted.
