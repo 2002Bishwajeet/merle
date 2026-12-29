@@ -1,5 +1,6 @@
 //! `merle-server key` and the passphrase that unlocks a server (docs/SERVER.md): at a terminal, through
-//! `systemd-ask-password` and inside the unit's sandbox. And `merle-server pgp`, for the owner's OpenPGP keys. None of these needs the mail fixture.
+//! `systemd-ask-password` and inside the unit's sandbox. And `merle-server pgp`, for the owner's OpenPGP
+//! keys. None of these needs the mail fixture.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -570,9 +571,9 @@ fn an_unlock_reaches_the_journal_when_stderr_is_not_it() {
     assert_eq!(sent(), None);
 }
 
-/// Writes `text` to a file of `home` and returns its path.
-fn file_with(home: &Home, text: &str) -> String {
-    let file = home.directory().join("key.asc");
+/// Writes `text` to the file `name` of `home` and returns its path.
+fn file_with(home: &Home, name: &str, text: &str) -> String {
+    let file = home.directory().join(name);
     fs::write(&file, text).unwrap();
     file.to_str().unwrap().to_owned()
 }
@@ -588,10 +589,9 @@ fn listed(home: &Home) -> Vec<String> {
 fn a_key_with_a_passphrase_is_asked_for_it_and_kept_sealed() {
     let home = home_with("secret");
     let key = locked_key(alice().username.as_str(), "correct horse");
-    let file = file_with(&home, &key.armored);
+    let file = file_with(&home, "key.asc", &key.armored);
     let from_file = home.asked(&["pgp", "import", &file]);
     let imported = typed(from_file, &["correct horse"], false).worked();
-    // The line end is all there is.
     assert_eq!(imported.screen, "\r\n");
     let printed = String::from_utf8(imported.out).unwrap();
     assert!(
@@ -642,7 +642,7 @@ fn a_file_that_is_no_secret_key_or_a_wrong_passphrase_saves_nothing() {
     let home = home_with("secret");
     let key = locked_key("alice@rust-mail.test", "correct horse");
     let importing = |text: &str, passphrase: &str| {
-        let file = file_with(&home, text);
+        let file = file_with(&home, "key.asc", text);
         run(&mut home.asked(&["pgp", "import", &file]), passphrase).failed(1)
     };
     let public = TestKey::new(&["bob@rust-mail.test"]).public_key();
@@ -743,14 +743,14 @@ fn no_part_of_a_key_or_its_passphrase_is_shown_by_a_pgp_command() {
     let [passphrase, wrong] = [random_secret(), random_secret()];
     let home = home_with("secret");
     let key = locked_key(alice().username.as_str(), &passphrase);
-    let file = file_with(&home, &key.armored);
+    let file = file_with(&home, "key.asc", &key.armored);
     let traced = |words: &[&str]| {
         let mut command = home.asked(words);
         command.env("RUST_LOG", "trace").env("RUST_BACKTRACE", "full");
         command
     };
     let importing = || traced(&["pgp", "import", &file]);
-    let half = file_with_half(&home, &key.armored);
+    let half = file_with(&home, "half.asc", &key.armored[..key.armored.len() / 2]);
     let mut crash = allowed_core_files(&importing(), home.directory());
     crash.env("MERLE_TEST_CRASH", "1");
     let pasted = [&*key.armored, &*passphrase];
@@ -792,11 +792,4 @@ fn no_part_of_a_key_or_its_passphrase_is_shown_by_a_pgp_command() {
     }
     let marker = format!("INFO mail_server::admin: the OpenPGP key {} was", key.fingerprint);
     assert!(captures.iter().any(|capture| capture.log.contains(&marker)));
-}
-
-/// As [`file_with`], for only the first half of `armored`.
-fn file_with_half(home: &Home, armored: &str) -> String {
-    let file = home.directory().join("half.asc");
-    fs::write(&file, &armored[..armored.len() / 2]).unwrap();
-    file.to_str().unwrap().to_owned()
 }

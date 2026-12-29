@@ -818,16 +818,24 @@ fn decrypt_for_agents(store: &mut Store, id: AccountId, on: bool) -> Result<(), 
         return Err(Failed::Closed(id));
     }
     store.change_settings(|settings| settings.agents.allow_decryption(id, on))?;
-    let (id_number, switch) = (id.0, if on { "on" } else { "off" });
-    say(&match on {
-        true => format!(
-            "agents may now read the text and attachments of account {id_number}'s OpenPGP encrypted mail, in \
-             the mailboxes they see, when a key that `pgp list` prints opens it"
+    let (switch, done) = match on {
+        true => (
+            "on",
+            format!(
+                "agents may now read the text and attachments of account {}'s OpenPGP encrypted mail, in the \
+                 mailboxes they see, when a key that `pgp list` prints opens it",
+                id.0
+            ),
         ),
-        false => {
-            format!("agents no longer read account {id_number}'s encrypted mail, only that it is encrypted")
-        }
-    });
+        false => (
+            "off",
+            format!(
+                "agents no longer read account {}'s encrypted mail, only that it is encrypted",
+                id.0
+            ),
+        ),
+    };
+    say(&done);
     let action = client_action("agents.decrypt", Some(id), None, &format!("ok, {switch}"));
     store.log_client_action(&action).map_err(Failed::Unlogged)
 }
