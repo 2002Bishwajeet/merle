@@ -367,9 +367,9 @@ has sent. After 10 wrong tokens in a minute the next gets 429, and 20 in ten min
 an hour. A valid token keeps working through that. A page in a browser can't use the endpoint: a request with
 an `Origin`, or for another host, is refused.
 
-A message encrypted to an RSA key, or to any OpenPGP key that is not Curve25519, is not decrypted over HTTP,
-whatever the settings say: the time that takes could tell a caller about the key. The keys Merle makes are
-Curve25519.
+A message encrypted to an RSA key is not decrypted over HTTP, whatever the settings say: the server still uses a
+library for S/MIME whose RSA takes a time that could tell a caller about the key. OpenPGP keys on Curve25519,
+which Merle makes, and on P-256, P-384 and P-521 are decrypted. Keys of any other kind are not.
 
 ## From elsewhere, through a gateway
 

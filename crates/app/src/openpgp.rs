@@ -678,10 +678,11 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use engine::Query;
     use mail_mime::Draft;
     use mail_service::openpgp::recipient_key;
     use mail_smime::testing::{Ca, pkcs12};
-    use mail_store::Key;
+    use mail_store::{Key, Order};
     use tempfile::TempDir;
 
     use super::*;
@@ -1487,6 +1488,49 @@ pub(crate) mod tests {
             Some(mail_mime::Unsubscribe::Browser(
                 "https://lists.example.org/leave".into()
             ))
+        );
+    }
+
+    /// GnuPG's P-384 key for Ann, an ECDSA primary key and an ECDH subkey without a passphrase, and plain mail
+    /// from Bob that her mail server encrypted to it as it arrived, as Homebase's does.
+    const ANN_P384: &str = include_str!("../../pgp/tests/fixtures/p384.sec.asc");
+    const ENCRYPTED_AT_REST: &str = include_str!("../../pgp/tests/fixtures/encrypted-at-rest.eml");
+
+    #[test]
+    fn mail_the_server_encrypted_to_a_p384_key_is_found_and_read_with_its_attachment() {
+        let (_dir, mut store) = store();
+        crate::demo::seed(&mut store, 0).unwrap();
+        mail_pgp::import_secret_key(ANN_P384, "", &mut Keys(&mut store)).unwrap();
+        let id = crate::demo::deliver(&mut store, ENCRYPTED_AT_REST.as_bytes())
+            .unwrap()
+            .unwrap();
+        let query = Query::parse("from:bob quarterly budget");
+        let found = store.search(&query, Order::Relevance, 10).unwrap();
+        let raw = store.body(id).unwrap().unwrap();
+        let read = read(raw, Some(&bob()), None, &mut store);
+        let [attachment] = &read.message.attachments[..] else {
+            panic!("{:?}", read.message.attachments);
+        };
+        assert_eq!(
+            (
+                found.any_word,
+                found.messages.iter().map(|found| found.id).collect::<Vec<_>>(),
+                read.trust,
+                read.message.text.as_deref().map(str::trim_end),
+                attachment.name.as_deref(),
+                mail_mime::part_content(&read.raw, &attachment.part)
+            ),
+            (
+                false,
+                vec![id],
+                Trust {
+                    encrypted: true,
+                    ..Trust::default()
+                },
+                Some("Hello Ann,\r\n\r\nthe budget is attached.\r\n\r\nBob"),
+                Some("budget.csv"),
+                Some(b"item,cost\r\ntea,3\r\n".to_vec())
+            )
         );
     }
 
