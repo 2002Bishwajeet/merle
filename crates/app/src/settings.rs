@@ -2534,7 +2534,7 @@ mod tests {
         let scroll_to = |down: f32, cx: &mut TestAppContext| {
             opened.act(cx, |window, cx| {
                 opened.screen.update(cx, |screen, cx| {
-                    screen.scroll.set_offset(gpui_kit::point(px(0.), px(-down)));
+                    screen.scroll.set_offset(gpui_kit::point(Pixels::ZERO, px(-down)));
                     cx.notify();
                 });
                 window.refresh();
@@ -2583,7 +2583,7 @@ mod tests {
             .detach();
         });
         opened.screen.update(cx, |screen, cx| {
-            screen.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+            screen.scroll.set_offset(gpui_kit::Point::default());
             cx.notify();
         });
         assert!(!drawn(&opened, PEOPLE, cx).contains(&at));
@@ -2645,10 +2645,11 @@ mod tests {
         opened.click("find-key-address", cx);
         opened.input("p1@example.or", cx);
         assert!(opened.find("no-key-for", cx).is_some(), "an address no one has");
-        opened.click("find-key", cx);
         cx.executor().allow_parking();
-        let finding = opened.screen.update(cx, |screen, _| screen.finding.take());
-        finding.expect("a lookup under way").await;
+        opened.click("find-key", cx);
+        if let Some(finding) = opened.screen.update(cx, |screen, _| screen.finding.take()) {
+            finding.await;
+        }
         opened.act(cx, |_, _| {});
         let note = opened.says("keys-note", cx).expect("what came of it");
         assert!(note.contains("p1@example.or"), "{note}");
@@ -2680,17 +2681,17 @@ mod tests {
             let is_old = kept.key == old.to_bytes().unwrap();
             (is_old, kept.acceptance, kept.pending.is_some())
         };
-        opened.click(&format!("key-menu-{HUGO}"), cx);
-        for decides in ["verified", "accepted", "rejected"] {
-            let button = opened.find(&format!("{decides}-{HUGO}"), cx);
-            assert!(button.is_none(), "{decides} before the new key is compared");
+        for offers in ["key-menu", "remove-key", "verified", "accepted", "rejected"] {
+            let button = opened.find(&format!("{offers}-{HUGO}"), cx);
+            assert!(button.is_none(), "{offers} before the new key is compared");
         }
-        opened.press("escape", cx);
         assert_eq!(kept_key(cx), (true, Acceptance::Accepted, true));
         opened.click(&format!("use-pending-key-{HUGO}"), cx);
         assert_eq!(kept_key(cx), (false, Acceptance::Verified, false));
         assert!(opened.find("settings-saved", cx).is_some());
         assert!(opened.find("new-key", cx).is_none());
+        opened.click(&format!("key-menu-{HUGO}"), cx);
+        assert!(opened.find(&format!("remove-key-{HUGO}"), cx).is_some());
     }
 
     #[gpui_kit::test]

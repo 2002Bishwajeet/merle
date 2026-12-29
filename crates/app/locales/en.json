@@ -233,7 +233,7 @@
   "contacts.remove_certificate_note": "Merle keeps it again when they send signed mail.",
   "contacts.remove_certificate_question": "Remove the certificate of %{name}?",
   "contacts.remove_key": "Remove key…",
-  "contacts.remove_key_note": "Merle keeps it again, not checked, when their mail offers it.",
+  "contacts.remove_key_note": "If their mail offers a key again, Merle encrypts to that one without it being checked.",
   "contacts.remove_key_question": "Remove the key of %{name}?",
   "contacts.sent_new.one": "%{count} sent a new key.",
   "contacts.sent_new.other": "%{count} sent a new key.",

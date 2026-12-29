@@ -396,6 +396,11 @@ impl SettingsScreen {
             Some(pending) => self.new_key_buttons(&key.email, pending, id, cx),
             None => self.kept_key_buttons(key, id, cx),
         };
+        // Removing the old key now would let the new one in without anyone comparing it.
+        let menu = key
+            .pending
+            .is_none()
+            .then(|| self.contact_key_menu(person, key, id, cx));
         v_flex()
             .w_full()
             .gap(space.md)
@@ -428,7 +433,7 @@ impl SettingsScreen {
                     .text_color(cx.theme().muted_foreground)
                     .child(advice),
             )
-            .child(buttons.child(self.contact_key_menu(person, key, id, cx)))
+            .child(buttons.children(menu))
     }
 
     fn new_key_buttons(
@@ -521,12 +526,11 @@ impl SettingsScreen {
                     )
                 };
                 let (email, called) = (key.email.clone(), called.clone());
-                let undecided = key.pending.is_none();
-                menu.when(undecided && key.acceptance == Acceptance::Verified, |menu| {
+                menu.when(key.acceptance == Acceptance::Verified, |menu| {
                     let label = text!("contacts.mark_unchecked");
                     menu.item(decide(Acceptance::Accepted, IconName::ShieldQuestionMark, label))
                 })
-                .when(undecided && key.acceptance != Acceptance::Rejected, |menu| {
+                .when(key.acceptance != Acceptance::Rejected, |menu| {
                     let label = text!("contacts.reject");
                     menu.item(decide(Acceptance::Rejected, IconName::Ban, label))
                 })
@@ -771,26 +775,28 @@ mod tests {
 
     #[test]
     fn only_the_rows_in_view_are_drawn_with_room_for_the_rest() {
-        let rows = |taller, view| in_view(2_000, px(10.), taller, &view);
+        let high = 10.;
+        let rows = |taller: Option<(usize, f32)>, view: Range<f32>| {
+            let taller = taller.map(|(at, more)| (at, px(more)));
+            let (drawn, above, below) = in_view(2_000, px(high), taller, &(px(view.start)..px(view.end)));
+            (drawn, f32::from(above), f32::from(below))
+        };
         assert_eq!(
-            rows(None, px(95.)..px(125.)),
-            (9..13, px(90.), px(19_870.)),
+            rows(None, 95.0..125.),
+            (9..13, 90., 19_870.),
             "rows cut off at either end are in view"
         );
         assert_eq!(
-            rows(Some((3, px(100.))), px(95.)..px(125.)),
-            (3..4, px(30.), px(19_960.)),
+            rows(Some((3, 100.)), 95.0..125.),
+            (3..4, 30., 19_960.),
             "the open row fills it"
         );
         assert_eq!(
-            rows(Some((3, px(100.))), px(145.)..px(155.)),
-            (4..6, px(140.), px(19_940.)),
+            rows(Some((3, 100.)), 145.0..155.),
+            (4..6, 140., 19_940.),
             "the rows after the open one are further down"
         );
-        assert_eq!(rows(None, px(-50.)..px(0.)), (0..0, px(0.), px(20_000.)));
-        assert_eq!(
-            rows(None, px(30_000.)..px(30_100.)),
-            (2_000..2_000, px(20_000.), px(0.))
-        );
+        assert_eq!(rows(None, -50.0..0.), (0..0, 0., 20_000.));
+        assert_eq!(rows(None, 30_000.0..30_100.), (2_000..2_000, 20_000., 0.));
     }
 }
