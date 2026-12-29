@@ -223,6 +223,13 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("enter", NewestMessage, Some(reader::KEY_CONTEXT)),
     ]);
+    // Before any binding: Esc ends a drag and does nothing else, whatever has the focus.
+    cx.intercept_keystrokes(|event, window, cx| {
+        if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
 }
 
 /// What the dialog asking for a folder name shows, and the names of `account`'s other folders it
@@ -5956,9 +5963,6 @@ impl Render for Inbox {
             .on_action(|_: &PauseUntilTomorrow, _, cx| crate::desktop::set_paused(true, cx))
             .on_action(|_: &ResumeNotifications, _, cx| crate::desktop::set_paused(false, cx))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
-                if cx.stop_active_drag(window) {
-                    return;
-                }
                 if let Some(page) = this.setup().cloned() {
                     return page.update(cx, |page, cx| page.leave(window, cx));
                 }
@@ -8591,11 +8595,18 @@ pub(crate) mod tests {
     async fn escape_cancels_a_drag_and_a_folder_in_the_sidebar_still_takes_a_drop(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let before = updates_and_primary(&demo, cx);
+        demo.run(cx, &select_first);
+        let cursor =
+            |cx: &mut TestAppContext| cx.update(|cx| demo.inbox.read(cx).list.read(cx).delegate().cursor());
         carry(&demo, cx, 0, "category-updates");
         demo.press(cx, "escape");
         let carried = cx.update(|cx| cx.has_active_drag());
+        let kept = cursor(cx);
         let_go(&demo, cx, "category-updates");
-        assert_eq!((carried, updates_and_primary(&demo, cx)), (false, before));
+        assert_eq!(
+            (carried, kept, updates_and_primary(&demo, cx)),
+            (false, Some(0), before)
+        );
 
         let [trash] = demo.held(cx, [MailboxRole::Trash]);
         let row = row_element(&demo, cx, 0);
