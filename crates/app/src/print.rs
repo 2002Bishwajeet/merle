@@ -72,7 +72,8 @@ impl Job {
     }
 
     /// The messages as they are printed, each with whether it was decrypted for that. The history one quotes
-    /// at its end is left out only when the message it answers was printed above it.
+    /// at its end is left out only when the message it answers was printed above it, and it surely holds no
+    /// answers between the quoted lines.
     fn printouts(&self) -> impl Iterator<Item = (Printout, bool)> {
         let mut above = HashSet::new();
         self.messages.iter().map(move |message| {
@@ -110,7 +111,10 @@ impl Job {
             ),
         };
         let Parsed {
-            body, attachments, ..
+            body,
+            attachments,
+            history_marked,
+            ..
         } = parsed;
         let images = match self.shown.0 == message.id && !self.shown.1.is_empty() {
             true => &self.shown.1,
@@ -119,7 +123,7 @@ impl Job {
         let printout = Printout {
             subject: labels::subject(message.envelope.subject.as_deref()),
             header: header(&message.envelope, &self.zone),
-            body: printed_body(body, images, quote_is_above),
+            body: printed_body(body, images, quote_is_above && history_marked),
             attachments: attachments
                 .files
                 .iter()
@@ -151,15 +155,15 @@ fn header(envelope: &Envelope, zone: &TimeZone) -> Vec<(&'static str, String)> {
     lines.into_iter().filter(|(_, value)| !value.is_empty()).collect()
 }
 
-/// `body` to print, without the quoted history at its end when that `quote_is_above`.
-fn printed_body(body: Body, images: &[Option<Bytes>], quote_is_above: bool) -> PrintedBody {
+/// `body` to print, without the quoted history at its end when `cut_history`.
+fn printed_body(body: Body, images: &[Option<Bytes>], cut_history: bool) -> PrintedBody {
     match body {
         Body::Html { html, unquoted } => PrintedBody::Html {
-            html: unquoted.filter(|_| quote_is_above).unwrap_or(html),
+            html: unquoted.filter(|_| cut_history).unwrap_or(html),
             images: images.to_vec(),
         },
         Body::Text { text, quote_start } => PrintedBody::Text(match quote_start {
-            Some(start) if quote_is_above => text[..start].trim_end().to_owned(),
+            Some(start) if cut_history => text[..start].trim_end().to_owned(),
             _ => text.to_string(),
         }),
         other => PrintedBody::Text(other.notice().map_or_default(|notice| notice.to_string())),
@@ -474,9 +478,10 @@ mod tests {
         let demo = Demo::open_on(cx, |store| {
             demo::seed(store, 0).unwrap();
             for (at, (role, answers, body)) in mail.iter().enumerate() {
+                let kind = if body.starts_with('<') { "html" } else { "plain" };
                 let raw = format!(
                     "From: grace@example.org\r\nSubject: Re: Dinner\r\nMessage-ID: <{}@example.org>\r\n\
-                     In-Reply-To: <{answers}@example.org>\r\n\r\n{body}\r\n",
+                     In-Reply-To: <{answers}@example.org>\r\nContent-Type: text/{kind}\r\n\r\n{body}\r\n",
                     at + 1
                 );
                 demo::deliver_in(store, *role, raw.as_bytes()).unwrap();
@@ -509,6 +514,32 @@ mod tests {
             said(&job(&demo, cx, true)),
             [first, "Eight is fine.", "See you.", answers_a_deleted_one]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn answers_between_the_lines_outlook_quotes_are_printed(cx: &mut TestAppContext) {
+        let text = "See below.\n\n-----Original Message-----\nFrom: Ada\n\nWho cooks?\nI do.";
+        let html = "<p>See below.</p><div id=divRplyFwdMsg><b>From:</b> Grace</div>\
+            <p>Who cooks?</p><p>We both do.</p>";
+        let marked = "<p>Good.</p><blockquote type=cite><p>We both do.</p></blockquote>";
+        let mail = [
+            (MailboxRole::Inbox, 0, "Who cooks?"),
+            (MailboxRole::Inbox, 1, text),
+            (MailboxRole::Inbox, 2, html),
+            (MailboxRole::Inbox, 3, marked),
+        ];
+        let demo = open_thread(cx, &mail).await;
+        let job = job(&demo, cx, true);
+        let said: Vec<String> = job
+            .printouts()
+            .map(|(printout, _)| match printout.body {
+                PrintedBody::Text(text) => text.trim().replace("\r\n", "\n"),
+                PrintedBody::Html { html, .. } => mail_mime::html_to_text(&html.html),
+            })
+            .collect();
+        assert_eq!(said[1], text);
+        assert!(said[2].contains("We both do."), "{:?}", said[2]);
+        assert_eq!(said[3].trim(), "Good.", "a marked quote is still left out");
     }
 
     #[gpui_kit::test]
