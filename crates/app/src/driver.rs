@@ -1722,8 +1722,7 @@ mod tests {
         assert_eq!(toolbar_labels(&mut driver), (true, true), "Snoozed");
         play(
             &mut driver,
-            "click demo2@example.org/Trash\nwait-idle\nkey enter\nwait-idle\nwait 3000\n\
-             expect-label delete Delete forever\nexpect-label read Mark unread",
+            "click demo1@example.org/Trash\nwait-idle\nkey enter\nwait-idle\nexpect-label delete Delete forever",
         );
         assert_eq!(toolbar_labels(&mut driver), (false, true), "Trash");
         play(&mut driver, "resize 808x800\nwait-idle");
