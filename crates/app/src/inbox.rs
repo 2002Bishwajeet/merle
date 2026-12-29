@@ -30,8 +30,8 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Placement, Sizable as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Axis, Context, DispatchPhase, DragMoveEvent, ElementId, Entity,
@@ -64,12 +64,13 @@ use crate::memory;
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
+use crate::print;
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
     self, AcceptInvitation, AlwaysLoadRemoteContent, Body, CopySelection, DeclineInvitation, FindInMessage,
     LineDown, LineUp, LoadAllRemoteContent, MaybeInvitation, NewestMessage, NextInThread, NextMessage,
     OpenInCalendar, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
-    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
+    Printable, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
     ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::reasons::said;
@@ -130,6 +131,12 @@ actions!(
         Forward,
         /// Opens the draft shown in Drafts for editing.
         EditDraft,
+        /// Prints the message shown.
+        PrintMessage,
+        /// Prints every message of the thread shown, oldest first.
+        PrintConversation,
+        /// Saves the message shown as a PDF.
+        SavePdf,
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
@@ -196,6 +203,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::FIND, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::PRINT, PrintMessage, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
         KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
@@ -466,6 +474,8 @@ pub struct Inbox {
     compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
+    /// Making the pages of what is printed.
+    printing: Option<Task<()>>,
     last_undo: Option<Undoable>,
     /// Ends the undo-send window of the last send.
     send_window: Option<Task<()>>,
@@ -623,6 +633,7 @@ impl Inbox {
             agent_scroll_for: None,
             compose_events: Vec::new(),
             opening: None,
+            printing: None,
             last_undo: None,
             send_window: None,
             agent_preview: None,
@@ -740,6 +751,7 @@ impl Inbox {
             && self.parsing.is_none()
             && self.marking_read.is_none()
             && self.opening.is_none()
+            && self.printing.is_none()
             && !self.reader.read(cx).rendering()
             && self.agent_card_settled(cx)
             && self.setup().is_none_or(|page| page.read(cx).settled(cx))
@@ -1833,8 +1845,9 @@ impl Inbox {
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
                 SettingsEvent::ReadAgentSend => {
                     this.close_settings(window, cx);
-                    this.compose_events.clear();
-                    this.close_compose(cx);
+                    if this.leave_compose(window, cx) {
+                        this.compose_events.clear();
+                    }
                 }
             },
         ));
@@ -3331,7 +3344,9 @@ impl Inbox {
         let Some(id) = self.selected_draft(cx).map(|(draft, _)| draft.id) else {
             return;
         };
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let latest = self.mail.read(cx).store().draft(id).ok().flatten();
         match latest.filter(|draft| !draft.sending) {
             Some(draft) => self.open_compose(draft, window, cx),
@@ -3524,7 +3539,9 @@ impl Inbox {
             cx.notify();
             return;
         }
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let draft = self.mail.update(cx, |mail, _| {
             let state = mail.accounts().iter().find(|state| state.account.id == account)?;
             let draft = mail_mime::Draft {
@@ -3547,7 +3564,9 @@ impl Inbox {
         let Some(account) = self.writes_from(Some(key.account), cx) else {
             return;
         };
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let mail = self.mail.read(cx);
         if let Some(draft) = mail.draft_for(account, Some((message, answer))) {
             self.open_compose(draft, window, cx);
@@ -3618,7 +3637,9 @@ impl Inbox {
             self.edit_handed_over(draft.id, window, cx);
             return;
         }
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let mail = self.mail.read(cx);
         // Closing the pane may have just kept newer typing in this very draft.
         let copy = match mail.in_drafts(key).unwrap_or(copy) {
@@ -3694,12 +3715,23 @@ impl Inbox {
 
     /// Closes a compose pane that hides the message shown, keeping its draft.
     fn uncover_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.compose.is_some() && self.reader_hidden(cx) {
+        if self.compose.is_some() && self.reader_hidden(cx) && self.leave_compose(window, cx) {
             self.compose_events.clear();
-            self.close_compose(cx);
             self.list.update(cx, |list, cx| list.focus(window, cx));
             cx.notify();
         }
+    }
+
+    /// Closes the compose pane for something else to take its place. A draft that can't be saved
+    /// stays open and asks first: then this is false.
+    fn leave_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(open) = &self.compose
+            && !open.update(cx, |open, cx| open.kept_or_asks(window, cx))
+        {
+            return false;
+        }
+        self.close_compose(cx);
+        true
     }
 
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
@@ -3711,7 +3743,9 @@ impl Inbox {
     }
 
     fn open_compose(&mut self, draft: engine::LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let mail = self.mail.clone();
         let compose = cx.new(|cx| Compose::new(mail, draft, window, cx));
         self.compose_events = vec![
@@ -3767,6 +3801,71 @@ impl Inbox {
                     .when(above, |pane| pane.border_t_1().border_color(border))
                     .child(compose.clone()),
             )
+    }
+
+    /// What prints the message in the reader, or with `conversation` all of its thread, whichever
+    /// mailboxes it is in.
+    pub(crate) fn print_job(&self, conversation: bool, cx: &App) -> Option<print::Job> {
+        let Printable {
+            message,
+            images,
+            thread,
+        } = self.reader.read(cx).printable()?;
+        let mail = self.mail.read(cx);
+        let open = mail.store().message(message).ok().flatten()?;
+        let messages = match conversation {
+            true => {
+                let mut messages = mail.store().thread(open.thread).ok()?;
+                messages.retain(|stored| {
+                    stored.id == message || thread.contains(&stored.id) || self.in_conversation(stored, cx)
+                });
+                messages
+            }
+            false => vec![open],
+        };
+        Some(print::Job {
+            bodies: mail.bodies(),
+            messages,
+            shown: (message, images),
+            zone: self.zone.clone(),
+        })
+    }
+
+    /// Whether `message` is printed with its thread from any mailbox: drafts and what is only in Trash or
+    /// Junk aren't.
+    fn in_conversation(&self, message: &StoredMessage, cx: &App) -> bool {
+        let store = self.mail.read(cx).store();
+        let held = store.mailboxes_holding(message.id).unwrap_or_default();
+        let purpose = |mailbox| self.account_of(mailbox).and_then(MailboxEntry::purpose);
+        let draft = |&mailbox: &MailboxId| purpose(mailbox) == Some(MailboxRole::Drafts);
+        let discarded =
+            |&mailbox: &MailboxId| purpose(mailbox) == Some(MailboxRole::Trash) || self.holds_junk(mailbox);
+        !message.flags.draft && !held.iter().any(draft) && !held.iter().all(discarded)
+    }
+
+    /// Makes the pages of the message in the reader, or of its thread, and hands them `to` the printer or
+    /// a file.
+    fn print(&mut self, conversation: bool, to: print::To, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.reader_hidden(cx) || self.shows_draft(cx);
+        if hidden || self.printing.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(job) = self.print_job(conversation, cx) else {
+            return;
+        };
+        let sheet = crate::desktop::paper();
+        let making = cx.background_spawn(async move { job.pages(sheet) });
+        self.printing = Some(cx.spawn_in(window, async move |this, cx| {
+            let made = making.await;
+            this.update_in(cx, |this, window, cx| {
+                this.printing = None;
+                match made {
+                    Ok(pages) => print::hand_over(pages, to, window, cx),
+                    Err(error) => print::not_done(to, &error, window, cx),
+                }
+            })
+            .ok();
+        }));
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
@@ -4097,6 +4196,9 @@ impl Inbox {
             Entry::action("Reply all", ReplyAll),
             Entry::action("Forward", Forward),
             Entry::action("Edit draft", EditDraft),
+            Entry::action("Print…", PrintMessage),
+            Entry::action("Print conversation…", PrintConversation),
+            Entry::action("Save as PDF…", SavePdf),
             Entry::action("Next message in the thread", NextInThread),
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
@@ -5506,10 +5608,13 @@ impl Inbox {
                 WINDOW_KEY_CONTEXT,
             )
         });
-        let buttons = match on_threads {
+        let mut buttons = match on_threads {
             true => self.toolbar_buttons(icon_only, cx),
             false => Vec::new(),
         };
+        if on_threads && !self.lists_marked(cx) {
+            buttons.push(self.render_message_options(cx).into_any_element());
+        }
         let space = cx.theme().spacing_tokens();
         h_flex()
             .id("reader-toolbar")
@@ -5577,6 +5682,37 @@ impl Inbox {
             toolbar_rule(space.xs),
             read.into_any_element(),
         ]
+    }
+
+    /// What else can be done with the message in the reader.
+    fn render_message_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let printable = self.reader.read(cx).printable();
+        let inbox = cx.weak_entity();
+        let hint = match printable {
+            Some(_) => "More",
+            None => "More · Select a message first",
+        };
+        Button::new("message-options")
+            .ghost()
+            .size(theme::control_height())
+            .icon(Icon::new(IconName::Ellipsis))
+            .accessibility_label("More")
+            .hint(Hint::new(hint), cx)
+            .tooltip_placement(Placement::Bottom)
+            .disabled(printable.is_none())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let job = inbox
+                    .upgrade()
+                    .and_then(|inbox| inbox.read(cx).print_job(true, cx));
+                let thread = job.is_some_and(|job| job.messages.len() > 1);
+                menu.item(PopupMenuItem::new("Print…").action(Box::new(PrintMessage)))
+                    .when(thread, |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Print conversation…").action(Box::new(PrintConversation)),
+                        )
+                    })
+                    .item(PopupMenuItem::new("Save as PDF…").action(Box::new(SavePdf)))
+            })
     }
 
     /// The marked rows in the reader's place, each with a button that unmarks it.
@@ -5880,6 +6016,15 @@ impl Render for Inbox {
                         cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)),
                     )
                     .on_action(cx.listener(Self::edit_draft))
+                    .on_action(cx.listener(|this, _: &PrintMessage, window, cx| {
+                        this.print(false, print::To::Printer, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &PrintConversation, window, cx| {
+                        this.print(true, print::To::Printer, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SavePdf, window, cx| {
+                        this.print(false, print::To::File, window, cx);
+                    }))
             })
             .size_full()
             .bg(frame)
@@ -6294,7 +6439,7 @@ fn delete_folder_warning(count: usize, account: AccountId) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use engine::{SyncEvent, SyncState, Wake};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
@@ -7245,6 +7390,40 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn nothing_takes_the_place_of_a_draft_that_cannot_be_saved_without_asking(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.open_compose(kept_draft(41, AccountId(999), "Lunch"), window, cx);
+        });
+        type_in(&demo, cx, "a@b.org");
+        let others: [fn(&mut Inbox, &mut Window, &mut Context<Inbox>); 4] = [
+            |inbox, window, cx| {
+                inbox.show_settings(window, cx);
+                if let Some(settings) = &inbox.settings {
+                    settings.update(cx, |_, cx| cx.emit(SettingsEvent::ReadAgentSend));
+                }
+            },
+            |inbox, window, cx| inbox.new_message(&NewMessage, window, cx),
+            |inbox, window, cx| inbox.uncover_reader(window, cx),
+            |inbox, window, cx| {
+                inbox.open_compose(kept_draft(42, AccountId(1), "Dinner"), window, cx);
+            },
+        ];
+        for other in others {
+            demo.run(cx, &other);
+            let asked = cx
+                .update_window(demo.window, |_, window, cx| {
+                    let asked = window.has_active_dialog(cx);
+                    window.close_dialog(cx);
+                    asked
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!((asked, composed(&demo, cx).id), (true, 41));
+        }
+    }
+
+    #[gpui_kit::test]
     async fn compose_in_another_accounts_inbox_replaces_the_blank_message(cx: &mut TestAppContext) {
         let demo = two_accounts(cx).await;
         let compose_in = |cx: &mut TestAppContext, account| {
@@ -7710,11 +7889,11 @@ mod tests {
     type Step<'a> = &'a dyn Fn(&mut Inbox, &mut Window, &mut Context<Inbox>);
 
     /// An inbox window over a demo account.
-    struct Demo {
+    pub(crate) struct Demo {
         _directory: tempfile::TempDir,
-        mail: Entity<Mail>,
-        window: gpui_kit::AnyWindowHandle,
-        inbox: Entity<Inbox>,
+        pub(crate) mail: Entity<Mail>,
+        pub(crate) window: gpui_kit::AnyWindowHandle,
+        pub(crate) inbox: Entity<Inbox>,
     }
 
     impl Demo {
@@ -7726,7 +7905,10 @@ mod tests {
         }
 
         /// The window on the store `seed` fills.
-        async fn open_on(cx: &mut TestAppContext, seed: impl FnOnce(&mut mail_store::Store)) -> Demo {
+        pub(crate) async fn open_on(
+            cx: &mut TestAppContext,
+            seed: impl FnOnce(&mut mail_store::Store),
+        ) -> Demo {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::init(cx);
@@ -7776,7 +7958,7 @@ mod tests {
             cx.update(|cx| self.inbox.read(cx).row_count(cx))
         }
 
-        fn press(&self, cx: &mut TestAppContext, key: &str) {
+        pub(crate) fn press(&self, cx: &mut TestAppContext, key: &str) {
             cx.update_window(self.window, |_, window, cx| window.press(key, cx))
                 .unwrap();
             cx.run_until_parked();

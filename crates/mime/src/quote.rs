@@ -17,16 +17,27 @@ const QUOTE_CLASSES: [&str; 5] = [
 ];
 const QUOTE_IDS: [&str; 2] = ["divRplyFwdMsg", "appendonsend"];
 
-/// The byte offset in a plain-text body where its trailing quote starts: the `>` lines that end
+/// The quoted history a body ends with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct History {
+    /// The byte offset it starts at.
+    pub start: usize,
+    /// Whether the body marks what is quoted, so none of the sender's own text is in it. Below an Outlook
+    /// header or an "Original Message" separator, answers can stand between the quoted lines.
+    pub marked: bool,
+}
+
+/// The trailing quote of a plain-text body: the `>` lines that end
 /// it with the "… wrote:" line above them, or an Outlook "Original Message" separator.
-pub fn text_quote_start(text: &str) -> Option<usize> {
+pub fn text_history(text: &str) -> Option<History> {
     let mut lines = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         lines.push((offset, line.trim()));
         offset += line.len();
     }
-    let start = match lines.iter().position(|(_, line)| is_separator(line)) {
+    let separator = lines.iter().position(|(_, line)| is_separator(line));
+    let start = match separator {
         Some(separator) => separator,
         None => {
             let mut start = None;
@@ -46,7 +57,10 @@ pub fn text_quote_start(text: &str) -> Option<usize> {
     };
     let has_reply = lines[..start].iter().any(|(_, line)| !line.is_empty());
     let forward = is_forward(lines[start..].iter().map(|(_, line)| *line));
-    (has_reply && !forward).then(|| lines[start].0)
+    (has_reply && !forward).then(|| History {
+        start: lines[start].0,
+        marked: separator.is_none(),
+    })
 }
 
 /// Whether a quote's header block, its first run of non-blank lines, says it is a forwarded
@@ -76,13 +90,16 @@ fn is_separator(line: &str) -> bool {
             .eq_ignore_ascii_case("original message")
 }
 
-/// The byte offset in an HTML body, before sanitising, of the start tag of the element holding
-/// its quoted history, when text comes before it and none of the sender's own after it.
-pub fn html_quote_start(html: &str) -> Option<usize> {
+/// The quoted history of an HTML body, before sanitising, from the start tag of the element holding
+/// it, when text comes before it and none of the sender's own after it.
+pub fn html_history(html: &str) -> Option<History> {
     let (start, quote) = tags(html).find_map(|tag| Some((tag.start, quote_kind(inner(html, &tag))?)))?;
     let has_reply = !html_to_text(&html[..start]).trim().is_empty();
     let folds = has_reply && (quote == Quote::Rest || nothing_below(&html[start..]));
-    (folds && !is_forward(html_to_text(&html[start..]).lines())).then_some(start)
+    (folds && !is_forward(html_to_text(&html[start..]).lines())).then_some(History {
+        start,
+        marked: quote == Quote::Block,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,7 +111,7 @@ enum Quote {
 }
 
 /// Each tag and comment in `html`, as the bytes it spans.
-fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(crate) fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
         let start = at + html.get(at..)?.find('<')?;
@@ -110,7 +127,7 @@ fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 }
 
 /// What is between a tag's angle brackets.
-fn inner<'a>(html: &'a str, tag: &Range<usize>) -> &'a str {
+pub(crate) fn inner<'a>(html: &'a str, tag: &Range<usize>) -> &'a str {
     html.get(tag.start + 1..tag.end.saturating_sub(1)).unwrap_or("")
 }
 
@@ -161,7 +178,7 @@ fn tag_end(tag: &str) -> Option<usize> {
     None
 }
 
-fn name_and_attributes(tag: &str) -> (&str, &str) {
+pub(crate) fn name_and_attributes(tag: &str) -> (&str, &str) {
     tag.split_once(|c: char| c.is_ascii_whitespace())
         .unwrap_or((tag, ""))
 }
@@ -191,7 +208,7 @@ fn quote_kind(tag: &str) -> Option<Quote> {
 }
 
 /// The `name=value` pairs of a start tag's attributes; bare names have an empty value.
-fn attributes_of(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+pub(crate) fn attributes_of(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
     std::iter::from_fn(move || {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         if rest.is_empty() {
@@ -229,11 +246,11 @@ mod tests {
     use super::*;
 
     fn folded_text(text: &str) -> Option<&str> {
-        text_quote_start(text).map(|start| &text[..start])
+        text_history(text).map(|history| &text[..history.start])
     }
 
     fn folded_html(html: &str) -> Option<&str> {
-        html_quote_start(html).map(|start| &html[..start])
+        html_history(html).map(|history| &html[..history.start])
     }
 
     #[test]
@@ -356,6 +373,32 @@ mod tests {
             ),
         ] {
             assert_eq!(folded_html(html), shown, "{what}");
+        }
+    }
+
+    #[test]
+    fn history_under_an_outlook_header_or_separator_is_not_marked_as_quoted() {
+        for (body, marked) in [
+            ("Yes.\n\nBob wrote:\n> Ship?\n", true),
+            (
+                "See below.\n\n-----Original Message-----\nShip?\nFriday.\n",
+                false,
+            ),
+        ] {
+            assert_eq!(text_history(body).unwrap().marked, marked, "{body}");
+        }
+        for (body, marked) in [
+            ("<p>Yes.</p><blockquote type=cite>Ship?</blockquote>", true),
+            (
+                "<p>See below.</p><div id=divRplyFwdMsg>From: Bob</div><p>Ship?</p><p>Friday.</p>",
+                false,
+            ),
+            (
+                "<p>See below.</p><div id=appendonsend></div><p>Ship?</p><p>Friday.</p>",
+                false,
+            ),
+        ] {
+            assert_eq!(html_history(body).unwrap().marked, marked, "{body}");
         }
     }
 }

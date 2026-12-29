@@ -267,6 +267,12 @@ pub fn narrow_window_size() -> Size<Pixels> {
     size(px(900.), px(700.))
 }
 
+/// A window that leaves the compose pane at the narrowest it is checked at.
+#[cfg(test)]
+pub fn compose_narrow_window_size() -> Size<Pixels> {
+    size(px(560.), px(700.))
+}
+
 /// The width of the message list column for a saved `width`, held between 308 and 504 px.
 pub fn message_list_width(width: u32) -> Rems {
     let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
@@ -800,16 +806,16 @@ pub fn remote_bar_height() -> Rems {
     rems(28. / REM_SIZE)
 }
 
-/// Below this window width, 1200 px, the reader toolbar's buttons drop
+/// Below this window width, 1280 px, the reader toolbar's buttons drop
 /// their labels and keep their icons and tooltips.
 pub fn toolbar_labels_from() -> Rems {
-    rems(1200. / REM_SIZE)
+    rems(1280. / REM_SIZE)
 }
 
-/// Below this window width, 768 px, the reader toolbar in one pane keeps only its icons too:
+/// Below this window width, 808 px, the reader toolbar in one pane keeps only its icons too:
 /// its labels no longer fit.
 pub fn one_pane_toolbar_labels_from() -> Rems {
-    rems(768. / REM_SIZE)
+    rems(808. / REM_SIZE)
 }
 
 /// The tallest each side of the open message its thread grows, three folded messages, before it
@@ -855,10 +861,14 @@ pub fn compose_label_width() -> Rems {
     rems(56. / REM_SIZE)
 }
 
-/// The height of a To, Cc, Bcc or Subject row in the compose pane: the 40 px control height of
-/// forms and Compose in docs/DESIGN.md.
+/// The height of a To, Cc, Bcc or Subject row in the compose pane (docs/DESIGN.md, "Compose").
 pub fn compose_row_height() -> Rems {
-    rems(40. / REM_SIZE)
+    rems(44. / REM_SIZE)
+}
+
+/// The height of the compose pane's bottom bar.
+pub fn compose_bar_height() -> Rems {
+    rems(56. / REM_SIZE)
 }
 
 /// The height of the strip of tabs over an Inbox's list.

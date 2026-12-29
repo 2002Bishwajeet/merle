@@ -74,7 +74,7 @@ expect plain-text
 screenshot reader-plain-dark.png
 appearance light
 screenshot reader-plain-light.png
-# Below 1200 px the toolbar keeps its icons and tooltips, and Enter opens the reader over the list.
+# Below 1280 px the toolbar keeps its icons and tooltips, and Enter opens the reader over the list.
 resize 900x700
 wait-idle
 key enter

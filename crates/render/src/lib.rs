@@ -9,6 +9,8 @@
 mod document;
 mod markdown;
 mod net;
+mod pdf;
+mod print;
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +34,7 @@ use peniko::kurbo::Rect as KurboRect;
 pub use document::{Document, Found, open, open_on};
 pub use markdown::to_markdown;
 pub use net::unsubscribe_one_click;
+pub use print::{PrintedBody, Printout, Sheet, print};
 
 /// Physical pixel rows per tile. The reader holds the tiles on screen and one either side, so
 /// at scale 2 a full-height reader 720 logical pixels wide holds at most ten tiles, 14 MiB of
@@ -64,7 +67,12 @@ const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; overflow-wrap
     pre { white-space: pre-wrap; } \
     table { max-width: 100%; } td, th { min-width: 0; } \
     table[align=\"center\" i] { margin-left: auto; margin-right: auto; }";
+/// What a printed page leaves out: a PDF has no blurs or masks, and a shadow would be a second copy of
+/// the text it is cast by.
+const PRINT_CSS: &str = "* { text-shadow: none !important; box-shadow: none !important; \
+    filter: none !important; backdrop-filter: none !important; mask-image: none !important; }";
 static MAIL_SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(MAIL_CSS));
+static PRINT_SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(PRINT_CSS));
 /// Blitz scans the system fonts for every document unless given fonts; clones of one
 /// collection share the scan. Unshared, so web fonts a message loads stay in its own clone.
 /// Registers Blitz's bullet font as its own default does.
@@ -98,6 +106,8 @@ pub enum Paper {
     /// A dark theme's background and text colour, as sRGB bytes. A message that sets colours
     /// of its own keeps them on white instead, as its sender laid it out.
     Dark { background: [u8; 3], text: [u8; 3] },
+    /// A sheet of white paper: without the effects of [`PRINT_CSS`].
+    Sheet,
 }
 
 /// A laid-out message body; its pixels come a [`Tile`] at a time from its [`Document`].
@@ -321,27 +331,39 @@ fn lay_out(
         return None;
     }
 
-    let root = doc.root_element();
-    // Newsletters often set `html, body { height: 100% }`, which keeps the root one viewport
-    // tall while the content runs on below; the overflow (physical pixels) has the real extent.
-    let full_height = (root.final_layout().size.height)
-        .max((root.scrollable_overflow().y1 / f64::from(scale)) as f32)
-        .max(1.);
-    let truncated = (full_height * scale).ceil() > MAX_PAGE_ROWS as f32;
-    let boxes = root.scrollable_overflow();
-    let (left, right) = (boxes.x0 as f32 / scale, boxes.x1 as f32 / scale);
+    let extent = extent(&doc, scale);
     let page = Page {
         width,
-        height: full_height.min(MAX_PAGE_ROWS as f32 / scale),
+        height: extent.height.min(MAX_PAGE_ROWS as f32 / scale),
         scale,
-        truncated,
-        clipped: left < -1. || right.max(document::text_right(&doc)) > width + 1.,
+        truncated: (extent.height * scale).ceil() > MAX_PAGE_ROWS as f32,
+        clipped: extent.left < -1. || extent.right > width + 1.,
         links: links(&doc),
         failed_remote: net.as_ref().map_or_default(|net| net.failed()),
         paper,
         own_colours: colours_its_own(&doc),
     };
     Some((page, doc, fill))
+}
+
+/// How far the content of a laid-out document reaches, in logical pixels.
+struct Extent {
+    left: f32,
+    right: f32,
+    height: f32,
+}
+
+fn extent(doc: &HtmlDocument, scale: f32) -> Extent {
+    let root = doc.root_element();
+    let boxes = root.scrollable_overflow();
+    let [left, right, bottom] = [boxes.x0, boxes.x1, boxes.y1].map(|edge| edge as f32 / scale);
+    Extent {
+        left,
+        right: right.max(document::text_right(doc)),
+        // Newsletters often set `html, body { height: 100% }`, which keeps the root one viewport
+        // tall while the content runs on below; the overflow has the real extent.
+        height: root.final_layout().size.height.max(bottom).max(1.),
+    }
 }
 
 /// `html` parsed and styled for `paper`, with the colour under it.
@@ -373,7 +395,11 @@ fn document(
             let [r, g, b] = background;
             Color::from_rgb8(r, g, b)
         }
-        _ => PAPER,
+        Paper::Sheet => {
+            doc.add_user_agent_stylesheet(PRINT_SHEET.clone());
+            PAPER
+        }
+        Paper::White | Paper::Dark { .. } => PAPER,
     };
     doc.resolve_at_time_origin();
     (doc, fill)
