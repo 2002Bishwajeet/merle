@@ -920,13 +920,13 @@ fn state_file() -> Option<PathBuf> {
 fn notice(alert: Alert, cx: &App) -> Notice {
     let names_senders = alert.shows != NotifyShows::OnlyThatMailCame;
     let kept = crate::kept_mail(cx).map(|kept| kept.read(cx));
-    let accounts = |mail: &[MailKey]| {
+    let account = |key: MailKey| {
         kept.filter(|kept| names_senders || kept.accounts().len() > 1)
-            .map_or_default(|kept| accounts_of(mail, kept))
+            .and_then(|kept| account_of(key, kept))
     };
     let (title, body, opens) = match alert.kind {
         AlertKind::Message { key, .. } if !names_senders => {
-            let title = in_accounts("New mail", &accounts(&[key]));
+            let title = in_account("New mail", account(key));
             (title, String::new(), Request::Open(Some(key)))
         }
         AlertKind::Message {
@@ -949,7 +949,7 @@ fn notice(alert: Alert, cx: &App) -> Notice {
                 .filter(|_| names_senders)
                 .map_or_default(|kept| senders_of(&mail, kept));
             (
-                summary_title(mail.len(), &accounts(&mail)),
+                summary_title(mail.len(), mail.first().and_then(|&key| account(key))),
                 summary_body(&senders),
                 Request::OpenNewest(mail),
             )
@@ -964,12 +964,11 @@ fn notice(alert: Alert, cx: &App) -> Notice {
     }
 }
 
-fn accounts_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
-    let accounts = kept.accounts().iter();
+fn account_of(key: MailKey, kept: &Mail) -> Option<String> {
+    let mut accounts = kept.accounts().iter();
     accounts
-        .filter(|state| mail.iter().any(|key| key.account == state.account.id))
+        .find(|state| state.account.id == key.account)
         .map(AccountState::label)
-        .collect()
 }
 
 /// Up to three senders of `mail`, each once: two to name, and whether there are others.
@@ -991,20 +990,19 @@ fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
     senders
 }
 
-fn summary_title(count: usize, accounts: &[String]) -> String {
+fn summary_title(count: usize, account: Option<String>) -> String {
     let messages = match count {
         1 => "1 new message".to_owned(),
         count => format!("{count} new messages"),
     };
-    in_accounts(&messages, accounts)
+    in_account(&messages, account)
 }
 
 /// `what` came, and in which of the user's accounts.
-fn in_accounts(what: &str, accounts: &[String]) -> String {
-    match accounts {
-        [] => what.to_owned(),
-        [account] => format!("{what} in {account}"),
-        accounts => format!("{what} in {} accounts", accounts.len()),
+fn in_account(what: &str, account: Option<String>) -> String {
+    match account {
+        None => what.to_owned(),
+        Some(account) => format!("{what} in {account}"),
     }
 }
 
@@ -1358,18 +1356,17 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_counts_its_messages_and_accounts() {
-        let accounts = ["Work", "Home"].map(str::to_owned);
+    fn a_summary_counts_its_messages_and_names_its_account() {
         assert_eq!(
             [
-                summary_title(1, &accounts[..1]),
-                summary_title(5, &accounts[..1]),
-                summary_title(3, &accounts),
+                summary_title(1, Some("Work".into())),
+                summary_title(5, Some("Work".into())),
+                summary_title(3, None),
             ],
             [
                 "1 new message in Work",
                 "5 new messages in Work",
-                "3 new messages in 2 accounts"
+                "3 new messages"
             ]
         );
     }
