@@ -31,6 +31,8 @@ done
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   lavapipe=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1)
   [ -z "$lavapipe" ] || export VK_ICD_FILENAMES=$lavapipe
+  # Under a session bus of its own, podman finds no systemd to start a container with.
+  flock -o /tmp/rust-mail-fixture.lock scripts/fixture/up.sh || exit 1
   exec dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' "$0" "${clients[@]}"
 fi
 
