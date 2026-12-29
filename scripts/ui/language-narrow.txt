@@ -104,7 +104,7 @@ click account
 wait 300
 expect-translated
 screenshot language-900x700-12-account-menu-light.png
-click account-photo
+click account-add-photo
 wait 500
 click photo-gravatar
 wait-idle

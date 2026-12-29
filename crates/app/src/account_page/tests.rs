@@ -41,7 +41,7 @@ impl Net for KnownProviders {
 
 /// The main window over one demo account that has no password, with a server that knows one login.
 struct Opened {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     mail: Entity<Mail>,
     server: FakeServer,
     window: AnyWindowHandle,
@@ -84,7 +84,7 @@ async fn open_with(
     let (window, inbox) = opening.await.expect("open the inbox window");
     cx.simulate_window_resize(window, crate::theme::window_size());
     Opened {
-        _directory: directory,
+        directory,
         mail,
         server,
         window,
@@ -653,4 +653,159 @@ async fn an_added_account_can_make_its_key_and_says_how_its_first_sync_goes(cx: 
         });
         assert_eq!(shown(cx), said("Checking for new mail…", true));
     }
+}
+
+/// The demo accounts have no password, and that trouble comes before the offer of a photo.
+fn clear_trouble(opened: &Opened, cx: &mut TestAppContext, accounts: &[engine::AccountId]) {
+    opened.mail.update(cx, |mail, cx| {
+        for &account in accounts {
+            mail.set_status(account, Status::UpToDate);
+        }
+        mail.reload(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Whether the account button has its badge, and its menu the line and the two answers.
+fn photo_offer(opened: &Opened, cx: &mut TestAppContext) -> [bool; 4] {
+    let badge = opened.shows(cx, "account-photo-badge");
+    opened.click(cx, "account");
+    let [line, add, no] =
+        ["account-photo-offer", "account-add-photo", "account-no-thanks"].map(|id| opened.shows(cx, id));
+    opened.press(cx, "escape");
+    [badge, line, add, no]
+}
+
+fn first_account(opened: &Opened, cx: &mut TestAppContext) -> engine::AccountId {
+    cx.update(|cx| opened.mail.read(cx).accounts()[0].account.id)
+}
+
+#[gpui_kit::test]
+async fn the_photo_offer_shows_only_without_a_photo_or_a_no(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let demo = first_account(&opened, cx);
+    clear_trouble(&opened, cx, &[demo]);
+    let none = photo_offer(&opened, cx);
+    let square = image::RgbaImage::new(crate::photo::SIDE, crate::photo::SIDE);
+    opened
+        .mail
+        .update(cx, |mail, cx| mail.choose_photo(demo, square, cx))
+        .detach();
+    opened.settle(cx);
+    let with_one = photo_offer(&opened, cx);
+    opened
+        .mail
+        .update(cx, |mail, cx| mail.remove_photo(demo, cx))
+        .unwrap();
+    let removed = photo_offer(&opened, cx);
+    opened
+        .mail
+        .update(cx, |mail, cx| mail.decline_photo(demo, cx))
+        .unwrap();
+    let told_no = photo_offer(&opened, cx);
+    assert_eq!(
+        [none, with_one, removed, told_no],
+        [[true; 4], [false; 4], [true; 4], [false; 4]]
+    );
+}
+
+#[gpui_kit::test]
+async fn no_thanks_ends_the_offer_for_that_account_over_restarts_and_no_other(cx: &mut TestAppContext) {
+    let opened = open_with(cx, DEMO, None, |store, _| {
+        crate::demo::seed(store, 0).unwrap();
+    })
+    .await;
+    let [first, second] = cx.update(|cx| {
+        let accounts = opened.mail.read(cx).accounts();
+        [accounts[0].account.id, accounts[1].account.id]
+    });
+    clear_trouble(&opened, cx, &[first, second]);
+    opened.click(cx, "account");
+    opened.click(cx, "account-no-thanks");
+    let declined = photo_offer(&opened, cx);
+    opened.with_window(cx, |window, cx| {
+        opened
+            .inbox
+            .update(cx, |inbox, cx| inbox.show_inbox_of(second, window, cx));
+    });
+    opened.settle(cx);
+    let other = photo_offer(&opened, cx);
+    let profile = crate::Profile::scratch(opened.directory.path());
+    let store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+    let kept = [first, second].map(|id| store.photo_offer_declined(id).unwrap());
+    assert_eq!((declined, other, kept), ([false; 4], [true; 4], [true, false]));
+}
+
+#[gpui_kit::test]
+async fn a_launch_makes_no_photo_offer_to_an_account_told_no(cx: &mut TestAppContext) {
+    let opened = open_with(cx, DEMO, None, |store, _| {
+        let demo = store.accounts().unwrap()[0].id;
+        store.decline_photo_offer(demo).unwrap();
+    })
+    .await;
+    let demo = first_account(&opened, cx);
+    clear_trouble(&opened, cx, &[demo]);
+    assert_eq!(photo_offer(&opened, cx), [false; 4]);
+}
+
+#[gpui_kit::test]
+async fn an_account_in_trouble_shows_its_dot_and_not_the_photo_badge(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let demo = first_account(&opened, cx);
+    let marks = [Status::Offline, Status::LoginRefused].map(|status| {
+        opened.mail.update(cx, |mail, cx| {
+            mail.set_status(demo, status);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+        ["account-trouble", "account-photo-badge"].map(|id| opened.shows(cx, id))
+    });
+    assert_eq!(marks, [[false, true], [true, false]]);
+}
+
+#[gpui_kit::test]
+async fn the_photo_badge_is_no_tab_stop_and_the_button_says_no_photo_yet(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let demo = first_account(&opened, cx);
+    clear_trouble(&opened, cx, &[demo]);
+    let at_button = |cx: &mut TestAppContext| {
+        opened.with_window(cx, |window, _| window.find("account").focused() == Some(true))
+    };
+    // How many times Tab is pressed to come round to the account button again.
+    let round = |cx: &mut TestAppContext| {
+        let reached = (0..100).any(|_| {
+            opened.press(cx, "tab");
+            at_button(cx)
+        });
+        assert!(reached, "Tab reaches the account button");
+        (1..100).find(|_| {
+            opened.press(cx, "tab");
+            at_button(cx)
+        })
+    };
+    let badged = (opened.label(cx, "account"), round(cx));
+    opened
+        .mail
+        .update(cx, |mail, cx| mail.decline_photo(demo, cx))
+        .unwrap();
+    let plain = (opened.label(cx, "account"), round(cx));
+    assert_eq!(
+        (badged.0.as_deref(), plain.0.as_deref()),
+        (Some("Accounts, no photo yet"), Some("Accounts"))
+    );
+    assert_eq!(badged.1, plain.1);
+}
+
+#[gpui_kit::test]
+async fn the_added_account_page_offers_a_photo_and_return_still_opens_the_inbox(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.answer(cx, "secret");
+    assert!(opened.shows(cx, "added-add-photo"));
+    opened.click(cx, "added-add-photo");
+    let dialog = opened.shows(cx, "photo-circle");
+    opened.press(cx, "escape");
+    opened.press(cx, "enter");
+    assert_eq!((dialog, opened.title(cx)), (true, None));
 }

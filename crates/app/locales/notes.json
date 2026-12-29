@@ -143,6 +143,7 @@
     "accounts.import": "A button under the accounts: brings in mail from another app.",
     "accounts.look_now": "A button: looks for the photo at gravatar.com.",
     "accounts.looking": "A button, while a photo is looked for on the internet.",
+    "accounts.no_thanks": "A button: the user wants no photo, and isn't asked again.",
     "accounts.on_gravatar": "The name of a setting: the photo gravatar.com has for the account's address.",
     "accounts.remove": "A button: takes the account out of Merle.",
     "accounts.sees_letter": "What the people named above it see beside the user's mail: a letter, not a photo. Not a command.",
