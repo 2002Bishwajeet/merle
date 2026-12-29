@@ -90,6 +90,19 @@ A run that warns about swap doesn't count, nor does one with the window open tha
 
 AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.
 
+On a Mac with Apple silicon, `scripts/rss-mac.sh <pid>` reads the same kind of thing with tools that come with macOS and needs no administrator rights: the physical footprint (what Activity Monitor shows, graphics memory included) now and at its peak, the graphics memory (IOSurface, IOAccelerator) and malloc's heap in it, and over the following minute the CPU time and the idle wake-ups. It reads the process alone, not its children, and prints nothing about the computer but the chip and the macOS version. A footprint is not a PSS, so the two are never compared as if they were.
+
+Before a number is public, each of these has to be measured. In the background means the window is closed.
+
+| Computer | Window open | In the background | CPU at rest |
+|---|---|---|---|
+| Linux on AMD | not measured | not measured | not measured |
+| Linux on Intel | not measured | not measured | not measured |
+| Linux on NVIDIA | not measured | not measured | not measured |
+| Linux without a GPU | not measured | not measured | not measured |
+| macOS on Apple silicon | not measured | not measured | not measured |
+| Windows | not measured | not measured | not measured |
+
 ### CPU at rest
 
 `scripts/ui/memory.sh` also watches the app for 60 seconds twice, when all mail is synced and nothing is focused, with `scripts/rss.sh --idle`. That prints the CPU time used, the wake-ups a second in all and for each thread, and the bytes read and written outside sockets. A thread wakes once for each time it waited. After each reading a message arrives, and has to show within seconds: so the account was connected and in IDLE all along.
