@@ -2384,12 +2384,17 @@ impl Inbox {
     /// Whether the sheet shows the list and the reader, which settings, the account page and the tab
     /// editor hide.
     fn shows_mail(&self) -> bool {
-        self.settings.is_none() && self.setup.is_none() && self.tab_editor.is_none()
+        self.no_page_open() && self.tab_editor.is_none()
+    }
+
+    /// Whether neither settings nor the account page stands in place of the mail.
+    fn no_page_open(&self) -> bool {
+        self.settings.is_none() && self.setup.is_none()
     }
 
     /// Whether the list, which most actions take their mail from, is there.
     fn shows_list(&self, cx: &App) -> bool {
-        self.settings.is_none() && self.setup.is_none() && !self.list_covered(cx)
+        self.no_page_open() && !self.list_covered(cx)
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6144,7 +6149,7 @@ impl Render for Inbox {
                     }))
                     .on_action(cx.listener(Self::new_message))
             })
-            .when(self.settings.is_none() && self.setup.is_none(), |shell| {
+            .when(self.no_page_open(), |shell| {
                 shell
                     .on_action(cx.listener(|this, _: &EditTabs, window, cx| {
                         this.edit_tabs(window, cx);
@@ -6328,8 +6333,8 @@ impl TakesFiles for Inbox {
 }
 
 impl Inbox {
-    /// What the sheet shows beside the list: the tab editor, the compose pane, an agent's send to approve, a draft
-    /// scheduled or kept only here, the marked rows or the reader.
+    /// What the sheet shows beside the list: the tab editor, the compose pane, an agent's send to
+    /// approve, a draft scheduled or kept only here, the marked rows or the reader.
     fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(editor) = self.tab_editor() {
             return v_flex().flex_1().min_w_0().child(editor.clone());

@@ -13,7 +13,8 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div,
 };
 
-use crate::components::{Avatar, Hint, Hinted as _, error_line};
+use super::said_wrong;
+use crate::components::{Avatar, Hint, Hinted as _};
 use crate::mail::Mail;
 use crate::reasons::said;
 use crate::recipients::{suggestions, under_field};
@@ -385,12 +386,7 @@ impl Render for RuleField {
                     .min_w_0()
                     .gap(space.xs)
                     .child(field)
-                    .children(refused.map(|refused| {
-                        error_line(refused.clone(), cx)
-                            .id(SharedString::from(format!("failed/{id}")))
-                            .test_support()
-                            .aria_label(refused)
-                    })),
+                    .children(refused.map(|refused| said_wrong(&id, &refused, cx))),
             )
     }
 }

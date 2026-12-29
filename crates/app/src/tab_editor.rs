@@ -289,17 +289,16 @@ impl TabEditor {
         self.looking = None;
         match held {
             Ok(Some(held)) => {
-                let preview = held.preview.clone().unwrap_or_default();
-                let dates = preview.threads.iter().map(|&(_, date)| date);
+                let preview = held.preview.as_ref();
+                let listed = preview.map_or(&[][..], |preview| &preview.threads);
+                let dates = listed.iter().map(|&(_, date)| date);
                 let days = thread_list::days(dates, &TimeZone::system());
-                let threads = preview.threads.iter().map(|&(thread, _)| thread).collect();
+                let threads = listed.iter().map(|&(thread, _)| thread).collect();
+                let caught = preview.map_or_default(|preview| preview.caught.clone());
                 self.list.update(cx, |list, cx| {
                     let rows = list.delegate_mut();
                     rows.set_rows(Rows::Threads(threads), days);
-                    rows.previewed = opened.map(|tab| Previewed {
-                        tab,
-                        caught: preview.caught,
-                    });
+                    rows.previewed = opened.map(|tab| Previewed { tab, caught });
                     cx.notify();
                 });
                 self.held = held;
@@ -503,7 +502,7 @@ impl TabEditor {
         let (tab, fields) = (open.category, open.fields.clone());
         let rules: Vec<TabRule> = fields
             .iter()
-            .flat_map(|field| field.read(cx).rules().cloned().collect::<Vec<_>>())
+            .flat_map(|field| field.read(cx).rules().cloned())
             .collect();
         let saved = self
             .mail
@@ -515,9 +514,9 @@ impl TabEditor {
             }
             Err(error) => {
                 let kept = self.rules.get(&tab).cloned().unwrap_or_default();
-                let before = |field: &Entity<RuleField>| field.read(cx).rules().count();
                 let changed = fields.iter().position(|field| {
-                    before(field) != kept.iter().filter(|rule| field.read(cx).takes(rule)).count()
+                    let field = field.read(cx);
+                    field.rules().count() != kept.iter().filter(|rule| field.takes(rule)).count()
                 });
                 for (at, field) in fields.iter().enumerate() {
                     let refused = (changed == Some(at)).then(|| not_saved(&error));
@@ -631,6 +630,14 @@ fn not_saved(error: &str) -> SharedString {
 
 fn row_id(tab: Category) -> SharedString {
     format!("category-row-{}", tab.key()).into()
+}
+
+fn name_id(tab: Category) -> SharedString {
+    format!("category-name-{}", tab.key()).into()
+}
+
+fn eye_id(tab: Category) -> SharedString {
+    format!("category-on-{}", tab.key()).into()
 }
 
 /// What a row that a rule of the tab `previewed` takes says of that: the rule, or for one a tab above
@@ -835,7 +842,7 @@ impl TabEditor {
                 let field = page_field(&open.name, false, open.refused(cx).is_some(), window, cx)
                     .aria_label(text!("categories.name_of", category = own_name));
                 div()
-                    .id(SharedString::from(format!("category-name-{key}")))
+                    .id(name_id(tab))
                     .test_support()
                     .flex_1()
                     .min_w_0()
@@ -943,7 +950,7 @@ impl TabEditor {
             )
             .child(head)
             .children(self.render_failed(&row_id(tab), cx))
-            .children(self.render_failed(&format!("category-on-{key}"), cx))
+            .children(self.render_failed(&eye_id(tab), cx))
             .children(body)
             .when(landing(at), |row| row.child(line().top_0().bg(theme.primary)))
             .when(at + 1 == count && landing(count), |row| {
@@ -957,7 +964,7 @@ impl TabEditor {
             true => (IconName::Eye, text!("tab_editor.hide", tab = name)),
             false => (IconName::EyeOff, text!("categories.show", category = name)),
         };
-        let id = SharedString::from(format!("category-on-{}", tab.key()));
+        let id = eye_id(tab);
         Button::new(id.clone())
             .ghost()
             .size(theme::tab_button_size())
@@ -997,7 +1004,7 @@ impl TabEditor {
             .then(|| self.summary(cx).map(|summary| summary_line(summary, cx)))
             .flatten();
         let refused = open.refused(cx);
-        let refused = refused.map(|refused| said_wrong(&format!("category-name-{}", tab.key()), refused, cx));
+        let refused = refused.map(|refused| said_wrong(&name_id(tab), refused, cx));
         let body = v_flex()
             .w_full()
             .pl(theme::tab_grip_width())
