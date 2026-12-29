@@ -419,7 +419,6 @@ struct Page {
     kept: Range<u32>,
 }
 
-/// What changes the selection, done in order on the page's document.
 impl Page {
     /// Screen pixels per pixel of the layout.
     fn zoom(&self) -> f32 {
@@ -427,6 +426,7 @@ impl Page {
     }
 }
 
+/// What changes the selection, done in order on the page's document.
 enum Gesture {
     Press(f32, f32),
     Drag(f32, f32),
@@ -1353,9 +1353,13 @@ impl Reader {
         }
     }
 
+    fn page_zoom(&self) -> f32 {
+        self.page.as_ref().map_or(1., Page::zoom)
+    }
+
     /// Scrolls `rect` of the page into view with `room` around it.
     fn reveal(&self, rect: mail_render::Rect, room: Pixels) {
-        let zoom = self.page.as_ref().map_or(1., Page::zoom);
+        let zoom = self.page_zoom();
         let offset = self.scroll.offset();
         let top = revealed_scroll_top(
             -offset.y,
@@ -1575,8 +1579,8 @@ impl Reader {
                     if let (Some(found), Some(find)) = (found, &mut self.find) {
                         find.found = Some(found);
                         if let Some(found) = found {
-                            let height = found.rect.height * self.page.as_ref().map_or(1., Page::zoom);
-                            self.reveal(found.rect, px(height));
+                            let room = px(found.rect.height * self.page_zoom());
+                            self.reveal(found.rect, room);
                         }
                     }
                 }
@@ -1589,7 +1593,7 @@ impl Reader {
 
     fn on_page(&self, position: Point<Pixels>) -> (f32, f32) {
         let at = position - self.page_origin.get();
-        let zoom = self.page.as_ref().map_or(1., Page::zoom);
+        let zoom = self.page_zoom();
         (f32::from(at.x) / zoom, f32::from(at.y) / zoom)
     }
 

@@ -67,7 +67,8 @@ pub fn zoom(window: &Window) -> f32 {
 }
 
 /// Keeps every window's rem at [`REM_SIZE`] and its text at [`BASE_FONT_SIZE`], both as large as
-/// the chosen text size makes them. It is registered after Kit's own root plugin, so its `prepare` runs after Kit sets the rem to the font size.
+/// the chosen text size makes them. It is registered after Kit's own root plugin, so its `prepare`
+/// runs after Kit sets the rem to the font size.
 struct RemSize;
 
 impl Render for RemSize {
@@ -965,15 +966,17 @@ pub fn settings_tile_height() -> Rems {
     rems(104. / REM_SIZE)
 }
 
-/// The height of a theme tile's picture, of a row tile's, and the widest Appearance's choices run.
+/// The height of a theme tile's picture.
 pub fn theme_tile_height() -> Rems {
     rems(92. / REM_SIZE)
 }
 
+/// The height of a row tile's picture.
 pub fn row_tile_height() -> Rems {
     rems(56. / REM_SIZE)
 }
 
+/// The widest Appearance's choices run.
 pub fn appearance_width() -> Rems {
     rems(360. / REM_SIZE)
 }

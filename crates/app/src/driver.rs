@@ -1177,29 +1177,9 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
-            Command::TextSize(size) => {
-                let mail = self.mail.clone();
-                self.cx
-                    .update(|cx| {
-                        mail.update(cx, |mail, cx| {
-                            mail.change_settings(|settings| settings.text_size = size, cx)
-                        })
-                    })
-                    .map_err(|error| error.to_string())?;
-                self.cx.run_until_parked();
-                Ok(String::new())
-            }
+            Command::TextSize(size) => self.change_settings(|settings| settings.text_size = size),
             Command::Language(tag) => {
-                let mail = self.mail.clone();
-                self.cx
-                    .update(|cx| {
-                        mail.update(cx, |mail, cx| {
-                            mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
-                        })
-                    })
-                    .map_err(|error| error.to_string())?;
-                self.cx.run_until_parked();
-                Ok(String::new())
+                self.change_settings(|settings| settings.language = Some(tag.to_owned()))
             }
             Command::OwnKey(own) => {
                 let mail = self.mail.clone();
@@ -1243,6 +1223,15 @@ impl Driver {
                 ))
             }
         }
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<String, String> {
+        let mail = self.mail.clone();
+        self.cx
+            .update(|cx| mail.update(cx, |mail, cx| mail.change_settings(change, cx)))
+            .map_err(|error| error.to_string())?;
+        self.cx.run_until_parked();
+        Ok(String::new())
     }
 
     /// `spec`, with `row:N` as the message in that row of the list.
