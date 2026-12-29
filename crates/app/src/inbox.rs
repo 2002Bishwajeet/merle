@@ -849,8 +849,20 @@ impl Inbox {
             .map(|account| mail.store().count_drafts_kept_here(account).unwrap_or_default())
             .sum();
         self.end_retry(cx);
-        if let Some(account) = self.awaited_inbox.filter(|_| self.shows_mail()) {
-            self.show_inbox_of(account, window, cx);
+        let arrived = self.awaited_inbox.filter(|_| self.shows_mail());
+        if let Some(inbox) = arrived.and_then(|account| self.inbox_of(account)) {
+            let writing = self
+                .compose
+                .as_ref()
+                .is_some_and(|open| open.focus_handle(cx).contains_focused(window, cx));
+            if writing {
+                self.current = Some(inbox);
+                self.reading = false;
+                self.category = Category::default();
+                self.list_local(None, window, cx);
+            } else {
+                self.select(inbox, window, cx);
+            }
         }
         let several = self.mail.read(cx).accounts().len() > 1;
         let current_exists = self.current.is_some_and(|current| {
@@ -1734,6 +1746,12 @@ impl Inbox {
     ) {
         self.leave_large(window, cx);
         self.leave_settings(cx);
+        self.list.update(cx, |list, cx| list.focus(window, cx));
+        self.list_local(view, window, cx);
+    }
+
+    /// Lists `view`, or with `None` the current mailbox, leaving the focus where it is.
+    fn list_local(&mut self, view: Option<LocalView>, window: &mut Window, cx: &mut Context<Self>) {
         self.awaited_inbox = None;
         self.local = view;
         if view.is_none() {
@@ -1743,7 +1761,6 @@ impl Inbox {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.list.update(cx, |list, cx| {
             list.set_selected_index(None, window, cx);
-            list.focus(window, cx);
         });
         self.refresh(window, cx);
     }
@@ -5430,9 +5447,7 @@ impl Inbox {
                 cx.defer(move |cx| {
                     inbox
                         .update(cx, |inbox, cx| {
-                            if inbox.agent_body_seen(cx) != seen
-                                || inbox.agent_card_covered != inbox.agent_card_under_panel()
-                            {
+                            if inbox.agent_body_seen(cx) != seen || inbox.agent_cover_changed(cx) {
                                 cx.notify();
                             }
                         })
@@ -5525,15 +5540,14 @@ impl Inbox {
             self.agent_scroll = ScrollHandle::new();
             self.agent_scroll_for = shown;
         }
-        if shown.is_some() && self.agent_card_laid_out() {
-            let covered = self.agent_card_under_panel();
-            if self.agent_card_covered && !covered {
+        if self.agent_cover_changed(cx) {
+            self.agent_card_covered = !self.agent_card_covered;
+            if !self.agent_card_covered {
                 self.agent_scroll = ScrollHandle::new();
                 if let Some(preview) = &self.agent_preview {
                     preview.reader.update(cx, Reader::scroll_to_top);
                 }
             }
-            self.agent_card_covered = covered;
         }
         if shown.is_some() && !self.agent_card_laid_out() {
             let inbox = cx.entity();
@@ -5549,6 +5563,13 @@ impl Inbox {
     fn agent_card_under_panel(&self) -> bool {
         self.panel_place
             .is_some_and(|panel| panel.intersects(&self.agent_scroll.bounds()))
+    }
+
+    /// The panel has come to lie over the card shown, or has left it, since the card was last drawn.
+    fn agent_cover_changed(&self, cx: &App) -> bool {
+        self.shown_agent_send(cx).is_some()
+            && self.agent_card_laid_out()
+            && self.agent_card_covered != self.agent_card_under_panel()
     }
 
     fn agent_body_seen(&self, cx: &App) -> bool {
@@ -5749,15 +5770,17 @@ impl Inbox {
 
     /// Shows `account`'s Inbox, now or once the server has listed it.
     pub(crate) fn show_inbox_of(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        let inbox = self
-            .mailboxes
-            .iter()
-            .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox))
-            .map(|mailbox| Place::Mailbox(mailbox.id));
-        match inbox {
+        match self.inbox_of(account) {
             Some(inbox) => self.select(inbox, window, cx),
             None => self.awaited_inbox = Some(account),
         }
+    }
+
+    fn inbox_of(&self, account: AccountId) -> Option<Place> {
+        self.mailboxes
+            .iter()
+            .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox))
+            .map(|mailbox| Place::Mailbox(mailbox.id))
     }
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by

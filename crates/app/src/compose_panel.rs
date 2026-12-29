@@ -158,7 +158,7 @@ pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) 
 mod tests {
     use std::time::Duration;
 
-    use engine::{LocalDraft, MessageId};
+    use engine::{AccountId, LocalDraft, MailboxRole, MessageId};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -300,6 +300,12 @@ mod tests {
         }
     }
 
+    const PASTE_KEY: &str = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+
     const SIZES: [(f32, f32); 3] = [(1280., 800.), (1000., 700.), (900., 700.)];
 
     #[gpui_kit::test]
@@ -432,7 +438,8 @@ mod tests {
         opened.click(cx, "compose-body");
         let line = "A line of the message long enough to wrap in the panel and to wrap elsewhere in Large. ";
         let text = [line, line, line, "\n"].concat().repeat(20);
-        opened.write(cx, &text);
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())));
+        opened.press(cx, &[PASTE_KEY]);
         opened.write(cx, "The end.");
         opened.settle(cx);
         let body = cx.update(|cx| {
@@ -497,6 +504,38 @@ mod tests {
         assert_eq!(
             (place.size, opened.focus(cx), opened.text(cx).as_deref()),
             (area(600., 472.), "list", Some("Hello Nora"))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_awaited_inbox_arrives_without_taking_the_focus_from_what_is_written(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.press(cx, &["c"]);
+        opened.click(cx, "compose-body");
+        opened.write(cx, "Hello Nora");
+        opened.click(cx, "compose-large");
+        let inbox = opened.act(cx, |window, cx| {
+            opened.inbox.update(cx, |inbox, cx| {
+                inbox.show_inbox_of(AccountId(2), window, cx);
+                inbox.mail().clone().update(cx, |mail, cx| {
+                    let account = crate::demo::seed(mail.store_mut(), 3).unwrap();
+                    assert_eq!(account, AccountId(2), "the account awaited");
+                    mail.reload(cx);
+                    let mailboxes = mail.store().mailboxes(account).unwrap();
+                    let mut inboxes = mailboxes
+                        .iter()
+                        .filter(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox));
+                    inboxes.next().map(|&(id, _)| id)
+                })
+            })
+        });
+        opened.press(cx, &["e"]);
+        let listed = cx.update(|cx| opened.inbox.read(cx).current_mailbox());
+        let place = opened.bounds(cx, "compose-panel").expect("open");
+        assert!(inbox.is_some());
+        assert_eq!(
+            (listed, place.size, opened.text(cx).as_deref()),
+            (inbox, area(880., 700.), Some("Hello Norae"))
         );
     }
 
