@@ -3,6 +3,7 @@
 //! print dialog or into a file. Those of encrypted mail are readable by anyone, which the user is
 //! told first.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use engine::{Address, Envelope, MessageId};
@@ -15,6 +16,7 @@ use mail_store::StoredMessage;
 
 use crate::attachments::{File, download_dir, sanitize_filename};
 use crate::mail::Bodies;
+use crate::openpgp::Readable;
 use crate::reader::{Body, Parsed};
 use crate::{format, labels};
 
@@ -56,8 +58,7 @@ impl Job {
         let subject = self.messages.first().map(|message| &message.envelope.subject);
         let title = labels::subject(subject.and_then(|subject| subject.as_deref()));
         let mut decrypted = false;
-        let printouts = self.messages.iter().map(|message| {
-            let (printout, was_encrypted) = self.printout(message);
+        let printouts = self.printouts().map(|(printout, was_encrypted)| {
             decrypted |= was_encrypted;
             printout
         });
@@ -70,9 +71,31 @@ impl Job {
         })
     }
 
-    /// `message` as it is printed, and whether it was decrypted for that.
-    fn printout(&self, message: &StoredMessage) -> (Printout, bool) {
-        let (parsed, decrypted) = match self.bodies.open(message.id) {
+    /// The messages as they are printed, each with whether it was decrypted for that. The history one quotes
+    /// at its end is left out only when the message it answers was printed above it.
+    fn printouts(&self) -> impl Iterator<Item = (Printout, bool)> {
+        let mut above = HashSet::new();
+        self.messages.iter().map(move |message| {
+            let envelope = &message.envelope;
+            let answered = envelope.in_reply_to.as_ref().or(envelope.references.last());
+            let quote_is_above = answered.is_some_and(|answered| above.contains(answered));
+            let read = self.bodies.open(message.id);
+            if let Ok(Some(readable)) = &read
+                && readable.trust.undecryptable.is_none()
+            {
+                above.extend(envelope.message_id.as_ref());
+            }
+            self.printout(message, read, quote_is_above)
+        })
+    }
+
+    fn printout(
+        &self,
+        message: &StoredMessage,
+        read: Result<Option<Readable>, String>,
+        quote_is_above: bool,
+    ) -> (Printout, bool) {
+        let (parsed, decrypted) = match read {
             Ok(Some(readable)) => (
                 Body::read(&readable.raw, readable.message),
                 readable.trust.encrypted && readable.trust.undecryptable.is_none(),
@@ -96,7 +119,7 @@ impl Job {
         let printout = Printout {
             subject: labels::subject(message.envelope.subject.as_deref()),
             header: header(&message.envelope, &self.zone),
-            body: printed_body(body, images, self.messages.len() > 1),
+            body: printed_body(body, images, quote_is_above),
             attachments: attachments
                 .files
                 .iter()
@@ -128,16 +151,15 @@ fn header(envelope: &Envelope, zone: &TimeZone) -> Vec<(&'static str, String)> {
     lines.into_iter().filter(|(_, value)| !value.is_empty()).collect()
 }
 
-/// `body` to print, in a conversation without the quoted history at its end: what it quotes is
-/// printed above it.
-fn printed_body(body: Body, images: &[Option<Bytes>], in_conversation: bool) -> PrintedBody {
+/// `body` to print, without the quoted history at its end when that `quote_is_above`.
+fn printed_body(body: Body, images: &[Option<Bytes>], quote_is_above: bool) -> PrintedBody {
     match body {
         Body::Html { html, unquoted } => PrintedBody::Html {
-            html: unquoted.filter(|_| in_conversation).unwrap_or(html),
+            html: unquoted.filter(|_| quote_is_above).unwrap_or(html),
             images: images.to_vec(),
         },
         Body::Text { text, quote_start } => PrintedBody::Text(match quote_start {
-            Some(start) if in_conversation => text[..start].trim_end().to_owned(),
+            Some(start) if quote_is_above => text[..start].trim_end().to_owned(),
             _ => text.to_string(),
         }),
         other => PrintedBody::Text(other.notice().map_or_default(|notice| notice.to_string())),
@@ -343,6 +365,14 @@ mod tests {
         }
     }
 
+    /// The text of each message `job` prints.
+    fn said(job: &Job) -> Vec<String> {
+        let printouts = job.printouts();
+        printouts
+            .map(|(printout, _)| text(&printout).trim().replace("\r\n", "\n"))
+            .collect()
+    }
+
     #[gpui_kit::test]
     async fn print_is_in_the_readers_menu_the_palette_and_on_ctrl_p(cx: &mut TestAppContext) {
         let demo = open(cx, &[demo::PHOTOS], 0).await;
@@ -378,7 +408,7 @@ mod tests {
         let mut job = job(&demo, cx, false);
         // The demo mailbox gives a message the time it is delivered at.
         job.messages[0].envelope.date = mail_mime::parse(demo::PHOTOS).envelope.date;
-        let (printout, decrypted) = job.printout(&job.messages[0]);
+        let (printout, decrypted) = job.printouts().next().unwrap();
         assert!(!decrypted);
         assert_eq!(printout.subject, "Photos from Lisbon");
         assert_eq!(
@@ -420,16 +450,10 @@ mod tests {
         let demo = open(cx, &[first, second], 1).await;
         let one = job(&demo, cx, false);
         let all = job(&demo, cx, true);
-        let said = |job: &Job| {
-            let printouts = job.messages.iter().map(|message| job.printout(message).0);
-            printouts
-                .map(|printout| text(&printout).trim().to_owned())
-                .collect::<Vec<_>>()
-        };
         assert_eq!(said(&one), ["Shall we eat at eight?"]);
         assert_eq!(said(&all), ["Shall we eat at eight?", "Eight is fine."]);
         assert_eq!(
-            all.printout(&all.messages[0]).0.header[2],
+            all.printouts().next().unwrap().0.header[2],
             ("Cc", "Alan Turing <alan@example.org>".to_owned())
         );
 
@@ -442,6 +466,60 @@ mod tests {
             ["Dinner"],
             "the conversation is called after its first"
         );
+    }
+
+    /// The window on a thread whose messages each lie in a mailbox and answer an earlier one by its place,
+    /// with the newest in the Inbox open.
+    async fn open_thread(cx: &mut TestAppContext, mail: &[(MailboxRole, usize, &str)]) -> Demo {
+        let demo = Demo::open_on(cx, |store| {
+            demo::seed(store, 0).unwrap();
+            for (at, (role, answers, body)) in mail.iter().enumerate() {
+                let raw = format!(
+                    "From: grace@example.org\r\nSubject: Re: Dinner\r\nMessage-ID: <{}@example.org>\r\n\
+                     In-Reply-To: <{answers}@example.org>\r\n\r\n{body}\r\n",
+                    at + 1
+                );
+                demo::deliver_in(store, *role, raw.as_bytes()).unwrap();
+            }
+        })
+        .await;
+        cx.update(|cx| cx.set_global(Printed::default()));
+        show(&demo, cx, 0);
+        demo
+    }
+
+    #[gpui_kit::test]
+    async fn a_conversation_is_printed_from_every_mailbox_and_loses_no_text(cx: &mut TestAppContext) {
+        let first = "At eight?\n\nAda wrote:\n> Dinner tomorrow?";
+        let answers_a_deleted_one = "A pity.\n\nAlan wrote:\n> I can't come.";
+        let mail = [
+            (MailboxRole::Inbox, 0, first),
+            (
+                MailboxRole::Sent,
+                1,
+                "Eight is fine.\n\nGrace wrote:\n> At eight?",
+            ),
+            (MailboxRole::Trash, 1, "I can't come."),
+            (MailboxRole::Drafts, 1, "Or nine?"),
+            (MailboxRole::Inbox, 2, "See you.\n\nAda wrote:\n> Eight is fine."),
+            (MailboxRole::Inbox, 3, answers_a_deleted_one),
+        ];
+        let demo = open_thread(cx, &mail).await;
+        assert_eq!(
+            said(&job(&demo, cx, true)),
+            [first, "Eight is fine.", "See you.", answers_a_deleted_one]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_in_sent_makes_a_conversation_to_print(cx: &mut TestAppContext) {
+        let mail = [
+            (MailboxRole::Inbox, 0, "At eight?"),
+            (MailboxRole::Sent, 1, "Eight is fine."),
+        ];
+        let demo = open_thread(cx, &mail).await;
+        pick(&demo, cx, 2);
+        assert_eq!(printed(cx).len(), 1, "the menu has Print conversation…");
     }
 
     #[gpui_kit::test]

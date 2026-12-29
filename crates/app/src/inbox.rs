@@ -3790,7 +3790,8 @@ impl Inbox {
             )
     }
 
-    /// What prints the message in the reader, or with `conversation` all of its thread.
+    /// What prints the message in the reader, or with `conversation` all of its thread, whichever
+    /// mailboxes it is in.
     pub(crate) fn print_job(&self, conversation: bool, cx: &App) -> Option<print::Job> {
         let Printable {
             message,
@@ -3798,17 +3799,35 @@ impl Inbox {
             thread,
         } = self.reader.read(cx).printable()?;
         let mail = self.mail.read(cx);
-        let printed = match conversation && !thread.is_empty() {
-            true => thread,
-            false => vec![message],
+        let open = mail.store().message(message).ok().flatten()?;
+        let messages = match conversation {
+            true => {
+                let mut messages = mail.store().thread(open.thread).ok()?;
+                messages.retain(|stored| {
+                    stored.id == message || thread.contains(&stored.id) || self.in_conversation(stored, cx)
+                });
+                messages
+            }
+            false => vec![open],
         };
-        let stored = |id| mail.store().message(id).ok().flatten();
         Some(print::Job {
             bodies: mail.bodies(),
-            messages: printed.into_iter().filter_map(stored).collect(),
+            messages,
             shown: (message, images),
             zone: self.zone.clone(),
         })
+    }
+
+    /// Whether `message` is printed with its thread from any mailbox: drafts and what is only in Trash or
+    /// Junk aren't.
+    fn in_conversation(&self, message: &StoredMessage, cx: &App) -> bool {
+        let store = self.mail.read(cx).store();
+        let held = store.mailboxes_holding(message.id).unwrap_or_default();
+        let purpose = |mailbox| self.account_of(mailbox).and_then(MailboxEntry::purpose);
+        let draft = |&mailbox: &MailboxId| purpose(mailbox) == Some(MailboxRole::Drafts);
+        let discarded =
+            |&mailbox: &MailboxId| purpose(mailbox) == Some(MailboxRole::Trash) || self.holds_junk(mailbox);
+        !message.flags.draft && !held.iter().any(draft) && !held.iter().all(discarded)
     }
 
     /// Makes the pages of the message in the reader, or of its thread, and hands them `to` the printer or
@@ -5664,9 +5683,7 @@ impl Inbox {
     /// What else can be done with the message in the reader.
     fn render_message_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let printable = self.reader.read(cx).printable();
-        let thread = printable
-            .as_ref()
-            .is_some_and(|printable| !printable.thread.is_empty());
+        let inbox = cx.weak_entity();
         let hint = match printable {
             Some(_) => "More",
             None => "More · Select a message first",
@@ -5679,7 +5696,11 @@ impl Inbox {
             .hint(Hint::new(hint), cx)
             .tooltip_placement(Placement::Bottom)
             .disabled(printable.is_none())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let job = inbox
+                    .upgrade()
+                    .and_then(|inbox| inbox.read(cx).print_job(true, cx));
+                let thread = job.is_some_and(|job| job.messages.len() > 1);
                 menu.item(PopupMenuItem::new("Print…").action(Box::new(PrintMessage)))
                     .when(thread, |menu| {
                         menu.item(

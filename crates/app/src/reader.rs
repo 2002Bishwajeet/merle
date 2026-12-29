@@ -466,7 +466,7 @@ pub(crate) struct Printable {
     pub(crate) message: MessageId,
     /// Its inline images, as far as they are here.
     pub(crate) images: Arc<[Option<Bytes>]>,
-    /// The messages of its thread, oldest first, when there are several.
+    /// The messages of its thread in the open mailbox, oldest first, when there are several.
     pub(crate) thread: Vec<MessageId>,
 }
 
