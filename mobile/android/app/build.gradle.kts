@@ -1,0 +1,76 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = "email.merle.android"
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
+
+    defaultConfig {
+        applicationId = "email.merle.android"
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+/** Builds the Rust library and its Kotlin bindings with mobile/build-android.sh. Cargo decides what is stale. */
+abstract class BuildRust @Inject constructor(private val processes: ExecOperations) : DefaultTask() {
+    @get:Internal abstract val script: RegularFileProperty
+    @get:Input abstract val profile: Property<String>
+    @get:OutputDirectory abstract val libraries: DirectoryProperty
+    @get:OutputDirectory abstract val bindings: DirectoryProperty
+
+    init {
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun build() {
+        processes.exec { commandLine(script.get().asFile.path, profile.get(), libraries.get().asFile.path, bindings.get().asFile.path) }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar(Char::uppercase)
+        val rust = tasks.register<BuildRust>("buildRust$name") {
+            script = layout.projectDirectory.file("../../build-android.sh")
+            profile = variant.buildType
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(rust, BuildRust::libraries)
+        variant.sources.kotlin?.addGeneratedSourceDirectory(rust, BuildRust::bindings)
+    }
+}
+
+dependencies {
+    implementation(platform(libs.compose.bom))
+    implementation(libs.activity.compose)
+    implementation(libs.compose.material3)
+    implementation(libs.coroutines.android)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.jna) { artifact { type = "aar" } }
+
+    androidTestImplementation(libs.test.junit)
+    androidTestImplementation(libs.test.runner)
+}

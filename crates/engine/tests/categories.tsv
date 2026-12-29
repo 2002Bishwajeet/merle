@@ -53,3 +53,17 @@ judge	forums	quin@boards.example	[dev] Test fails on the branch	One test fails o
 judge	forums	rae@boards.example	[users] Crash with debug logging	The server crashes when I turn on debug logging. Has anyone seen this bug in version 2?
 judge	forums	sam@boards.example	[dev] Proposal: drop version 1	I propose we drop version 1 in the next release. Please vote on the thread.
 judge	forums	lou@boards.example	[users] Which option	Which option sets the compiler version? The documentation of the release does not say.
+learn-own	own-1	ruth@choir.example	Rehearsal on Tuesday	We rehearse the Fauré on Tuesday at eight in the church hall. Please bring your own score.
+learn-own	own-1	ruth@choir.example	Sopranos this week	The sopranos rehearse alone on Monday at seven. We start with the second movement.
+learn-own	own-1	marek@choir.example	Concert clothes	All in black for the concert, please. The altos carry a red folder with the score.
+learn-own	own-1	ruth@choir.example	No rehearsal next week	The church hall is closed, so there is no rehearsal on Tuesday. Sing the Fauré at home.
+learn-own	own-1	ines@choir.example	New scores	The scores for the spring concert are here. Pick yours up before the rehearsal.
+learn-own	own-1	marek@choir.example	Tenors wanted	Two tenors are ill. Who can sing the tenor line at the concert on Saturday?
+learn-own	own-1	ruth@choir.example	Warming up	We warm up at half past seven, then rehearse the Kyrie with the organ.
+learn-own	own-1	ines@choir.example	Rehearsal weekend	The rehearsal weekend is in March. We sing all day and the basses bring the cake.
+learn-own	own-1	ruth@choir.example	The Kyrie	Altos and basses, please look at the Kyrie before Tuesday. The rhythm was not together.
+learn-own	own-1	marek@choir.example	Where to stand	At the concert the sopranos stand on the left and the tenors behind them. Be there at six.
+judge-own	own-1	ruth@choir.example	Tuesday	We rehearse the Kyrie first on Tuesday, then the Fauré. Bring the new scores.
+judge-own	own-1	ines@choir.example	After the concert	Thank you all for the concert. Please bring the scores back to the rehearsal.
+judge-own	own-1	piet@organ.example	The organ on Saturday	I can play for the choir at the concert. Which tempo do you sing the Kyrie in?
+judge-own	own-1	marek@choir.example	Altos on Monday	The altos rehearse alone this Monday at seven in the church hall.

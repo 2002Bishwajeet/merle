@@ -225,7 +225,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0061_rules.sql"),
     include_str!("../migrations/0062_imported.sql"),
     include_str!("../migrations/0063_wrote_at.sql"),
-    include_str!("../migrations/0064_sender_photos.sql"),
+    include_str!("../migrations/0064_words_per_tab.sql"),
+    include_str!("../migrations/0065_sender_photos.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -515,6 +516,20 @@ mod tests {
             .iter()
             .position(|migration| migration.contains(sql))
             .unwrap()
+    }
+
+    /// The median of `runs` timed runs of `f`, after one run to warm the page cache.
+    pub(crate) fn median<T>(runs: usize, mut f: impl FnMut() -> T) -> Duration {
+        std::hint::black_box(f());
+        let mut times: Vec<Duration> = (0..runs)
+            .map(|_| {
+                let started = Instant::now();
+                std::hint::black_box(f());
+                started.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
     }
 
     fn create(dir: &TempDir) -> std::path::PathBuf {
