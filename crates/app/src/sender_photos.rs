@@ -60,8 +60,8 @@ impl SenderPhotos {
             shown => (photo, shown),
         };
         self.photos.push((address.to_owned(), kept));
-        let too_many = self.photos.len() > PHOTOS;
-        let_go.or_else(|| too_many.then(|| self.photos.remove(0).1))
+        let first = (self.photos.len() > PHOTOS).then(|| self.photos[0].0.clone());
+        let_go.or_else(|| self.forget(&first?))
     }
 
     /// Queues `sender` to be looked up, in place of the one drawn longest ago when too many wait.
@@ -79,8 +79,8 @@ impl SenderPhotos {
         }
     }
 
-    /// Has the next draw look `address` up again, whose photo changed.
-    fn changed(&mut self, address: &str) -> Option<Photo> {
+    /// Lets go of the photo of `address`, which the next draw looks up again.
+    fn forget(&mut self, address: &str) -> Option<Photo> {
         self.looked_up.retain(|(_, of), _| of != address);
         let at = self.photos.iter().position(|(of, _)| of == address)?;
         Some(self.photos.remove(at).1)
@@ -169,7 +169,7 @@ async fn ask_in_turn(mail: WeakEntity<Mail>, senders: Vec<Sender>, cx: &mut Asyn
             }
         }
         let shown = mail.update(cx, |mail, cx| {
-            if let Some(old) = mail.sender_photos.changed(&address) {
+            if let Some(old) = mail.sender_photos.forget(&address) {
                 old.drop_images(cx);
             }
         });
@@ -602,6 +602,23 @@ mod tests {
             mail.store_mut().import_public_key(EVE, &key).unwrap();
         });
         assert!(shown(cx) == kept(&in_key));
+    }
+
+    #[gpui_kit::test]
+    fn a_photo_let_go_for_others_is_back_when_its_sender_is_drawn_again(cx: &mut TestAppContext) {
+        let senders: Vec<String> = (0..=PHOTOS).map(|n| format!("sender{n}@example.com")).collect();
+        let senders: Vec<&str> = senders.iter().map(String::as_str).collect();
+        let png = picture(ImageFormat::Png);
+        let routes = senders.iter().map(|sender| (request(sender), 200, png.clone()));
+        let mut setup = Setup::open(cx, Choice::Everyone, routes.collect(), |store| {
+            mail_from(store, MailboxRole::Inbox, &senders)
+        });
+        setup.draw(cx);
+        pass(cx, *WAIT.end());
+        setup.draw(cx);
+        setup.senders.truncate(1);
+        assert_eq!(setup.draw(cx), [false], "let go");
+        assert_eq!(setup.draw(cx), [true], "without waiting");
     }
 
     #[gpui_kit::test]

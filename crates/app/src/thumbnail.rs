@@ -257,7 +257,7 @@ pub(crate) mod tests {
     }
 
     /// Pixels that compress badly, so the file is about as large as the image.
-    pub(crate) fn noise(width: u32, height: u32) -> RgbImage {
+    fn noise(width: u32, height: u32) -> RgbImage {
         let mut state = 0x2545_f491_u32;
         RgbImage::from_fn(width, height, |_, _| {
             state ^= state << 13;

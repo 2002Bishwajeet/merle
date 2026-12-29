@@ -40,6 +40,8 @@ const SENDER_MAX_BYTES: usize = 1 << 20;
 /// What decoding a sender's picture may hold at once by the decoders' own count: whoever sent it chose
 /// it. What they don't count keeps it under 4 MB.
 const SENDER_BUDGET: u64 = 2 << 20;
+/// How many parts a JPEG's colour profile can have: each is numbered in one byte.
+const PROFILE_PARTS: usize = 255;
 
 /// The photo as GPUI draws it, at its full size, half and a quarter: the renderer skips pixels when
 /// it shrinks an image to less than half.
@@ -197,9 +199,9 @@ fn decoded(
 }
 
 /// The middle of a sender's picture, as the PNG to keep; `None` when `encoded` is over
-/// [`SENDER_MAX_BYTES`] or no picture that decodes within [`SENDER_BUDGET`].
+/// [`SENDER_MAX_BYTES`], no PNG or JPEG, or doesn't decode within [`SENDER_BUDGET`].
 pub(crate) fn sender_png(encoded: &[u8]) -> Option<Vec<u8>> {
-    if encoded.len() > SENDER_MAX_BYTES {
+    if encoded.len() > SENDER_MAX_BYTES || !decodes_within_bounds(encoded) {
         return None;
     }
     let image = decoded(SENDER_BUDGET, Cursor::new(encoded), (SENDER_SIDE, SENDER_MAX)).ok()?;
@@ -207,6 +209,19 @@ pub(crate) fn sender_png(encoded: &[u8]) -> Option<Vec<u8>> {
     let side = width.min(height);
     let middle = imageops::crop_imm(&image, (width - side) / 2, (height - side) / 2, side, side).to_image();
     encode(&at_most(middle, SENDER_SIDE)).ok()
+}
+
+/// Whether `encoded` is of a type whose decoder can't be made to hold far more than it counts. A small WebP
+/// can declare codes that take 18 MB, and a JPEG tens of thousands of profile parts.
+fn decodes_within_bounds(encoded: &[u8]) -> bool {
+    match image::guess_format(encoded) {
+        Ok(ImageFormat::Png) => true,
+        Ok(ImageFormat::Jpeg) => {
+            let parts = encoded.windows(2).filter(|marker| marker == b"\xff\xe2");
+            parts.count() <= PROFILE_PARTS
+        }
+        _ => false,
+    }
 }
 
 /// `square`, scaled down to `side` pixels when it is larger.
@@ -409,6 +424,7 @@ mod tests {
     }
 
     /// `side` × `side` green pixels as a PNG with a colour profile that unpacks to 32 MB.
+    #[cfg(target_os = "linux")]
     fn with_huge_profile(side: u32) -> Vec<u8> {
         let mut png = Vec::new();
         let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
@@ -417,9 +433,41 @@ mod tests {
         png
     }
 
+    /// The largest JPEG decoded at its full size, with a colour profile in `parts` of `length` bytes each.
+    #[cfg(target_os = "linux")]
+    fn with_profile_parts(parts: usize, length: usize) -> Vec<u8> {
+        let jpeg = encoded(&wide(900, 225), ImageFormat::Jpeg);
+        let size = u16::try_from(length + 16).unwrap().to_be_bytes();
+        let part = [b"\xff\xe2", &size[..], b"ICC_PROFILE\0\x01\x01", &vec![0; length]].concat();
+        [&jpeg[..2], &part.repeat(parts), &jpeg[2..]].concat()
+    }
+
+    /// 128 × 128 pixels as a lossless WebP of 164 KB, whose blocks name the last of 65,536 groups of five
+    /// codes, so that its decoder holds them all.
+    #[cfg(target_os = "linux")]
+    fn webp_of_many_codes() -> Vec<u8> {
+        const ONLY_0: (u32, usize) = (0b0001, 4);
+        const ONLY_255: (u32, usize) = (0xff << 3 | 0b101, 11);
+        let header = [(0x2f, 8), (127, 14), (127, 14), (0, 4)];
+        // No transform and no colour cache, then groups of codes for blocks of 4 × 4 pixels.
+        let groups = [(0, 1), (0, 1), (1, 1), (0, 3), (0, 1)];
+        let block = [ONLY_255, ONLY_255, ONLY_0, ONLY_0, ONLY_0];
+        let fields = header.into_iter().chain(groups).chain(block);
+        let fields = fields.chain(std::iter::repeat_n(ONLY_0, 5 * 65_536));
+        let bits: Vec<bool> = fields
+            .flat_map(|(value, bits)| (0..bits).map(move |bit| value >> bit & 1 == 1))
+            .collect();
+        let byte = |bits: &[bool]| (0..).zip(bits).map(|(bit, &set)| u8::from(set) << bit).sum();
+        let mut data: Vec<u8> = bits.chunks(8).map(byte).collect();
+        data.resize(data.len().next_multiple_of(2), 0);
+        let size = u32::try_from(data.len()).unwrap();
+        let riff = (size + 12).to_le_bytes();
+        [b"RIFF", &riff[..], b"WEBPVP8L", &size.to_le_bytes(), &data].concat()
+    }
+
     #[test]
     fn a_senders_photo_is_the_middle_of_the_picture_at_128_pixels() {
-        for format in [ImageFormat::Jpeg, ImageFormat::WebP, ImageFormat::Png] {
+        for format in [ImageFormat::Jpeg, ImageFormat::Png] {
             for picture in [wide(720, 240), wide(720, 240).rotate90(), wide(128, 128)] {
                 let kept = sender_png(&encoded(&picture, format)).unwrap();
                 assert_eq!(green_square(&kept), (SENDER_SIDE, true), "{format:?}");
@@ -438,7 +486,11 @@ mod tests {
             ("a page", b"<!doctype html><title>Hello</title>".to_vec()),
             ("another type", encoded(&wide(128, 128), ImageFormat::Gif)),
             ("too wide", encoded(&wide(MAX_SIDE + 1, 1), ImageFormat::Png)),
-            ("huge", encoded(&wide(2000, 2000), ImageFormat::WebP)),
+            (
+                "huge",
+                crate::thumbnail::tests::interlaced(&wide(2000, 2000).into_rgb8()),
+            ),
+            ("a WebP", encoded(&wide(128, 128), ImageFormat::WebP)),
             ("broken", picture[..picture.len() / 2].to_vec()),
         ] {
             assert!(sender_png(&answer).is_none(), "{what}");
@@ -448,8 +500,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn decode_a_senders_picture_and_report_growth() {
-        let small = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP]
-            .map(|format| encoded(&wide(160, 16), format));
+        let small = [ImageFormat::Png, ImageFormat::Jpeg].map(|format| encoded(&wide(160, 16), format));
         crate::thumbnail::tests::report_growth(&small, |encoded| {
             sender_png(&encoded).map_or(0, |png| green_square(&png).0)
         });
@@ -458,7 +509,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_senders_picture_is_decoded_within_4_mb() {
-        let noise = DynamicImage::from(crate::thumbnail::tests::noise(512, 512));
         for (what, side, picture) in [
             (
                 "a large PNG",
@@ -475,13 +525,18 @@ mod tests {
                 SENDER_SIDE,
                 encoded(&wide(2400, 2400), ImageFormat::Jpeg),
             ),
-            (
-                "the largest WebP",
-                SENDER_SIDE,
-                encoded(&noise, ImageFormat::WebP),
-            ),
-            ("a huge WebP", 0, encoded(&wide(2000, 2000), ImageFormat::WebP)),
             ("a huge profile", SENDER_SIDE, with_huge_profile(128)),
+            (
+                "the largest JPEG with a profile in as many parts as it can have",
+                SENDER_SIDE,
+                with_profile_parts(PROFILE_PARTS, 4000),
+            ),
+            (
+                "a JPEG with a profile in 54,000 parts",
+                0,
+                with_profile_parts(54_000, 1),
+            ),
+            ("a WebP with 65,536 groups of codes", 0, webp_of_many_codes()),
         ] {
             assert!(picture.len() <= SENDER_MAX_BYTES, "{what}: {}", picture.len());
             let test = "photo::tests::decode_a_senders_picture_and_report_growth";
