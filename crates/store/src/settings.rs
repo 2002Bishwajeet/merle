@@ -528,26 +528,28 @@ impl Store {
         Ok(())
     }
 
-    /// Uses the key pending for `address` in place of the one kept, accepted.
-    pub fn use_pending_key(&mut self, address: &str) -> Result<()> {
-        self.conn.execute(
+    /// Uses `pending` in place of the key kept for `address`, verified now: the user compared it. Says
+    /// whether it did: not when another key is pending by now, or none.
+    pub fn use_pending_key(&mut self, address: &str, pending: &[u8]) -> Result<bool> {
+        let changed = self.conn.execute(
             "UPDATE public_keys SET key = pending_key, autocrypt_at = pending_at,
-                 origin = 'autocrypt', acceptance = 'accepted', checked_at = NULL,
+                 origin = 'autocrypt', acceptance = 'verified', checked_at = ?3,
                  pending_key = NULL, pending_at = NULL
-             WHERE address = ?1 AND pending_key IS NOT NULL",
-            [address.to_lowercase()],
+             WHERE address = ?1 AND pending_key = ?2",
+            params![address.to_lowercase(), pending, unix_seconds(SystemTime::now())],
         )?;
-        Ok(())
+        Ok(changed == 1)
     }
 
-    /// Keeps the key kept for `address` and drops the one pending; only mail sent later than the
-    /// mail that offered it can offer another.
-    pub fn dismiss_pending_key(&mut self, address: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE public_keys SET pending_key = NULL WHERE address = ?1",
-            [address.to_lowercase()],
+    /// Keeps the key kept for `address` and drops `pending`; only mail sent later than the mail that
+    /// offered it can offer another. Says whether it did: not when another key is pending by now, or
+    /// none.
+    pub fn dismiss_pending_key(&mut self, address: &str, pending: &[u8]) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE public_keys SET pending_key = NULL WHERE address = ?1 AND pending_key = ?2",
+            params![address.to_lowercase(), pending],
         )?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     /// Keeps `key`, found online for `address`, undecided until the user accepts it. It replaces
@@ -563,14 +565,15 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Records what the user decided about the key kept for `address`, and when if they verified it.
-    pub fn set_acceptance(&mut self, address: &str, acceptance: Acceptance) -> Result<()> {
+    /// Records what the user decided about `key`, kept for `address`, and when if they verified it.
+    /// Says whether it did: not when another key is kept by now, or none.
+    pub fn set_acceptance(&mut self, address: &str, key: &[u8], acceptance: Acceptance) -> Result<bool> {
         let checked_at = (acceptance == Acceptance::Verified).then(|| unix_seconds(SystemTime::now()));
-        self.conn.execute(
-            "UPDATE public_keys SET acceptance = ?2, checked_at = ?3 WHERE address = ?1",
-            params![address.to_lowercase(), acceptance.key(), checked_at],
+        let changed = self.conn.execute(
+            "UPDATE public_keys SET acceptance = ?3, checked_at = ?4 WHERE address = ?1 AND key = ?2",
+            params![address.to_lowercase(), key, acceptance.key(), checked_at],
         )?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     /// Forgets the key kept for `address`, and the one pending; mail that offers one brings it back,

@@ -138,8 +138,9 @@ mod tests {
             let key = TestKey::new(&[&email]).public_key().to_bytes().unwrap();
             store.collect_autocrypt_key(&email, &key, at(10)).unwrap();
         }
+        let changed = store.public_key("changed@example.org").unwrap().unwrap().key;
         store
-            .set_acceptance("changed@example.org", Acceptance::Accepted)
+            .set_acceptance("changed@example.org", &changed, Acceptance::Accepted)
             .unwrap();
         let new = TestKey::new(&["changed@example.org"]).public_key();
         store

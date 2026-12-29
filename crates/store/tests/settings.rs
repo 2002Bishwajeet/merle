@@ -432,7 +432,7 @@ fn a_key_from_mail_or_a_lookup_replaces_only_older_ones_the_user_has_not_decided
             "a lookup after a rejection",
             |store| {
                 store.keep_found_key(BOB, b"first", KeyOrigin::Wkd)?;
-                store.set_acceptance(BOB, Acceptance::Rejected)?;
+                store.set_acceptance(BOB, b"first", Acceptance::Rejected)?;
                 assert!(!store.keep_found_key(BOB, b"second", KeyOrigin::Keyserver)?);
                 Ok(())
             },
@@ -459,7 +459,7 @@ fn a_key_from_mail_or_a_lookup_replaces_only_older_ones_the_user_has_not_decided
             "mail after a rejected lookup",
             |store| {
                 store.keep_found_key(BOB, b"found", KeyOrigin::Keyserver)?;
-                store.set_acceptance(BOB, Acceptance::Rejected)?;
+                store.set_acceptance(BOB, b"found", Acceptance::Rejected)?;
                 store.collect_autocrypt_key(BOB, b"offered", at(100))
             },
             pending(kept(b"found", KeyOrigin::Keyserver, Acceptance::Rejected)),
@@ -468,7 +468,7 @@ fn a_key_from_mail_or_a_lookup_replaces_only_older_ones_the_user_has_not_decided
             "mail after an accepted lookup",
             |store| {
                 store.keep_found_key(BOB, b"found", KeyOrigin::Wkd)?;
-                store.set_acceptance(BOB, Acceptance::Accepted)?;
+                store.set_acceptance(BOB, b"found", Acceptance::Accepted)?;
                 store.collect_autocrypt_key(BOB, b"offered", at(100))
             },
             pending(kept(b"found", KeyOrigin::Wkd, Acceptance::Accepted)),
@@ -489,7 +489,7 @@ fn an_accepted_autocrypt_key_stays_accepted_when_mail_offers_it_again() {
         .collect_autocrypt_key("bob@example.org", b"key", at(100))
         .unwrap();
     store
-        .set_acceptance("bob@example.org", Acceptance::Accepted)
+        .set_acceptance("bob@example.org", b"key", Acceptance::Accepted)
         .unwrap();
     store
         .collect_autocrypt_key("bob@example.org", b"key", at(200))
@@ -539,9 +539,15 @@ fn a_key_is_dated_when_the_user_verifies_it_and_loses_the_date_with_that_decisio
     let before = seconds(std::time::SystemTime::now());
     let verified = checked_at(|_| Ok(()));
     let offered_again = checked_at(|store| store.collect_autocrypt_key("bob@example.org", b"key", at(200)));
+    let another = checked_at(|store| {
+        store.set_acceptance("bob@example.org", b"key", Acceptance::Accepted)?;
+        store.collect_autocrypt_key("bob@example.org", b"other key", at(200))?;
+        store.use_pending_key("bob@example.org", b"other key")?;
+        Ok(())
+    });
     let after = seconds(std::time::SystemTime::now());
 
-    for checked in [verified, offered_again] {
+    for checked in [verified, offered_again, another] {
         assert!(
             checked.is_some_and(|at| (before..=after).contains(&at)),
             "{checked:?}"
@@ -549,14 +555,13 @@ fn a_key_is_dated_when_the_user_verifies_it_and_loses_the_date_with_that_decisio
     }
     assert_eq!(
         [
-            checked_at(|store| store.set_acceptance("bob@example.org", Acceptance::Accepted)),
-            checked_at(|store| store.import_public_key("bob@example.org", b"imported")),
             checked_at(|store| {
-                store.collect_autocrypt_key("bob@example.org", b"other key", at(200))?;
-                store.use_pending_key("bob@example.org")
+                store.set_acceptance("bob@example.org", b"key", Acceptance::Accepted)?;
+                Ok(())
             }),
+            checked_at(|store| store.import_public_key("bob@example.org", b"imported")),
         ],
-        [None; 3]
+        [None; 2]
     );
 }
 
@@ -578,7 +583,7 @@ fn decided(acceptance: Acceptance) -> Fixture {
         .unwrap();
     fixture
         .store
-        .set_acceptance("bob@example.org", acceptance)
+        .set_acceptance("bob@example.org", b"key", acceptance)
         .unwrap();
     fixture
 }
@@ -617,13 +622,13 @@ fn older_mail_offering_another_key_leaves_no_pending_key() {
 
 #[test]
 fn a_pending_key_can_be_used_or_dismissed() {
-    let pending = |decide: fn(&mut Store, &str) -> mail_store::Result<()>| {
+    let pending = |decide: fn(&mut Store, &str, &[u8]) -> mail_store::Result<bool>| {
         let mut fixture = decided(Acceptance::Verified);
         let store = &mut fixture.store;
         store
             .collect_autocrypt_key("bob@example.org", b"other key", at(200))
             .unwrap();
-        decide(store, "Bob@example.org").unwrap();
+        assert!(decide(store, "Bob@example.org", b"other key").unwrap());
         undated(store)
     };
     assert_eq!(
@@ -632,10 +637,29 @@ fn a_pending_key_can_be_used_or_dismissed() {
             pending(Store::dismiss_pending_key)
         ),
         (
-            Some(kept(b"other key", KeyOrigin::Autocrypt, Acceptance::Accepted)),
+            Some(kept(b"other key", KeyOrigin::Autocrypt, Acceptance::Verified)),
             Some(kept(b"key", KeyOrigin::Autocrypt, Acceptance::Verified))
         )
     );
+}
+
+#[test]
+fn a_decision_on_a_key_that_mail_has_replaced_since_changes_nothing() {
+    let mut fixture = decided(Acceptance::Accepted);
+    let store = &mut fixture.store;
+    for (key, sent) in [(b"other key", 200), (b"third key", 300)] {
+        store
+            .collect_autocrypt_key("bob@example.org", key, at(sent))
+            .unwrap();
+    }
+    let before = store.public_key("bob@example.org").unwrap();
+    let decided = [
+        store.use_pending_key("bob@example.org", b"other key"),
+        store.dismiss_pending_key("bob@example.org", b"other key"),
+        store.set_acceptance("bob@example.org", b"other key", Acceptance::Verified),
+    ];
+    assert_eq!(decided.map(Result::unwrap), [false; 3]);
+    assert_eq!(store.public_key("bob@example.org").unwrap(), before);
 }
 
 #[test]
@@ -669,7 +693,9 @@ fn a_dismissed_key_stays_dismissed_until_newer_mail_offers_one() {
     store
         .collect_autocrypt_key("bob@example.org", b"other key", at(200))
         .unwrap();
-    store.dismiss_pending_key("bob@example.org").unwrap();
+    store
+        .dismiss_pending_key("bob@example.org", b"other key")
+        .unwrap();
     store
         .collect_autocrypt_key("bob@example.org", b"other key", at(200))
         .unwrap();
@@ -697,7 +723,7 @@ fn an_undecided_key_drops_its_pending_key_when_newer_mail_replaces_it() {
         .collect_autocrypt_key("bob@example.org", b"other key", at(200))
         .unwrap();
     store
-        .set_acceptance("bob@example.org", Acceptance::Undecided)
+        .set_acceptance("bob@example.org", b"key", Acceptance::Undecided)
         .unwrap();
     store
         .collect_autocrypt_key("bob@example.org", b"third key", at(300))

@@ -370,9 +370,10 @@ fn keep_other_keys(people: u32, store: &mut Store) -> Result<(), Box<dyn std::er
         .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
         .ok_or("the account has no Inbox")?
         .0;
-    let offer = |store: &mut Store, email: &str, sent| -> Result<(), Box<dyn std::error::Error>> {
+    let offer = |store: &mut Store, email: &str, sent| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let key = TestKey::new(&[email]).public_key().to_bytes()?;
-        Ok(store.collect_autocrypt_key(email, &key, sent)?)
+        store.collect_autocrypt_key(email, &key, sent)?;
+        Ok(key)
     };
     let ca = Ca::new("Example CA");
     for (at, before) in (0..people).zip((0..people).rev()) {
@@ -401,17 +402,24 @@ fn keep_other_keys(people: u32, store: &mut Store) -> Result<(), Box<dyn std::er
             modseq: None,
         };
         store.add_messages(inbox, &[message])?;
-        if at != 2 {
-            offer(store, &email, sent)?;
-        }
         match at {
             0 => {
-                store.set_acceptance(&email, Acceptance::Accepted)?;
+                let accepted = offer(store, &email, sent)?;
+                store.set_acceptance(&email, &accepted, Acceptance::Accepted)?;
                 offer(store, &email, sent + Duration::from_secs(60))?;
             }
-            1 => store.set_acceptance(&email, Acceptance::Verified)?,
-            2 | 3 => smime::keep(store, &email, ca.issue(&email).certificate())?,
-            _ => {}
+            1 => {
+                let checked = offer(store, &email, sent)?;
+                store.set_acceptance(&email, &checked, Acceptance::Verified)?;
+            }
+            2 => smime::keep(store, &email, ca.issue(&email).certificate())?,
+            3 => {
+                offer(store, &email, sent)?;
+                smime::keep(store, &email, ca.issue(&email).certificate())?;
+            }
+            _ => {
+                offer(store, &email, sent)?;
+            }
         }
     }
     Ok(())

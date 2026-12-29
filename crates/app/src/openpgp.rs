@@ -227,8 +227,8 @@ pub fn set_acceptance(
     acceptance: Acceptance,
 ) -> Result<(), String> {
     let kept = store.public_key(email).map_err(said)?;
-    still_shown(kept.map(|kept| kept.key), shown)?;
-    store.set_acceptance(email, acceptance).map_err(said)
+    let key = still_shown(kept.map(|kept| kept.key), shown)?;
+    was_decided(store.set_acceptance(email, &key, acceptance))
 }
 
 /// Uses the key pending for `email`, whose fingerprint is `shown`, in place of the one kept: the user
@@ -240,20 +240,25 @@ pub fn decide_pending_key(
     use_it: bool,
 ) -> Result<(), String> {
     let kept = store.public_key(email).map_err(said)?;
-    still_shown(kept.and_then(|kept| kept.pending), shown)?;
-    if !use_it {
-        return store.dismiss_pending_key(email).map_err(said);
-    }
-    store.use_pending_key(email).map_err(said)?;
-    store.set_acceptance(email, Acceptance::Verified).map_err(said)
+    let pending = still_shown(kept.and_then(|kept| kept.pending), shown)?;
+    was_decided(match use_it {
+        true => store.use_pending_key(email, &pending),
+        false => store.dismiss_pending_key(email, &pending),
+    })
 }
 
 /// Refuses a decision on a key that isn't the one `shown`: mail read since it was may have offered
 /// another.
-fn still_shown(key: Option<Vec<u8>>, shown: &Fingerprint) -> Result<(), String> {
-    match key.map(|key| PublicKey::from_bytes(&key)) {
-        Some(Ok(key)) if key.fingerprint() == *shown => Ok(()),
-        _ => Err(text!("contacts.changed_since").into()),
+fn still_shown(key: Option<Vec<u8>>, shown: &Fingerprint) -> Result<Vec<u8>, String> {
+    key.filter(|key| PublicKey::from_bytes(key).is_ok_and(|key| key.fingerprint() == *shown))
+        .ok_or_else(|| text!("contacts.changed_since").into())
+}
+
+/// What a decision on a key came to: the store takes none on a key that mail replaced since it was read.
+fn was_decided(decided: mail_store::Result<bool>) -> Result<(), String> {
+    match decided.map_err(said)? {
+        true => Ok(()),
+        false => Err(text!("contacts.changed_since").into()),
     }
 }
 
@@ -724,10 +729,9 @@ pub(crate) mod tests {
 
     /// Bob's store with `key` kept for `email` as found on WKD, decided as `acceptance`.
     fn found(store: &mut Store, email: &str, key: &PublicKey, acceptance: Acceptance) {
-        store
-            .keep_found_key(email, &key.to_bytes().unwrap(), KeyOrigin::Wkd)
-            .unwrap();
-        store.set_acceptance(email, acceptance).unwrap();
+        let key = key.to_bytes().unwrap();
+        store.keep_found_key(email, &key, KeyOrigin::Wkd).unwrap();
+        store.set_acceptance(email, &key, acceptance).unwrap();
     }
 
     fn draft(from: Address, to: Address, encrypt: bool, sign: bool) -> (Draft, LocalDraft) {
@@ -1529,9 +1533,13 @@ pub(crate) mod tests {
         let (_bob_dir, _, bob_key) = with_key(&bob());
         found(&mut store, "bob@example.org", &bob_key, Acceptance::Undecided);
         let before = key_status(&mut store, "ann@example.org", &[bob()]);
-        store
-            .set_acceptance("bob@example.org", Acceptance::Accepted)
-            .unwrap();
+        set_acceptance(
+            &mut store,
+            "bob@example.org",
+            &bob_key.fingerprint(),
+            Acceptance::Accepted,
+        )
+        .unwrap();
         let after = key_status(&mut store, "ann@example.org", &[bob()]);
         assert_eq!(
             (before.unaccepted, before.unknown, after.missing),
@@ -1551,9 +1559,13 @@ pub(crate) mod tests {
                 .unwrap();
         };
         offer(&mut store, &bob_key, 100);
-        store
-            .set_acceptance("bob@example.org", Acceptance::Accepted)
-            .unwrap();
+        set_acceptance(
+            &mut store,
+            "bob@example.org",
+            &bob_key.fingerprint(),
+            Acceptance::Accepted,
+        )
+        .unwrap();
         offer(&mut store, &forged, 200);
         let status = key_status(&mut store, "ann@example.org", &[bob()]);
         let own = own_keys(&store).unwrap();
@@ -1612,9 +1624,13 @@ pub(crate) mod tests {
         let (_dir, mut store, _) = with_key(&ann());
         let (_bob_dir, _, bob_key) = with_key(&bob());
         import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
-        store
-            .set_acceptance("bob@example.org", Acceptance::Rejected)
-            .unwrap();
+        set_acceptance(
+            &mut store,
+            "bob@example.org",
+            &bob_key.fingerprint(),
+            Acceptance::Rejected,
+        )
+        .unwrap();
         let status = key_status(&mut store, "ann@example.org", &[bob()]);
         assert_eq!(
             (status.missing, status.unaccepted, status.unknown),

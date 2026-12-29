@@ -2432,7 +2432,8 @@ mod tests {
     /// Hugo's key that the user accepted, and the one his mail offered since.
     fn a_new_key(store: &mut mail_store::Store) -> [PublicKey; 2] {
         let old = offer(store, HUGO, 100);
-        store.set_acceptance(HUGO, Acceptance::Accepted).unwrap();
+        let kept = old.to_bytes().unwrap();
+        store.set_acceptance(HUGO, &kept, Acceptance::Accepted).unwrap();
         [old, offer(store, HUGO, 200)]
     }
 
@@ -2490,9 +2491,9 @@ mod tests {
         };
         let opened = on_keys(cx, |store| {
             a_new_key(store);
-            offer(store, "checked@example.org", 100);
+            let checked = offer(store, "checked@example.org", 100).to_bytes().unwrap();
             store
-                .set_acceptance("checked@example.org", Acceptance::Verified)
+                .set_acceptance("checked@example.org", &checked, Acceptance::Verified)
                 .unwrap();
             offer(store, "open@example.org", 100);
             certify(store, "certified@example.org");
@@ -2524,12 +2525,10 @@ mod tests {
         let opened = on_many(cx, PEOPLE).await;
         cx.simulate_window_resize(opened.window, crate::theme::window_size());
         assert_eq!(drawn(&opened, PEOPLE, cx), [0, 1, 2, 3, 4, 5]);
-
-        let count = cx.update_window(opened.window, |_, window, _| {
-            let texts = gpui_kit::base::test_support::texts(window);
-            texts.iter().any(|text| text.text() == "Show all 2,000")
-        });
-        assert!(count.unwrap(), "the button gives the count");
+        assert_eq!(
+            opened.says("show-all-keys", cx).as_deref(),
+            Some("Show all 2,000")
+        );
         opened.click("show-all-keys", cx);
         let at_first = drawn(&opened, PEOPLE, cx);
         let scroll_to = |down: f32, cx: &mut TestAppContext| {
