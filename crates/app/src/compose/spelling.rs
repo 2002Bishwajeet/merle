@@ -320,7 +320,7 @@ mod tests {
 
     use engine::{LocalDraft, SpellCheck};
     use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, point, px};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, point};
 
     use super::super::tests::{draft, opened, press, written, written_text};
     use super::*;
@@ -487,7 +487,7 @@ mod tests {
                 let middle = word.origin + point(word.size.width / 2., word.size.height / 2.);
                 let options = ClickOptions::new()
                     .with_button(MouseButton::Right)
-                    .with_offset(middle - field.origin + point(px(1.), px(0.)));
+                    .with_offset(middle - field.origin);
                 window.click_with_options("compose-body", options, cx);
             })
             .unwrap();

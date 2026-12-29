@@ -101,7 +101,7 @@ pub(super) fn missing(language: &str, name: &str) -> SharedString {
 }
 
 /// The package with the dictionary for `language`, on the distribution `release` (`/etc/os-release`)
-/// describes; `None` on one we don't know the names of.
+/// describes; `None` on one we don't know the names of, and for a language Arch has no package for.
 fn package(language: &str, release: &str) -> Option<String> {
     let like = |names: &[&str]| {
         release
@@ -123,9 +123,13 @@ fn package(language: &str, release: &str) -> Option<String> {
             _ => format!("hunspell-{primary}"),
         }
     } else if like(&["arch"]) {
-        match primary {
-            "en" | "es" => format!("hunspell-{primary}_{}", region.to_lowercase()),
-            _ => format!("hunspell-{primary}"),
+        match (primary, region.as_str()) {
+            ("en", "ZA") | ("es", "GQ" | "PH" | "US") => return None,
+            ("en" | "es", _) => format!("hunspell-{primary}_{}", region.to_lowercase()),
+            ("de" | "el" | "fr" | "he" | "hu" | "it" | "nl" | "pl" | "ro" | "ru", _) => {
+                format!("hunspell-{primary}")
+            }
+            _ => return None,
         }
     } else if like(&["fedora", "rhel"]) {
         match primary {
@@ -289,6 +293,10 @@ pub(crate) mod tests {
             ("ID=debian\n", "fr_FR", Some("hunspell-fr")),
             ("ID=cachyos\nID_LIKE=arch\n", "en_GB", Some("hunspell-en_gb")),
             ("ID=arch\n", "de_DE", Some("hunspell-de")),
+            ("ID=arch\n", "es_MX", Some("hunspell-es_mx")),
+            ("ID=arch\n", "es_US", None),
+            ("ID=arch\n", "en_ZA", None),
+            ("ID=arch\n", "pt_BR", None),
             ("ID=fedora\n", "en_US", Some("hunspell-en-US")),
             (
                 "ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n",
