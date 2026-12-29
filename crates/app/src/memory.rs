@@ -314,7 +314,13 @@ mod tests {
     /// Runs `test` of this module in a process of its own, where turning huge pages off reaches no
     /// other test. Returns whether this is that process.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    fn in_own_process(test: &str, path: Option<&std::path::Path>) -> bool {
+    fn in_own_process(test: &str) -> bool {
+        in_own_process_with_path(test, None)
+    }
+
+    /// [`in_own_process`], with `path` as that process's `PATH`.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn in_own_process_with_path(test: &str, path: Option<&std::path::Path>) -> bool {
         const CHILD: &str = "MERLE_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
             return true;
@@ -335,7 +341,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn merle_runs_without_huge_pages() {
-        if !in_own_process("merle_runs_without_huge_pages", None) {
+        if !in_own_process("merle_runs_without_huge_pages") {
             return;
         }
         turn_off_huge_pages().unwrap();
@@ -353,7 +359,7 @@ mod tests {
         let body = "#!/bin/sh\n/bin/cat /proc/self/status > \"$1.part\" && /bin/mv \"$1.part\" \"$1\"\n";
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !in_own_process(
+        if !in_own_process_with_path(
             "gpui_starts_a_program_with_huge_pages_again",
             Some(directory.path()),
         ) {
