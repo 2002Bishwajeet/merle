@@ -19,7 +19,7 @@ use crate::format;
 use crate::inbox::{Inbox, Listing, Place};
 use crate::reasons::said;
 use crate::settings::category_name;
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::theme::{self, StyledText as _, TextRole, label_width};
 
 actions!(
     inbox_tabs,
@@ -68,15 +68,6 @@ impl TabLabel {
             cut: whole > widest,
         }
     }
-}
-
-fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixels {
-    let mut style = window.text_style();
-    style.font_weight = weight;
-    let run = style.to_run(text.len());
-    let size = TextRole::Label.size().to_pixels(window.rem_size());
-    let line = window.text_system().layout_line(text, size, &[run], None);
-    line.width.ceil()
 }
 
 /// The width of "n more" for some of `tabs` tabs.

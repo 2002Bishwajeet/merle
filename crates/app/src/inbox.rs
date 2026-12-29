@@ -4541,7 +4541,12 @@ impl Inbox {
         }
     }
 
-    fn render_list_header(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list_header(
+        &self,
+        one_pane: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let (title, status) = (self.list_title(cx), self.list_status(cx));
         let list = self.list.read(cx);
         let (rows, marked) = (list.delegate().len(), list.delegate().any_checked());
@@ -4551,7 +4556,7 @@ impl Inbox {
         let space = theme.spacing_tokens();
         let actions: Vec<AnyElement> = if marked {
             let buttons = match one_pane {
-                true => self.toolbar_buttons(true, cx),
+                true => self.toolbar_buttons(Pixels::ZERO, window, cx),
                 false => Vec::new(),
             };
             let clear = Button::new("clear-selection")
@@ -4635,7 +4640,7 @@ impl Inbox {
             window,
             cx,
         );
-        let header = self.render_list_header(one_pane, cx).into_any_element();
+        let header = self.render_list_header(one_pane, window, cx).into_any_element();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let edge = cx.entity().downgrade();
@@ -5483,16 +5488,12 @@ impl Inbox {
     }
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
-    /// rules, down to their icons beside a list in a window narrower than
-    /// [`theme::toolbar_labels_from`], and in one pane narrower than
-    /// [`theme::one_pane_toolbar_labels_from`].
+    /// rules, down to their icons where [`theme::toolbar_labels_from`] leaves their words no room.
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = !self.shows_draft(cx);
-        let labels_from = match self.one_pane {
-            true => theme::one_pane_toolbar_labels_from(),
-            false => theme::toolbar_labels_from(),
-        };
-        let icon_only = window.viewport_size().width < labels_from.to_pixels(window.rem_size());
+        let (labels_from, words) = theme::toolbar_labels_from(self.one_pane);
+        let [labels_from, words] = [labels_from, words].map(|width| width.to_pixels(window.rem_size()));
+        let wider = window.viewport_size().width - labels_from;
         let back = (self.one_pane && self.reading).then(|| {
             let list = self.list_title(cx);
             ToolbarButton::new(
@@ -5503,8 +5504,12 @@ impl Inbox {
                 WINDOW_KEY_CONTEXT,
             )
         });
+        let room = match wider < Pixels::ZERO {
+            true => Pixels::ZERO,
+            false => words + wider - back.as_ref().map_or(Pixels::ZERO, |back| back.words(window)),
+        };
         let buttons = match on_threads {
-            true => self.toolbar_buttons(icon_only, cx),
+            true => self.toolbar_buttons(room, window, cx),
             false => Vec::new(),
         };
         let space = cx.theme().spacing_tokens();
@@ -5526,8 +5531,9 @@ impl Inbox {
             .children(buttons)
     }
 
-    /// What can be done to the marked threads, or to the selected one.
-    fn toolbar_buttons(&self, icon_only: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// What can be done to the marked threads, or to the selected one: icons alone where the words
+    /// need more than `room`.
+    fn toolbar_buttons(&self, room: Pixels, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let marked = self
             .list
             .update(cx, |list, cx| list.delegate_mut().first_checked_rows(cx));
@@ -5541,7 +5547,6 @@ impl Inbox {
         let space = cx.theme().spacing_tokens();
         let button = |id: &'static str, icon, label: SharedString, action: &dyn gpui_kit::Action| {
             ToolbarButton::new(id, icon, label, action, WINDOW_KEY_CONTEXT)
-                .icon_only(icon_only)
                 .disabled_because(rows.is_empty().then_some(text!("toolbar.select_first")))
         };
         let snooze = match self.listing {
@@ -5574,15 +5579,27 @@ impl Inbox {
             ),
             false => button("read", IconName::Mail, text!("toolbar.mark_unread"), &ToggleRead),
         };
+        let labelled = [
+            button("archive", IconName::Archive, text!("action.archive"), &Archive),
+            button("delete", IconName::Trash, delete, &Delete),
+            snooze,
+            button("move", IconName::FolderInput, text!("toolbar.move"), &MoveTo),
+            read,
+        ];
+        let words = labelled
+            .iter()
+            .fold(Pixels::ZERO, |words, button| words + button.words(window));
+        let [archive, delete, snooze, move_to, read] =
+            labelled.map(|button| button.icon_only(words > room).into_any_element());
         vec![
-            button("archive", IconName::Archive, text!("action.archive"), &Archive).into_any_element(),
-            button("delete", IconName::Trash, delete, &Delete).into_any_element(),
+            archive,
+            delete,
             junk.icon_only(true).into_any_element(),
             toolbar_rule(space.xs),
-            snooze.into_any_element(),
-            button("move", IconName::FolderInput, text!("toolbar.move"), &MoveTo).into_any_element(),
+            snooze,
+            move_to,
             toolbar_rule(space.xs),
-            read.into_any_element(),
+            read,
         ]
     }
 

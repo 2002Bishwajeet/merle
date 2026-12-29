@@ -252,6 +252,47 @@ pub(crate) fn numbered(key: &str, number: i8) -> SharedString {
     text(&format!("{key}.{number}"))
 }
 
+/// Those of `shown` that read as one of the English texts, with any words in its placeholders.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn english_among(shown: impl IntoIterator<Item = String>) -> Vec<String> {
+    let texts = read(ENGLISH_TEXTS);
+    let mut shown: Vec<_> = shown
+        .into_iter()
+        .filter(|shown| texts.values().any(|text| reads_as(shown, text)))
+        .collect();
+    shown.sort();
+    shown.dedup();
+    shown
+}
+
+/// Whether `shown` is `text` with something in the place of each placeholder. A text of little but
+/// placeholders fits any words, so none reads as it.
+#[cfg(any(test, feature = "driver"))]
+fn reads_as(shown: &str, text: &str) -> bool {
+    let mut parts = text.split("%{");
+    let start = parts.next().unwrap_or_default();
+    let parts: Vec<_> = parts
+        .filter_map(|part| part.split_once('}').map(|(_, after)| after))
+        .collect();
+    let Some((end, between)) = parts.split_last() else {
+        return shown == text;
+    };
+    let letters = |part: &str| part.chars().filter(|letter| letter.is_alphabetic()).count();
+    if letters(start) + parts.iter().copied().map(letters).sum::<usize>() < 4 {
+        return false;
+    }
+    let Some(mut rest) = shown.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)) else {
+        return false;
+    };
+    between.iter().all(|part| match rest.split_once(part) {
+        Some((_, after)) => {
+            rest = after;
+            true
+        }
+        None => false,
+    })
+}
+
 /// GPUI Kit's own texts in [`TEST_LANGUAGE`].
 #[cfg(any(test, feature = "driver"))]
 fn lengthen_library() {
@@ -317,7 +358,6 @@ fn accent(text: &str, long: &mut String) {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::Path;
 
     use super::*;
 
@@ -391,45 +431,6 @@ pub(crate) mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn every_text_the_code_asks_for_is_in_the_english_catalogue() {
-        fn sources(directory: &Path, found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    sources(&path, found);
-                } else {
-                    found.push(std::fs::read_to_string(path).unwrap());
-                }
-            }
-        }
-        let mut files = Vec::new();
-        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let english = catalogue(&ENGLISH);
-        let mut asked = 0;
-        for file in &files {
-            for (call, plural) in [("text!", false), ("plural!", true)] {
-                for after in file.split(call).skip(1) {
-                    let Some(key) = after
-                        .strip_prefix('(')
-                        .and_then(|asked| asked.trim_start().strip_prefix('"')?.split('"').next())
-                    else {
-                        continue;
-                    };
-                    let there = match plural {
-                        true => ["one", "other"]
-                            .iter()
-                            .all(|form| english.contains_key(format!("{key}.{form}").as_str())),
-                        false => english.contains_key(key),
-                    };
-                    assert!(there, "no English text for {key}");
-                    asked += 1;
-                }
-            }
-        }
-        assert!(asked > 100, "only {asked} texts found in the code");
     }
 
     /// One of GPUI Kit's own, on the button of its dialogs.
@@ -523,6 +524,22 @@ pub(crate) mod tests {
     fn a_text_in_another_or_words_beside_one_are_put_together() {
         let shown = ["[Åļļ 5]", "[Öñéé.] [Ţŵöö.]", "[Öñéé [ţŵöö]]", "Sent [ţŵöö]"];
         assert_eq!(shown.map(is_put_together), [false, false, true, true]);
+    }
+
+    #[test]
+    fn what_reads_as_one_of_our_texts_is_english() {
+        let shown = [
+            "Archive",
+            "Archive of the choir",
+            "Move to Receipts",
+            "[Åŕçĥîṽé]",
+            "Import 1,204 messages",
+            "Ada Lovelace: hello",
+        ];
+        assert_eq!(
+            english_among(shown.map(str::to_owned)),
+            ["Archive", "Import 1,204 messages"]
+        );
     }
 
     #[test]

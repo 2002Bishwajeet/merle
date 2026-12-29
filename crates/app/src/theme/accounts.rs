@@ -175,7 +175,7 @@ pub fn name_field_width() -> Rems {
 
 /// The most room a settings row gives to the words of its state.
 pub fn row_state_width() -> Rems {
-    rems(260. / REM_SIZE)
+    rems(340. / REM_SIZE)
 }
 
 /// The widest a settings note runs.

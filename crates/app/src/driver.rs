@@ -29,6 +29,7 @@
 //! expect undo         fail unless the element with that id shows
 //! expect-gone undo    fail while the element with that id shows
 //! expect-label row:0 Lunch on Friday  fail unless that element's label has that text
+//! expect-translated   fail while an element has, or selectable text is, one of our texts in English
 //! send-now            end the undo-send window of the mail waiting it out, and send it
 //! scroll all/Inbox 400  scroll what is under that element down 400 px (up when negative)
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
@@ -68,7 +69,7 @@ use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
 use engine::{Appearance, MailKey, MailboxRole, Settings, SyncEvent, TextSize, Uid};
 use gpui_kit::base::Root;
-use gpui_kit::base::test_support::snapshots;
+use gpui_kit::base::test_support::{snapshots, texts};
 use gpui_kit::component::Theme;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
@@ -86,7 +87,7 @@ use crate::gallery::Gallery;
 use crate::mail::{AccountState, Status};
 use crate::openpgp::Keys;
 use crate::profile::{HOME_VARIABLE, Profile};
-use crate::texts::LANGUAGES;
+use crate::texts::{LANGUAGES, english_among};
 use crate::{Body, Inbox, Mail, demo, theme};
 
 /// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
@@ -239,6 +240,29 @@ fn label(window: &Window, element: &ElementSnapshot) -> String {
         .unwrap_or_default()
 }
 
+/// Our own texts that show in English: what an element is called or asks for, and selectable text,
+/// the only drawn text GPUI Kit records.
+/// What a message says, which may be any of them, is left out.
+fn english_shown(window: &Window) -> Vec<String> {
+    let in_mail = |path: &[ElementId]| {
+        path.iter()
+            .any(|part| matches!(part, ElementId::NamedInteger(name, _) if **name == *"message-body"))
+    };
+    let said = snapshots(window)
+        .into_iter()
+        .filter(|element| element.visible() && !in_mail(element.path()))
+        .flat_map(|element| {
+            [element.label(), element.description(), element.placeholder()]
+                .map(|said| said.map(str::to_owned))
+        })
+        .flatten();
+    let painted = texts(window)
+        .into_iter()
+        .filter(|text| text.visible() && !in_mail(text.path()))
+        .map(|text| text.text().to_owned());
+    english_among(said.chain(painted))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {
     Inbox,
@@ -289,6 +313,7 @@ enum Command {
         target: String,
         text: String,
     },
+    ExpectTranslated,
     SendNow,
     Scroll {
         target: String,
@@ -455,6 +480,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             },
             _ => return Err("expect-label: expected an element id and text".into()),
         },
+        "expect-translated" => Command::ExpectTranslated,
         "send-now" => Command::SendNow,
         "scroll" => match argument
             .split_once(' ')
@@ -1127,6 +1153,10 @@ impl Driver {
                     _ => Err(format!("expect-gone: {id:?} is still shown")),
                 })
             }
+            Command::ExpectTranslated => self.on_window(|window, _| match &english_shown(window)[..] {
+                [] => Ok(String::new()),
+                english => Err(format!("expect-translated: in English: {english:?}")),
+            }),
             Command::ExpectLabel { target, text } => {
                 let element = self.row("expect-label", target.clone())?;
                 self.on_window(|window, _| {
@@ -1489,6 +1519,22 @@ mod tests {
              click settings/Appearance\nwait 500\nexpect-label settings-title [Åppééååŕååñçéé]\n\
              language en\nwait 500\nexpect-label settings-title Appearance",
         );
+    }
+
+    #[test]
+    fn no_screen_shows_english_in_the_test_language() {
+        let (mut driver, _scratch) = demo_driver();
+        let [english] = play_refused(&mut driver, ["expect-translated"]);
+        assert!(english.contains("\"Settings\""), "{english}");
+        let narrow = include_str!("../../../scripts/ui/language-narrow.txt");
+        let steps = narrow
+            .lines()
+            .filter(|line| !line.starts_with("screenshot") && !line.starts_with("seed"));
+        for line in steps {
+            driver
+                .play(line)
+                .unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        }
     }
 
     #[test]

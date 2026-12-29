@@ -1371,6 +1371,16 @@ impl Compose {
                 .on_click(cx.listener(|this, _, window, cx| this.edit_recipients(window, cx)))
                 .into_any_element();
         }
+        let labels = [
+            text!("mail.from"),
+            text!("mail.to"),
+            text!("mail.cc"),
+            text!("mail.bcc"),
+            text!("mail.subject"),
+        ];
+        let label_width = theme::compose_label_width()
+            .to_pixels(window.rem_size())
+            .max(theme::widest_label(labels, window));
         let row = |label: SharedString, focused: bool, field: gpui_kit::AnyElement| {
             h_flex()
                 .gap(space.sm)
@@ -1379,7 +1389,7 @@ impl Compose {
                 .border_color(if focused { theme.ring } else { theme.border })
                 .child(
                     div()
-                        .w(theme::compose_label_width())
+                        .w(label_width)
                         .flex_none()
                         .text_role(TextRole::List)
                         .text_color(theme.muted_foreground)

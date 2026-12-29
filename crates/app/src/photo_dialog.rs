@@ -421,7 +421,11 @@ impl PhotoDialog {
                     .text_color(theme.primary)
                     .child(initial(&state.title())),
             )
-            .child(muted_line(text!("photo.drop"), cx))
+            .child(
+                muted_line(text!("photo.drop"), cx)
+                    .px(theme.spacing_tokens().lg)
+                    .text_center(),
+            )
             .into_any_element()
     }
 }
@@ -493,6 +497,7 @@ impl Render for PhotoDialog {
         let problem = self.problem.as_ref().map(|problem| {
             let again = problem.again.then(|| {
                 small_button("photo-again", text!("trouble.try_again"), cx)
+                    .flex_shrink_0()
                     .disabled(self.asking)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_gravatar(window, cx)))
             });
@@ -503,7 +508,7 @@ impl Render for PhotoDialog {
                 .aria_label(problem.text.clone())
                 .max_w_full()
                 .gap(space.md)
-                .child(error_line(problem.text.clone(), cx))
+                .child(error_line(problem.text.clone(), cx).min_w_0())
                 .children(again)
         });
         let gravatar = small_button(
@@ -569,11 +574,12 @@ impl Render for PhotoDialog {
                     .w_full()
                     .mt(space.sm)
                     .gap(space.sm)
+                    .flex_wrap()
                     .children(remove)
-                    .child(div().flex_1())
                     .child(
                         sized("photo-cancel", text!("dialog.cancel"))
                             .ghost()
+                            .ml_auto()
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(save),

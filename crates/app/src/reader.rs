@@ -617,6 +617,10 @@ impl Reader {
             .filter(|current| current.id() == message.id())
         {
             let loaded_by_itself = current.loads_by_itself();
+            current.subject = message.subject;
+            current.sender = message.sender;
+            current.recipients = message.recipients;
+            current.folder = message.folder;
             current.date = message.date;
             current.thread = message.thread;
             current.junk = message.junk;
@@ -2003,9 +2007,10 @@ impl Reader {
                 h_flex()
                     .id("note-bar")
                     .test_support()
-                    .h(theme::remote_bar_height())
+                    .min_h(theme::remote_bar_height())
+                    .flex_wrap()
                     .gap(space.sm)
-                    .child(h_flex().flex_1().min_w_0().children(remote))
+                    .child(h_flex().flex_1().children(remote))
                     .children(quoted)
                     .children(views),
             ),
@@ -2522,10 +2527,8 @@ impl Reader {
             h_flex()
                 .id("remote-bar")
                 .test_support()
-                .min_w_0()
                 .h(theme::remote_bar_height())
                 .gap(space.xs)
-                .overflow_hidden()
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::ImageOff).small())
@@ -2533,7 +2536,7 @@ impl Reader {
                     div()
                         .id("remote-bar-text")
                         .test_support()
-                        .min_w_0()
+                        .min_w(theme::remote_text_min_width())
                         .pr(space.sm)
                         .truncate()
                         .child(text)
@@ -4489,6 +4492,27 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!((thread, listed), ((false, false), true));
+    }
+
+    #[gpui_kit::test]
+    async fn the_shown_message_takes_its_words_in_the_language_it_is_shown_again_in(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message(1, Body::text("Hello")), cx);
+            let translated = OpenMessage {
+                subject: "(kein Betreff)".into(),
+                sender: "Unbekannt".into(),
+                folder: "Entwürfe".into(),
+                recipients: "an mich".into(),
+                ..message(1, Body::Preparing)
+            };
+            reader.show(translated, cx);
+        });
+        let words = cx.update(|cx| {
+            let shown = reader.read(cx).message.as_ref().expect("a shown message");
+            [&shown.subject, &shown.sender, &shown.folder, &shown.recipients].map(ToString::to_string)
+        });
+        assert_eq!(words, ["(kein Betreff)", "Unbekannt", "Entwürfe", "an mich"]);
     }
 
     #[gpui_kit::test]

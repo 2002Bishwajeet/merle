@@ -9,7 +9,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
 
@@ -104,6 +104,7 @@ impl AccountSetup {
         v_flex()
             .id("setup-sign-in")
             .test_support()
+            .when(servers, |page| page.min_w(Self::columns_width(window, cx)))
             .gap(space.xl)
             .child(
                 v_flex()
@@ -206,6 +207,7 @@ impl AccountSetup {
         v_flex()
             .id("setup-edit")
             .test_support()
+            .min_w(Self::columns_width(window, cx))
             .gap(space.xl)
             .child(
                 v_flex()
@@ -503,6 +505,18 @@ impl AccountSetup {
                     )
                 }),
         )
+    }
+
+    /// The room two columns of fields need so that what they ask for isn't cut off.
+    fn columns_width(window: &Window, cx: &App) -> Pixels {
+        let space = cx.theme().spacing_tokens();
+        let same_as = [
+            text!("setup.same_as_address"),
+            text!("setup.same_as_imap"),
+            text!("setup.same_as_pop3"),
+        ];
+        let column = theme::widest_label(same_as, window) + (space.md + theme::accounts::field_ring()) * 2.;
+        column * 2. + space.xl
     }
 
     /// The incoming and SMTP servers side by side; an error runs under both.

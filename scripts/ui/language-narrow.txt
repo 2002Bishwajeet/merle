@@ -1,0 +1,178 @@
+# Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the
+# least room: the list, its menu, rows checked, the reader, a reply, a new message and the question before
+# sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, an empty folder,
+# each area of Settings, and an account being edited and added. No text of our own may show in English
+# (`expect-translated`), which is also what a unit test plays this file for; look at the pictures for one
+# that is cut off.
+seed 30
+own-key backed-up
+wait-idle
+resize 900x700
+appearance light
+language en-XA
+wait-idle
+wait 500
+expect-label open-settings [Šééţţîîñĝš]
+expect-translated
+screenshot language-900x700-01-list-light.png
+click list-options
+wait 300
+expect-translated
+screenshot language-900x700-02-list-menu-light.png
+key escape
+key x
+key j
+key x
+wait-idle
+expect clear-selection
+expect-translated
+screenshot language-900x700-03-checked-light.png
+click clear-selection
+wait-idle
+key k
+key enter
+wait-idle
+expect message-body
+expect-translated
+screenshot language-900x700-04-reader-light.png
+key r
+wait-idle
+expect compose
+expect-translated
+screenshot language-900x700-05-reply-light.png
+key escape
+wait-idle
+click back
+wait-idle
+key c
+wait-idle
+click compose-show-cc
+click compose-show-bcc
+wait 300
+expect-translated
+screenshot language-900x700-06-compose-light.png
+click compose-to
+type grace
+key enter
+click compose-body
+type The notes are attached.
+key ctrl-enter
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-07-before-sending-light.png
+key escape
+wait 300
+key escape
+wait-idle
+key ctrl-k
+wait 300
+expect-translated
+screenshot language-900x700-08-palette-light.png
+key escape
+wait 300
+key b
+wait 300
+expect-translated
+screenshot language-900x700-09-snooze-light.png
+key down 3
+key enter
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-10-pick-a-day-light.png
+key escape
+wait 300
+key e
+wait 500
+expect undo
+expect-translated
+screenshot language-900x700-11-archived-light.png
+wait 12000
+expect-gone undo
+click account
+wait 300
+expect-translated
+screenshot language-900x700-12-account-menu-light.png
+click account-photo
+wait 500
+click photo-gravatar
+wait-idle
+expect photo-again
+expect-translated
+screenshot language-900x700-13-photo-light.png
+key escape
+wait 500
+click local/Snoozed
+wait-idle
+expect quiet
+expect-translated
+screenshot language-900x700-14-snoozed-light.png
+click open-settings
+wait-idle
+click account-1
+wait 300
+expect-translated
+screenshot language-900x700-15-accounts-light.png
+click settings/Appearance
+wait 300
+expect-translated
+screenshot language-900x700-16-appearance-light.png
+click settings/Inbox
+wait 300
+expect-translated
+screenshot language-900x700-17-inbox-light.png
+scroll settings-view/Inbox 2000
+wait 300
+expect-translated
+screenshot language-900x700-18-inbox-end-light.png
+click settings/Rules
+click add-rule-1
+wait 300
+expect-translated
+screenshot language-900x700-19-rule-light.png
+click settings/Notifications
+wait 300
+expect-translated
+screenshot language-900x700-20-notifications-light.png
+click settings/Compose
+wait 300
+expect-translated
+screenshot language-900x700-21-compose-light.png
+click settings/Encryption
+wait-idle
+expect-translated
+screenshot language-900x700-22-encryption-light.png
+scroll settings-view/Encryption 2000
+wait 300
+expect-translated
+screenshot language-900x700-23-encryption-end-light.png
+click settings/Agents
+wait 300
+click agents-enabled
+wait 300
+expect-translated
+screenshot language-900x700-24-agents-light.png
+scroll settings-view/Agents 2000
+wait 300
+expect-translated
+screenshot language-900x700-25-agents-end-light.png
+click settings/About
+wait-idle
+expect-translated
+screenshot language-900x700-26-about-light.png
+click settings/Accounts
+click account-1
+wait 300
+click edit-account-1
+wait-idle
+expect setup-servers
+expect-translated
+screenshot language-900x700-27-edit-account-light.png
+key escape
+wait-idle
+click settings-add-account
+wait-idle
+expect setup-address
+expect-translated
+screenshot language-900x700-28-add-account-light.png
