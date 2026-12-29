@@ -78,11 +78,15 @@ Before a number counts:
 
 ### Machine
 
-A GitHub-hosted `ubuntu-24.04` runner with nothing else on it and no GPU, so Merle draws with Mesa's software renderer (lavapipe). That renderer's code and buffers are part of the numbers.
+A GitHub-hosted `ubuntu-24.04` runner with an Intel Xeon Platinum 8573C, nothing else on it and no GPU, so Merle draws with Mesa's software renderer (lavapipe). That renderer's code and buffers are part of the numbers.
 
 ### Results
 
-MERLE_RESULT
+Taken on 29 December 2026: the median of five runs, with the lowest and highest.
+
+| Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
+|---|---|---|---|---|---|---|
+| merle 0.2.0-alpha.4 | 5 | 130 (129-131) | 129 (128-130) | 135 (135-136) | 0 | in use |
 
 ### Next to Thunderbird
 
