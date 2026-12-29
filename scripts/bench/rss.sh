@@ -14,7 +14,7 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 runs=${RUNS:-5} rest=${REST:-300}
-busy=1200 # seconds a client may take to come to rest: Thunderbird indexes the mail for over five minutes
+busy=1200 # seconds a client may take to sync, and to come to rest: Thunderbird indexes mail for over five minutes
 [ $# -gt 0 ] || set -- merle thunderbird
 clients=()
 for client; do
@@ -72,7 +72,7 @@ first_sync() {
   fi
   start "$1"
   [ "$1" != merle ] || add_bob
-  for _ in $(seq 120); do
+  for _ in $(seq $busy); do
     [ -z "$(find "$work/$1" -name "$list" -size +4M)" ] || { settle "$1, after its first sync" $busy; end; return; }
     sleep 1
   done
