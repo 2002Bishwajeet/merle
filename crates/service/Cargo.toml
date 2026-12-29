@@ -14,8 +14,6 @@ testing = []
 blake3 = "1"
 engine = { path = "../engine" }
 env_logger = { version = "0.11", default-features = false }
-# Mail exchanger lookups for account autoconfig.
-hickory-resolver = "0.26"
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"
@@ -33,11 +31,18 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zeroize = "1"
 
+# Mail exchanger lookups for account autoconfig. It reads an iPhone's DNS settings with calls Apple keeps to
+# itself, and an Android phone's through a Java context the app doesn't give it.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+hickory-resolver = "0.26"
+
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 # `TestKey`, for a key with a user ID that nothing signed.
 mail-pgp = { path = "../pgp", features = ["testing"] }
+# Certificates made at test time.
+mail-smime = { path = "../smime", features = ["testing"] }
 # `Smtp::accepting_any_certificate`, for the fixture's self-signed certificate.
 mail-smtp = { path = "../smtp", features = ["testing"] }
 # `Store::open_new`.

@@ -75,7 +75,18 @@ impl TestKey {
         TestKey::make(emails, KeyType::ECDH(ECCCurve::Curve25519Legacy), true)
     }
 
+    /// As [`TestKey::new`], on the NIST curve P-384: ECDSA to sign, ECDH to encrypt, as Homebase makes
+    /// its keys.
+    pub fn p384(emails: &[&str]) -> TestKey {
+        let (primary, encryption) = (KeyType::ECDSA(ECCCurve::P384), KeyType::ECDH(ECCCurve::P384));
+        TestKey::made_of(primary, emails, encryption, false)
+    }
+
     fn make(emails: &[&str], encryption: KeyType, signing_subkey: bool) -> TestKey {
+        TestKey::made_of(KeyType::Ed25519Legacy, emails, encryption, signing_subkey)
+    }
+
+    fn made_of(primary: KeyType, emails: &[&str], encryption: KeyType, signing_subkey: bool) -> TestKey {
         let subkey = |key_type| {
             SubkeyParamsBuilder::default()
                 .key_type(key_type)
@@ -89,7 +100,7 @@ impl TestKey {
             subkeys.push(subkey(KeyType::Ed25519Legacy));
         }
         let mut key = SecretKeyParamsBuilder::default()
-            .key_type(KeyType::Ed25519Legacy)
+            .key_type(primary)
             .created_at(timestamp(0))
             .user_ids(
                 emails

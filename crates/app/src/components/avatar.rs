@@ -3,6 +3,7 @@ use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Rems, RenderOnce,
     SharedString, Styled as _, TestSupportExt as _, Window, img,
 };
+use mail_service::avatar;
 
 use crate::photo::Photo;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -22,7 +23,7 @@ impl Avatar {
     pub fn new(name: &str, address: &str) -> Self {
         Self {
             initial: initial(name),
-            tint: tint(address),
+            tint: avatar::tint(address).into(),
             diameter: theme::avatar_size(),
             text: TextRole::Chrome,
             photo: None,
@@ -48,23 +49,8 @@ impl Avatar {
     }
 }
 
-/// The first letter or digit of `name`, capitalised.
 pub(crate) fn initial(name: &str) -> SharedString {
-    name.chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or_default(|c| c.to_uppercase().collect::<String>().into())
-}
-
-/// Which of `avatar-1` to `avatar-4` an address is drawn on: a hash of the lowercased address that
-/// stays the same across runs and builds (FNV-1a).
-fn tint(address: &str) -> usize {
-    let hash = address
-        .to_lowercase()
-        .bytes()
-        .fold(0x811c_9dc5_u32, |hash, byte| {
-            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-        });
-    usize::from(hash.to_le_bytes()[0] % 4)
+    avatar::initial(name).into()
 }
 
 impl RenderOnce for Avatar {
@@ -95,42 +81,5 @@ impl RenderOnce for Avatar {
             .text_color(initial)
             .child(self.initial)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_same_address_always_gets_the_same_tint() {
-        assert_eq!(tint("ada@example.org"), tint("ada@example.org"));
-        assert_eq!(tint("Ada@Example.ORG"), tint("ada@example.org"));
-        let tints = [
-            "barbara@example.org",
-            "ada@example.org",
-            "bob@example.org",
-            "hedy@example.org",
-        ]
-        .map(tint);
-        assert_eq!(tints, [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn tints_spread_over_all_four_labels() {
-        let mut counts = [0; 4];
-        for n in 0..400 {
-            counts[tint(&format!("sender{n}@example.org"))] += 1;
-        }
-        assert!(counts.iter().all(|&count| count > 60), "{counts:?}");
-    }
-
-    #[test]
-    fn an_avatar_shows_the_first_letter_capitalised() {
-        assert_eq!(initial("ada Lovelace"), "A");
-        assert_eq!(initial("\"Grace\" <grace@example.org>"), "G");
-        assert_eq!(initial("élodie"), "É");
-        assert_eq!(initial("(no sender)"), "N");
-        assert_eq!(initial(""), "");
     }
 }
