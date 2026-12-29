@@ -133,6 +133,47 @@ Agents that run on the server reach their mail over HTTP, on this machine only. 
 
 Agents on your other devices, and remote connectors, come through a gateway with a certificate and sign in at Merle's own page. [MCP.md](MCP.md#from-elsewhere-through-a-gateway) says how to set `public-host`, `public-port` and `gateway` in `merle.conf`, add your passkey, and list and end what you gave each agent. The rule at the top of this page comes first: not before #378 is closed, and on your private network to begin with.
 
+## Encrypted mail
+
+Agents see a placeholder for mail that is encrypted with OpenPGP, until the server has your secret key and you turn on decryption for the account.
+
+**Make a backup of the key first**, and keep it and its passphrase away from the server. Merle doesn't give a key back from the command line, and without the [root key](#the-root-key) the server's copy is lost. If the key is in GnuPG, this writes the backup, which is also the file to import:
+
+```sh
+gpg --armor --export-secret-keys you@example.org > key.asc
+```
+
+1. Import the key. As root on the server, in the directory with the file:
+
+   ```sh
+   { cat key.asc; systemd-ask-password "Passphrase of the key:"; } | merle-ctl pgp import -
+   ```
+
+   The `-` stands for standard input: `merle-ctl` runs as the user `merle`, who can't read your files. The passphrase is the line after the key, and a key without one needs only `cat key.asc`. You can also run `merle-ctl pgp import -` alone and paste the key, which it doesn't show. Merle keeps the key without its passphrase, sealed under the root key.
+
+2. Delete `key.asc` from the server.
+
+3. Let agents read the account, if they can't yet, and turn on its decryption. `merle-ctl account list` prints its id:
+
+   ```sh
+   merle-ctl agents show 1
+   merle-ctl agents decrypt 1 on
+   ```
+
+   Agents that can read the account then also get the text and attachments of its encrypted mail, in the mailboxes they see. What they read goes to whoever runs their model. `merle-ctl agents decrypt 1 off` ends that, and so does closing the account to them.
+
+A running server follows each of these on the next call. `merle-ctl agents show` prints the switch of each account, and `merle-ctl pgp list` prints each key's fingerprint, addresses, and when it was made and expires. `merle-ctl pgp remove <fingerprint>` asks, and then removes a key.
+
+Only mail to a Curve25519 key is decrypted for agents that come over HTTP, as [MCP.md](MCP.md#on-a-server-over-http) says.
+
+On a server that [a passphrase unlocks](#a-passphrase-instead-of-the-tpm), import from a file that `merle` can read, so that both passphrases can be typed:
+
+```sh
+install -o merle -m 600 key.asc /run/merle-key.asc
+sudo -u merle merle-server pgp import /run/merle-key.asc --profile /var/lib/merle
+rm /run/merle-key.asc
+```
+
 ## A passphrase instead of the TPM
 
 By default, whoever takes the whole machine can start it and read the mail. The server can instead ask for a passphrase after each start, so that no key is on the disk. Nothing syncs until you type it. A cleared TPM and a board swap then lose nothing, and after an OS reinstall a backup of the profile and the passphrase are enough.

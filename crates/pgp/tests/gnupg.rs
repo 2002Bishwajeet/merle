@@ -15,8 +15,8 @@ use base64::engine::general_purpose::STANDARD;
 use common::{MemoryStore, address, draft};
 use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
 use mail_pgp::{
-    Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
-    open, protect, set_expiry,
+    Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, has_passphrase,
+    import_secret_key, open, protect, set_expiry,
 };
 use photo::{JPEG_96, merle_key, photos, public_bytes, public_with_photo};
 
@@ -135,6 +135,15 @@ fn imports_passphrase_protected_secret_key() {
     let mut store = MemoryStore::default();
     let key = import_secret_key(&fixture("alice.sec.asc"), ALICE_PASSPHRASE, &mut store).unwrap();
     assert_eq!((key.fingerprint(), store.0.len()), (fingerprint("alice"), 1));
+}
+
+#[test]
+fn a_key_says_whether_it_has_a_passphrase() {
+    let locked = |name: &str| has_passphrase(&fixture(name)).ok();
+    assert_eq!(
+        ["alice.sec.asc", "leading-zero.sec.asc", "bob.pub.asc"].map(locked),
+        [Some(true), Some(false), None]
+    );
 }
 
 #[test]

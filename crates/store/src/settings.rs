@@ -482,6 +482,12 @@ impl Store {
         Ok(keys.iter_mut().map(|key| std::mem::take(&mut **key)).collect())
     }
 
+    /// Whether the secret key with `fingerprint` was there to remove.
+    pub fn remove_secret_key(&mut self, fingerprint: &str) -> Result<bool> {
+        let delete = "DELETE FROM secret_keys WHERE fingerprint = ?1";
+        Ok(self.conn.execute(delete, [fingerprint])? > 0)
+    }
+
     /// Copies every row that holds a secret key to `fingerprint` as it is, for tests.
     #[cfg(any(test, feature = "testing"))]
     pub fn copy_secret_keys(&self, fingerprint: &str) -> Result<()> {

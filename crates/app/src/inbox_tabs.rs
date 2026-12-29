@@ -1,17 +1,20 @@
 //! The tabs over an Inbox's list (docs/DESIGN.md, "Inbox tabs"): the built-in categories and the
 //! user's own in the user's order, those without room behind "n more", and a menu on each.
 
+use std::time::Duration;
+
 use engine::{Category, MailboxRole};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{
     ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu,
 };
-use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeStyled as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeStyled as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+    App, Context, Div, DragMoveEvent, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Task, TestSupportExt as _, WeakEntity, Window, actions, anchored, deferred, div,
+    prelude::FluentBuilder as _,
 };
 
 use crate::components::{Hint, Hinted as _};
@@ -20,6 +23,10 @@ use crate::inbox::{Inbox, Listing, Place};
 use crate::reasons::said;
 use crate::settings::category_name;
 use crate::theme::{self, StyledText as _, TextRole, label_width};
+use crate::thread_list::Dragged;
+
+/// How long a row is held over "n more" before its tabs open.
+const HOLD_TO_OPEN: Duration = Duration::from_millis(500);
 
 actions!(
     inbox_tabs,
@@ -43,6 +50,17 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("right", NextTab, Some(NO_MENU_CONTEXT)),
         KeyBinding::new("menu", ShowContextMenu, Some(NO_MENU_CONTEXT)),
     ]);
+}
+
+/// What a row dragged over the strip is at. It ends with the drag.
+#[derive(Default)]
+pub(crate) struct CarriedOver {
+    /// The tab under the pointer that would take the row.
+    tab: Option<Category>,
+    /// Running while the row is held over "n more".
+    hold: Option<Task<()>>,
+    /// The tabs behind "n more" are listed for the row to be dropped on.
+    more_open: bool,
 }
 
 /// A tab as the strip draws it.
@@ -171,6 +189,33 @@ impl Inbox {
         }
     }
 
+    fn carried_over_tab(&mut self, category: Category, over: bool, cx: &mut Context<Self>) {
+        let now = match over {
+            true => Some(category),
+            false => self.carried.tab.filter(|&tab| tab != category),
+        };
+        if self.carried.tab != now {
+            self.carried.tab = now;
+            cx.notify();
+        }
+    }
+
+    /// Opens the tabs behind "n more" once the row has stayed over it.
+    fn carried_over_more(&mut self, over: bool, cx: &mut Context<Self>) {
+        if !over {
+            self.carried.hold = None;
+        } else if self.carried.hold.is_none() && !self.carried.more_open {
+            self.carried.hold = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOLD_TO_OPEN).await;
+                this.update(cx, |this, cx| {
+                    this.carried.more_open = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+    }
+
     /// The tabs over an Inbox's list in a column `column` wide, unless only Primary is on.
     pub(crate) fn render_tabs(
         &self,
@@ -229,7 +274,7 @@ impl Inbox {
                         .min_w_0()
                         .h_full()
                         .child(list)
-                        .children((!rest.is_empty()).then(|| more_button(rest, place, cx))),
+                        .children((!rest.is_empty()).then(|| self.render_more(rest, place, cx))),
                 )
                 .child(
                     h_flex()
@@ -266,6 +311,32 @@ impl Inbox {
             .rounded(theme.radius)
             .text_color(theme.muted_foreground)
             .hover(|tab| tab.text_color(theme.foreground))
+            .when(!active, |tab| {
+                tab.on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    this.carried_over_tab(category, over, cx);
+                }))
+                .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                    this.drop_on_tab(dragged, category, window, cx);
+                }))
+            })
+            // Under the name, and over the strip's height so no tab moves.
+            .when(self.carried.tab == Some(category), |tab| {
+                tab.child(
+                    div()
+                        .id(SharedString::from(format!("takes-{}", category.key())))
+                        .test_support()
+                        .absolute()
+                        .top(theme.spacing_tokens().xs)
+                        .bottom(theme.spacing_tokens().xs)
+                        .left_0()
+                        .right_0()
+                        .rounded(theme.radius)
+                        .border_2()
+                        .border_color(theme.primary)
+                        .bg(theme.list_hover),
+                )
+            })
             .when(active, |tab| {
                 tab.track_focus(&self.tabs_focus)
                     .text_color(theme.foreground)
@@ -316,66 +387,142 @@ fn tab_menu(menu: PopupMenu, category: Category, inbox: WeakEntity<Inbox>) -> Po
         .item(edit(text!("tabs.all")))
 }
 
-/// "n more", over a menu of `tabs`, which have no room in the strip over `place`.
-fn more_button(tabs: Vec<TabLabel>, place: Place, cx: &mut Context<Inbox>) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let inbox = cx.weak_entity();
-    let label = plural!("tabs.more", tabs.len());
-    Button::new("more-tabs")
-        .ghost()
-        .h(theme::tab_button_size())
-        .px(theme::tab_padding())
-        .text_color(theme.muted_foreground)
-        .accessibility_label(plural!("tabs.without_room", tabs.len()))
-        .child(
-            h_flex()
-                .gap(theme.spacing_tokens().xs)
-                .text_role(TextRole::Label)
-                .child(label)
-                .child(Icon::new(IconName::ChevronDown).size(theme::tab_arrow_size())),
-        )
-        .dropdown_menu(move |menu, _, cx| {
-            tabs.iter()
-                .fold(menu.scrollable(true), |menu, tab| {
-                    let unread = inbox.upgrade().map_or(0, |inbox| {
-                        let inbox = inbox.read(cx);
-                        let mail = inbox.mail().read(cx);
-                        let listed = mail.settings().categories.listed_in(tab.category);
-                        let mailboxes = inbox.listed_mailboxes(place).into_iter();
-                        mailboxes.map(|mailbox| mail.unread_filed(mailbox, &listed)).sum()
-                    });
-                    menu.item(more_item(tab, unread, inbox.clone()))
-                })
-                .separator()
-                .item(PopupMenuItem::new(text!("tabs.edit")).action(Box::new(EditTabs)))
+impl Inbox {
+    /// "n more", over a menu of `tabs`, which have no room in the strip over `place`. A row held
+    /// over it lists them again, to be dropped on: a menu takes only clicks.
+    fn render_more(
+        &self,
+        tabs: Vec<TabLabel>,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let dropped_on = self
+            .carried
+            .more_open
+            .then(|| self.render_drop_list(&tabs, place, cx));
+        let theme = cx.theme();
+        let inbox = cx.weak_entity();
+        let label = plural!("tabs.more", tabs.len());
+        let button = Button::new("more-tabs")
+            .ghost()
+            .h(theme::tab_button_size())
+            .px(theme::tab_padding())
+            .text_color(theme.muted_foreground)
+            .accessibility_label(plural!("tabs.without_room", tabs.len()))
+            .child(
+                h_flex()
+                    .gap(theme.spacing_tokens().xs)
+                    .text_role(TextRole::Label)
+                    .child(label)
+                    .child(Icon::new(IconName::ChevronDown).size(theme::tab_arrow_size())),
+            )
+            .dropdown_menu(move |menu, _, cx| {
+                tabs.iter()
+                    .fold(menu.scrollable(true), |menu, tab| {
+                        let unread = inbox
+                            .upgrade()
+                            .map_or(0, |inbox| inbox.read(cx).unread_under(place, tab.category, cx));
+                        menu.item(more_item(tab, unread, inbox.clone()))
+                    })
+                    .separator()
+                    .item(PopupMenuItem::new(text!("tabs.edit")).action(Box::new(EditTabs)))
+            });
+        h_flex()
+            .id("more-hold")
+            .relative()
+            .h_full()
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Dragged>, _, cx| {
+                this.carried_over_more(event.bounds.contains(&event.event.position), cx);
+            }))
+            .child(button)
+            .children(dropped_on)
+    }
+
+    fn unread_under(&self, place: Place, category: Category, cx: &App) -> usize {
+        let mail = self.mail().read(cx);
+        let listed = mail.settings().categories.listed_in(category);
+        let mailboxes = self.listed_mailboxes(place).into_iter();
+        mailboxes.map(|mailbox| mail.unread_filed(mailbox, &listed)).sum()
+    }
+
+    /// The tabs behind "n more" while a dragged row is held there, drawn as their menu is.
+    fn render_drop_list(
+        &self,
+        tabs: &[TabLabel],
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rows: Vec<_> = tabs
+            .iter()
+            .map(|tab| {
+                let category = tab.category;
+                let unread = self.unread_under(place, category, cx);
+                let spoken = spoken(tab.name.clone(), unread);
+                let theme = cx.theme();
+                more_row(category, tab.name.clone(), unread, theme)
+                    .role(Role::MenuItem)
+                    .aria_label(spoken)
+                    .h(theme::tab_button_size())
+                    .items_center()
+                    .px(theme.spacing_tokens().sm)
+                    .rounded(theme.radius)
+                    .drag_over::<Dragged>(|row, _, _, cx| row.bg(cx.theme().list_hover))
+                    .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                        this.drop_on_tab(dragged, category, window, cx);
+                    }))
+                    .test_support()
+            })
+            .collect();
+        let space = cx.theme().spacing_tokens();
+        let list = v_flex()
+            .id("more-drop")
+            .test_support()
+            .role(Role::Menu)
+            .min_w(theme::category_tab_max_width())
+            .p(space.xs)
+            .popover_style(cx)
+            .text_role(TextRole::List)
+            .occlude()
+            .children(rows);
+        div().absolute().top_full().left_0().child(deferred(
+            anchored().snap_to_window_with_margin(space.sm).child(list),
+        ))
+    }
+}
+
+fn spoken(name: SharedString, unread: usize) -> SharedString {
+    match unread {
+        0 => name,
+        unread => plural!("sidebar.unread", unread, mailbox = name),
+    }
+}
+
+/// A tab listed behind "n more": its name, and how many of its messages are unread.
+fn more_row(category: Category, name: SharedString, unread: usize, theme: &Theme) -> Stateful<Div> {
+    h_flex()
+        .id(SharedString::from(format!("more-{}", category.key())))
+        .min_w_0()
+        .justify_between()
+        .gap(theme.spacing_tokens().lg)
+        .child(div().min_w_0().truncate().child(name))
+        .when(unread > 0, |row| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_role(TextRole::Meta)
+                    .text_color(theme.muted_foreground)
+                    .child(format::number(unread)),
+            )
         })
 }
 
 fn more_item(tab: &TabLabel, unread: usize, inbox: WeakEntity<Inbox>) -> PopupMenuItem {
     let (category, name) = (tab.category, tab.name.clone());
-    let spoken = match unread {
-        0 => name.clone(),
-        unread => plural!("sidebar.unread", unread, mailbox = name),
-    };
+    let spoken = spoken(name.clone(), unread);
     PopupMenuItem::element(move |_, cx| {
-        let theme = cx.theme();
-        h_flex()
-            .id(SharedString::from(format!("more-{}", category.key())))
-            .test_support()
+        more_row(category, name.clone(), unread, cx.theme())
             .flex_1()
-            .min_w_0()
-            .justify_between()
-            .gap(theme.spacing_tokens().lg)
-            .child(div().min_w_0().truncate().child(name.clone()))
-            .when(unread > 0, |row| {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_role(TextRole::Meta)
-                        .text_color(theme.muted_foreground)
-                        .child(format::number(unread)),
-                )
-            })
+            .test_support()
     })
     .accessibility_label(spoken)
     .on_click(move |_, window, cx| {
