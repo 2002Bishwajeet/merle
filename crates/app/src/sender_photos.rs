@@ -24,8 +24,8 @@ const LOOKED_UP: usize = 512;
 const WAITING: usize = 64;
 /// How long what was found here for a sender holds.
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
-/// How many seconds gravatar.com is left alone before it is asked about the senders drawn meanwhile, so
-/// that no request says when a message came.
+/// How many seconds pass before gravatar.com is asked about the senders drawn meanwhile. Who has waited for
+/// less than the least of them is left for the next time, so that no request says when a message came.
 const WAIT: RangeInclusive<u64> = 5..=30;
 
 /// An address in lower case, and the message its avatar is drawn for.
@@ -39,7 +39,8 @@ pub(crate) struct SenderPhotos {
     looked_up: HashMap<Sender, (Instant, bool)>,
     to_look_up: Vec<Sender>,
     looking_up: Option<Task<()>>,
-    to_ask: Vec<Sender>,
+    /// Whom to ask about, and when each was queued.
+    to_ask: Vec<(Instant, Sender)>,
     asking: Option<Task<()>>,
 }
 
@@ -49,6 +50,18 @@ impl SenderPhotos {
         let at = self.photos.iter().position(|(of, _)| of == address)?;
         self.photos[at..].rotate_left(1);
         self.photos.last().map(|(_, photo)| photo.clone())
+    }
+
+    /// Keeps `photo` as the one of `address`, drawn last, and returns the one let go for it.
+    fn keep(&mut self, address: &str, photo: Photo) -> Option<Photo> {
+        let before = self.photos.iter().position(|(of, _)| of == address);
+        let (kept, let_go) = match before.map(|at| self.photos.remove(at).1) {
+            Some(shown) if shown == photo => (shown, None),
+            shown => (photo, shown),
+        };
+        self.photos.push((address.to_owned(), kept));
+        let too_many = self.photos.len() > PHOTOS;
+        let_go.or_else(|| too_many.then(|| self.photos.remove(0).1))
     }
 
     /// Queues `sender` to be looked up, in place of the one drawn longest ago when too many wait.
@@ -75,7 +88,7 @@ impl SenderPhotos {
 }
 
 /// Adds `sender` to those `waiting`, and returns the first when that is one too many.
-fn queue(waiting: &mut Vec<Sender>, sender: Sender) -> Option<Sender> {
+fn queue<T>(waiting: &mut Vec<T>, sender: T) -> Option<T> {
     waiting.push(sender);
     (waiting.len() > WAITING).then(|| waiting.remove(0))
 }
@@ -230,22 +243,17 @@ impl Mail {
     }
 
     fn show_found(&mut self, found: Vec<(Found, Sender)>, cx: &mut Context<Self>) {
-        let online = self.any_online();
+        let (online, now) = (self.any_online(), cx.background_executor().now());
         for (Found { photo, may_ask }, sender) in found {
             let photos = &mut self.sender_photos;
             if let Some((_, has_photo)) = photos.looked_up.get_mut(&sender) {
                 *has_photo = photo.is_some();
             }
-            if let Some(photo) = photo
-                && photos.drawn(&sender.1).is_none()
-            {
-                photos.photos.push((sender.1.clone(), photo));
-                if photos.photos.len() > PHOTOS {
-                    photos.photos.remove(0).1.drop_images(cx);
-                }
+            if let Some(let_go) = photo.and_then(|photo| photos.keep(&sender.1, photo)) {
+                let_go.drop_images(cx);
             }
-            if may_ask && online && photos.to_ask.iter().all(|(_, address)| *address != sender.1) {
-                queue(&mut photos.to_ask, sender);
+            if may_ask && online && photos.to_ask.iter().all(|(_, (_, address))| *address != sender.1) {
+                queue(&mut photos.to_ask, (now, sender));
             }
         }
         if !self.sender_photos.to_ask.is_empty() && self.sender_photos.asking.is_none() {
@@ -253,16 +261,23 @@ impl Mail {
         }
     }
 
-    /// Asks gravatar.com about the senders waiting, two at a time, once they have waited; then about those
-    /// drawn meanwhile.
+    /// Asks gravatar.com about the senders who have waited long enough, two at a time, until none is left.
     fn ask_for_photos(&mut self, cx: &mut Context<Self>) {
         self.sender_photos.asking = Some(cx.spawn(async move |mail, cx| {
             loop {
                 let wait = Duration::from_secs(fastrand::u64(WAIT));
                 cx.background_executor().timer(wait).await;
-                let Ok(mut senders) =
-                    mail.update(cx, |mail, _| std::mem::take(&mut mail.sender_photos.to_ask))
-                else {
+                let waited = mail.update(cx, |mail, cx| {
+                    let (now, least) = (cx.background_executor().now(), Duration::from_secs(*WAIT.start()));
+                    let online = mail.any_online();
+                    let waiting = &mut mail.sender_photos.to_ask;
+                    if !online {
+                        waiting.clear();
+                    }
+                    let waited = waiting.extract_if(.., |(queued, _)| *queued + least <= now);
+                    waited.map(|(_, sender)| sender).collect::<Vec<_>>()
+                });
+                let Ok(mut senders) = waited else {
                     return;
                 };
                 // The order of the mail would say more than who writes.
@@ -324,8 +339,12 @@ mod tests {
     }
 
     fn picture(format: ImageFormat) -> Vec<u8> {
+        picture_in([31, 95, 166], format)
+    }
+
+    fn picture_in(colour: [u8; 3], format: ImageFormat) -> Vec<u8> {
         let mut encoded = Cursor::new(Vec::new());
-        RgbImage::from_pixel(128, 128, Rgb([31, 95, 166]))
+        RgbImage::from_pixel(128, 128, Rgb(colour))
             .write_to(&mut encoded, format)
             .unwrap();
         encoded.into_inner()
@@ -350,7 +369,7 @@ mod tests {
                         name: None,
                         email: (*sender).to_owned(),
                     }],
-                    message_id: Some(format!("{uid}.{sender}")),
+                    message_id: Some(format!("{role:?}.{uid}.{sender}")),
                     date: Some(SystemTime::now()),
                     ..Envelope::default()
                 },
@@ -532,6 +551,57 @@ mod tests {
         let mail_order: Vec<_> = senders.iter().map(|address| request(address)).collect();
         assert_eq!(setup.requested(), requests(&senders));
         assert_ne!(setup.gravatar.requested(), mail_order);
+    }
+
+    #[gpui_kit::test]
+    fn a_sender_drawn_while_others_wait_is_not_asked_about_at_once(cx: &mut TestAppContext) {
+        let senders: Vec<String> = (0..40).map(|n| format!("sender{n}@example.com")).collect();
+        let senders: Vec<&str> = senders.iter().map(String::as_str).collect();
+        let mut setup = Setup::open(cx, Choice::Everyone, Vec::new(), |store| {
+            mail_from(store, MailboxRole::Inbox, &senders)
+        });
+        // One is drawn every second, so one is always drawn just before the requests go out.
+        for (second, sender) in std::mem::take(&mut setup.senders).into_iter().enumerate() {
+            setup.senders = vec![sender];
+            setup.draw(cx);
+            pass(cx, 1);
+            let requested = setup.gravatar.requested();
+            for recent in &senders[second.saturating_sub(3)..=second] {
+                assert!(!requested.contains(&request(recent)), "{recent} at {second}");
+            }
+        }
+        assert!(!setup.gravatar.requested().is_empty());
+        for _ in 0..2 {
+            pass(cx, *WAIT.end());
+        }
+        assert_eq!(setup.requested(), requests(&senders));
+    }
+
+    #[gpui_kit::test]
+    fn the_photo_in_a_key_imported_later_replaces_the_one_shown(cx: &mut TestAppContext) {
+        let routes = vec![(request(EVE), 200, picture(ImageFormat::Png))];
+        let setup = Setup::open(cx, Choice::Everyone, routes, |store| {
+            mail_from(store, MailboxRole::Inbox, &[EVE])
+        });
+        let shown = |cx: &mut TestAppContext| {
+            pass(cx, LOOK_AGAIN.as_secs());
+            setup.draw(cx);
+            let (message, address) = &setup.senders[0];
+            setup
+                .mail
+                .update(cx, |mail, cx| mail.sender_photo(*message, address, cx))
+        };
+        let kept = |encoded: &[u8]| Photo::decode(&sender_png(encoded).unwrap());
+        setup.draw(cx);
+        pass(cx, *WAIT.end());
+        assert!(shown(cx) == kept(&picture(ImageFormat::Png)));
+        let in_key = picture_in([166, 95, 31], ImageFormat::Jpeg);
+        let key = TestKey::new(&[EVE]).with_photo(&in_key).public_key();
+        setup.mail.update(cx, |mail, _| {
+            let key = key.to_bytes().unwrap();
+            mail.store_mut().import_public_key(EVE, &key).unwrap();
+        });
+        assert!(shown(cx) == kept(&in_key));
     }
 
     #[gpui_kit::test]

@@ -34,7 +34,7 @@ pub fn thumbnail_within(budget: u64, mut source: impl BufRead + Seek, max: u32) 
     Some(image.into_rgba8())
 }
 
-/// What a decoder of `image` may hold at once: `budget` bytes, a colour profile it unpacks included.
+/// What a decoder of `image` may hold at once: `budget` bytes.
 pub(crate) fn limits(budget: u64) -> Limits {
     let mut limits = Limits::no_limits();
     limits.max_alloc = Some(budget);
@@ -76,12 +76,20 @@ fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, ma
     Some((fit(image.into_rgba8(), max), orientation))
 }
 
-/// A PNG averaged down row by row as it inflates, so only one row of it is held at a time.
-fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
+/// The size of the PNG `source` holds, from its header alone.
+pub(crate) fn png_size(source: impl BufRead + Seek) -> Option<(u32, u32)> {
+    Some(png::Decoder::new(source).read_header_info().ok()?.size())
+}
+
+/// A PNG averaged down row by row as it inflates, so only one row of it is held at a time, unless it is
+/// interlaced. Its colour profile and texts, which can unpack to far more than they take, are skipped.
+fn png(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let limits = png::Limits {
         bytes: usize::try_from(budget).unwrap_or(usize::MAX),
     };
-    let mut decoder = png::Decoder::new_with_limits(&mut source, limits);
+    let mut decoder = png::Decoder::new_with_limits(source, limits);
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_ignore_text_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
@@ -90,11 +98,16 @@ fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturne
         .exif_metadata
         .as_deref()
         .and_then(Orientation::from_exif_chunk);
+    let mut interlaced = None;
     if info.interlaced {
-        drop(reader);
-        source.seek(SeekFrom::Start(0)).ok()?;
-        return small_image(budget, source, ImageFormat::Png, max);
+        if u64::from(width) * u64::from(height) * 8 > budget {
+            return None;
+        }
+        let mut pixels = vec![0; reader.output_buffer_size()?];
+        reader.next_frame(&mut pixels).ok()?;
+        interlaced = Some(pixels);
     }
+    let line = reader.output_line_size(width)?;
     let channels = match reader.output_color_type().0 {
         png::ColorType::Grayscale => 1,
         png::ColorType::GrayscaleAlpha => 2,
@@ -108,13 +121,20 @@ fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturne
     let mut out = RgbaImage::new(out_width, out_height);
     let mut out_row = 0;
     for y in 0..height {
-        let row = reader.next_row().ok()??;
+        let next;
+        let row = match &interlaced {
+            Some(pixels) => &pixels[y as usize * line..][..line],
+            None => {
+                next = reader.next_row().ok()??;
+                next.data()
+            }
+        };
         let target = (u64::from(y) * u64::from(out_height) / u64::from(height)) as u32;
         if target != out_row {
             flush(&mut out, out_row, &mut sums, &mut counts);
             out_row = target;
         }
-        for (x, pixel) in row.data().chunks_exact(channels).enumerate() {
+        for (x, pixel) in row.chunks_exact(channels).enumerate() {
             let rgba = match *pixel {
                 [gray] => [gray, gray, gray, 255],
                 [gray, alpha] => [gray, gray, gray, alpha],
@@ -248,6 +268,50 @@ pub(crate) mod tests {
         })
     }
 
+    /// `image` as an interlaced PNG, which no encoder here writes.
+    pub(crate) fn interlaced(image: &RgbImage) -> Vec<u8> {
+        const PASSES: [(u32, u32, usize, usize); 7] = [
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ];
+        let (width, height) = image.dimensions();
+        let mut rows = Vec::new();
+        for (left, top, across, down) in PASSES {
+            for y in (top..height).step_by(down) {
+                rows.push(0);
+                let pixels = (left..width).step_by(across);
+                rows.extend(pixels.flat_map(|x| image.get_pixel(x, y).0));
+            }
+        }
+        // As the one row of a grey picture they deflate to the bytes an interlaced one needs: a row starts
+        // with its filter, 0 for none.
+        let mut grey = Vec::new();
+        let mut encoder = png::Encoder::new(&mut grey, u32::try_from(rows.len() - 1).unwrap(), 1);
+        encoder.set_filter(png::Filter::NoFilter);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rows[1..]).unwrap();
+        writer.finish().unwrap();
+        let start = grey.windows(4).position(|name| name == b"IDAT").unwrap() + 4;
+        let length = u32::from_be_bytes(grey[start - 8..start - 4].try_into().unwrap());
+
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Rgb;
+        info.interlaced = true;
+        let mut png = Vec::new();
+        let encoder = png::Encoder::with_info(&mut png, info).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_chunk(png::chunk::IDAT, &grey[start..][..length as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        png
+    }
+
     fn colour_at(image: &RgbaImage, x: u32, y: u32) -> [u8; 3] {
         let [r, g, b, _] = image.get_pixel(x, y).0;
         [r, g, b]
@@ -259,15 +323,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_png_is_scaled_to_fit_keeping_its_aspect_ratio() {
-        let thumbnail = thumbnail(Cursor::new(png_of(&halves(400, 200))), 100).unwrap();
-        assert_eq!(
-            (
-                thumbnail.dimensions(),
-                colour_at(&thumbnail, 10, 25),
-                colour_at(&thumbnail, 90, 25)
-            ),
-            ((100, 50), [255, 0, 0], [0, 0, 255])
-        );
+        let picture = halves(400, 200);
+        for png in [png_of(&picture), interlaced(&picture)] {
+            let thumbnail = thumbnail(Cursor::new(png), 100).unwrap();
+            assert_eq!(
+                (
+                    thumbnail.dimensions(),
+                    colour_at(&thumbnail, 10, 25),
+                    colour_at(&thumbnail, 90, 25)
+                ),
+                ((100, 50), [255, 0, 0], [0, 0, 255])
+            );
+        }
     }
 
     #[test]

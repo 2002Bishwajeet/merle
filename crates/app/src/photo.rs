@@ -11,7 +11,7 @@ use image::{ImageFormat, ImageReader, RgbaImage, imageops};
 
 use crate::attachments::render_image;
 use crate::reasons::said;
-use crate::thumbnail::{limits, thumbnail_within};
+use crate::thumbnail::{limits, png_size, thumbnail_within};
 
 pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
 /// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::settings_photo`]) at 2x.
@@ -45,6 +45,13 @@ const SENDER_BUDGET: u64 = 2 << 20;
 /// it shrinks an image to less than half.
 #[derive(Clone)]
 pub struct Photo([Arc<RenderImage>; 3]);
+
+impl PartialEq for Photo {
+    fn eq(&self, other: &Self) -> bool {
+        let [ours, theirs] = [self, other].map(|Self([.., full])| full);
+        ours.size(0) == theirs.size(0) && ours.as_bytes(0) == theirs.as_bytes(0)
+    }
+}
 
 impl Photo {
     /// The photo [`encode`] made, from the store.
@@ -170,8 +177,13 @@ fn decoded(
     ) {
         return Err(NOT_A_PICTURE.into());
     }
-    reader.limits(limits(budget));
-    let (width, height) = reader.into_dimensions().map_err(|_| NOT_A_PICTURE)?;
+    let size = if reader.format() == Some(ImageFormat::Png) {
+        png_size(reader.into_inner())
+    } else {
+        reader.limits(limits(budget));
+        reader.into_dimensions().ok()
+    };
+    let (width, height) = size.ok_or(NOT_A_PICTURE)?;
     let (short, long) = (width.min(height), width.max(height));
     if long > MAX_SIDE {
         return Err(format!(
@@ -452,6 +464,11 @@ mod tests {
                 "a large PNG",
                 SENDER_SIDE,
                 encoded(&wide(4000, 4000), ImageFormat::Png),
+            ),
+            (
+                "the largest interlaced PNG",
+                SENDER_SIDE,
+                crate::thumbnail::tests::interlaced(&wide(512, 512).into_rgb8()),
             ),
             (
                 "a large JPEG",
