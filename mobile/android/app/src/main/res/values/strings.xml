@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Merle</string>
+    <string name="inbox">Inbox</string>
+    <string name="inbox_empty">No mail waiting</string>
+    <string name="cannot_open">Merle can\'t open your mail</string>
+    <string name="no_subject">No subject</string>
+    <string name="unread">Unread</string>
+</resources>

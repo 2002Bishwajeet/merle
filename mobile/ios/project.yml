@@ -1,0 +1,47 @@
+# The Xcode project is made from this file: change it here, then run mobile/build-ios.sh.
+name: Merle
+options:
+  bundleIdPrefix: email.merle
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: true
+targets:
+  Merle:
+    type: application
+    platform: iOS
+    sources:
+      - Merle
+      - path: Generated
+        includes: ["*.swift"]
+    dependencies:
+      - framework: Generated/MerleCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: email.merle.ios
+        PRODUCT_MODULE_NAME: Merle
+        INFOPLIST_KEY_CFBundleDisplayName: Merle
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        TARGETED_DEVICE_FAMILY: "1"
+  MerleTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [MerleTests]
+    dependencies:
+      - target: Merle
+schemes:
+  Merle:
+    build:
+      targets:
+        Merle: all
+        MerleTests: [test]
+    test:
+      targets: [MerleTests]
