@@ -3,8 +3,8 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::Avatar;
@@ -87,7 +87,7 @@ impl MessageRow {
         self
     }
 
-    /// A label chip at the end of a comfortable row's second line.
+    /// A label chip at the end of a comfortable row's second line, or before a compact row's time.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
@@ -184,6 +184,7 @@ impl MessageRow {
             (self.count > 1).then(|| plural!("messages", self.count)),
             Some(self.subject.clone()),
             Some(self.date.clone()),
+            self.label.clone(),
         ];
         listed(said.into_iter().flatten()).unwrap_or_default()
     }
@@ -342,6 +343,22 @@ pub(crate) fn check_disc(checked: bool, theme: &Theme) -> Div {
         .child(Icon::new(IconName::Check).xsmall().text_color(check))
 }
 
+fn label_chip(label: SharedString, theme: &Theme) -> impl IntoElement + use<> {
+    h_flex()
+        .id("label-chip")
+        .test_support()
+        .aria_label(label.clone())
+        .flex_shrink_0()
+        .max_w(theme::label_chip_width())
+        .h(theme::chip_height())
+        .px(theme.spacing_tokens().sm)
+        .rounded(theme::chip_radius())
+        .bg(theme.secondary)
+        .text_role(TextRole::Chip)
+        .text_color(theme.foreground)
+        .child(div().min_w_0().truncate().child(label))
+}
+
 impl RenderOnce for MessageRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
@@ -408,25 +425,11 @@ impl RenderOnce for MessageRow {
                         .child(self.meta(space.sm, theme)),
                 )
                 .child(
-                    h_flex().gap(space.sm).child(summary).when_some(
+                    h_flex().gap(space.sm).child(summary).children(
                         self.label
                             .clone()
-                            .or_else(|| self.kept_here.then(|| text!("row.on_this_computer"))),
-                        |line, label| {
-                            line.child(
-                                h_flex()
-                                    .id("label-chip")
-                                    .test_support()
-                                    .flex_shrink_0()
-                                    .h(theme::chip_height())
-                                    .px(space.sm)
-                                    .rounded(theme::chip_radius())
-                                    .bg(theme.secondary)
-                                    .text_role(TextRole::Chip)
-                                    .text_color(theme.foreground)
-                                    .child(label),
-                            )
-                        },
+                            .or_else(|| self.kept_here.then(|| text!("row.on_this_computer")))
+                            .map(|label| label_chip(label, theme)),
                     ),
                 )
                 .into_any_element(),
@@ -441,6 +444,7 @@ impl RenderOnce for MessageRow {
                         .flex_shrink_0(),
                 )
                 .child(summary)
+                .children(self.label.clone().map(|label| label_chip(label, theme)))
                 .child(self.meta(space.sm, theme))
                 .into_any_element(),
         };

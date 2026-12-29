@@ -13,7 +13,7 @@ use gpui_kit::component::input::{Backspace, Enter, Escape, Input, InputEvent, In
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString, Styled as _,
+    IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, Render, SharedString, Styled as _,
     Subscription, TestSupportExt as _, Window, actions, deferred, div, prelude::FluentBuilder as _,
 };
 
@@ -270,56 +270,72 @@ impl RecipientInput {
 
     fn render_suggestions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let rows = self.suggestions.iter().enumerate().map(|(index, address)| {
-            let selected = index == self.selected;
-            h_flex()
-                .id(ElementId::Name(format!("{}-suggestion-{index}", self.id).into()))
-                .test_support()
-                .gap(space.sm)
-                .px(space.sm)
-                .py(space.xs)
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .when(selected, |row| row.bg(theme::selected_fill(theme)))
-                .when(!selected, |row| row.hover(|style| style.bg(theme.list_hover)))
-                .child(
-                    div()
-                        .text_role(TextRole::List)
-                        .child(address.name.clone().unwrap_or_else(|| address.email.clone())),
-                )
-                .when(address.name.is_some(), |row| {
-                    row.child(
-                        div()
-                            .text_role(TextRole::Meta)
-                            .text_color(theme.muted_foreground)
-                            .child(address.email.clone()),
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.accept(index, window, cx);
-                    }),
-                )
-        });
-        v_flex()
-            .p(space.xs)
-            .gap(space.xs)
-            .popover_style(cx)
-            .occlude()
-            .id(ElementId::Name(format!("{}-suggestions", self.id).into()))
+        suggestions(&self.id, &self.suggestions, Some(self.selected), Self::accept, cx).child(
+            div()
+                .px(theme.spacing_tokens().sm)
+                .text_role(TextRole::Meta)
+                .text_color(theme.muted_foreground)
+                .child(text!("recipient.forget")),
+        )
+    }
+}
+
+/// The `addresses` the field `id` offers, the one at `selected` highlighted. A press on one accepts it.
+pub(crate) fn suggestions<T: 'static>(
+    id: &SharedString,
+    addresses: &[Address],
+    selected: Option<usize>,
+    accept: fn(&mut T, usize, &mut Window, &mut Context<T>),
+    cx: &Context<T>,
+) -> impl ParentElement + IntoElement + use<T> {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let rows = addresses.iter().enumerate().map(|(index, address)| {
+        let selected = selected == Some(index);
+        h_flex()
+            .id(ElementId::Name(format!("{id}-suggestion-{index}").into()))
             .test_support()
-            .children(rows)
+            .gap(space.sm)
+            .px(space.sm)
+            .py(space.xs)
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme::selected_fill(theme)))
+            .when(!selected, |row| row.hover(|style| style.bg(theme.list_hover)))
             .child(
                 div()
-                    .px(space.sm)
-                    .text_role(TextRole::Meta)
-                    .text_color(theme.muted_foreground)
-                    .child(text!("recipient.forget")),
+                    .text_role(TextRole::List)
+                    .child(address.name.clone().unwrap_or_else(|| address.email.clone())),
             )
-    }
+            .when(address.name.is_some(), |row| {
+                row.child(
+                    div()
+                        .text_role(TextRole::Meta)
+                        .text_color(theme.muted_foreground)
+                        .child(address.email.clone()),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    accept(this, index, window, cx);
+                }),
+            )
+    });
+    v_flex()
+        .p(space.xs)
+        .gap(space.xs)
+        .popover_style(cx)
+        .occlude()
+        .id(ElementId::Name(format!("{id}-suggestions").into()))
+        .test_support()
+        .children(rows)
+}
+
+/// Lays `list` over what follows the field it is a child of, right under it.
+pub(crate) fn under_field(list: impl IntoElement, gap: Pixels) -> impl IntoElement {
+    deferred(div().absolute().top_full().left_0().w_full().pt(gap).child(list)).with_priority(POPUP_PRIORITY)
 }
 
 impl Render for RecipientInput {
@@ -369,17 +385,6 @@ impl Render for RecipientInput {
                         .min_w(theme::recipient_input_width()),
                 ),
             )
-            .children(suggestions.map(|suggestions| {
-                deferred(
-                    div()
-                        .absolute()
-                        .top_full()
-                        .left_0()
-                        .w_full()
-                        .pt(space.xs)
-                        .child(suggestions),
-                )
-                .with_priority(POPUP_PRIORITY)
-            }))
+            .children(suggestions.map(|suggestions| under_field(suggestions, space.xs)))
     }
 }

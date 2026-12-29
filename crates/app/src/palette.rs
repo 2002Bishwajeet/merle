@@ -43,8 +43,8 @@ impl Entry {
     }
 }
 
-/// Opens the palette over the window. A chosen action goes to `target`: the message list's focus,
-/// or Settings' while they are open.
+/// Opens the palette over the window. A chosen action goes to `target`, the focus of what is
+/// drawn under it: the message list, or what covers it.
 pub(crate) fn open(
     placeholder: SharedString,
     entries: Vec<Entry>,

@@ -31,6 +31,7 @@ mod sender_photos;
 mod sends;
 mod settings;
 mod snooze;
+mod tab_preview;
 mod tabs;
 mod thread;
 mod writer;
@@ -84,6 +85,8 @@ pub use sealed::{SEAL_COMMAND, to_journal};
 pub use search::{Found, Order};
 pub use sends::{AskedBy, Leave, QueuedSend, SEND_WAITS, SENDS_WAITING, SendDigest};
 pub use settings::{KeptKey, KeyBackup};
+pub use tab_preview::{TabPreview, TakenBy};
+pub use tabs::DeletedTab;
 pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).

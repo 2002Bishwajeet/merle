@@ -50,6 +50,7 @@ NOT_SHOWN = {
     "settings/notifications.rs": {"Marek Dvořák"},
     "settings/own_keys.rs": {"-----BEGIN PGP PRIVATE KEY BLOCK-----"},
     "spelling/linux.rs": {"SET "},
+    "tab_editor.rs": {"TabRow && !Input"},
     "texts.rs": {"English"},
     "theme/mod.rs": {"rust-mail Light", "rust-mail Dark", "rust-mail Dusk"},
     "update.rs": {

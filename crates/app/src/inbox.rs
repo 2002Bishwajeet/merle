@@ -42,7 +42,9 @@ use gpui_kit::{
     list, point, prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
-use mail_store::{AgentSend, Departure, FormerCategory, IMPORTED, Order, Store, StoredMessage, ThreadRow};
+use mail_store::{
+    AgentSend, DeletedTab, Departure, FormerCategory, IMPORTED, Order, Store, StoredMessage, ThreadRow,
+};
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
@@ -77,6 +79,8 @@ use crate::reader::{
 };
 use crate::reasons::said;
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen, category_name};
+use crate::tab_editor::{TabEditor, TabEditorEvent};
+use crate::texts::in_english;
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
@@ -161,7 +165,7 @@ const LIST_KEY_CONTEXT: &str = "MessageList";
 pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
 /// gpui-kit's inputs set the "Input" key context.
-const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings && !AccountPage";
+const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings && !AccountPage && !TabEditor";
 /// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
 const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
@@ -424,6 +428,7 @@ enum Undoable {
     /// Threads just snoozed, by account and mailbox.
     Snooze(Vec<(AccountId, MailboxId, ThreadId)>),
     Filed(FiledUnder),
+    Tab(DeletedTab),
 }
 
 /// Mail just moved to a category.
@@ -434,6 +439,15 @@ struct FiledUnder {
     from: Vec<(AccountId, Vec<FormerCategory>)>,
     /// The sender whose mail always goes there now, and where the user had it go before.
     always: Option<(String, Option<Category>)>,
+}
+
+/// The tab editor in the reader's place.
+struct EditingTabs {
+    editor: Entity<TabEditor>,
+    /// The message to go back to, and whether it covered the list.
+    before: Option<MessageId>,
+    reading: bool,
+    _events: Subscription,
 }
 
 /// The main window: mailboxes, the message list and the selected message.
@@ -471,6 +485,7 @@ pub struct Inbox {
     onboarding: Option<Entity<Onboarding>>,
     /// Shown instead of the mail until closed.
     settings: Option<Entity<SettingsScreen>>,
+    tab_editor: Option<EditingTabs>,
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
     /// The message of the selected thread the reader shows. It stays there when newer mail joins
@@ -642,6 +657,7 @@ impl Inbox {
             server: None,
             setup: None,
             awaited_inbox: None,
+            tab_editor: None,
             onboarding: None,
             settings: None,
             zone: TimeZone::system(),
@@ -785,6 +801,7 @@ impl Inbox {
                 .settings
                 .as_ref()
                 .is_some_and(|settings| settings.read(cx).checking(cx))
+            && self.tab_editor().is_none_or(|editor| editor.read(cx).settled())
     }
 
     pub fn settings(&self) -> Option<&Entity<SettingsScreen>> {
@@ -1770,6 +1787,7 @@ impl Inbox {
         let Some(page) = AccountPage::new(self.mail.clone(), purpose, from, window, cx) else {
             return;
         };
+        self.leave_tab_editor(cx);
         let events = cx.subscribe_in(&page, window, |this, _, event: &AccountPageEvent, window, cx| {
             this.setup = None;
             match *event {
@@ -1811,13 +1829,21 @@ impl Inbox {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
+    /// The focus of what is drawn: the account page, Settings, the tab editor over the list or the list.
+    /// An action sent to one that isn't drawn is lost.
+    fn focus_in_view(&self, cx: &App) -> FocusHandle {
+        let covering = self.tab_editor().filter(|_| self.list_covered(cx));
+        match (self.setup(), &self.settings, covering) {
+            (Some(page), ..) => page.focus_handle(cx),
+            (None, Some(settings), _) => settings.focus_handle(cx),
+            (None, None, Some(editor)) => editor.focus_handle(cx),
+            (None, None, None) => self.list.focus_handle(cx),
+        }
+    }
+
     /// Opens the dialog that imports the mail in `paths`, or asks where it is.
     fn import_mail(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let opener = match (self.setup(), &self.settings) {
-            (Some(page), _) => page.focus_handle(cx),
-            (None, Some(settings)) => settings.focus_handle(cx),
-            (None, None) => self.list.focus_handle(cx),
-        };
+        let opener = self.focus_in_view(cx);
         import_dialog::open(self.mail.clone(), paths, &opener, window, cx);
     }
 
@@ -1825,6 +1851,9 @@ impl Inbox {
     pub(crate) fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.setup() {
             return page.focus_handle(cx).focus(window, cx);
+        }
+        if let Some(editor) = self.tab_editor() {
+            return editor.focus_handle(cx).focus(window, cx);
         }
         match (&self.settings, &self.onboarding) {
             (Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
@@ -1839,6 +1868,7 @@ impl Inbox {
 
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = None;
+        self.leave_tab_editor(cx);
         if self.settings.is_some() {
             return;
         }
@@ -1856,6 +1886,12 @@ impl Inbox {
                 }
                 SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
+                SettingsEvent::EditTab(tab) => {
+                    this.edit_tabs(window, cx).update(cx, |editor, cx| match tab {
+                        Some(tab) => editor.edit(tab, window, cx),
+                        None => editor.add(window, cx),
+                    });
+                }
                 SettingsEvent::ReadAgentSend => {
                     this.close_settings(window, cx);
                     if this.leave_compose(window, cx) {
@@ -1876,9 +1912,125 @@ impl Inbox {
         }
     }
 
-    /// Drops Settings and the account page, and has the draft under them look at the keys again.
+    /// The tab editor in the reader's place.
+    pub(crate) fn tab_editor(&self) -> Option<&Entity<TabEditor>> {
+        self.tab_editor.as_ref().map(|open| &open.editor)
+    }
+
+    /// Whether the tab editor hides the list, as the mail of the open tab stands there or the window has
+    /// one pane.
+    fn list_covered(&self, cx: &App) -> bool {
+        self.tab_editor()
+            .is_some_and(|editor| self.one_pane || editor.read(cx).opened().is_some())
+    }
+
+    /// Puts the tab editor in the reader's place, with all its rows closed unless it is there already.
+    pub(crate) fn edit_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TabEditor> {
+        if let Some(editor) = self.tab_editor() {
+            return editor.clone();
+        }
+        self.leave_settings(cx);
+        let mail = self.mail.clone();
+        let editor = cx.new(|cx| TabEditor::new(mail, window, cx));
+        let events = cx.subscribe_in(&editor, window, Self::on_tab_editor_event);
+        editor.focus_handle(cx).focus(window, cx);
+        self.tab_editor = Some(EditingTabs {
+            editor: editor.clone(),
+            before: self.message_read(cx),
+            reading: self.reading,
+            _events: events,
+        });
+        cx.notify();
+        editor
+    }
+
+    fn on_tab_editor_event(
+        &mut self,
+        _: &Entity<TabEditor>,
+        event: &TabEditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TabEditorEvent::Done => self.close_tab_editor(window, cx),
+            &TabEditorEvent::Read(mailbox, uid) => {
+                if let Some(account) = self.account_of(mailbox).map(|entry| entry.account) {
+                    let key = MailKey {
+                        account,
+                        mailbox,
+                        uid,
+                    };
+                    self.open_message(key, window, cx);
+                }
+            }
+            TabEditorEvent::Delete(tab, name) => self.delete_tab(*tab, name.clone(), window, cx),
+            TabEditorEvent::Edit(_) | TabEditorEvent::Saved => {}
+        }
+    }
+
+    /// Deletes `tab`, called `name`, and offers to undo it, whether or not the editor is still open by then.
+    fn delete_tab(&self, tab: Category, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let deleting = self.mail.update(cx, |mail, cx| mail.delete_tab(tab, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let deleted = deleting.await;
+            this.update_in(cx, |this, window, cx| match deleted {
+                Ok(deleted) => {
+                    let done = text!("tab_editor.deleted", tab = name);
+                    this.offer_undo(Undoable::Tab(deleted), done, window, cx);
+                }
+                Err(error) => window.push_notification(text!("error.did_not_work", error = error), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The message in the reader.
+    fn message_read(&self, cx: &App) -> Option<MessageId> {
+        self.reader.read(cx).shown().map(|(_, message)| message)
+    }
+
+    /// Drops the tab editor, saving what is typed in it.
+    fn leave_tab_editor(&mut self, cx: &mut Context<Self>) -> Option<EditingTabs> {
+        let open = self.tab_editor.take()?;
+        open.editor.update(cx, |editor, cx| editor.finish(cx));
+        cx.notify();
+        Some(open)
+    }
+
+    /// Goes back from the tab editor to the message that was open, wherever its mail is filed by now, or
+    /// to the one being written.
+    fn close_tab_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.leave_tab_editor(cx) else {
+            return;
+        };
+        if let Some(before) = open.before.filter(|_| self.message_read(cx) != open.before) {
+            let store = self.mail.read(cx).store();
+            let message = store.message(before).ok().flatten();
+            let key = message.and_then(|message| {
+                Some(MailKey {
+                    account: self.account_of(message.mailbox)?.account,
+                    mailbox: message.mailbox,
+                    uid: message.uid?,
+                })
+            });
+            if key.is_some_and(|key| self.list_message(key, window, cx)) {
+                self.show_selected(cx);
+            }
+        }
+        self.reading = open.reading;
+        match &self.compose {
+            Some(compose) => compose.focus_handle(cx).focus(window, cx),
+            None if self.one_pane && self.reading => self.reader.focus_handle(cx).focus(window, cx),
+            None => self.focus_main(window, cx),
+        }
+    }
+
+    /// Drops Settings, the account page and the tab editor, and has the draft under them look at the keys
+    /// again.
     fn leave_settings(&mut self, cx: &mut Context<Self>) {
         self.setup = None;
+        self.leave_tab_editor(cx);
         if self.settings.take().is_some()
             && let Some(compose) = &self.compose
         {
@@ -1952,6 +2104,7 @@ impl Inbox {
     /// Opens the selected row, as Enter or a click asks: a thread at its newest message, whatever
     /// message of it was shown. A click with a modifier only marks rows, and leaves that message.
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_tab_editor(cx);
         let modifiers = window.modifiers();
         let marks = modifiers.shift || modifiers.secondary(cx);
         if self.selected_draft(cx).is_some() {
@@ -1999,6 +2152,7 @@ impl Inbox {
     }
 
     fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_tab_editor(cx);
         self.list.update(cx, |list, cx| {
             list.delegate_mut().anchor = list.delegate().cursor();
             thread_list::reveal_cursor(list, window, cx);
@@ -2248,9 +2402,20 @@ impl Inbox {
         cx.notify();
     }
 
-    /// Whether the sheet shows the list and the reader, which settings and the account page hide.
+    /// Whether the sheet shows the list and the reader, which settings, the account page and the tab
+    /// editor hide.
     fn shows_mail(&self) -> bool {
+        self.no_page_open() && self.tab_editor.is_none()
+    }
+
+    /// Whether neither settings nor the account page stands in place of the mail.
+    fn no_page_open(&self) -> bool {
         self.settings.is_none() && self.setup.is_none()
+    }
+
+    /// Whether the list, which most actions take their mail from, is there.
+    fn shows_list(&self, cx: &App) -> bool {
+        self.no_page_open() && !self.list_covered(cx)
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2503,6 +2668,16 @@ impl Inbox {
                 cx.spawn_in(window, async move |this, cx| {
                     let undone = undoing.await;
                     this.update_in(cx, |_, window, cx| say_not_undone(undone, window, cx))
+                        .ok();
+                })
+                .detach();
+                Ok(())
+            }
+            Undoable::Tab(deleted) => {
+                let restoring = self.mail.update(cx, |mail, cx| mail.restore_tab(deleted, cx));
+                cx.spawn_in(window, async move |this, cx| {
+                    let restored = restoring.await;
+                    this.update_in(cx, |_, window, cx| say_not_undone(restored, window, cx))
                         .ok();
                 })
                 .detach();
@@ -3776,6 +3951,9 @@ impl Inbox {
     /// it answers the one shown, an agent's send to approve, the marked rows, or the list of a
     /// one-pane window.
     fn reader_hidden(&self, cx: &App) -> bool {
+        if self.tab_editor.is_some() {
+            return true;
+        }
         if let Some(compose) = &self.compose {
             let shown = self.reader.read(cx).shown().map(|(_, message)| message);
             return shown.is_none() || compose.read(cx).answers() != shown;
@@ -3818,6 +3996,7 @@ impl Inbox {
         if !self.leave_compose(window, cx) {
             return;
         }
+        self.leave_tab_editor(cx);
         let mail = self.mail.clone();
         let compose = cx.new(|cx| Compose::new(mail, draft, window, cx));
         self.compose_events = vec![
@@ -4143,7 +4322,7 @@ impl Inbox {
             return;
         }
         let several_accounts = self.mail.read(cx).accounts().len() > 1;
-        let mut entries = match self.shows_mail() {
+        let mut entries = match self.shows_list(cx) {
             false => Vec::new(),
             true => self.mail_entries(),
         };
@@ -4190,7 +4369,7 @@ impl Inbox {
                 run: Run::UndoSend(seconds),
             }
         }));
-        if self.shows_mail()
+        if self.shows_list(cx)
             && let Some(row) = self.picked_rows(cx).into_iter().next()
         {
             let moves = self.other_categories(&row, cx).into_iter();
@@ -4213,11 +4392,7 @@ impl Inbox {
             }));
         }
         entries.extend(self.mailbox_entries(cx));
-        let target = match (self.setup(), &self.settings) {
-            (Some(page), _) => page.focus_handle(cx),
-            (None, Some(settings)) => settings.read(cx).focus_handle(cx),
-            (None, None) => self.list.read(cx).focus_handle(cx),
-        };
+        let target = self.focus_in_view(cx);
         palette::open(
             text!("palette.placeholder"),
             entries,
@@ -4829,7 +5004,7 @@ impl Inbox {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let edge = cx.entity().downgrade();
-        v_flex()
+        let column = v_flex()
             .id("list-column")
             .test_support()
             .when(one_pane, |column| column.flex_1().min_w_0())
@@ -4846,7 +5021,14 @@ impl Inbox {
                                 .ok();
                         }),
                 )
-            })
+            });
+        if let Some(preview) = self
+            .tab_editor()
+            .and_then(|editor| editor.read(cx).render_preview(cx))
+        {
+            return column.child(preview);
+        }
+        column
             .child(header)
             .when(searching && rows > 0, |column| {
                 column.child(
@@ -5692,6 +5874,7 @@ impl Inbox {
         });
         let room = match wider < Pixels::ZERO {
             true => Pixels::ZERO,
+            false if in_english() => Pixels::MAX,
             false => words + wider - back.as_ref().map_or(Pixels::ZERO, |back| back.words(window)),
         };
         let mut buttons = match on_threads {
@@ -5930,7 +6113,9 @@ impl Render for Inbox {
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
         let one_pane = theme::one_pane(window);
         self.one_pane = one_pane;
-        let covered = self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
+        let covered = self.tab_editor.is_some()
+            || self.compose.is_some()
+            || self.mail.read(cx).pending_agent_send().is_some();
         let work_open = self.reading || covered;
         // The Inbox keeps its list, its tabs and its reader: mail is about to land in them.
         let tabs = matches!(self.listing, Listing::Place(_, Some(_)));
@@ -6013,6 +6198,9 @@ impl Render for Inbox {
                     this.close_settings(window, cx);
                     return;
                 }
+                if this.tab_editor.is_some() {
+                    return this.close_tab_editor(window, cx);
+                }
                 if this.close_reader(window, cx) {
                     return;
                 }
@@ -6029,9 +6217,16 @@ impl Render for Inbox {
                     }))
                     .on_action(cx.listener(Self::new_message))
             })
-            // Settings and the account page hide the list and the reader, so nothing may act on
-            // their selection.
-            .when(self.shows_mail(), |shell| {
+            .when(self.no_page_open(), |shell| {
+                shell
+                    .on_action(cx.listener(|this, _: &EditTabs, window, cx| {
+                        this.edit_tabs(window, cx);
+                    }))
+                    .on_action(cx.listener(Self::undo_last))
+            })
+            // Settings, the account page and an open tab hide the list and the reader, so nothing may
+            // act on their selection.
+            .when(self.shows_list(cx), |shell| {
                 shell
                     .on_action(cx.listener(|this, _: &ToggleRemoteContent, _, cx| {
                         this.reader
@@ -6101,13 +6296,9 @@ impl Render for Inbox {
                     .on_action(cx.listener(Self::check_all))
                     .on_action(cx.listener(Self::open_move_picker))
                     .on_action(cx.listener(Self::mark_all_read))
-                    .on_action(cx.listener(|this, _: &EditTabs, window, cx| {
-                        this.show_settings_at(Area::Inbox, window, cx);
-                    }))
                     .on_action(cx.listener(Self::new_folder))
                     .on_action(cx.listener(Self::rename_folder))
                     .on_action(cx.listener(Self::delete_folder))
-                    .on_action(cx.listener(Self::undo_last))
                     .on_action(cx.listener(Self::approve_agent_send))
                     .on_action(cx.listener(Self::reject_agent_send))
                     .on_action(
@@ -6210,9 +6401,12 @@ impl TakesFiles for Inbox {
 }
 
 impl Inbox {
-    /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a draft
-    /// scheduled or kept only here, the marked rows or the reader.
+    /// What the sheet shows beside the list: the tab editor, the compose pane, an agent's send to
+    /// approve, a draft scheduled or kept only here, the marked rows or the reader.
     fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = self.tab_editor() {
+            return v_flex().flex_1().min_w_0().child(editor.clone());
+        }
         match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
             (Some(compose), _) => self.render_compose(compose, cx),
             (None, Some((send, draft))) => v_flex()
@@ -8049,7 +8243,7 @@ pub(crate) mod tests {
         }
 
         /// Runs `step` in the window and answers with the rows listed afterwards.
-        fn run(&self, cx: &mut TestAppContext, step: Step) -> usize {
+        pub(crate) fn run(&self, cx: &mut TestAppContext, step: Step) -> usize {
             cx.update_window(self.window, |_, window, cx| {
                 self.inbox.update(cx, |inbox, cx| step(inbox, window, cx));
             })
@@ -8064,7 +8258,7 @@ pub(crate) mod tests {
             cx.run_until_parked();
         }
 
-        fn mailbox(&self, cx: &mut TestAppContext, role: MailboxRole) -> MailboxId {
+        pub(crate) fn mailbox(&self, cx: &mut TestAppContext, role: MailboxRole) -> MailboxId {
             let mailboxes = cx.update(|cx| {
                 let mail = self.mail.read(cx);
                 mail.store().mailboxes(mail.accounts()[0].account.id).unwrap()
@@ -8103,7 +8297,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn click(demo: &Demo, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+    pub(crate) fn click(demo: &Demo, cx: &mut TestAppContext, id: impl Into<ElementId>) {
         cx.update_window(demo.window, |_, window, cx| window.click(id, cx))
             .unwrap();
         cx.run_until_parked();
@@ -8159,7 +8353,7 @@ pub(crate) mod tests {
     }
 
     /// A window on the demo mail of `accounts` accounts, filed under categories.
-    async fn sorted_demo(cx: &mut TestAppContext, accounts: usize) -> Demo {
+    pub(crate) async fn sorted_demo(cx: &mut TestAppContext, accounts: usize) -> Demo {
         Demo::open_on(cx, |store| {
             for _ in 0..accounts {
                 crate::demo::seed(store, 3).unwrap();
@@ -8170,7 +8364,7 @@ pub(crate) mod tests {
     }
 
     /// The tabs in the strip, the one shown in brackets.
-    fn tabs(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+    pub(crate) fn tabs(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
         cx.update_window(demo.window, |_, window, cx| {
             window.render_frame(cx);
             let tabs = window.find_all_by_role(gpui_kit::Role::Tab);
@@ -8185,7 +8379,7 @@ pub(crate) mod tests {
     }
 
     /// What the open menu offers.
-    fn menu_items(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+    pub(crate) fn menu_items(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
         cx.update_window(demo.window, |_, window, cx| {
             window.render_frame(cx);
             let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
@@ -8214,14 +8408,22 @@ pub(crate) mod tests {
         tabs.chain(["Edit tabs\u{2026}".to_owned()]).collect()
     }
 
-    fn settings_area(demo: &Demo, cx: &mut TestAppContext) -> Option<Area> {
+    /// Whether the tab editor stands beside the list, with no row open.
+    fn edits_tabs(demo: &Demo, cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            let editor = demo.inbox.read(cx).tab_editor();
+            editor.is_some_and(|editor| editor.read(cx).opened().is_none())
+        })
+    }
+
+    pub(crate) fn settings_area(demo: &Demo, cx: &mut TestAppContext) -> Option<Area> {
         cx.update(|cx| {
             let settings = demo.inbox.read(cx).settings()?;
             Some(settings.read(cx).area())
         })
     }
 
-    fn right_click(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
+    pub(crate) fn right_click(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
         cx.update_window(demo.window, |_, window, cx| window.right_click(id, cx))
             .unwrap();
         cx.run_until_parked();
@@ -8253,7 +8455,7 @@ pub(crate) mod tests {
         menu_items(&demo, cx);
         demo.press(cx, "up");
         demo.press(cx, "enter");
-        assert_eq!(settings_area(&demo, cx), Some(Area::Inbox), "Edit tabs");
+        assert!(edits_tabs(&demo, cx), "Edit tabs");
     }
 
     #[gpui_kit::test]
@@ -8341,7 +8543,7 @@ pub(crate) mod tests {
             demo.press(cx, "down");
         }
         demo.press(cx, "enter");
-        assert_eq!(settings_area(&demo, cx), Some(Area::Inbox));
+        assert!(edits_tabs(&demo, cx));
         demo.run(cx, &|inbox, window, cx| {
             inbox.select(role_place(inbox, MailboxRole::Junk), window, cx);
         });
@@ -11066,7 +11268,7 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn undo(demo: &Demo, cx: &mut TestAppContext) {
+    pub(crate) fn undo(demo: &Demo, cx: &mut TestAppContext) {
         demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
     }
 
