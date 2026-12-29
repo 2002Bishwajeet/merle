@@ -168,7 +168,7 @@ mod tests {
     use mail_store::Store;
 
     use super::*;
-    use crate::inbox::{COPY_KEY, Inbox, OpenSettings};
+    use crate::inbox::{COPY_KEY, Inbox, LocalView, OpenSettings};
     use crate::keys;
     use crate::mail::Mail;
 
@@ -485,6 +485,25 @@ mod tests {
             undone.len()
         );
         assert!(text.starts_with(&undone));
+    }
+
+    #[gpui_kit::test]
+    async fn going_to_a_mailbox_takes_large_back_to_the_panel(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.press(cx, &["c"]);
+        opened.click(cx, "compose-body");
+        opened.write(cx, "Hello Nora");
+        opened.click(cx, "compose-large");
+        opened.act(cx, |window, cx| {
+            opened.inbox.update(cx, |inbox, cx| {
+                inbox.show_local(Some(LocalView::Snoozed), window, cx);
+            });
+        });
+        let place = opened.bounds(cx, "compose-panel").expect("open");
+        assert_eq!(
+            (place.size, opened.focus(cx), opened.text(cx).as_deref()),
+            (size(px(600.), px(472.)), "list", Some("Hello Nora"))
+        );
     }
 
     #[gpui_kit::test]

@@ -1709,6 +1709,7 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_large(window, cx);
         self.leave_settings(cx);
         self.awaited_inbox = None;
         self.local = view;
