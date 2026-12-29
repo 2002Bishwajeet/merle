@@ -837,6 +837,19 @@ async fn a_deleted_tab_does_not_come_back_once_its_name_is_taken() {
 }
 
 #[test]
+fn a_tab_named_tab_is_deleted_and_comes_back() {
+    let mut store = open().store;
+    let tab = store.add_tab("Tab").unwrap();
+    store.change_settings(|_| {}).unwrap();
+    let before = store.settings().unwrap().categories;
+    let deleted = store.delete_tab(tab).unwrap();
+    let without = store.settings().unwrap().categories;
+    store.restore_tab(&deleted).unwrap();
+    assert!(!without.shown().contains(&tab));
+    assert_eq!(store.settings().unwrap().categories, before);
+}
+
+#[test]
 fn a_built_in_tab_is_not_deleted_and_primary_stays_first() {
     let mut store = open().store;
     let choir = store.add_tab("Choir").unwrap();
@@ -1042,31 +1055,86 @@ async fn what_an_upper_tab_takes_first_is_listed_with_that_tabs_rule() {
     );
 }
 
-#[test]
-fn perf_a_tab_over_20000_messages_is_previewed_in_under_300_ms() {
+/// The body of an order goes by its markup, which only Updates looks at.
+#[tokio::test]
+async fn an_order_goes_to_updates_when_that_stands_above_the_previewed_tab() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let order = "<script type=\"application/ld+json\">{\"@type\":\"Order\"}</script>";
+    arrives(&server, store, &raw("lunch", "zoe@example.org", "", "Hi")).await;
+    let html = "Content-Type: text/html\r\n";
+    arrives(&server, store, &raw("shoes", "zoe@shop.example", html, order)).await;
+    let choir = store.add_tab("Choir").unwrap();
+    let rules = [subject("hello")];
+    let taken_by = |store: &Store| {
+        let listed = previewed(store, choir, &rules).into_iter();
+        listed
+            .map(|(_, taken)| taken.map(|taken| taken.tab))
+            .collect::<Vec<_>>()
+    };
+    let above = taken_by(store);
+    store.move_tab(choir, 5).unwrap();
+    let loaded = mail_store::bodies_loaded();
+    let below = taken_by(store);
+    let loaded = mail_store::bodies_loaded() - loaded;
+    assert_eq!(above, [Some(choir); 3]);
+    assert_eq!(below, [Some(Category::Updates), Some(choir), Some(choir)]);
+    assert_eq!(loaded, 1, "only what is filed under Updates may be an order");
+}
+
+/// An Inbox of 20,000 messages with bodies, and a tab. 400 have "rehearsal" in the subject, 4,800 "at".
+fn large_inbox() -> (common::Fixture, Category) {
     let mut fixture = open();
     let mail: Vec<_> = (1..=20_000)
-        .map(|n| {
-            common::message(
-                n,
-                if n % 50 == 0 {
-                    "Rehearsal at eight"
-                } else {
-                    "Lunch at noon"
-                },
-            )
+        .map(|n| match n % 50 {
+            0 => common::message(n, "Rehearsal tonight"),
+            _ if n % 4 == 0 => common::message(n, "Lunch at noon"),
+            _ => common::message(n, "Lunch tomorrow"),
         })
         .collect();
     fixture.store.add_messages(fixture.inbox, &mail).unwrap();
-    let store = &mut fixture.store;
-    let choir = store.add_tab("Choir").unwrap();
+    let first = messages(&fixture.store)[0].id;
+    fixture
+        .store
+        .save_body(first, &raw("a", "bob@example.com", "", &"word ".repeat(2000)))
+        .unwrap();
+    database(&fixture)
+        .execute_batch(
+            "INSERT INTO bodies (message_id, raw, complete)
+                 SELECT m.id, b.raw, 1 FROM messages m JOIN bodies b WHERE m.id != b.message_id;
+             UPDATE messages SET body_fetched = 1, header_marks = 0, list_id = '', category_due = 0;",
+        )
+        .unwrap();
+    let choir = fixture.store.add_tab("Choir").unwrap();
+    (fixture, choir)
+}
+
+#[test]
+fn perf_a_tab_over_20000_messages_is_previewed_in_under_300_ms() {
+    let (fixture, choir) = large_inbox();
     let rules = [subject("rehearsal"), from("choir.example")];
     let preview = || {
+        let store = &fixture.store;
         store
             .preview_tab(choir, &rules, &[fixture.inbox], || true)
             .unwrap()
     };
     assert_eq!(preview().unwrap().threads.len(), 400);
+    median_under("preview", Duration::from_millis(300), preview);
+}
+
+#[test]
+fn perf_the_last_tab_with_a_broad_rule_is_previewed_in_under_300_ms() {
+    let (mut fixture, choir) = large_inbox();
+    fixture.store.move_tab(choir, 5).unwrap();
+    let rules = [subject("at")];
+    let preview = || {
+        let store = &fixture.store;
+        store
+            .preview_tab(choir, &rules, &[fixture.inbox], || true)
+            .unwrap()
+    };
+    assert_eq!(preview().unwrap().threads.len(), 4_800);
     median_under("preview", Duration::from_millis(300), preview);
 }
 

@@ -919,7 +919,7 @@
   "tab_editor.learn": "Learn from what I drag here",
   "tab_editor.learn_note": "Merle learns from the messages you move here and sorts the next ones like them. This stays on this computer.",
   "tab_editor.list": "list",
-  "tab_editor.lists.one": "a mailing list",
+  "tab_editor.lists.one": "%{count} mailing list",
   "tab_editor.lists.other": "%{count} mailing lists",
   "tab_editor.mailing_list": "Mailing list",
   "tab_editor.no_match": "Nothing in your Inbox matches yet.",

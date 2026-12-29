@@ -3,17 +3,14 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use engine::{Category, Envelope, MailboxId, MessageId, TabRule, ThreadId};
+use engine::{AccountId, Category, Envelope, MailboxId, MessageId, TabRule, ThreadId};
 use rusqlite::params;
 
-use crate::categories::{Header, Judged, judge};
+use crate::categories::Foresight;
 use crate::listing::{DatedThread, SNOOZED, sent};
-use crate::messages::decode_addresses;
+use crate::messages::{decode_addresses, marks_from};
 use crate::tabs::Tabs;
 use crate::{Result, Store};
-
-/// How many messages go by between two looks at whether the answer is still wanted.
-const ASK_EVERY: usize = 256;
 
 /// The threads a tab would hold, and those its rules take that go to a tab above it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,7 +39,8 @@ impl TabPreview {
 /// Every thread of a mailbox by its newest message there. That is mostly the one with the highest id too.
 fn newest_messages() -> String {
     format!(
-        "SELECT t.thread_id, t.newest_date, t.newest_id, t.category, m.id, m.sender, m.subject, m.list_id
+        "SELECT t.thread_id, t.newest_date, t.newest_id, t.category, m.id, m.sender, m.subject, m.list_id,
+         m.header_marks, m.account_id
          FROM mailbox_threads t CROSS JOIN messages m
          ON m.id = coalesce(
              (SELECT id FROM messages WHERE id = t.newest_id AND coalesce(date, -1) = t.newest_date),
@@ -71,37 +69,37 @@ impl Store {
             .filter_map(|rule| rule.clone().tidied().ok())
             .collect();
         let tabs = Tabs::with_rules(&self.conn, tab, &rules)?;
+        let mut foresight = Foresight::new(&self.conn, tabs);
         let filed_here = tab.key();
         let mut held = Vec::new();
         let mut newest = self.conn.prepare_cached(&newest_messages())?;
         for &mailbox in mailboxes {
             let mut rows = newest.query([mailbox.0])?;
-            let mut seen = 0;
             while let Some(row) = rows.next()? {
-                if seen % ASK_EVERY == 0 && !wanted() {
+                if !wanted() {
                     return Ok(None);
                 }
-                seen += 1;
                 let envelope = Envelope {
                     from: decode_addresses(&row.get::<_, String>(5)?),
                     subject: row.get(6)?,
                     list_id: row.get(7)?,
+                    marks: row.get::<_, Option<u8>>(8)?.map_or_default(marks_from),
                     ..Envelope::default()
                 };
                 let matches = rules.iter().any(|rule| rule.takes(&envelope));
-                if !matches && row.get::<_, String>(3)? != filed_here {
+                let filed: String = row.get(3)?;
+                if !matches && filed != filed_here {
                     continue;
                 }
+                let filed = Category::from_key(&filed).unwrap_or_default();
                 let message = MessageId(row.get(4)?);
-                let Some(Judged::Is(verdict)) = judge(&self.conn, &tabs, message, Some(Header::default()))?
-                else {
-                    continue;
-                };
-                let taken = (matches && !verdict.by_user).then_some(TakenBy {
-                    tab: verdict.category,
-                    rule: verdict.rule,
+                let account = AccountId(row.get(9)?);
+                let foreseen = foresight.of(message, account, &envelope, filed)?;
+                let taken = (matches && !foreseen.by_user).then_some(TakenBy {
+                    tab: foreseen.category,
+                    rule: foreseen.rule,
                 });
-                if verdict.category != tab && taken.is_none() {
+                if foreseen.category != tab && taken.is_none() {
                     continue;
                 }
                 let order: (i64, u64, u64) = (row.get(1)?, row.get(2)?, mailbox.0);

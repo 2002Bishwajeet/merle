@@ -106,7 +106,7 @@ impl DeletedTab {
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         }
         let key = Category::Own(id).key();
-        let (place, name, hidden, learn) = tx.query_row(
+        let (place, name, hidden, learn): (_, Option<String>, _, _) = tx.query_row(
             "SELECT place, name, hidden, learn FROM category_tabs WHERE id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -114,7 +114,7 @@ impl DeletedTab {
         Ok(DeletedTab {
             id,
             place,
-            name,
+            name: name.unwrap_or_else(|| Category::Own(id).label().to_owned()),
             hidden,
             learn,
             rules: rules_of(tx, id)?,

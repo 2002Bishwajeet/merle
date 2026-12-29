@@ -1241,7 +1241,7 @@ pub(crate) fn mark_bits(marks: HeaderMarks) -> u8 {
     .fold(0, |bits, set| bits << 1 | u8::from(set))
 }
 
-fn marks_from(bits: u8) -> HeaderMarks {
+pub(crate) fn marks_from(bits: u8) -> HeaderMarks {
     let set = |at: u8| bits >> at & 1 == 1;
     HeaderMarks {
         discussion: set(0),
