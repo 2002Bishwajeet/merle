@@ -40,6 +40,7 @@
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
+//! import thunderbird  drop a folder with the made-up mail of another app on the window
 //! google etching      have the last account signed in with Google, with that picture as its photo (or `none`)
 //! gravatar etching    have gravatar.com answer for the last account with that picture (or with `none`)
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
@@ -71,7 +72,8 @@ use gpui_kit::component::Theme;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
-    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, Window, point, px, size,
+    InputEvent as _, KeyUpEvent, Keystroke, Pixels, Point, ScrollDelta, SharedString, Size, Window, point,
+    px, size,
 };
 use mail_pgp::testing::{Subkey, TestKey, day};
 use mail_smime::testing::Ca;
@@ -128,11 +130,16 @@ fn drop_file(window: &mut Window, target: &str, file: PathBuf, cx: &mut gpui_kit
         .ok_or_else(|| format!("drop: no element {target:?}"))?
         .bounds()
         .center();
+    drop_file_at(window, position, file, cx);
+    Ok(())
+}
+
+/// Drops `file`, dragged in from another app, at `position` in the window.
+fn drop_file_at(window: &mut Window, position: Point<Pixels>, file: PathBuf, cx: &mut gpui_kit::App) {
     let paths = ExternalPaths(vec![file].into());
     window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
     window.render_frame(cx);
     window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
-    Ok(())
 }
 
 fn visible(window: &Window, spec: &str) -> Vec<ElementSnapshot> {
@@ -298,6 +305,7 @@ enum Command {
     Status(Status),
     FailingFor(Duration),
     Photo(&'static [u8]),
+    ImportThunderbird,
     Google(Option<&'static [u8]>),
     Gravatar(Option<&'static [u8]>),
     Body(Waiting),
@@ -512,6 +520,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "text" => b"Not a picture.",
             _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
+        "import" if argument == "thunderbird" => Command::ImportThunderbird,
+        "import" => return Err(format!("import: expected thunderbird, got {argument:?}")),
         "google" => Command::Google(etching_or_none(name, argument)?),
         "gravatar" => Command::Gravatar(etching_or_none(name, argument)?),
         "own-key" => Command::OwnKey(match argument {
@@ -749,6 +759,8 @@ struct Driver {
     window: AnyWindowHandle,
     inbox: Option<Entity<Inbox>>,
     size: Size<Pixels>,
+    /// The mail `import` dropped, read again once the import starts.
+    other_app: Option<tempfile::TempDir>,
 }
 
 /// Runs the commands on stdin against a headless `Inbox` window; returns the exit code.
@@ -789,6 +801,7 @@ fn start(mut cx: HeadlessAppContext, window_size: Size<Pixels>) -> Result<(Drive
         window,
         inbox,
         size: window_size,
+        other_app: None,
     };
     Ok((driver, scratch))
 }
@@ -977,6 +990,18 @@ impl Driver {
                 let file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
                 std::fs::write(file.path(), bytes).map_err(|error| error.to_string())?;
                 self.on_window(|window, cx| drop_file(window, "photo-circle", file.path().to_owned(), cx))?;
+                Ok(String::new())
+            }
+            Command::ImportThunderbird => {
+                let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+                demo::write_thunderbird(directory.path()).map_err(|error| error.to_string())?;
+                let path = directory.path().to_owned();
+                self.other_app = Some(directory);
+                self.on_window(|window, cx| {
+                    let size = window.viewport_size();
+                    drop_file_at(window, point(size.width / 2., size.height / 2.), path, cx);
+                    Ok(())
+                })?;
                 Ok(String::new())
             }
             Command::Google(picture) => {
@@ -1396,6 +1421,7 @@ mod tests {
             "google ada@gmail.com",
             "gravatar ada@gmail.com",
             "hover",
+            "import outlook",
             "label:Save",
             "notification-click latest",
             "open settings",

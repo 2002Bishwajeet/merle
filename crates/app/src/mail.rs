@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,7 +31,9 @@ use mail_service::{
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
-use mail_store::{AgentSend, FormerCategory, Holder, Key, Meeting, PasswordError, Store, SyncLock};
+use mail_store::{
+    AgentSend, FormerCategory, FoundMail, Holder, ImportReport, Key, Meeting, PasswordError, Store, SyncLock,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -160,6 +163,31 @@ impl SyncProgress {
             true => role_name(MailboxRole::Inbox),
             false => self.mailbox.as_str().into(),
         }
+    }
+}
+
+/// How far reading another app's mail is, and whether the user wants it to stop.
+#[derive(Debug, Default)]
+pub(crate) struct ImportProgress {
+    messages: AtomicUsize,
+    cancelled: AtomicBool,
+}
+
+impl ImportProgress {
+    pub(crate) fn messages(&self) -> usize {
+        self.messages.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn reached(&self, messages: usize) {
+        self.messages.store(messages, Ordering::Relaxed);
     }
 }
 
@@ -931,6 +959,46 @@ impl Mail {
             mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store))
                 .map_err(|_| text!("keys.secret_not_imported").into())
         })
+    }
+
+    /// Counts the mail another app keeps in `paths`. `None` once `progress` is cancelled.
+    pub(crate) fn find_mail(
+        &self,
+        paths: Vec<PathBuf>,
+        progress: Arc<ImportProgress>,
+        cx: &App,
+    ) -> Task<Option<FoundMail>> {
+        let importing = self.importing.clone();
+        cx.background_spawn(async move {
+            let _importing = importing;
+            mail_store::find_mail(&paths, &progress.cancelled, |count| progress.reached(count))
+        })
+    }
+
+    /// Imports `found` on a store connection of its own. Call [`Mail::imported`] once it is done.
+    pub(crate) fn import_mail(
+        &self,
+        found: Arc<FoundMail>,
+        progress: Arc<ImportProgress>,
+        cx: &App,
+    ) -> Task<Result<ImportReport, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
+        cx.background_spawn(async move {
+            let _importing = importing;
+            Store::open(&database, &key)
+                .and_then(|mut store| {
+                    store.import(&found, &progress.cancelled, |count| progress.reached(count))
+                })
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    /// Shows what [`Mail::import_mail`] brought.
+    pub(crate) fn imported(&mut self, cx: &mut Context<Self>) {
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        self.give_memory_back_soon(cx);
     }
 
     /// The user's S/MIME certificates and their correspondents'. One is kept for every sender

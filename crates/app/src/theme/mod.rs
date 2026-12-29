@@ -309,6 +309,11 @@ pub fn traffic_lights_inset() -> Rems {
     rems(80. / REM_SIZE)
 }
 
+/// The most of a list of folders, or of messages left out, "Import mail" shows without scrolling.
+pub fn import_list_height() -> Rems {
+    rems(240. / REM_SIZE)
+}
+
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
