@@ -73,6 +73,8 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The desktop portal's print dialog, with the features GPUI already builds it with and the dialog's own.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "raw_handle", "wayland"] }
 # GPUI's own window and renderer crates, here and for the other systems below, to let go of what a
 # minimised window draws with: our copies in third_party/, as GPUI has no call for it.
 gpui-pre-linux = { version = "0.3", default-features = false }
@@ -80,6 +82,8 @@ gpui-pre-linux = { version = "0.3", default-features = false }
 # notify-rust too, which then panic on threads without a tokio runtime (Aviary, Cargo.toml).
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
+# The window the print dialog opens over.
+raw-window-handle = "0.6"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 # `malloc_trim`, which gives freed memory back to the system (src/memory.rs).
@@ -89,10 +93,22 @@ libc = "0.2"
 # The pipe a second launch opens to bring up the running instance's window.
 tokio = { version = "1", features = ["net"] }
 gpui-pre-d3d11 = "0.3"
+# The window the print dialog opens over.
+raw-window-handle = "0.6"
 # The notification-area icon and its menu (muda, re-exported).
 tray-icon = { version = "0.28", default-features = false }
-# Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+# Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds. The
+# print dialog, the system's PDF renderer and GDI, which puts its pages on the paper.
+windows = { version = "0.62", features = [
+  "Data_Pdf",
+  "Data_Xml_Dom",
+  "Storage_Streams",
+  "UI_Notifications",
+  "Win32_Globalization",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_Xps",
+  "Win32_UI_Controls_Dialogs",
+] }
 windows-registry = "0.6"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
@@ -101,13 +117,14 @@ windows-registry = "0.6"
 notify-rust = "4.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The system's About panel, the Dock badge and the permission to show it, with the bindings GPUI
-# already builds.
+# The system's About panel, the Dock badge and the permission to show it, and the print panel over
+# PDFKit, with the bindings GPUI already builds.
 block2 = "0.6"
 gpui-pre-apple = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDateFormatter", "NSDictionary", "NSError", "NSLocale", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSWindow", "objc2-core-foundation"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDateFormatter", "NSDictionary", "NSError", "NSGeometry", "NSLocale", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]

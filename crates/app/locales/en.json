@@ -38,7 +38,6 @@
   "accounts.no_password": "No password saved. Edit the account to enter it.",
   "accounts.no_photo_in_mail": "Email carries no photo, so each person's app looks for one.",
   "accounts.on_gravatar": "On Gravatar",
-  "accounts.people_with_key": "People with your key",
   "accounts.remove": "Remove…",
   "accounts.removed": "The account was removed.",
   "accounts.sees_letter": "See “%{letter}”",

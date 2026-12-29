@@ -42,6 +42,7 @@ pub mod openpgp;
 mod palette;
 mod photo;
 mod photo_dialog;
+mod print;
 pub mod profile;
 mod quiet;
 mod reader;

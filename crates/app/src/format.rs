@@ -173,11 +173,16 @@ pub(crate) fn day(date: Date, now: SystemTime, zone: &TimeZone) -> String {
         }
         _ => {}
     }
+    heading(date, today.is_some_and(|today| today.year() == date.year()))
+}
+
+/// "Tuesday 8 December", and with the year unless `this_year`.
+fn heading(date: Date, this_year: bool) -> String {
     let (weekday, month) = (
         weekday("date.weekday", date),
         numbered("date.month", date.month()),
     );
-    match today.is_some_and(|today| today.year() == date.year()) {
+    match this_year {
         true => text!("date.heading", weekday = weekday, day = date.day(), month = month),
         false => text!(
             "date.heading_year",
@@ -207,6 +212,14 @@ pub(crate) fn full_date(date: SystemTime, zone: &TimeZone) -> String {
 pub(crate) fn sent(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
     local(date, zone).map_or_default(|local| {
         let day = day(local.date(), now, zone);
+        text!("date.day_time", day = day, time = clock_time(local.time())).into()
+    })
+}
+
+/// When a message was sent, as it is printed: "Tuesday 8 December 2026, 18:00", whatever today is.
+pub(crate) fn sent_in_full(date: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|local| {
+        let day = heading(local.date(), false);
         text!("date.day_time", day = day, time = clock_time(local.time())).into()
     })
 }
