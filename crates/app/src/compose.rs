@@ -3614,6 +3614,10 @@ mod tests {
     async fn a_refusal_stays_when_sending_turns_the_typed_address_into_a_chip(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) =
             opened(cx, |_, account, _| LocalDraft { account, ..draft() }).await;
+        // A field says that it was left only in the active window.
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             compose.update(cx, |compose, cx| compose.show_copy_row(false, window, cx));
             window.render_frame(cx);
