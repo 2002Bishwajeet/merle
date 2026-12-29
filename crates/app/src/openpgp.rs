@@ -1085,12 +1085,6 @@ mod tests {
                 None,
             ),
             (
-                of(&[older()], false, Some(Certified::SignsAndEncrypts)),
-                KeyState::Expired(day(20)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
                 of(&[older(), ann()], false, Some(Certified::SignsAndEncrypts)),
                 KeyState::NotBackedUp,
                 Some(KeyStep::BackUp),

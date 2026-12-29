@@ -3181,8 +3181,7 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Ends an account check, before it writes to the keyring, when the task waiting on it is dropped:
-/// cancelled, or its window closed.
+/// Ends an account check, before it writes to the keyring, when the task waiting on it is dropped.
 struct AbortOnDrop(tokio::task::AbortHandle);
 
 impl Drop for AbortOnDrop {
