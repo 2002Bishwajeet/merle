@@ -244,7 +244,7 @@ pub(crate) fn photo_offer(
                     .ghost()
                     .h(theme::control_height())
                     .rounded(theme::accounts::small_radius())
-                    .label("Add a photo")
+                    .label(text!("accounts.add_photo"))
                     .on_click(on_click),
             ),
     )
