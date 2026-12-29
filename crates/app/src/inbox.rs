@@ -6001,7 +6001,7 @@ fn use_probe(mail: WeakEntity<Mail>) -> impl IntoElement {
 }
 
 /// A rule between a toolbar's groups, with `beside` on both sides.
-fn toolbar_rule(beside: Pixels) -> AnyElement {
+pub(crate) fn toolbar_rule(beside: Pixels) -> AnyElement {
     Separator::vertical()
         .h(TextRole::Meta.line_height())
         .mx(beside)

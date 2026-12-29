@@ -3493,6 +3493,129 @@ async fn the_text_size_changes_every_view_at_once_and_is_kept(cx: &mut TestAppCo
     assert_eq!(rem, px(20.));
 }
 
+/// How the mail window beside Appearance's choices is drawn, by one more frame: the height of its first
+/// row, and whether it is filled with the theme's frame and accent.
+fn mail_picture(cx: &mut TestAppContext, window: AnyWindowHandle) -> (f32, bool) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let picture = window.find("mail-picture").bounds().scale(window.scale_factor());
+        let quads = window.painted_quads();
+        let filled = |colour| {
+            let mut inside = quads
+                .iter()
+                .filter(|quad| picture.contains(&quad.bounds.center()));
+            inside.any(|quad| quad.background == Background::from(colour))
+        };
+        let theme = cx.theme();
+        let row = window.find(("picture-letter", 0usize)).bounds();
+        (
+            f32::from(row.size.height),
+            filled(theme.sidebar) && filled(theme.primary),
+        )
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn a_choice_in_appearance_shows_in_the_mail_beside_it_in_the_same_frame(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let colours = |cx: &mut TestAppContext| cx.update(|cx| (cx.theme().sidebar, cx.theme().primary));
+    let near = |height: f32, usual: f32| (height - usual * 0.7).abs() < 1.;
+    // One click, and no more than the frame `mail_picture` draws after it.
+    let mut choose = |choice: &'static str| {
+        cx.update_window(*window, |_, window, cx| window.click(choice, cx))
+            .unwrap();
+        (mail_picture(cx, *window), colours(cx))
+    };
+    let ((comfortable, light_drawn), light) = choose("appearance-light");
+    let ((compact, _), _) = choose("density-compact");
+    let ((_, dark_drawn), dark) = choose("appearance-dark");
+    let ((_, green_drawn), green) = choose("accent-green");
+    // The middle of the slider is Larger.
+    let ((larger, _), _) = choose("text-size");
+    assert!(near(comfortable, 68.), "comfortable rows are {comfortable} px");
+    assert!(near(compact, 36.), "compact rows are {compact} px");
+    assert!(near(larger, 36. * 1.07), "larger rows are {larger} px");
+    assert!(light.0 != dark.0 && dark.1 != green.1, "the theme didn't change");
+    assert_eq!((light_drawn, dark_drawn, green_drawn), (true, true, true));
+}
+
+#[gpui_kit::test]
+async fn the_mail_in_appearance_takes_no_click_and_no_focus_and_is_not_read_aloud(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let before = (kept_settings(cx, inbox), selected_row(cx, inbox));
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    click(cx, *window, "mail-picture");
+    click(cx, *window, ("picture-letter", 1usize));
+    assert!(is_shown(cx, *window, "settings-view/Appearance"));
+    assert_eq!((kept_settings(cx, inbox), selected_row(cx, inbox)), before);
+    let found = cx
+        .update_window(*window, |_, window, _| window.within("mail-picture").elements())
+        .unwrap();
+    assert!(found.len() > 12, "{found:?}");
+    for element in found {
+        assert_eq!(
+            (element.role(), element.label(), element.focused()),
+            (None, None, None),
+            "{element:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn the_mail_in_appearance_runs_off_the_sheet_or_is_a_band_over_the_choices(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let near = |one: gpui_kit::Pixels, other: gpui_kit::Pixels| (one - other).abs() < px(2.);
+    let bounds = |cx: &mut TestAppContext| {
+        ["mail-picture", "sheet", "settings-column", "appearance-system"].map(|id| bounds_of(cx, *window, id))
+    };
+    resize(cx, *window, 1280., 800.);
+    let [picture, sheet, column, _] = bounds(cx);
+    assert!(
+        near(picture.right(), sheet.right())
+            && near(picture.bottom(), sheet.bottom())
+            && picture.left() > column.right(),
+        "{picture:?} in {sheet:?} beside {column:?}"
+    );
+    scroll_appearance_to_end(cx, *window);
+    assert_eq!(
+        bounds(cx)[0],
+        picture,
+        "it stays in view while the choices scroll"
+    );
+
+    resize(cx, *window, 900., 700.);
+    cx.update_window(*window, |_, window, cx| {
+        let up = ScrollDelta::Pixels(point(px(0.), px(900.)));
+        window.scroll("settings-view/Appearance", up, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let [picture, _, column, first_choice] = bounds(cx);
+    assert!(
+        near(picture.size.height, px(236.))
+            && near(picture.size.width, column.size.width)
+            && picture.bottom() < first_choice.top(),
+        "{picture:?} in {column:?} over {first_choice:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn leaving_appearance_drops_the_mail_it_drew(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let mut shown = vec![is_shown(cx, *window, "mail-picture")];
+    click_area(cx, *window, "Notifications");
+    shown.push(is_shown(cx, *window, "mail-picture"));
+    assert_eq!(shown, [true, false]);
+}
+
 #[gpui_kit::test]
 async fn the_text_size_slider_says_its_step_and_the_arrow_keys_move_it(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
