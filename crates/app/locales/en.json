@@ -531,6 +531,7 @@
   "delete.server.other": "%{count} messages will be deleted from the server and from this computer. This can't be undone.",
   "dialog.cancel": "Cancel",
   "dialog.choose": "Choose",
+  "dialog.ok": "OK",
   "dialog.remove": "Remove",
   "dialog.save": "Save",
   "do_not_disturb.on": "Do not disturb is on",

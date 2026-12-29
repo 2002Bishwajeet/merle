@@ -178,21 +178,21 @@ pub(crate) fn speak(chosen: Option<&str>) -> bool {
     let language = chosen
         .and_then(|tag| LANGUAGES.iter().find(|language| language.tag == tag))
         .unwrap_or_else(systems);
-    let another = held().tag != language.tag;
-    if another {
-        switch_to(language);
-    }
-    // Merle's own start in the system's language, GPUI Kit's in English.
-    gpui_kit::component::set_locale(language.tag);
-    another
+    switch_to(language)
 }
 
-fn switch_to(language: &Language) {
+fn switch_to(language: &Language) -> bool {
     #[cfg(any(test, feature = "driver"))]
     if matches!(language.texts, Texts::Lengthened) {
         lengthen_library();
     }
-    *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
+    let another = held().tag != language.tag;
+    if another {
+        *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
+    }
+    // Merle's own start in the system's language, GPUI Kit's in English.
+    gpui_kit::component::set_locale(language.tag);
+    another
 }
 
 /// The system's language, or English when Merle has no texts in it.
@@ -422,21 +422,24 @@ pub(crate) mod tests {
     #[test]
     fn each_catalogue_holds_only_english_keys_and_keeps_their_placeholders() {
         let english = catalogue(&ENGLISH);
-        let holds: BTreeMap<&str, BTreeSet<&str>> = english
+        // In key order, so of a count's forms the last, `.other`, stays.
+        let wanted: BTreeMap<&str, BTreeSet<&str>> = english
             .iter()
             .map(|(key, text)| (stem(key), placeholders(text)))
             .collect();
         assert!(english.len() > 100, "{} English texts", english.len());
         for language in LANGUAGES.iter().chain([&RUSSIAN]) {
+            let held = Held::new(language);
+            // "Every day" can stand for a count of 1, but Russian has the same form for 21.
+            let one_is_1 = (0..=100).filter(|&count| held.form(count) == "one").eq([1]);
             for (key, text) in catalogue(language) {
                 assert!(!text.is_empty(), "{} has nothing for {key}", language.tag);
-                assert_eq!(
-                    holds.get(stem(key)),
-                    Some(&placeholders(text)),
-                    "{} in {}",
-                    key,
-                    language.tag
-                );
+                let mut wanted = wanted.get(stem(key)).cloned();
+                let holds = placeholders(text);
+                if one_is_1 && key.ends_with(".one") && !holds.contains("count") {
+                    wanted = wanted.map(|names| names.into_iter().filter(|&name| name != "count").collect());
+                }
+                assert_eq!(wanted, Some(holds), "{key} in {}", language.tag);
             }
         }
     }

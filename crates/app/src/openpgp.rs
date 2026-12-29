@@ -634,27 +634,57 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
     status
 }
 
+/// One way a draft is protected, without words: the language can change while it waits for approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Protection {
+    Unprotected,
+    /// With no key when none can sign.
+    SignedWith(Option<Fingerprint>),
+    EncryptedTo {
+        email: String,
+        key: Fingerprint,
+    },
+}
+
+impl Protection {
+    /// Its line on the approval card, which names the fingerprint.
+    pub(crate) fn line(&self) -> (SharedString, String) {
+        match self {
+            Self::Unprotected => (
+                text!("approve.protection"),
+                text!("approve.unprotected").to_string(),
+            ),
+            Self::SignedWith(key) => (
+                text!("approve.signed_with"),
+                key.as_ref()
+                    .map_or_else(|| text!("approve.no_key").to_string(), Fingerprint::to_string),
+            ),
+            Self::EncryptedTo { email, key } => {
+                let shown = mail_mime::shown_address(&Address {
+                    name: None,
+                    email: email.clone(),
+                });
+                (text!("approve.encrypted_to"), format!("{shown}: {key}"))
+            }
+        }
+    }
+}
+
 /// How `draft`, which an agent asks to send, would be protected, and with which keys, for the
-/// approval card: one line for signing and one for encrypting, each naming fingerprints.
-pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(SharedString, String)> {
+/// approval card: one for signing and one for each address it is encrypted to.
+pub(crate) fn protections(store: &Store, draft: &LocalDraft) -> Vec<Protection> {
     if !draft.sign && !draft.encrypt {
-        return vec![(
-            text!("approve.protection"),
-            text!("approve.unprotected").to_string(),
-        )];
+        return vec![Protection::Unprotected];
     }
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
     let recipients = draft.to.iter().chain(&draft.cc);
     let usable = usable_keys(store, &own, &draft.from.email, recipients);
-    let mut lines = Vec::new();
+    let mut protections = Vec::new();
     if draft.sign {
-        let key = usable.signing.map(|key| key.fingerprint().0);
-        lines.push((
-            text!("approve.signed_with"),
-            key.unwrap_or_else(|| text!("approve.no_key").to_string()),
-        ));
+        let key = usable.signing.map(PublicKey::fingerprint);
+        protections.push(Protection::SignedWith(key));
     }
     if draft.encrypt {
         let to = usable
@@ -670,16 +700,12 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(SharedString,
         let mut seen = Vec::new();
         for (email, key) in to {
             if !seen.contains(&email) {
-                let shown = mail_mime::shown_address(&Address {
-                    name: None,
-                    email: email.clone(),
-                });
-                lines.push((text!("approve.encrypted_to"), format!("{shown}: {}", key.0)));
-                seen.push(email);
+                seen.push(email.clone());
+                protections.push(Protection::EncryptedTo { email, key });
             }
         }
     }
-    lines
+    protections
 }
 
 #[cfg(test)]
@@ -692,6 +718,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::texts::tests::in_the_test_language;
+
+    fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(SharedString, String)> {
+        protections(store, draft).iter().map(Protection::line).collect()
+    }
 
     fn store() -> (TempDir, Store) {
         let dir = TempDir::new().unwrap();

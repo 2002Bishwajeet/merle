@@ -11,6 +11,10 @@ screen='fn screen() {
     let title = text!("mail.sent_to", name = "ada");
     row().id("mail-row").label(title).child(plural!("mail.count", 2)).child("·").child(numbered("day", 1))
         .child(texts::known(&format!("language.{code}")))
+        .child(if state == "open" { Button::new("close") } else { step_button("open", title) })
+}
+fn key(self) -> &'"'"'static str {
+    "Archive"
 }
 #[cfg(test)]
 mod tests {
@@ -42,6 +46,10 @@ expect() {
 expect "all in the catalogue" 0 "every text comes from the catalogue" "$screen" "$texts" "$notes"
 expect "a sentence in a screen" 1 "src/screen.rs:4: 'No mail here' is not" "${screen/text!(\"mail.sent_to\", name = \"ada\")/\"No mail here\"}" "$texts" "$notes"
 expect "a small word on a label" 1 "src/screen.rs:5: 'archive' is not" "${screen/label(title)/label(\"archive\")}" "$texts" "$notes"
+expect "a word that names an id on a label" 1 "src/screen.rs:5: 'Archive' is not" "${screen/label(title)/label(\"Archive\")}" "$texts" "$notes"
+expect "a small word in a hint" 1 "src/screen.rs:7: 'close' is not" "${screen/Button::new(\"close\")/Hint::new(\"close\")}" "$texts" "$notes"
+expect "a small word in a condition" 1 "src/screen.rs:7: 'close' is not" "${screen/Button::new(\"close\")/\"close\"}" "$texts" "$notes"
+expect "a small word after an id" 1 "src/screen.rs:7: 'reopen' is not" "${screen/\"open\", title/\"open\", \"reopen\"}" "$texts" "$notes"
 expect "a word in a format" 1 "src/screen.rs:5: '{} new' is not" "${screen/label(title)/label(format!(\"{\} new\", 3))}" "$texts" "$notes"
 expect "a key without a text" 1 "src/screen.rs:4: no English text for mail.sent_from" "${screen/mail.sent_to/mail.sent_from}" "$texts" "$notes"
 expect "a count without a form" 1 "no English text for mail.count.one" "$screen" "$(grep -v count.one <<<"$texts")" "$notes"

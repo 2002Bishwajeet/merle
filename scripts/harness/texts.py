@@ -38,9 +38,6 @@ NOT_SHOWN = {
     "desktop/windows.rs": {"DisplayName", "Merle.Mail", "Software\\Classes\\AppUserModelId\\{APP_ID}"},
     "format/clock.rs": {"Control Panel\\International", "ReadOne"},
     "google.rs": {"Bearer {}"},
-    "inbox.rs": {
-        "Archive", "Drafts", "Inbox", "Junk", "Local drafts", "MessageList", "Scheduled", "Sent", "Snoozed", "Trash",
-    },
     "mail.rs": {"one of its files can't be read ({})"},
     "mail/on_gravatar.rs": {"the account was removed"},
     "openpgp.rs": {"the key is gone", "PRIVATE KEY BLOCK"},
@@ -51,9 +48,6 @@ NOT_SHOWN = {
     "recipients.rs": {"RecipientInput > Input"},
     # Who the picture of a notification is from.
     "settings/notifications.rs": {"Marek Dvořák"},
-    "settings.rs": {
-        "About", "Accounts", "Agents", "Appearance", "Compose", "Encryption", "Inbox", "Notifications", "Rules",
-    },
     "settings/own_keys.rs": {"-----BEGIN PGP PRIVATE KEY BLOCK-----"},
     "spelling/linux.rs": {"SET "},
     "texts.rs": {"English"},
@@ -68,12 +62,22 @@ FILLED_BY_THE_SCREEN = {"about.crashes_in", "about.licence", "about.log_in", "ab
 # What takes a literal that nobody reads on a screen.
 QUIET_CALL = re.compile(
     r"(?:\blog::\w+!|\b(?:debug_)?assert\w*!|\bpanic!|\bunreachable!|\be?print(?:ln)?!|\bns_string!|\.expect|#!?)\s*[(\[]$"
+    # What the ids of a view name something by.
+    r"|\bfn (?:\w+_)?key\([^)]*\) -> &'static str \{$"
 )
 KEY_CONTEXT = re.compile(r"\bconst \w*CONTEXT\w*: &str\s*=\s*$")
 MARKUP = re.compile(r"<\w+>")
+# The calls that put on the screen what they are given, and those that do after the id they take first.
 SHOWN_BY = re.compile(
-    r"\.(?:label|child|placeholder|aria_label|accessibility_label|tooltip|description|title)\(\s*(?:format!\(\s*)?$"
+    r"(?:\.(?:label|child|children|(?:set_)?placeholder|set_text|aria_label|accessibility_label|tooltip|description|title"
+    r"|note|detail|spoken|ok_text|cancel_text|push_notification)"
+    r"|\b(?:Hint|Group|Row|Menu|PopupMenuItem|SidebarGroup|MailboxRow|Problem)::new|\b(?:MenuItem|Entry)::action"
+    r"|\bEmptyState::(?:quiet|empty)|\bSyncStrip::\w+|\bPromptButton::\w+|\bBody::text|\bPlaceholder::Notice"
+    r"|\b(?:muted|error)_line|\b(?:page|step)_heading|\bstatus_toast)\s*\($"
 )
+SHOWN_AFTER_ID = re.compile(r"\b(?:(?:ToolbarButton|BodyNotice)::new|(?:step|page|small|first)_button|segment)\($")
+# What hands on what it holds: a block, a list, a format, a condition.
+HANDS_ON = re.compile(r"(?:\{|\[|\bformat!\(|\bSome\(|\.then\(|\.then_some\(|[^\w!>]\()$")
 ASKED = re.compile(r"\b(text|plural)!\s*\($")
 NUMBERED = re.compile(r"\b(?:numbered|weekday)\($")
 KNOWN = re.compile(r"\bknown\(\s*&format!\($")
@@ -104,21 +108,39 @@ def item_end(source, start):
 
 
 def literals(source):
-    """Each string literal outside tests, with where it starts and whether a quiet call holds it."""
-    at, open_calls = 0, []
+    """Each string literal outside tests, with where it starts, whether a quiet call holds it and whether a call
+    puts it on the screen."""
+    at, open_calls = 0, [("", 0, False)]
     while token := TOKEN.search(source, at):
         at = token.end()
         if token["test"]:
             at = item_end(source, at)
         elif token["open"]:
-            line = source[source.rfind("\n", 0, token.start()) + 1 : token.end()]
-            open_calls.append(bool(QUIET_CALL.search(line)))
+            call = source[max(0, at - 200) : at]
+            quiet = open_calls[-1][2] or bool(QUIET_CALL.search(call.rpartition("\n")[2]))
+            open_calls.append((call, at, quiet))
         elif token["close"]:
-            if open_calls:
+            if len(open_calls) > 1:
                 open_calls.pop()
         elif not token["skip"]:
             text = token["inner"] if token["raw"] else token["text"]
-            yield token.start(), text, any(open_calls)
+            quiet = open_calls[-1][2]
+            yield token.start(), text, quiet, not quiet and is_shown(source, token, open_calls)
+
+
+def is_shown(source, literal, open_calls):
+    """Whether the calls around `literal` put it on the screen, and it isn't what a condition compares with."""
+    before, after = source[max(0, literal.start() - 50) : literal.start()], source[literal.end() : literal.end() + 50]
+    if re.search(r"[!=]=\s*$", before) or re.match(r"\s*(?:=>|\||[!=]=)", after):
+        return False
+    for call, start, _ in reversed(open_calls):
+        if SHOWN_BY.search(call):
+            return True
+        if SHOWN_AFTER_ID.search(call):
+            return "," in source[start : literal.start()]
+        if not HANDS_ON.search(call):
+            return False
+    return False
 
 
 def plain(literal):
@@ -191,7 +213,7 @@ def check(crate):
         if file in WITHOUT_TEXTS or path.name in WITHOUT_TEXTS:
             continue
         source = path.read_text()
-        for start, literal, quiet in literals(source):
+        for start, literal, quiet, shown in literals(source):
             before = source[max(0, start - 200) : start].rstrip()
             where = f"src/{file}:{source.count(chr(10), 0, start) + 1}"
             if call := ASKED.search(before):
@@ -209,8 +231,8 @@ def check(crate):
                 numbered.add(literal.rpartition(".")[0])
             elif not quiet and not KEY_CONTEXT.search(before):
                 text = plain(literal)
-                kept = text in IN_EVERY_LANGUAGE or text in NOT_SHOWN.get(file, set())
-                if not kept and is_words(text, bool(SHOWN_BY.search(before))):
+                kept = text in IN_EVERY_LANGUAGE or (not shown and text in NOT_SHOWN.get(file, set()))
+                if not kept and is_words(text, shown):
                     problems.append(f"{where}: {text!r} is not in the catalogue")
 
     names = set()

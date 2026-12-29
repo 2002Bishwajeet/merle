@@ -42,7 +42,7 @@ use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
 use crate::memory;
-use crate::openpgp::{self, KeyStatus, Keys, Readable};
+use crate::openpgp::{self, KeyStatus, Keys, Protection, Readable};
 use crate::photo::{self, Photo};
 use crate::profile::Profile;
 use crate::reasons::{self, Said, said};
@@ -552,7 +552,7 @@ pub struct Mail {
     /// The files the waiting send carries, once all are read.
     pending_files: Option<Vec<ApprovalFile>>,
     /// How the waiting send would be signed and encrypted, read along with its files.
-    pending_protection: Vec<(SharedString, String)>,
+    pending_protection: Vec<Protection>,
     loading_files: Option<Task<()>>,
     /// Makes the agent watcher check now.
     look_for_agents: async_channel::Sender<()>,
@@ -1786,8 +1786,8 @@ impl Mail {
         self.pending_files.as_deref()
     }
 
-    /// The approval card's lines on signing and encrypting, empty while they are still being read.
-    pub(crate) fn pending_agent_protection(&self) -> &[(SharedString, String)] {
+    /// How the waiting send would be signed and encrypted, empty while that is still being read.
+    pub(crate) fn pending_agent_protection(&self) -> &[Protection] {
         &self.pending_protection
     }
 
@@ -1800,7 +1800,7 @@ impl Mail {
             return;
         };
         if !carries_files(draft) && !draft.sign && !draft.encrypt {
-            let protection = crate::openpgp::protection_lines(&self.store, draft);
+            let protection = openpgp::protections(&self.store, draft);
             self.show_pending_files(Some(Vec::new()), protection, cx);
             return;
         }
@@ -1808,7 +1808,7 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let reading = cx.background_spawn(async move {
             Store::open(&database, &key).map(|store| {
-                let protection = crate::openpgp::protection_lines(&store, &draft);
+                let protection = openpgp::protections(&store, &draft);
                 (approval_files(&store, &draft), protection)
             })
         });
@@ -1828,11 +1828,11 @@ impl Mail {
     }
 
     /// Shows `files` in place of the files listed before, whose thumbnails it frees, with the
-    /// send's `protection` lines.
+    /// send's `protection`.
     fn show_pending_files(
         &mut self,
         files: Option<Vec<ApprovalFile>>,
-        protection: Vec<(SharedString, String)>,
+        protection: Vec<Protection>,
         cx: &mut Context<Self>,
     ) {
         self.pending_protection = protection;
@@ -1868,7 +1868,7 @@ impl Mail {
         if !listed {
             return Err(text!("approve.being_read").into());
         }
-        let protection = crate::openpgp::protection_lines(&self.store, &draft);
+        let protection = openpgp::protections(&self.store, &draft);
         if protection != self.pending_protection {
             self.pending_protection = protection;
             cx.notify();
@@ -3839,6 +3839,33 @@ pub(crate) mod tests {
         assert_eq!(approved.map(|_| ()), Ok(()));
     }
 
+    fn protection_lines(mail: &Entity<Mail>, cx: &mut TestAppContext) -> Vec<(SharedString, String)> {
+        cx.update(|cx| {
+            let protections = mail.read(cx).pending_agent_protection();
+            protections.iter().map(Protection::line).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_send_can_be_approved_in_another_language_than_it_was_asked_in(cx: &mut TestAppContext) {
+        let (_directory, mail, send) = asked(cx);
+        let asked_in = protection_lines(&mail, cx);
+        in_the_test_language();
+        let shown = protection_lines(&mail, cx);
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).map(|_| ()));
+        assert_eq!(
+            (asked_in, shown, approved),
+            (
+                vec![("Protection".into(), "Not signed, not encrypted".to_owned())],
+                vec![(
+                    text!("approve.protection"),
+                    text!("approve.unprotected").to_string()
+                )],
+                Ok(())
+            )
+        );
+    }
+
     #[gpui_kit::test]
     async fn an_agent_sends_protection_lines_are_computed_once_off_the_ui_thread(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
@@ -3854,8 +3881,7 @@ pub(crate) mod tests {
             mail.check_agents(cx);
             send
         });
-        let lines =
-            |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).pending_agent_protection().to_vec());
+        let lines = |cx: &mut TestAppContext| protection_lines(&mail, cx);
         let early = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx).is_ok());
         assert_eq!((lines(cx), early), (Vec::new(), false));
 

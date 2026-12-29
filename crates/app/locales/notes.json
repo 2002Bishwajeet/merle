@@ -222,6 +222,7 @@
     "delete.keep": "A button: doesn't delete the messages after all.",
     "dialog.cancel": "A button: closes the dialog and changes nothing.",
     "dialog.choose": "The button of the system's dialog that picks a file.",
+    "dialog.ok": "A button: closes a message that asks nothing.",
     "dialog.remove": "A button: removes what the dialog asks about.",
     "dialog.save": "A button: keeps the changes.",
     "done": "A toast: what was just done to one or more messages.",

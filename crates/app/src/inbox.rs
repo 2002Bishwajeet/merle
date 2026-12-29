@@ -63,6 +63,7 @@ use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage
 use crate::meeting::{self, Card};
 use crate::memory;
 use crate::onboarding::{Onboarding, OnboardingEvent};
+use crate::openpgp::Protection;
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
 use crate::print;
@@ -5200,7 +5201,7 @@ impl Inbox {
             .filter(|preview| preview.send == send.id);
         let cut_off = preview.and_then(|preview| preview.cut_off(cx));
         let mut fields = agents::approval_fields(draft);
-        fields.extend_from_slice(mail.pending_agent_protection());
+        fields.extend(mail.pending_agent_protection().iter().map(Protection::line));
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;

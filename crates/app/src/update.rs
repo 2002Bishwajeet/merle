@@ -733,7 +733,7 @@ fn tell(window: &mut Window, cx: &mut App) {
             PromptButton::cancel(text!("update.later")),
         ]
     } else {
-        vec![PromptButton::ok("OK")]
+        vec![PromptButton::ok(text!("dialog.ok"))]
     };
     window.remove_notification::<UpdateToast>(cx);
     let answer = window.prompt(PromptLevel::Info, &message, Some(&detail), &answers, cx);
