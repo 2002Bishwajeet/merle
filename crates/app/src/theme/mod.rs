@@ -972,7 +972,7 @@ pub fn agents_chip_height() -> Rems {
 
 /// The columns of that table: Read, Draft, Ask to send and Change.
 pub fn agents_columns() -> [Rems; 4] {
-    [56., 56., 88., 64.].map(|width| rems(width / REM_SIZE))
+    [64., 64., 112., 80.].map(|width| rems(width / REM_SIZE))
 }
 
 /// The height of the picture on a settings tile.

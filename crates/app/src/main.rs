@@ -67,6 +67,8 @@ fn main() {
     application.run(move |cx| {
         gpui_kit::init(cx);
         app::init(cx);
+        #[cfg(not(feature = "driver"))]
+        app::follow_system_clock(cx);
         cx.on_window_closed(|cx, _| {
             if app::desktop::keeps_running(cx) {
                 app::memory::give_back_soon(cx);

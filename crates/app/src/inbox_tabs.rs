@@ -15,7 +15,10 @@ use gpui_kit::{
 };
 
 use crate::components::{Hint, Hinted as _};
+use crate::format;
 use crate::inbox::{Inbox, Listing, Place};
+use crate::reasons::said;
+use crate::settings::category_name;
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(
@@ -77,12 +80,9 @@ fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixel
 
 /// The width of "n more" for some of `tabs` tabs.
 fn more_width(tabs: usize, space: Pixels, window: &Window) -> Pixels {
-    let widest = "0".repeat(tabs.to_string().len());
+    let widest = plural!("tabs.more", tabs).replace(|c: char| c.is_ascii_digit(), "0");
     let arrow = theme::tab_arrow_size().to_pixels(window.rem_size());
-    label_width(format!("{widest} more").into(), FontWeight::MEDIUM, window)
-        + space
-        + arrow
-        + theme::tab_padding() * 2.
+    label_width(widest.into(), FontWeight::MEDIUM, window) + space + arrow + theme::tab_padding() * 2.
 }
 
 /// The room for tabs and "n more" in a list column `column` wide, before the button that adds a tab.
@@ -169,7 +169,7 @@ impl Inbox {
             mail.change_settings(|settings| settings.categories.turn_on(category, false), cx)
         });
         if let Err(error) = hidden {
-            window.push_notification(format!("That didn't work: {error}"), cx);
+            window.push_notification(format!("That didn't work: {}", said(error)), cx);
         } else if self.category == category {
             self.show_category(Category::Primary, window, cx);
         } else {
@@ -192,7 +192,7 @@ impl Inbox {
         let names = &self.mail().read(cx).settings().categories;
         let labels: Vec<_> = categories
             .into_iter()
-            .map(|category| TabLabel::new(category, names.name(category).to_owned().into(), window))
+            .map(|category| TabLabel::new(category, category_name(names, category), window))
             .collect();
         let widths: Vec<_> = labels.iter().map(|label| label.width).collect();
         let space = cx.theme().spacing_tokens();
@@ -207,7 +207,7 @@ impl Inbox {
             .id("inbox-tabs")
             .test_support()
             .role(Role::TabList)
-            .aria_label("Inbox tabs")
+            .aria_label(text!("tabs.name"))
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
@@ -220,8 +220,8 @@ impl Inbox {
             .ghost()
             .size(theme::tab_button_size())
             .icon(Icon::new(IconName::Plus))
-            .accessibility_label("New tab")
-            .hint(Hint::new("New tab"), cx)
+            .accessibility_label(text!("tabs.new"))
+            .hint(Hint::new(text!("tabs.new")), cx)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(EditTabs), cx));
         Some(
             h_flex()
@@ -270,12 +270,10 @@ impl Inbox {
             .min_w_0()
             .px(theme::tab_padding())
             .rounded(theme.radius)
-            .text_role(TextRole::Label)
             .text_color(theme.muted_foreground)
             .hover(|tab| tab.text_color(theme.foreground))
             .when(active, |tab| {
                 tab.track_focus(&self.tabs_focus)
-                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .child(
                         div()
@@ -289,7 +287,15 @@ impl Inbox {
                     .when(focused, |tab| tab.focus_ring_style(window, cx))
             })
             .when(label.cut, |tab| tab.tooltip(Hint::new(label.name.clone()).view()))
-            .child(div().min_w_0().truncate().child(label.name.clone()))
+            // Styled here and not on the tab, whose menu would take the weight on.
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_role(TextRole::Label)
+                    .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .child(label.name.clone()),
+            )
             // A press leaves the focus where it is, as on a button.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, window, cx| this.show_category(category, window, cx)))
@@ -298,29 +304,31 @@ impl Inbox {
 }
 
 fn tab_menu(menu: PopupMenu, category: Category, inbox: WeakEntity<Inbox>) -> PopupMenu {
-    let edit = |label: &'static str| PopupMenuItem::new(label).action(Box::new(EditTabs));
-    menu.item(edit("Rename and rules\u{2026}"))
+    let edit = |label: SharedString| PopupMenuItem::new(label).action(Box::new(EditTabs));
+    menu.item(edit(text!("tabs.rename")))
         .when(category != Category::Primary, |menu| {
-            menu.item(PopupMenuItem::new("Hide").on_click(move |_, window, cx| {
-                inbox
-                    .update(cx, |inbox, cx| inbox.hide_tab(category, window, cx))
-                    .ok();
-            }))
+            menu.item(
+                PopupMenuItem::new(text!("tabs.hide")).on_click(move |_, window, cx| {
+                    inbox
+                        .update(cx, |inbox, cx| inbox.hide_tab(category, window, cx))
+                        .ok();
+                }),
+            )
         })
-        .item(edit("All tabs\u{2026}"))
+        .item(edit(text!("tabs.all")))
 }
 
 /// "n more", over a menu of `tabs`, which have no room in the strip over `place`.
 fn more_button(tabs: Vec<TabLabel>, place: Place, cx: &mut Context<Inbox>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let inbox = cx.weak_entity();
-    let label = SharedString::from(format!("{} more", tabs.len()));
+    let label = plural!("tabs.more", tabs.len());
     Button::new("more-tabs")
         .ghost()
         .h(theme::tab_button_size())
         .px(theme::tab_padding())
         .text_color(theme.muted_foreground)
-        .accessibility_label(format!("{label} tabs"))
+        .accessibility_label(plural!("tabs.without_room", tabs.len()))
         .child(
             h_flex()
                 .gap(theme.spacing_tokens().xs)
@@ -341,7 +349,7 @@ fn more_button(tabs: Vec<TabLabel>, place: Place, cx: &mut Context<Inbox>) -> im
                     menu.item(more_item(tab, unread, inbox.clone()))
                 })
                 .separator()
-                .item(PopupMenuItem::new("Edit tabs\u{2026}").action(Box::new(EditTabs)))
+                .item(PopupMenuItem::new(text!("tabs.edit")).action(Box::new(EditTabs)))
         })
 }
 
@@ -349,7 +357,7 @@ fn more_item(tab: &TabLabel, unread: usize, inbox: WeakEntity<Inbox>) -> PopupMe
     let (category, name) = (tab.category, tab.name.clone());
     let spoken = match unread {
         0 => name.clone(),
-        unread => format!("{name}, {unread} unread").into(),
+        unread => plural!("sidebar.unread", unread, mailbox = name),
     };
     PopupMenuItem::element(move |_, cx| {
         let theme = cx.theme();
@@ -367,7 +375,7 @@ fn more_item(tab: &TabLabel, unread: usize, inbox: WeakEntity<Inbox>) -> PopupMe
                         .flex_shrink_0()
                         .text_role(TextRole::Meta)
                         .text_color(theme.muted_foreground)
-                        .child(unread.to_string()),
+                        .child(format::number(unread)),
                 )
             })
     })

@@ -131,7 +131,7 @@ wait-idle
 screenshot tabs-02-narrow-light.png
 appearance dark
 screenshot tabs-02-narrow-dark.png
-key shift-tab
+key shift-tab 2
 key left
 key left
 wait-idle

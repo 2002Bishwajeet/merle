@@ -35,6 +35,7 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light, dark or dusk
+//! language en-XA      show the app in that language (en-XA is the made-up one that finds untranslated texts)
 //! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
@@ -82,6 +83,7 @@ use crate::gallery::Gallery;
 use crate::mail::{AccountState, Status};
 use crate::openpgp::Keys;
 use crate::profile::{HOME_VARIABLE, Profile};
+use crate::texts::LANGUAGES;
 use crate::{Body, Inbox, Mail, demo, theme};
 
 /// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
@@ -291,6 +293,7 @@ enum Command {
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(Appearance),
+    Language(&'static str),
     OwnKey(OwnKey),
     Status(Status),
     FailingFor(Duration),
@@ -482,6 +485,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         },
+        "language" => match LANGUAGES.iter().find(|language| language.tag == argument) {
+            Some(language) => Command::Language(language.tag),
+            None => return Err(format!("language: Merle has no texts in {argument:?}")),
+        },
         "status" => Command::Status(match argument {
             "syncing" => Status::Syncing,
             "offline" => Status::Offline,
@@ -489,7 +496,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "refused" => Status::LoginRefused,
             "untrusted" => Status::Untrusted,
             "no-password" => Status::NoPassword,
-            "stopped" => Status::Stopped("the database is full".into()),
+            "stopped" => Status::Stopped(engine::Error::Store("the database is full".into()).into()),
             _ => {
                 return Err(format!(
                     "status: expected syncing, offline, in-use, refused, untrusted, no-password or stopped, got {argument:?}"
@@ -913,14 +920,14 @@ impl Driver {
             }
             Command::Tab(name) => {
                 let mail = self.mail.clone();
-                self.cx.update(|cx| {
-                    mail.update(cx, |mail, cx| {
-                        mail.store_mut()
-                            .add_tab(&name)
-                            .map_err(|error| error.to_string())?;
-                        mail.change_settings(|_| {}, cx)
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, cx| {
+                            mail.store_mut().add_tab(&name)?;
+                            mail.change_settings(|_| {}, cx)
+                        })
                     })
-                })?;
+                    .map_err(|error| error.to_string())?;
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
@@ -1181,6 +1188,18 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
+            Command::Language(tag) => {
+                let mail = self.mail.clone();
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, cx| {
+                            mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
+                        })
+                    })
+                    .map_err(|error| error.to_string())?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
             Command::OwnKey(own) => {
                 let mail = self.mail.clone();
                 self.cx.update(|cx| {
@@ -1364,6 +1383,7 @@ mod tests {
     fn a_line_with_a_wrong_argument_or_name_is_refused() {
         for line in [
             "appearance sepia",
+            "language tlh",
             "body missing",
             "click",
             "deliver mail.eml",
@@ -1424,6 +1444,18 @@ mod tests {
 
     fn play_refused<const N: usize>(driver: &mut Driver, lines: [&str; N]) -> [String; N] {
         lines.map(|line| driver.play(line).expect_err(line))
+    }
+
+    #[test]
+    fn the_test_language_can_be_switched_on() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "expect-label open-settings Settings\nlanguage en-XA\nwait 500\n\
+             expect-label open-settings [Šééţţîîñĝš]\nclick open-settings\n\
+             click settings/Appearance\nwait 500\nexpect-label settings-title [Åppééååŕååñçéé]\n\
+             language en\nwait 500\nexpect-label settings-title Appearance",
+        );
     }
 
     #[test]

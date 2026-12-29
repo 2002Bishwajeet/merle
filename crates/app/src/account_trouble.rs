@@ -8,8 +8,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{App, IntoElement, ParentElement as _, SharedString, Styled as _, div};
 use jiff::tz::TimeZone;
 
-use crate::dates;
+use crate::format;
 use crate::mail::{AccountState, Status};
+use crate::reasons::said;
 use crate::theme::{StyledText as _, TextRole};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,11 +24,11 @@ pub enum Fix {
 }
 
 impl Fix {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> SharedString {
         match self {
-            Self::UpdatePassword => "Update password",
-            Self::SignInAgain => "Sign in again",
-            Self::TryAgain => "Try again",
+            Self::UpdatePassword => text!("trouble.update_password"),
+            Self::SignInAgain => text!("trouble.sign_in_again"),
+            Self::TryAgain => text!("trouble.try_again"),
         }
     }
 }
@@ -53,52 +54,66 @@ impl Trouble {
     /// [`Trouble::of`] as it reads at `now` in `zone`.
     fn at(state: &AccountState, now: SystemTime, zone: &TimeZone) -> Option<Self> {
         let host = &state.account.host;
-        let started = |tell: fn(SystemTime, SystemTime, &TimeZone) -> String, lead: &str| {
-            let started = state.failing_since.map(|since| tell(since, now, zone));
-            started.map_or_default(|started| format!(" {lead}{started}"))
-        };
-        let since = || started(dates::began, "since ");
-        let when = || started(dates::happened, "");
+        let since = state.failing_since.map(|since| format::since(since, now, zone));
+        let when = state
+            .failing_since
+            .map(|since| format::happened(since, now, zone));
         let sign_in = match state.account.oauth {
             Some(_) => Fix::SignInAgain,
             None => Fix::UpdatePassword,
         };
         let brief = match state.status {
-            Status::LoginRefused if state.account.oauth.is_some() => Some("Sign-in refused"),
-            Status::LoginRefused => Some("Password refused"),
-            Status::Untrusted => Some("Certificate refused"),
-            Status::Offline => Some("Can't reach the server"),
-            Status::InUse => Some("Mailbox in use"),
-            Status::Stopped(_) => Some("Sync stopped"),
+            Status::LoginRefused if state.account.oauth.is_some() => Some(text!("trouble.sign_in_refused")),
+            Status::LoginRefused => Some(text!("trouble.password_refused")),
+            Status::Untrusted => Some(text!("trouble.certificate_refused")),
+            Status::Offline => Some(text!("trouble.unreachable")),
+            Status::InUse => Some(text!("trouble.in_use")),
+            Status::Stopped(_) => Some(text!("trouble.stopped")),
             _ => None,
         };
-        let (text, fix) = match (&state.status, state.account.oauth) {
-            (Status::UpToDate | Status::Syncing, _) => return None,
-            (Status::NoPassword, None) => ("No password saved".to_owned(), sign_in),
-            (Status::NoPassword, Some(provider)) => {
-                (format!("Not signed in at {}", provider.name()), sign_in)
-            }
-            (Status::LoginRefused, None) => (format!("The server refused the password{}", when()), sign_in),
-            (Status::LoginRefused, Some(provider)) => (
-                format!("{} refused the sign-in{}", provider.name(), when()),
-                sign_in,
-            ),
-            (Status::Offline, _) => (format!("Can't reach {host}{}", since()), Fix::TryAgain),
-            (Status::InUse, _) => (
-                format!("The mailbox at {host} is in use elsewhere{}", since()),
-                Fix::TryAgain,
-            ),
-            (Status::Untrusted, _) => (format!("{host} can't prove who it is{}", since()), Fix::TryAgain),
-            (Status::Stopped(error), _) => (format!("Sync stopped{}: {error}", when()), Fix::TryAgain),
+        let provider = state.account.oauth.map_or_default(engine::Provider::name);
+        let text = match &state.status {
+            Status::UpToDate | Status::Syncing => return None,
+            Status::NoPassword => match state.account.oauth {
+                None => text!("trouble.no_password"),
+                Some(_) => text!("trouble.not_signed_in", provider = provider),
+            },
+            Status::LoginRefused => match (state.account.oauth, when) {
+                (None, None) => text!("trouble.password_refused_long"),
+                (None, Some(when)) => text!("trouble.password_refused_when", when = when),
+                (Some(_), None) => text!("trouble.sign_in_refused_long", provider = provider),
+                (Some(_), Some(when)) => {
+                    text!("trouble.sign_in_refused_when", provider = provider, when = when)
+                }
+            },
+            Status::Offline => match since {
+                None => text!("trouble.unreachable_long", host = host),
+                Some(since) => text!("trouble.unreachable_since", host = host, since = since),
+            },
+            Status::InUse => match since {
+                None => text!("trouble.in_use_long", host = host),
+                Some(since) => text!("trouble.in_use_since", host = host, since = since),
+            },
+            Status::Untrusted => match since {
+                None => text!("trouble.untrusted", host = host),
+                Some(since) => text!("trouble.untrusted_since", host = host, since = since),
+            },
+            Status::Stopped(why) => match when {
+                None => text!("trouble.stopped_long", why = said(why)),
+                Some(when) => text!("trouble.stopped_when", when = when, why = said(why)),
+            },
         };
-        let text = SharedString::from(text);
+        let fix = match state.status {
+            Status::NoPassword | Status::LoginRefused => sign_in,
+            _ => Fix::TryAgain,
+        };
         let (icon, urgent) = match state.status {
             Status::Offline => (IconName::WifiOff, false),
             Status::InUse => (IconName::Clock, false),
             _ => (IconName::CircleAlert, true),
         };
         Some(Self {
-            brief: brief.map_or_else(|| text.clone(), SharedString::from),
+            brief: brief.unwrap_or_else(|| text.clone()),
             text,
             fix,
             icon,
@@ -184,7 +199,7 @@ mod tests {
             for (status, ago) in [
                 (Status::LoginRefused, DAY),
                 (Status::UpToDate, MINUTE),
-                (Status::Stopped("disk full".into()), 9 * DAY),
+                (Status::Stopped(Error::Store("disk full".into()).into()), 9 * DAY),
             ] {
                 mail.set_failing_since(id, Some(now() - ago));
                 mail.set_status(id, status);
@@ -230,7 +245,7 @@ mod tests {
                 ),
                 None,
                 trouble(
-                    "Sync stopped on Dec 1: disk full",
+                    "Sync stopped on Dec 1: store: disk full",
                     "Sync stopped",
                     Fix::TryAgain,
                     true

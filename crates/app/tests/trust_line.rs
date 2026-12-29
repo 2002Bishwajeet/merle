@@ -130,7 +130,7 @@ mod pgp {
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided(ANN.into(), "Autocrypt")
+            Signature::Undecided(ANN.into(), "Autocrypt".into())
         );
     }
 
@@ -142,7 +142,7 @@ mod pgp {
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided(ANN.into(), "Autocrypt")
+            Signature::Undecided(ANN.into(), "Autocrypt".into())
         );
     }
 
@@ -152,7 +152,7 @@ mod pgp {
         for (acceptance, expected) in [
             (
                 Acceptance::Undecided,
-                Signature::Undecided(ANN.into(), "Web Key Directory"),
+                Signature::Undecided(ANN.into(), "Web Key Directory".into()),
             ),
             (Acceptance::Accepted, Signature::Accepted(ANN.into())),
             (Acceptance::Rejected, Signature::Rejected(ANN.into())),

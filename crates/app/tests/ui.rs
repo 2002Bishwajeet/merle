@@ -368,6 +368,7 @@ async fn an_account_with_one_address_has_no_from_to_pick(cx: &mut TestAppContext
             ..account.identities.default_identity()
         };
         mail.save_identity(account.id, Some("demo1@example.org"), identity, cx)
+            .map_err(|error| error.to_string())
     });
     press(cx, opened.window, "ctrl-shift-f");
     settle(cx, opened.window);
@@ -2342,7 +2343,7 @@ async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut Tes
     resize(cx, *window, 900., 700.);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx, *window);
-    for area in app::settings::Area::ALL.map(app::settings::Area::label) {
+    for area in app::settings::Area::ALL.map(app::settings::Area::key) {
         click_area(cx, *window, area);
         let sheet = bounds_of(cx, *window, "sheet");
         let column = bounds_of(cx, *window, "settings-column");
