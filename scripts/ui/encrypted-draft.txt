@@ -12,6 +12,9 @@ click settings/Encryption
 click generate-key-demo1@example.org
 wait-idle
 key escape
+# Written with the pane about 560 px wide, where the bar says the word and when it was saved (#682).
+resize 626x700
+wait-idle
 key c
 wait-idle
 type demo1@example.org,
@@ -19,10 +22,27 @@ click compose-subject
 type Lunch on Friday
 click compose-body
 type Shall we try the new place by the station at noon?
+wait 3500
+expect-label compose-encrypt Encrypted
+expect-label compose-saved Saved
+screenshot encrypted-draft-00-narrow-light.png
+appearance dark
+screenshot encrypted-draft-00-narrow-dark.png
+text-size largest
+# A new size redraws in the appearance the settings hold.
+appearance dark
 wait-idle
+expect-label compose-encrypt Encrypted
+screenshot encrypted-draft-00-narrow-largest-dark.png
+appearance light
+screenshot encrypted-draft-00-narrow-largest-light.png
+text-size default
+# Closed before the resize, which opens a new window without the pane.
 key escape
 wait-idle
 expect-gone compose
+resize 1280x800
+wait-idle
 click demo1@example.org/Drafts
 wait-idle
 expect kept-here-draft

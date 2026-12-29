@@ -1829,8 +1829,9 @@ impl Inbox {
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
                 SettingsEvent::ReadAgentSend => {
                     this.close_settings(window, cx);
-                    this.compose_events.clear();
-                    this.close_compose(cx);
+                    if this.leave_compose(window, cx) {
+                        this.compose_events.clear();
+                    }
                 }
             },
         ));
@@ -3327,7 +3328,9 @@ impl Inbox {
         let Some(id) = self.selected_draft(cx).map(|(draft, _)| draft.id) else {
             return;
         };
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let latest = self.mail.read(cx).store().draft(id).ok().flatten();
         match latest.filter(|draft| !draft.sending) {
             Some(draft) => self.open_compose(draft, window, cx),
@@ -3520,7 +3523,9 @@ impl Inbox {
             cx.notify();
             return;
         }
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let draft = self.mail.update(cx, |mail, _| {
             let state = mail.accounts().iter().find(|state| state.account.id == account)?;
             let draft = mail_mime::Draft {
@@ -3543,7 +3548,9 @@ impl Inbox {
         let Some(account) = self.writes_from(Some(key.account), cx) else {
             return;
         };
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let mail = self.mail.read(cx);
         if let Some(draft) = mail.draft_for(account, Some((message, answer))) {
             self.open_compose(draft, window, cx);
@@ -3614,7 +3621,9 @@ impl Inbox {
             self.edit_handed_over(draft.id, window, cx);
             return;
         }
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let mail = self.mail.read(cx);
         // Closing the pane may have just kept newer typing in this very draft.
         let copy = match mail.in_drafts(key).unwrap_or(copy) {
@@ -3690,12 +3699,23 @@ impl Inbox {
 
     /// Closes a compose pane that hides the message shown, keeping its draft.
     fn uncover_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.compose.is_some() && self.reader_hidden(cx) {
+        if self.compose.is_some() && self.reader_hidden(cx) && self.leave_compose(window, cx) {
             self.compose_events.clear();
-            self.close_compose(cx);
             self.list.update(cx, |list, cx| list.focus(window, cx));
             cx.notify();
         }
+    }
+
+    /// Closes the compose pane for something else to take its place. A draft that can't be saved
+    /// stays open and asks first: then this is false.
+    fn leave_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(open) = &self.compose
+            && !open.update(cx, |open, cx| open.kept_or_asks(window, cx))
+        {
+            return false;
+        }
+        self.close_compose(cx);
+        true
     }
 
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
@@ -3707,7 +3727,9 @@ impl Inbox {
     }
 
     fn open_compose(&mut self, draft: engine::LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_compose(cx);
+        if !self.leave_compose(window, cx) {
+            return;
+        }
         let mail = self.mail.clone();
         let compose = cx.new(|cx| Compose::new(mail, draft, window, cx));
         self.compose_events = vec![
@@ -7229,6 +7251,40 @@ mod tests {
             (first.id, true, vec![]),
             "Compose leaves a draft reopened from Drafts too"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn nothing_takes_the_place_of_a_draft_that_cannot_be_saved_without_asking(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.open_compose(kept_draft(41, AccountId(999), "Lunch"), window, cx);
+        });
+        type_in(&demo, cx, "a@b.org");
+        let others: [fn(&mut Inbox, &mut Window, &mut Context<Inbox>); 4] = [
+            |inbox, window, cx| {
+                inbox.show_settings(window, cx);
+                if let Some(settings) = &inbox.settings {
+                    settings.update(cx, |_, cx| cx.emit(SettingsEvent::ReadAgentSend));
+                }
+            },
+            |inbox, window, cx| inbox.new_message(&NewMessage, window, cx),
+            |inbox, window, cx| inbox.uncover_reader(window, cx),
+            |inbox, window, cx| {
+                inbox.open_compose(kept_draft(42, AccountId(1), "Dinner"), window, cx);
+            },
+        ];
+        for other in others {
+            demo.run(cx, &other);
+            let asked = cx
+                .update_window(demo.window, |_, window, cx| {
+                    let asked = window.has_active_dialog(cx);
+                    window.close_dialog(cx);
+                    asked
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!((asked, composed(&demo, cx).id), (true, 41));
+        }
     }
 
     #[gpui_kit::test]
