@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use fixture::HttpServer;
 use mail_mime::build_message;
+use mail_pgp::testing::{TestKey, day};
 use mail_pgp::{
     Error, HttpsKeys, PublicKey, autocrypt_header, autocrypt_key, export_secret_key, find_key,
     import_secret_key,
@@ -141,5 +142,24 @@ fn wkd_refuses_a_key_over_one_mib() {
     assert_eq!(
         (found(JPEG_96), found(&padded(JPEG_128, 1024 * 1024))),
         (true, false)
+    );
+}
+
+#[test]
+fn a_key_shows_its_photo_until_the_photo_or_the_key_is_revoked() {
+    let carol = TestKey::new(&["carol@example.org"]).with_photo(JPEG_96);
+    let shown = |key: &TestKey, email: &str| {
+        let key = PublicKey::from_bytes(&key.public_key().to_bytes().unwrap()).unwrap();
+        assert_eq!(photos(&key).len(), 1);
+        key.photo(email, day(2)).map(<[u8]>::to_vec)
+    };
+    assert_eq!(
+        [
+            shown(&carol, "Carol@example.org"),
+            shown(&carol, "bob@example.org"),
+            shown(&carol.clone().revoke_photo(1), "carol@example.org"),
+            shown(&carol.clone().revoke(1), "carol@example.org"),
+        ],
+        [Some(JPEG_96.to_vec()), None, None, None]
     );
 }

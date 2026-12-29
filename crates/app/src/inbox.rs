@@ -1372,6 +1372,11 @@ impl Inbox {
                 let store = self.mail.read(cx).store();
                 store.loads_remote_content(email).unwrap_or(false)
             });
+        if let Some(email) = &sender_email {
+            self.mail.update(cx, |mail, cx| {
+                mail.sender_photo(shown.message, email, cx);
+            });
+        }
         let junk = self.looks_like_junk(key, cx);
         let mut message = OpenMessage {
             key,

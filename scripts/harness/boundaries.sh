@@ -10,6 +10,7 @@ ALLOWED = {
     "engine": set(),
     "fixture": set(),
     "mail-mime": {"engine"},
+    "homebase": {"engine"},
     "imap": {"engine"},
     "mail-pop3": {"engine"},
     "mail-smtp": {"engine", "mail-mime"},
@@ -30,7 +31,7 @@ WHY = {
     "mobile-core": "The phone apps run the engine and the account service without the desktop app (ADR-0005, #393).",
     "engine": "The engine depends on no other workspace crate, so UniFFI can wrap it alone (ADR-0005).",
 }
-LAYERS = "Layers: engine <- protocol crates (imap, pop3, mime, smtp, pgp, smime, store) <- service <- app / mcp / server / mobile-core."
+LAYERS = "Layers: engine <- protocol crates (imap, pop3, mime, smtp, pgp, smime, homebase, store) <- service <- app / mcp / server / mobile-core."
 UI = ("gpui", "gpui-kit", "blitz", "blitz-dom", "blitz-html", "blitz-paint")
 UI_OK = {"app", "mail-render"}
 bad = []

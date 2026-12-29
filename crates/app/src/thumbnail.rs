@@ -5,7 +5,7 @@
 use std::io::{BufRead, Seek, SeekFrom};
 
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage, imageops};
+use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits, RgbaImage, imageops};
 use jpeg_decoder::{CodingProcess, PixelFormat};
 
 /// What decoding may hold at once beside the thumbnail.
@@ -34,6 +34,13 @@ pub fn thumbnail_within(budget: u64, mut source: impl BufRead + Seek, max: u32) 
     Some(image.into_rgba8())
 }
 
+/// What a decoder of `image` may hold at once: `budget` bytes.
+pub(crate) fn limits(budget: u64) -> Limits {
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(budget);
+    limits
+}
+
 /// `width` × `height` scaled to fit `max` × `max`, at least 1 × 1.
 fn fitted(width: u32, height: u32, max: u32) -> (u32, u32) {
     if width <= max && height <= max {
@@ -58,7 +65,7 @@ type Unturned = (RgbaImage, Option<Orientation>);
 
 fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
     let mut reader = ImageReader::with_format(source, format);
-    reader.no_limits();
+    reader.limits(limits(budget));
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) * 8 > budget {
@@ -69,9 +76,20 @@ fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, ma
     Some((fit(image.into_rgba8(), max), orientation))
 }
 
-/// A PNG averaged down row by row as it inflates, so only one row of it is held at a time.
-fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
-    let mut decoder = png::Decoder::new(&mut source);
+/// The size of the PNG `source` holds, from its header alone.
+pub(crate) fn png_size(source: impl BufRead + Seek) -> Option<(u32, u32)> {
+    Some(png::Decoder::new(source).read_header_info().ok()?.size())
+}
+
+/// A PNG averaged down row by row as it inflates, so only one row of it is held at a time, unless it is
+/// interlaced. Its colour profile and texts, which can unpack to far more than they take, are skipped.
+fn png(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
+    let limits = png::Limits {
+        bytes: usize::try_from(budget).unwrap_or(usize::MAX),
+    };
+    let mut decoder = png::Decoder::new_with_limits(source, limits);
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_ignore_text_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
@@ -80,11 +98,16 @@ fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturne
         .exif_metadata
         .as_deref()
         .and_then(Orientation::from_exif_chunk);
+    let mut interlaced = None;
     if info.interlaced {
-        drop(reader);
-        source.seek(SeekFrom::Start(0)).ok()?;
-        return small_image(budget, source, ImageFormat::Png, max);
+        if u64::from(width) * u64::from(height) * 8 > budget {
+            return None;
+        }
+        let mut pixels = vec![0; reader.output_buffer_size()?];
+        reader.next_frame(&mut pixels).ok()?;
+        interlaced = Some(pixels);
     }
+    let line = reader.output_line_size(width)?;
     let channels = match reader.output_color_type().0 {
         png::ColorType::Grayscale => 1,
         png::ColorType::GrayscaleAlpha => 2,
@@ -98,13 +121,20 @@ fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturne
     let mut out = RgbaImage::new(out_width, out_height);
     let mut out_row = 0;
     for y in 0..height {
-        let row = reader.next_row().ok()??;
+        let next;
+        let row = match &interlaced {
+            Some(pixels) => &pixels[y as usize * line..][..line],
+            None => {
+                next = reader.next_row().ok()??;
+                next.data()
+            }
+        };
         let target = (u64::from(y) * u64::from(out_height) / u64::from(height)) as u32;
         if target != out_row {
             flush(&mut out, out_row, &mut sums, &mut counts);
             out_row = target;
         }
-        for (x, pixel) in row.data().chunks_exact(channels).enumerate() {
+        for (x, pixel) in row.chunks_exact(channels).enumerate() {
             let rgba = match *pixel {
                 [gray] => [gray, gray, gray, 255],
                 [gray, alpha] => [gray, gray, gray, alpha],
@@ -137,22 +167,23 @@ fn flush(out: &mut RgbaImage, row: u32, sums: &mut [u32], counts: &mut [u32]) {
 }
 
 /// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`, its planes, the
-/// decoded pixels and their RGBA copy within the budget. A progressive one holds all its
-/// coefficients while it decodes, so it must fit the budget whole.
+/// decoded pixels and their RGBA copy within the budget, together with all the coefficients of a
+/// progressive one, which it holds until it is decoded. Those of a grey one count twice: they all wait for
+/// its one worker thread as copies.
 fn jpeg(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = jpeg_decoder::Decoder::new(source);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let pixels = u64::from(info.width) * u64::from(info.height);
-    let coefficients = pixels * info.pixel_format.pixel_bytes() as u64 * 2;
-    if info.coding_process != CodingProcess::DctSequential && coefficients > budget {
-        return None;
-    }
+    let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
+    let coefficients = match info.coding_process {
+        CodingProcess::DctSequential => 0,
+        _ => pixels * pixel_bytes.max(2) * 2,
+    };
     let side = u16::try_from(max).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
     let scaled = u64::from(width) * u64::from(height);
-    let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
-    if scaled * (pixel_bytes * 2 + 4) > budget {
+    if coefficients + scaled * (pixel_bytes * 2 + 4) > budget {
         return None;
     }
     decoder.set_max_decoding_buffer_size(usize::try_from(budget).unwrap_or(usize::MAX));
@@ -187,7 +218,7 @@ fn jpeg(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Cursor;
 
     use image::codecs::jpeg::JpegEncoder;
@@ -238,6 +269,50 @@ mod tests {
         })
     }
 
+    /// `image` as an interlaced PNG, which no encoder here writes.
+    pub(crate) fn interlaced(image: &RgbImage) -> Vec<u8> {
+        const PASSES: [(u32, u32, usize, usize); 7] = [
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ];
+        let (width, height) = image.dimensions();
+        let mut rows = Vec::new();
+        for (left, top, across, down) in PASSES {
+            for y in (top..height).step_by(down) {
+                rows.push(0);
+                let pixels = (left..width).step_by(across);
+                rows.extend(pixels.flat_map(|x| image.get_pixel(x, y).0));
+            }
+        }
+        // As the one row of a grey picture they deflate to the bytes an interlaced one needs: a row starts
+        // with its filter, 0 for none.
+        let mut grey = Vec::new();
+        let mut encoder = png::Encoder::new(&mut grey, u32::try_from(rows.len() - 1).unwrap(), 1);
+        encoder.set_filter(png::Filter::NoFilter);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rows[1..]).unwrap();
+        writer.finish().unwrap();
+        let start = grey.windows(4).position(|name| name == b"IDAT").unwrap() + 4;
+        let length = u32::from_be_bytes(grey[start - 8..start - 4].try_into().unwrap());
+
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Rgb;
+        info.interlaced = true;
+        let mut png = Vec::new();
+        let encoder = png::Encoder::with_info(&mut png, info).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_chunk(png::chunk::IDAT, &grey[start..][..length as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        png
+    }
+
     fn colour_at(image: &RgbaImage, x: u32, y: u32) -> [u8; 3] {
         let [r, g, b, _] = image.get_pixel(x, y).0;
         [r, g, b]
@@ -249,15 +324,18 @@ mod tests {
 
     #[test]
     fn a_png_is_scaled_to_fit_keeping_its_aspect_ratio() {
-        let thumbnail = thumbnail(Cursor::new(png_of(&halves(400, 200))), 100).unwrap();
-        assert_eq!(
-            (
-                thumbnail.dimensions(),
-                colour_at(&thumbnail, 10, 25),
-                colour_at(&thumbnail, 90, 25)
-            ),
-            ((100, 50), [255, 0, 0], [0, 0, 255])
-        );
+        let picture = halves(400, 200);
+        for png in [png_of(&picture), interlaced(&picture)] {
+            let thumbnail = thumbnail(Cursor::new(png), 100).unwrap();
+            assert_eq!(
+                (
+                    thumbnail.dimensions(),
+                    colour_at(&thumbnail, 10, 25),
+                    colour_at(&thumbnail, 90, 25)
+                ),
+                ((100, 50), [255, 0, 0], [0, 0, 255])
+            );
+        }
     }
 
     #[test]
@@ -314,19 +392,18 @@ mod tests {
 
     const FILE_VARIABLE: &str = "RUST_MAIL_THUMBNAIL_OF";
 
-    /// What decoding the image at `RUST_MAIL_THUMBNAIL_OF` to fit 160 px adds to peak resident
-    /// memory, printed for [`decoded_apart`], which runs it in a process of its own. Without the
-    /// variable it does nothing. A small PNG and JPEG are decoded first, so the pages of this
-    /// large test binary that the decoders run from are already resident and not counted.
+    /// What `decode` adds to peak resident memory with the image at `RUST_MAIL_THUMBNAIL_OF`, printed with
+    /// the side it answers for [`decoded_apart`], which runs it in a process of its own. Without the
+    /// variable it does nothing. The `small` images are decoded first, so the pages of this large test
+    /// binary that the decoders run from are already resident and not counted.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn decode_and_report_growth() {
+    pub(crate) fn report_growth(small: &[Vec<u8>], decode: impl Fn(Vec<u8>) -> u32) {
         let Some(path) = std::env::var_os(FILE_VARIABLE) else {
             return;
         };
         let image = std::fs::read(path).unwrap();
-        for small in [png_of(&noise(1600, 16)), jpeg_of(&noise(1600, 16))] {
-            assert!(thumbnail(Cursor::new(small), 160).is_some());
+        for small in small {
+            assert!(decode(small.clone()) > 0);
         }
         let kib = |field: &str| -> u64 {
             let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -335,28 +412,36 @@ mod tests {
         };
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = kib("VmRSS:");
-        let side = thumbnail(Cursor::new(image), 160).map_or(0, |image| image.width().max(image.height()));
+        let side = decode(image);
         let growth = kib("VmHWM:").saturating_sub(before) * 1024;
-        println!("thumbnail-side {side} growth {growth}");
+        println!("decoded-side {side} growth {growth}");
     }
 
-    /// The side of `image`'s thumbnail and the peak memory decoding it from a file in `format`
-    /// added, decoded in a process of its own: in this one, the memory that made the image could
-    /// be reused unseen.
     #[cfg(target_os = "linux")]
-    fn decoded_apart(image: &RgbImage, format: ImageFormat) -> (u32, u64) {
+    #[test]
+    fn decode_and_report_growth() {
+        let small = [png_of(&noise(1600, 16)), jpeg_of(&noise(1600, 16))];
+        report_growth(&small, |image| {
+            thumbnail(Cursor::new(image), 160).map_or(0, |image| image.width().max(image.height()))
+        });
+    }
+
+    /// The side `test`, which calls [`report_growth`], decodes the encoded `image` to, and the peak memory
+    /// that added, in a process of its own: in this one, the memory that made the image could be reused
+    /// unseen.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn decoded_apart(image: &[u8], test: &str) -> (u32, u64) {
         let file = tempfile::NamedTempFile::new().unwrap();
-        image.save_with_format(file.path(), format).unwrap();
+        std::fs::write(file.path(), image).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "thumbnail::tests::decode_and_report_growth"])
-            .args(["--nocapture", "--test-threads=1"])
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(FILE_VARIABLE, file.path())
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let report = stdout
             .lines()
-            .find_map(|line| Some(line.split_once("thumbnail-side ")?.1))
+            .find_map(|line| Some(line.split_once("decoded-side ")?.1))
             .unwrap_or_else(|| panic!("no report in {stdout}"));
         let (side, growth) = report.split_once(" growth ").unwrap();
         (side.parse().unwrap(), growth.parse().unwrap())
@@ -367,9 +452,9 @@ mod tests {
     fn a_large_photo_is_never_decoded_whole() {
         let photo = noise(2000, 2000);
         assert!(photo.len() > 11 * MIB);
-        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
-            let (side, growth) = decoded_apart(&photo, format);
-            assert!(side == 160 && growth < 10 << 20, "{format:?} {side} {growth}");
+        for encoded in [png_of(&photo), jpeg_of(&photo)] {
+            let (side, growth) = decoded_apart(&encoded, "thumbnail::tests::decode_and_report_growth");
+            assert!(side == 160 && growth < 10 << 20, "{side} {growth}");
         }
     }
 }
