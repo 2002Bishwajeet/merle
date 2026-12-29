@@ -935,9 +935,44 @@ pub fn category_tab_max_width() -> Rems {
     rems(140. / REM_SIZE)
 }
 
-/// How wide the field is that renames a category.
-pub fn category_name_width() -> Rems {
-    rems(320. / REM_SIZE)
+/// The height of a tab's row in the tab editor.
+pub fn tab_row_height() -> Rems {
+    rems(48. / REM_SIZE)
+}
+
+/// The room for the grip before a tab's name in the tab editor.
+pub fn tab_grip_width() -> Rems {
+    rems(22. / REM_SIZE)
+}
+
+/// How far the tab editor's text is from the sheet's sides.
+pub fn tab_editor_inset() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The widest the tab editor's column is.
+pub fn tab_editor_width() -> Rems {
+    rems(720. / REM_SIZE)
+}
+
+/// The room for the name of a kind of rule before its field.
+pub fn rule_label_width() -> Rems {
+    rems(92. / REM_SIZE)
+}
+
+/// The height of a rule's chip and the avatar in it.
+pub fn rule_chip() -> (Rems, Rems) {
+    (rems(28. / REM_SIZE), rems(20. / REM_SIZE))
+}
+
+/// The least room to type a rule after its chips: with less it goes on a line of its own.
+pub fn rule_input_width() -> Rems {
+    rems(80. / REM_SIZE)
+}
+
+/// The widest a row's label chip is before it is cut short.
+pub fn label_chip_width() -> Rems {
+    rems(140. / REM_SIZE)
 }
 
 /// The least a text field of a rule gets beside its menus: with less room it wraps under them.

@@ -50,9 +50,11 @@ use crate::smime;
 
 mod google_photo;
 mod on_gravatar;
+mod tabs;
 
 use google_photo::Ask;
 use on_gravatar::OnGravatar;
+pub(crate) use tabs::TabsHold;
 
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.

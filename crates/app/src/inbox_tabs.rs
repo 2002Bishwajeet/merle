@@ -31,7 +31,7 @@ const HOLD_TO_OPEN: Duration = Duration::from_millis(500);
 actions!(
     inbox_tabs,
     [
-        /// Opens the page where tabs are renamed, hidden and shown.
+        /// Opens the tab editor in the reader's place.
         EditTabs,
         /// Shows the next tab, or from the last one the first.
         NextTab,
@@ -270,7 +270,10 @@ impl Inbox {
             .icon(Icon::new(IconName::Plus))
             .accessibility_label(text!("tabs.new"))
             .hint(Hint::new(text!("tabs.new")), cx)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(EditTabs), cx));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.edit_tabs(window, cx)
+                    .update(cx, |editor, cx| editor.add(window, cx));
+            }));
         Some(
             h_flex()
                 .flex_shrink_0()
@@ -382,8 +385,17 @@ pub(crate) fn tab_underline(theme: &Theme) -> Div {
 }
 
 fn tab_menu(menu: PopupMenu, category: Category, inbox: WeakEntity<Inbox>) -> PopupMenu {
-    let edit = |label: SharedString| PopupMenuItem::new(label).action(Box::new(EditTabs));
-    menu.item(edit(text!("tabs.rename")))
+    let edited = inbox.clone();
+    let rename = PopupMenuItem::new(text!("tabs.rename")).on_click(move |_, window, cx| {
+        edited
+            .update(cx, |inbox, cx| {
+                inbox
+                    .edit_tabs(window, cx)
+                    .update(cx, |editor, cx| editor.edit(category, window, cx));
+            })
+            .ok();
+    });
+    menu.item(rename)
         .when(category != Category::Primary, |menu| {
             menu.item(
                 PopupMenuItem::new(text!("tabs.hide")).on_click(move |_, window, cx| {
@@ -393,7 +405,7 @@ fn tab_menu(menu: PopupMenu, category: Category, inbox: WeakEntity<Inbox>) -> Po
                 }),
             )
         })
-        .item(edit(text!("tabs.all")))
+        .item(PopupMenuItem::new(text!("tabs.all")).action(Box::new(EditTabs)))
 }
 
 impl Inbox {
