@@ -6755,6 +6755,7 @@ dependencies = [
  "env_logger",
  "fixture",
  "hickory-resolver",
+ "homebase",
  "imap",
  "jiff 1.1.1",
  "log",
