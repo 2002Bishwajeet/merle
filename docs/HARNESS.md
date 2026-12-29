@@ -88,6 +88,8 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 
 `scripts/bench/rss.sh` does steps 2 to 5 with a build of its own, and the same for Thunderbird: `docs/BENCHMARKS.md`.
 
+On the G14, where builds next to it push Merle into swap, run it in the build queue as a job that shares with no other, with a build made before (the queue stops a job after 45 minutes): `HEAVY_EXCLUSIVE=1 MERLE=<path> scripts/harness/serial.sh scripts/bench/rss.sh`. Jobs that started earlier may still run, so it can fail for swap all the same; run it again then.
+
 A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
 
 AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.

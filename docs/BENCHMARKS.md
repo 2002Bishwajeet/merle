@@ -74,7 +74,7 @@ Building it takes more than 6 GB of free memory. With less the build is killed, 
 Before a number counts:
 
 - It has to come from a real desktop. Without one the script uses Xvfb and Mesa's software renderer, and the last column says so. Such numbers compare two builds of Merle, not Merle with anything else.
-- Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. The script fails when a program was swapped out in any run, and its table doesn't count.
+- Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. The script fails when a program was swapped out in any run, and its table doesn't count. It can't see program code that was taken away: a run far below the others is a sign of it, and then the table doesn't count either.
 - Nothing else may be running, and nobody may use the computer meanwhile. The whole script takes about an hour and a half.
 - Numbers from different systems, graphics cards or settings go in tables of their own.
 
