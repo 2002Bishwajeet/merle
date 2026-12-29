@@ -327,18 +327,30 @@ impl Mail {
 
     /// Revokes the app password of the account `email`, which was just removed, if it was from Homebase.
     pub(super) fn leave_homebase(&self, email: String, left: Left, cx: &mut Context<Self>) {
-        let kept = match left.kept {
-            Ok(Some(kept)) => kept,
-            Ok(None) => return,
-            Err(error) => {
-                let problem = text!("homebase.perhaps_not_revoked", email = email, why = said(error));
-                return cx.emit(MailEvent::Problem(problem.into()));
-            }
+        let problem = match (&left.kept, &left.forgotten) {
+            (Ok(None), _) | (Ok(Some(_)), Ok(())) => None,
+            (Ok(Some(_)), Err(error)) => Some(text!(
+                "homebase.login_not_deleted",
+                email = email,
+                why = said(error)
+            )),
+            (Err(error), Ok(())) => Some(text!(
+                "homebase.perhaps_not_revoked",
+                email = email,
+                why = said(error)
+            )),
+            (Err(error), Err(_)) => Some(text!(
+                "homebase.perhaps_login_left",
+                email = email,
+                why = said(error)
+            )),
         };
-        if let Err(error) = left.forgotten {
-            let problem = text!("homebase.login_not_deleted", email = email, why = said(error));
+        if let Some(problem) = problem {
             cx.emit(MailEvent::Problem(problem.into()));
         }
+        let Ok(Some(kept)) = left.kept else {
+            return;
+        };
         let still_works = still_works(&kept);
         let revoking = revoke(self.profile.homebase.clone(), kept, cx);
         cx.spawn(async move |this, cx| {
@@ -452,6 +464,27 @@ mod tests {
                 .mail
                 .update(cx, |mail, cx| mail.add_homebase(identity.into(), login, cx));
             adding.await
+        }
+
+        /// Edits `account` to sign in as `sam`, with the password it has.
+        async fn edit_to_sam(&self, cx: &mut TestAppContext, account: AccountId) -> Result<(), AccountError> {
+            let editing = self.mail.update(cx, |mail, cx| {
+                mail.fake_imap = Some(FakeServer::new("sam", PASSWORD));
+                let saved = mail.account(account).unwrap().clone();
+                let edited = NewAccount {
+                    email: ADDRESS.into(),
+                    password: String::new(),
+                    protocol: saved.protocol,
+                    host: saved.host,
+                    port: saved.port,
+                    tls: saved.tls,
+                    username: "sam".into(),
+                    smtp: None,
+                    oauth: None,
+                };
+                mail.edit_account(account, edited, cx)
+            });
+            editing.await
         }
 
         fn kept(&self, cx: &TestAppContext) -> Option<Kept> {
@@ -614,23 +647,38 @@ mod tests {
     async fn a_homebase_login_left_in_the_keyring_is_said_and_its_password_still_revoked(
         cx: &mut TestAppContext,
     ) {
-        let opened = Opened::new(cx, PASSWORD);
-        opened.add(cx, FRODO).await.unwrap();
-        opened.homebase.asked();
-        let left = Left {
-            kept: Ok(opened.kept(cx)),
-            forgotten: Err(PasswordError::Remove("locked".into())),
-        };
-        opened
-            .mail
-            .update(cx, |mail, cx| mail.leave_homebase(ADDRESS.into(), left, cx));
-        opened.expect_asked(cx, &["revoke 7/a"]);
-        opened.wait_for_problems(cx, 1);
-        let problems = opened.problems.borrow();
-        assert!(
-            problems[0].contains("its Homebase sign-in is still in the keyring"),
-            "{problems:?}"
-        );
+        for readable in [true, false] {
+            let opened = Opened::new(cx, PASSWORD);
+            opened.add(cx, FRODO).await.unwrap();
+            opened.homebase.asked();
+            let left = Left {
+                kept: match readable {
+                    true => Ok(opened.kept(cx)),
+                    false => Err(PasswordError::Read("locked".into())),
+                },
+                forgotten: Err(PasswordError::Remove("locked".into())),
+            };
+            opened
+                .mail
+                .update(cx, |mail, cx| mail.leave_homebase(ADDRESS.into(), left, cx));
+            opened.wait_for_problems(cx, 1);
+            let (asked, says): (&[&str], &[&str]) = match readable {
+                true => (&["revoke 7/a"], &["its Homebase sign-in is still in the keyring"]),
+                false => (
+                    &[],
+                    &[
+                        "its app password may still work",
+                        "its Homebase sign-in may still be in the keyring",
+                    ],
+                ),
+            };
+            opened.expect_asked(cx, asked);
+            let problems = opened.problems.borrow();
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            for text in says {
+                assert!(problems[0].contains(text), "{problems:?}");
+            }
+        }
     }
 
     #[gpui_kit::test]
@@ -671,24 +719,35 @@ mod tests {
     async fn an_edit_to_another_login_takes_the_homebase_login_along(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, PASSWORD);
         let account = opened.add(cx, FRODO).await.unwrap().account;
-        let editing = opened.mail.update(cx, |mail, cx| {
-            mail.fake_imap = Some(FakeServer::new("sam", PASSWORD));
-            let saved = mail.account(account).unwrap().clone();
-            let edited = NewAccount {
-                email: ADDRESS.into(),
-                password: String::new(),
-                protocol: saved.protocol,
-                host: saved.host,
-                port: saved.port,
-                tls: saved.tls,
-                username: "sam".into(),
-                smtp: None,
-                oauth: None,
-            };
-            mail.edit_account(account, edited, cx)
-        });
-        assert_eq!(editing.await, Ok(()));
+        assert_eq!(opened.edit_to_sam(cx, account).await, Ok(()));
         assert_eq!(opened.kept(cx).unwrap().identity, FRODO);
+    }
+
+    #[gpui_kit::test]
+    async fn an_edit_that_cannot_take_the_homebase_login_along_leaves_the_old_login_whole(
+        cx: &mut TestAppContext,
+    ) {
+        for fails in [ADDRESS, "sam"] {
+            let opened = Opened::new(cx, PASSWORD);
+            let account = opened.add(cx, FRODO).await.unwrap().account;
+            opened.mail.read_with(cx, |mail, _| {
+                let host = format!("homebase:{}", mail.account(account).unwrap().host);
+                mail.profile.passwords.fail_next(&host, fails);
+            });
+            let refused = opened.edit_to_sam(cx, account).await.unwrap_err();
+            assert!(refused.message.contains("locked"), "{refused}");
+            let (username, password) = opened.mail.read_with(cx, |mail, _| {
+                let account = mail.account(account).unwrap();
+                let password = mail.profile.passwords.get(&account.host, &account.username);
+                (account.username.clone(), password.unwrap())
+            });
+            assert_eq!(
+                (username.as_str(), password),
+                (ADDRESS, Some(PASSWORD.into())),
+                "{fails}"
+            );
+            assert_eq!(opened.kept(cx).unwrap().identity, FRODO);
+        }
     }
 
     #[gpui_kit::test]

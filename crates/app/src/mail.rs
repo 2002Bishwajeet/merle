@@ -2427,20 +2427,26 @@ impl Mail {
         let moved = previous
             .as_ref()
             .is_some_and(|previous| !previous.same_login(&account));
-        let checked = account.clone();
         let editing = previous.is_some();
         let keep = move || -> Result<Secret, PasswordError> {
+            let left = previous.filter(|_| moved);
+            let homebase = match &left {
+                Some(left) => Kept::of(&passwords, left)?,
+                None => None,
+            };
             let secret = login.credential.secret();
             passwords.set(&login.account.host, &login.account.username, secret.expose())?;
-            match previous {
-                Some(previous) if !previous.same_login(&checked) => {
-                    passwords.delete(&previous.host, &previous.username)?;
-                    if let Some(kept) = Kept::of(&passwords, &previous)? {
-                        kept.keep(&passwords, &checked)?;
-                        Kept::forget(&passwords, &previous)?;
-                    }
+            if let Some(homebase) = &homebase {
+                homebase.keep(&passwords, &login.account)?;
+            }
+            // Last, so that a keyring which fails to answer leaves the login of before whole.
+            if let Some(left) = left {
+                passwords.delete(&left.host, &left.username)?;
+                if homebase.is_some()
+                    && let Err(error) = Kept::forget(&passwords, &left)
+                {
+                    log::warn!("a Homebase login stays under the account's login of before: {error}");
                 }
-                _ => {}
             }
             Ok(secret)
         };

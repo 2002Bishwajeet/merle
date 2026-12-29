@@ -408,6 +408,7 @@
   "homebase.password_not_revoked": "An app password was made, but Homebase could neither save nor revoke it. Ask whoever runs your Homebase to revoke it, then try again.",
   "homebase.password_revoked": "Homebase couldn't save the app password, so it was revoked. Try again.",
   "homebase.refused": "The identity answered with an error (%{status}). Try again later.",
+  "homebase.perhaps_login_left": "%{email} is removed, but Merle couldn't check whether it came from Homebase. If it did, its app password may still work and its Homebase sign-in may still be in the keyring. In the Homebase app, open Email secrets and revoke the one Merle made on this computer, then delete the sign-in from the keyring. %{why}",
   "homebase.perhaps_not_revoked": "%{email} is removed, but Merle couldn't check whether it came from Homebase. If it did, its app password may still work. In the Homebase app, open Email secrets and revoke the one Merle made on this computer. %{why}",
   "homebase.revoke_there": "In the Homebase app, open Email secrets and revoke “%{label}”.",
   "homebase.setting_up": "Setting up…",
