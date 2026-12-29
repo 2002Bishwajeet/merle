@@ -109,14 +109,12 @@ impl SettingsScreen {
         let none = listed.is_empty() && !loading && !lacking;
         let show_all = some.then(|| {
             let count = format::number(listed.len());
-            h_flex().child(
-                small_button("show-all-keys", text!("contacts.show_all", count = count), cx).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.people.all = true;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                    }),
-                ),
+            small_button("show-all-keys", text!("contacts.show_all", count = count), cx).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.people.all = true;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }),
             )
         });
         let group = Group::new(text!("contacts.title")).aside(self.find_field(cx));
@@ -126,7 +124,6 @@ impl SettingsScreen {
         };
         group
             .children((!shown.is_empty()).then_some(list))
-            .children(show_all)
             .children(none.then(|| {
                 muted_line(text!("contacts.none"), cx)
                     .id("no-keys")
@@ -153,7 +150,7 @@ impl SettingsScreen {
                     .child(self.look_button("find-key", cx))
             }))
             .children(self.said(CONTACT_KEYS, cx))
-            .child(self.contact_key_import(cx))
+            .child(self.contact_key_import(show_all, cx))
     }
 
     fn find_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

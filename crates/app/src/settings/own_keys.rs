@@ -12,10 +12,9 @@ use gpui_kit::component::input::{IndentInline, Input, InputState, OutdentInline,
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, svg,
+    Anchor, App, AppContext as _, ClipboardItem, Context, Div, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, svg,
 };
 use jiff::tz::TimeZone;
 use jiff::{ToSpan as _, ZonedDateTime};
@@ -545,19 +544,25 @@ impl SettingsScreen {
     }
 
     /// The button that asks for a contact's key, or what it asks.
-    pub(super) fn contact_key_import(&self, cx: &Context<Self>) -> AnyElement {
-        match self.key_form.as_ref().filter(|form| form.place == CONTACT_KEYS) {
-            Some(form) => self.key_form(form, cx).into_any_element(),
-            None => h_flex()
-                .child(
-                    Button::new("import-key")
-                        .outline()
-                        .label(text!("keys.import"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ask_for_key(&CONTACT_KEYS.into(), None, window, cx);
-                        })),
-                )
-                .into_any_element(),
+    /// The buttons under the list of other people's keys, `more` first, and the form of the one that
+    /// imports a key.
+    pub(super) fn contact_key_import(&self, more: Option<Button>, cx: &Context<Self>) -> Div {
+        let form = self.key_form.as_ref().filter(|form| form.place == CONTACT_KEYS);
+        let space = cx.theme().spacing_tokens();
+        let import = form.is_none().then(|| {
+            small_button("import-key", text!("keys.import"), cx).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.ask_for_key(&CONTACT_KEYS.into(), None, window, cx);
+                },
+            ))
+        });
+        let buttons = h_flex().flex_wrap().gap(space.sm).children(more).children(import);
+        match form {
+            Some(form) => v_flex()
+                .gap(space.md)
+                .child(buttons)
+                .child(self.key_form(form, cx)),
+            None => buttons,
         }
     }
 

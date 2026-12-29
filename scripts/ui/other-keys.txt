@@ -62,7 +62,7 @@ click show-all-keys
 wait 300
 scroll settings-view/Encryption 6000
 wait 300
-expect person-person100@example.org
+expect person-person110@example.org
 expect-gone person-hugo@example.org
 appearance light
 screenshot other-keys-1280x800-all-light.png
@@ -124,6 +124,8 @@ screenshot other-keys-900x700-new-key-dark.png
 appearance dusk
 screenshot other-keys-900x700-new-key-dusk.png
 appearance light
+scroll settings-view/Encryption 250
+wait 300
 click person-person5@example.org
 wait 300
 expect verified-person5@example.org
@@ -154,7 +156,7 @@ click show-all-keys
 wait 300
 scroll settings-view/Encryption 6000
 wait 300
-expect person-person100@example.org
+expect person-person110@example.org
 expect-gone person-hugo@example.org
 appearance light
 screenshot other-keys-900x700-all-light.png

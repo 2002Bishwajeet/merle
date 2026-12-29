@@ -261,6 +261,9 @@ impl SettingsScreen {
             }
         })
         .detach();
+        // A person's row isn't drawn, nor holds the focus, once it is scrolled out of view.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
+            .detach();
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let categories = mail.read(cx).settings().categories.clone();
         cx.on_release(|this, cx| {
@@ -2571,6 +2574,22 @@ mod tests {
             row.top() >= view.top() && row.bottom() <= view.bottom(),
             "{row:?} in {view:?}"
         );
+
+        let closed = Rc::new(Cell::new(false));
+        let seen = closed.clone();
+        cx.update(|cx| {
+            cx.subscribe(&opened.screen, move |_, event, _| {
+                seen.set(*event == SettingsEvent::Close);
+            })
+            .detach();
+        });
+        opened.screen.update(cx, |screen, cx| {
+            screen.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        assert!(!drawn(&opened, PEOPLE, cx).contains(&at));
+        opened.press("escape", cx);
+        assert!(closed.get(), "the keys still work once that row is out of view");
     }
 
     #[gpui_kit::test]
@@ -2628,7 +2647,12 @@ mod tests {
         opened.input("p1@example.or", cx);
         assert!(opened.find("no-key-for", cx).is_some(), "an address no one has");
         opened.click("find-key", cx);
-        assert_ne!(opened.says("keys-note", cx), None);
+        cx.executor().allow_parking();
+        let finding = opened.screen.update(cx, |screen, _| screen.finding.take());
+        finding.expect("a lookup under way").await;
+        opened.act(cx, |_, _| {});
+        let note = opened.says("keys-note", cx).expect("what came of it");
+        assert!(note.contains("p1@example.or"), "{note}");
     }
 
     #[gpui_kit::test]
