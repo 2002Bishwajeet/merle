@@ -16,7 +16,7 @@ use mail_store::StoredMessage;
 use crate::attachments::{File, download_dir, sanitize_filename};
 use crate::mail::Bodies;
 use crate::reader::{Body, Parsed};
-use crate::{dates, labels};
+use crate::{format, labels};
 
 /// Where the pages go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +122,7 @@ fn header(envelope: &Envelope, zone: &TimeZone) -> Vec<(&'static str, String)> {
             "Date",
             envelope
                 .date
-                .map_or_default(|date| dates::sent_in_full(date, zone)),
+                .map_or_default(|date| format::sent_in_full(date, zone)),
         ),
     ];
     lines.into_iter().filter(|(_, value)| !value.is_empty()).collect()

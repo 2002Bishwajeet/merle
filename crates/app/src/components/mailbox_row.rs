@@ -8,6 +8,7 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
+use crate::format;
 use crate::theme::{self, StyledText as _, TextRole};
 
 type DropTarget = Rc<dyn Fn(&App) -> Div>;
@@ -90,8 +91,12 @@ impl MailboxRow {
     /// "Inbox, 12 unread", "Drafts, 2", or just the name when there is nothing to count.
     pub fn accessibility_label(&self) -> SharedString {
         match (self.count, self.count.shown()) {
-            (Count::Unread(_), Some(unread)) => format!("{}, {unread} unread", self.name).into(),
-            (_, Some(total)) => format!("{}, {total}", self.name).into(),
+            (Count::Unread(_), Some(unread)) => plural!("sidebar.unread", unread, mailbox = self.name),
+            (_, Some(total)) => text!(
+                "sidebar.total",
+                mailbox = self.name,
+                count = format::number(total)
+            ),
             (_, None) => self.name.clone(),
         }
     }
@@ -100,7 +105,7 @@ impl MailboxRow {
     /// `selected` pill with a `cta` icon and its label at 600 in `ink`.
     pub fn item(self, cx: &App) -> SidebarMenuItem {
         let row = self;
-        let count: Option<SharedString> = row.count.shown().map(|count| count.to_string().into());
+        let count: Option<SharedString> = row.count.shown().map(|count| format::number(count).into());
         let target = row.drop_target.clone();
         let active_label = StyleRefinement::default().font_weight(FontWeight::SEMIBOLD);
         let theme = cx.theme();

@@ -13,6 +13,7 @@ use mail_store::Store;
 
 use crate::components::{Signature, Trust};
 use crate::openpgp::{KeyStatus, Readable};
+use crate::reasons::said;
 
 /// Reads the S/MIME message `raw` from `from`: decrypts it with the user's certificates and
 /// checks its signature against `roots`. A good signature by the sender keeps the certificate
@@ -74,7 +75,8 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
     }
 }
 
-/// Keeps `cert` for a correspondent's `email`, unless the one kept for them is as new.
+/// Keeps `cert` for a correspondent's `email`, unless the one kept for them is as new. A failure is told
+/// in English, for the log.
 pub fn keep(store: &mut Store, email: &str, cert: &Certificate) -> Result<(), String> {
     let der = cert.to_der().map_err(|error| error.to_string())?;
     let not_before = cert
@@ -151,15 +153,15 @@ pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<K
 /// without the file's password, and says whose they are.
 pub fn import_pkcs12(store: &mut Store, pkcs12: &[u8], password: &str) -> Result<String, String> {
     let identities = Identity::from_pkcs12(pkcs12, password).map_err(|error| match error {
-        Error::Pkcs12(_) => "Couldn't open the file. Check its password.".to_owned(),
-        other => format!("Couldn't import the certificate: {other}."),
+        Error::Pkcs12(_) => text!("smime.wrong_password").to_string(),
+        other => text!("smime.not_imported", why = said(other)).into(),
     })?;
     for identity in &identities {
         let cert = identity.certificate();
-        let chain = identity.chain_der().map_err(|error| error.to_string())?;
+        let chain = identity.chain_der().map_err(said)?;
         store
             .save_smime_identity(&cert.fingerprint(), identity.key_der(), &chain)
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
     }
     let mut emails: Vec<String> = identities
         .iter()
@@ -167,12 +169,7 @@ pub fn import_pkcs12(store: &mut Store, pkcs12: &[u8], password: &str) -> Result
         .collect();
     emails.sort();
     emails.dedup();
-    let what = if identities.len() == 1 {
-        "the certificate"
-    } else {
-        "the certificates"
-    };
-    Ok(format!("Imported {what} for {}.", emails.join(", ")))
+    Ok(plural!("smime.imported", identities.len(), addresses = emails.join(", ")).into())
 }
 
 /// The certificates Settings lists.
@@ -187,7 +184,7 @@ pub struct Certificates {
 pub fn listed(store: &Store) -> Result<Certificates, String> {
     Ok(Certificates {
         own: identities(store)
-            .map_err(|error| error.to_string())?
+            .map_err(said)?
             .iter()
             .map(|identity| identity.certificate().clone())
             .collect(),
@@ -197,7 +194,7 @@ pub fn listed(store: &Store) -> Result<Certificates, String> {
 
 /// Every correspondent's certificate, with the address it is kept for.
 fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
-    let kept = store.smime_certificates().map_err(|error| error.to_string())?;
+    let kept = store.smime_certificates().map_err(said)?;
     Ok(kept
         .into_iter()
         .filter_map(|(email, der)| Some((email, Certificate::from_der(&der).ok()?)))

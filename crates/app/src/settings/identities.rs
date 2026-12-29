@@ -18,6 +18,7 @@ use super::accounts::item;
 use super::controls::{Group, form_buttons, labelled, on_screen, rows};
 use crate::components::{Hint, Hinted as _, error_line, muted_line};
 use crate::mail::AccountState;
+use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// An identity being added or edited in the place of its row.
@@ -35,11 +36,8 @@ pub(super) struct IdentityForm {
 impl SettingsScreen {
     pub(super) fn identities(&self, cx: &Context<Self>) -> Group {
         let accounts = self.mail.read(cx).accounts();
-        Group::new("Identities")
-            .note(
-                "The addresses you send from, each with its name and signature. A new message starts with the \
-                 default; a reply uses the address the message was sent to.",
-            )
+        Group::new(text!("identities.title"))
+            .note(text!("identities.note"))
             .children(
                 accounts
                     .iter()
@@ -86,7 +84,7 @@ impl SettingsScreen {
                 .child(
                     Button::new(SharedString::from(format!("add-identity-{}", account.0)))
                         .outline()
-                        .label("Add identity")
+                        .label(text!("identities.add"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_identity(account, None, window, cx);
                         })),
@@ -121,7 +119,7 @@ impl SettingsScreen {
         });
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Your name")
+                .placeholder(text!("identities.your_name"))
                 .default_value(shown.name.unwrap_or_default())
         });
         let email = cx.new(|cx| {
@@ -131,7 +129,7 @@ impl SettingsScreen {
         });
         let signature = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Plain text, added under your messages")
+                .placeholder(text!("identities.signature_hint"))
                 .default_value(shown.signature)
         });
         email.update(cx, |email, cx| email.focus(window, cx));
@@ -181,7 +179,7 @@ impl SettingsScreen {
             }
             Err(problem) => {
                 if let Some(form) = &mut self.identity {
-                    form.error = Some(problem.into());
+                    form.error = Some(said(problem).into());
                     form.email.update(cx, |email, cx| email.focus(window, cx));
                 }
                 cx.notify();
@@ -193,7 +191,7 @@ impl SettingsScreen {
         let set = self
             .mail
             .update(cx, |mail, cx| mail.set_default_identity(account, email, cx));
-        self.report(identity_id(email), set, cx);
+        self.report(identity_id(email), set.map_err(said), cx);
     }
 
     fn confirm_remove_identity(
@@ -207,18 +205,18 @@ impl SettingsScreen {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, email) = (this.clone(), email.clone());
             alert
-                .title(format!("Remove \u{201c}{email}\u{201d}?"))
-                .description("Its name and signature are deleted. Mail sent from it stays.")
-                .ok_text("Remove")
+                .title(text!("identities.remove_question", email = email))
+                .description(text!("identities.remove_note"))
+                .ok_text(text!("dialog.remove"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
+                .cancel_text(text!("dialog.cancel"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         let removed = this
                             .mail
                             .update(cx, |mail, cx| mail.remove_identity(account, &email, cx));
-                        this.report(identity_id(&email), removed, cx);
+                        this.report(identity_id(&email), removed.map_err(said), cx);
                     })
                     .ok();
                     true
@@ -245,53 +243,57 @@ fn identity_row(
     let theme = cx.theme();
     let space = theme.spacing_tokens();
     let email = identity.email.clone();
-    let signature = identity.signature.lines().next().unwrap_or("No signature");
+    let signature = identity.signature.lines().next();
+    let signature = signature.map_or_else(|| text!("identities.no_signature"), |line| line.to_owned().into());
     let line = match &identity.name {
         Some(name) => format!("{name} \u{b7} {signature}"),
-        None => signature.to_owned(),
+        None => signature.into(),
     };
     let this = cx.weak_entity();
-    let menu = Button::new(SharedString::from(format!("identity-menu-{email}")))
-        .ghost()
-        .size(theme::control_height())
-        .rounded(theme::accounts::small_radius())
-        .icon(Icon::new(IconName::Ellipsis))
-        .accessibility_label(format!("{email} actions"))
-        .hint(Hint::new("Identity actions"), cx)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let (email, edited) = (identity.email.clone(), identity.clone());
-            let item = |action: &str, icon, label, destroys| {
-                item(
-                    format!("{action}-identity-{}", identity.email),
-                    icon,
-                    label,
-                    destroys,
+    let menu =
+        Button::new(SharedString::from(format!("identity-menu-{email}")))
+            .ghost()
+            .size(theme::control_height())
+            .rounded(theme::accounts::small_radius())
+            .icon(Icon::new(IconName::Ellipsis))
+            .accessibility_label(text!("identities.actions_of", email = email))
+            .hint(Hint::new(text!("identities.actions")), cx)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let (email, edited) = (identity.email.clone(), identity.clone());
+                let item = |action: &str, icon, label, destroys| {
+                    item(
+                        format!("{action}-identity-{}", identity.email),
+                        icon,
+                        label,
+                        destroys,
+                    )
+                };
+                let edit = item("edit", IconName::Pencil, text!("identities.edit"), false).on_click(
+                    on_screen(&this, move |this, window, cx| {
+                        this.edit_identity(account, Some(edited.clone()), window, cx);
+                    }),
+                );
+                let default = item(
+                    "default",
+                    IconName::Check,
+                    text!("identities.make_default"),
+                    false,
                 )
-            };
-            let edit = item("edit", IconName::Pencil, "Edit", false).on_click(on_screen(
-                &this,
-                move |this, window, cx| {
-                    this.edit_identity(account, Some(edited.clone()), window, cx);
-                },
-            ));
-            let default = item("default", IconName::Check, "Make default", false)
                 .disabled(is_default)
                 .on_click(on_screen(&this, {
                     let email = email.clone();
                     move |this, _, cx| this.set_default_identity(account, &email, cx)
                 }));
-            menu.item(edit).item(default).when(removable, |menu| {
-                menu.separator()
-                    .item(
-                        item("remove", IconName::Trash, "Remove\u{2026}", true).on_click(on_screen(
-                            &this,
-                            move |this, window, cx| {
+                menu.item(edit).item(default).when(removable, |menu| {
+                    menu.separator().item(
+                        item("remove", IconName::Trash, text!("identities.remove"), true).on_click(
+                            on_screen(&this, move |this, window, cx| {
                                 this.confirm_remove_identity(account, email.clone(), window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
-            })
-        });
+                })
+            });
     h_flex()
         .id(identity_id(&email))
         .test_support()
@@ -319,7 +321,7 @@ fn identity_row(
                     .rounded(theme::chip_radius())
                     .bg(theme.secondary)
                     .text_role(TextRole::Chip)
-                    .child("Default"),
+                    .child(text!("identities.default")),
             )
         })
         .child(menu)
@@ -327,9 +329,9 @@ fn identity_row(
 
 fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> Div {
     let space = cx.theme().spacing_tokens();
-    let input = |id: &'static str, label: &'static str, input: &Entity<InputState>| {
+    let input = |id: &'static str, label: SharedString, input: &Entity<InputState>| {
         labelled(
-            label,
+            label.clone(),
             div().id(id).test_support().w_full().child(
                 Input::new(input)
                     .min_h(theme::form_control_height())
@@ -343,26 +345,32 @@ fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> Div {
         .gap(space.lg)
         .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_identity(window, cx)))
         .child(
-            input("identity-email", "Address", &form.email).children(form.error.clone().map(|error| {
-                error_line(error.clone(), cx)
-                    .id("identity-error")
-                    .test_support()
-                    .aria_label(error)
-            })),
+            input("identity-email", text!("identities.address"), &form.email).children(
+                form.error.clone().map(|error| {
+                    error_line(error.clone(), cx)
+                        .id("identity-error")
+                        .test_support()
+                        .aria_label(error)
+                }),
+            ),
         )
-        .child(input("identity-name", "Name", &form.name))
+        .child(input("identity-name", text!("identities.name"), &form.name))
         .child(labelled(
-            "Signature",
+            text!("identities.signature"),
             div()
                 .id("identity-signature")
                 .test_support()
                 .w_full()
                 .h(theme::signature_height())
-                .child(Textarea::new(&form.signature).h_full().aria_label("Signature")),
+                .child(
+                    Textarea::new(&form.signature)
+                        .h_full()
+                        .aria_label(text!("identities.signature")),
+                ),
             cx,
         ))
         .child(form_buttons(
-            ("identity", "Save"),
+            ("identity", text!("dialog.save")),
             None,
             SettingsScreen::close_identity,
             SettingsScreen::save_identity,

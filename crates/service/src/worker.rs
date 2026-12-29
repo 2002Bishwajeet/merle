@@ -8,10 +8,10 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     Account, AccountId, Credential, Error, ImapSession, InboxChange, InboxChanges, MessageId, Pacing,
-    Pop3Session as _, Protocol, ServerHit, ServerSearch, SyncEvent, Wake, watch_inbox, watch_pop3,
+    Pop3Session as _, Protocol, Provider, ServerHit, ServerSearch, SyncEvent, Wake, watch_inbox, watch_pop3,
 };
 use imap::Session;
-use mail_store::{Key, Store};
+use mail_store::{Key, PasswordError, Store};
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -58,7 +58,20 @@ pub enum Status {
     /// The server refused the password; sync stopped so as not to lock the account.
     LoginRefused,
     /// Sync stopped for another reason, such as the database failing.
-    Stopped(String),
+    Stopped(Stopped),
+}
+
+/// Why an account's sync stopped until someone starts it again.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Stopped {
+    #[error(transparent)]
+    Sync(#[from] Error),
+    #[error(transparent)]
+    Store(#[from] mail_store::Error),
+    #[error(transparent)]
+    Keyring(#[from] PasswordError),
+    #[error("This build of Merle can't sign in with {}.", .0.name())]
+    NoSignIn(Provider),
 }
 
 impl Status {
@@ -415,7 +428,7 @@ async fn run(
         let store = match Store::open(&database, &key) {
             Ok(store) => store,
             Err(error) => {
-                drop(reports.send(Report::Stopped(account, Status::Stopped(error.to_string()))));
+                drop(reports.send(Report::Stopped(account, Status::Stopped(error.into()))));
                 return;
             }
         };
@@ -520,6 +533,6 @@ pub(crate) fn stopped(error: &Error, pacing: &Pacing) -> Status {
     if pacing.needs_password() {
         Status::LoginRefused
     } else {
-        Status::Stopped(error.to_string())
+        Status::Stopped(error.clone().into())
     }
 }

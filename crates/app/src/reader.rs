@@ -603,6 +603,7 @@ impl Reader {
             .filter(|current| current.id() == message.id())
         {
             let loaded_by_itself = current.loads_by_itself();
+            current.date = message.date;
             current.thread = message.thread;
             current.junk = message.junk;
             current.load_pictures = message.load_pictures;

@@ -2,7 +2,7 @@
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::{App, Context};
+use gpui_kit::{App, Context, SharedString};
 
 use super::SettingsScreen;
 use super::controls::{Group, Row, rows};
@@ -10,8 +10,8 @@ use crate::desktop;
 
 impl SettingsScreen {
     pub(super) fn notifications(&self, cx: &Context<Self>) -> Vec<Group> {
-        let row = |id: &'static str, name: &'static str, on, set: fn(bool, &mut App)| {
-            Row::new(name)
+        let row = |id: &'static str, name: SharedString, on, set: fn(bool, &mut App)| {
+            Row::new(name.clone())
                 .control(
                     Switch::new(id)
                         .small()
@@ -32,18 +32,18 @@ impl SettingsScreen {
         };
         let notify = row(
             "notify-new-mail",
-            "New mail",
+            text!("notifications.new_mail"),
             desktop::notifies(cx),
             desktop::set_notifies,
         )
-        .note("Shows a notification when mail arrives in an Inbox.");
+        .note(text!("notifications.new_mail_note"));
         let keep_running = row(
             "keep-running",
-            "Keep running when closed",
+            text!("notifications.keep_running"),
             desktop::wants_to_keep_running(cx),
             desktop::set_keep_running,
         )
-        .note("Closing the window leaves Merle syncing and notifying.");
+        .note(text!("notifications.keep_running_note"));
         vec![Group::default().child(rows([notify, keep_running], cx))]
     }
 }

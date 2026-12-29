@@ -61,11 +61,7 @@ impl Mail {
                 Err(missing) => return (Err(missing), None),
             };
             let answer = GravatarAnswer { address, png };
-            let kept = store.with_store(|store| {
-                store
-                    .set_gravatar_answer(account, &answer)
-                    .map_err(|error| error.to_string())
-            });
+            let kept = store.with_store(|store| store.set_gravatar_answer(account, &answer));
             if let Err(error) = kept {
                 log::warn!("what gravatar.com answered wasn't kept: {error}");
             }
@@ -101,7 +97,7 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let state = self.accounts.iter().find(|state| state.account.id == account);
-        let address = state.ok_or("The account was removed.")?.email();
+        let address = state.ok_or("the account was removed")?.email();
         let png = match picture {
             Some(picture) => Some(Picture::decode(Cursor::new(picture))?.gravatar_png()?),
             None => None,
