@@ -4,12 +4,13 @@
 
 use std::io::{BufReader, Cursor};
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use engine::{
     AccountId, Address, AgentAccess, AgentTool, Agents, Identities, InlineImage, LocalDraft, MailKey,
-    Mailbox, MailboxId, MessageId, Uid, is_format_char,
+    Mailbox, MailboxId, MessageId, Uid, one_line,
 };
 use gpui_kit::{RenderImage, SharedString};
 use mail_mime::{Draft, build_message, display_address, image_texts, shown_address, shown_images};
@@ -19,9 +20,16 @@ use crate::attachments::preview;
 use crate::format;
 use crate::reader::{Body, OpenMessage};
 use crate::texts::paragraph;
+use crate::update::Install;
 
-/// How many logged calls the activity view lists, newest first.
-pub(crate) const ACTIVITY_SHOWN: usize = 100;
+/// How many logged calls `Lately` shows.
+pub(crate) const LATELY: usize = 3;
+/// How many logged calls `Show everything` lists at a time.
+pub(crate) const LOG_PAGE: usize = 50;
+/// The longest a name an agent gave itself is shown.
+const NAME_SHOWN: usize = 40;
+/// The longest a subject or a call's arguments are shown.
+const LINE_SHOWN: usize = 300;
 
 /// A sentence, and the parts of it that stand out.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -360,18 +368,40 @@ pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalF
         .collect()
 }
 
-/// Who asks, for the card's title: the name the agent gave itself, without format characters.
+/// `text`, which an agent wrote, as one line of at most `max` characters of plain text.
+fn plain_line(text: &str, max: usize) -> String {
+    let line = one_line(text);
+    match line.chars().count() > max {
+        true => format!("{}\u{2026}", line.chars().take(max - 1).collect::<String>()),
+        false => line,
+    }
+}
+
+/// Who asks, for the card's title and the strip in Settings: the name the agent gave itself.
 pub fn asker(send: &AgentSend) -> String {
-    let client: String = send
-        .client
-        .trim()
-        .chars()
-        .filter(|&c| !is_format_char(c))
-        .collect();
+    let client = plain_line(&send.client, NAME_SHOWN);
     if client.is_empty() {
-        "An agent".to_owned()
+        text!("agents.an_agent").into()
     } else {
         client
+    }
+}
+
+/// What the strip in Settings says of the send `send` of `draft`, one of `waiting`.
+pub(crate) fn waiting_words(send: &AgentSend, draft: &LocalDraft, waiting: usize) -> String {
+    let mut recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
+    let first = recipients
+        .next()
+        .map(|first| plain_line(&shown_address(first), LINE_SHOWN));
+    let agent = asker(send);
+    let words = match (first, recipients.count()) {
+        (None, _) => text!("agents.waiting.nobody", agent = agent),
+        (Some(to), 0) => text!("agents.waiting.to", agent = agent, to = to),
+        (Some(to), others) => plural!("agents.waiting.to_and", others, agent = agent, to = to),
+    };
+    match waiting {
+        0 | 1 => words.into(),
+        waiting => format!("{words} \u{b7} {}", plural!("agents.waiting.count", waiting)),
     }
 }
 
@@ -402,30 +432,79 @@ pub(crate) struct Activity {
     pub linked: Option<String>,
 }
 
-/// The newest [`ACTIVITY_SHOWN`] calls agents made, each with the draft or send it wrote.
-pub(crate) fn activity(store: &Store) -> Vec<Activity> {
-    store
-        .agent_log(ACTIVITY_SHOWN)
-        .unwrap_or_default()
+/// Some calls of the log, newest first, and where the ones older than them start, if there are any.
+pub(crate) type ActivityPage = (Vec<Activity>, Option<u64>);
+
+/// The newest `limit` calls agents made before the one numbered `before`, or of all, each with
+/// the draft or send it wrote.
+pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> mail_store::Result<ActivityPage> {
+    let mut calls = store.agent_log_before(before, limit + 1)?;
+    let more = calls.len() > limit;
+    calls.truncate(limit);
+    let older = calls.last().filter(|_| more).map(|&(id, _)| id);
+    let lines = calls
         .into_iter()
-        .map(|call| Activity {
+        .map(|(_, call)| Activity {
             linked: linked(store, &call),
             at: call.at,
-            client: call.client.unwrap_or_else(|| text!("agents.log.agent").into()),
-            summary: match call.outcome.as_str() {
-                "ok" => call.arguments,
-                outcome => format!("{} \u{b7} {outcome}", call.arguments),
-            },
-            tool: call.tool,
+            client: plain_line(
+                call.client.as_deref().unwrap_or(&text!("agents.log.agent")),
+                NAME_SHOWN,
+            ),
+            summary: plain_line(
+                &match call.outcome.as_str() {
+                    "ok" => call.arguments,
+                    outcome => format!("{} \u{b7} {outcome}", call.arguments),
+                },
+                LINE_SHOWN,
+            ),
+            tool: plain_line(&call.tool, NAME_SHOWN),
         })
-        .collect()
+        .collect();
+    Ok((lines, older))
+}
+
+/// The program an agent starts to reach Merle installed as `install`, with its own at `exe`:
+/// none for an AppImage, whose `merle-mcp` is only there while the AppImage runs.
+pub(crate) fn connect_command(install: Install, exe: &Path) -> Option<String> {
+    let path = match install {
+        Install::AppImage => return None,
+        // The .deb puts it on the PATH.
+        Install::Deb => return Some("merle-mcp".to_owned()),
+        Install::App | Install::Nsis | Install::Unpackaged => {
+            let windows = exe
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+            exe.with_file_name(if windows { "merle-mcp.exe" } else { "merle-mcp" })
+        }
+    };
+    Some(path.display().to_string())
+}
+
+/// `command` as a terminal takes it, where that isn't the path as it is.
+pub(crate) fn in_a_shell(command: &str) -> Option<String> {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:".contains(c);
+    if command.chars().all(plain) {
+        return None;
+    }
+    // A Windows path can't hold a double quote; anywhere else only single quotes keep all of it.
+    Some(match command.ends_with(".exe") {
+        true => format!("\"{command}\""),
+        false => format!("'{}'", command.replace('\'', r"'\''")),
+    })
+}
+
+/// `command` as a JSON file writes it, where it has to be escaped there.
+pub(crate) fn in_json(command: &str) -> Option<String> {
+    let json = serde_json::Value::from(command).to_string();
+    (json != format!("\"{command}\"")).then_some(json)
 }
 
 fn linked(store: &Store, call: &AgentCall) -> Option<String> {
     let kept = call.draft.and_then(|draft| store.draft(draft).ok().flatten());
     let subject = kept
         .as_ref()
-        .map(|kept| crate::labels::subject(Some(&kept.subject)));
+        .map(|kept| plain_line(&crate::labels::subject(Some(&kept.subject)), LINE_SHOWN));
     if let Some(send) = call.send {
         let state = store.agent_send(send).ok().flatten().map(|send| send.state);
         return Some(send_line(state, subject).into());
@@ -1187,7 +1266,7 @@ mod tests {
             store.log_agent_call(&logged).unwrap();
         }
         in_the_test_language();
-        let calls = activity(&store).into_iter();
+        let calls = activity(&store, None, LOG_PAGE).unwrap().0.into_iter();
         let calls = calls.flat_map(|line| [Some(line.client), line.linked]);
         let states = [Pending, Approved, Returned, Sent, Unconfirmed, Expired, Rejected];
         let sends = states.into_iter().flat_map(|state| {
@@ -1227,7 +1306,12 @@ mod tests {
                 uid: None,
             })
             .unwrap();
-        let linked: Vec<_> = activity(&store).into_iter().map(|line| line.linked).collect();
+        let linked: Vec<_> = activity(&store, None, LOG_PAGE)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|line| line.linked)
+            .collect();
         assert_eq!(
             linked,
             [Some(
@@ -1271,7 +1355,9 @@ mod tests {
         for entry in &logged {
             store.log_agent_call(entry).unwrap();
         }
-        let shown: Vec<(String, String, Option<String>)> = activity(&store)
+        let shown: Vec<(String, String, Option<String>)> = activity(&store, None, LOG_PAGE)
+            .unwrap()
+            .0
             .into_iter()
             .map(|line| (line.tool, line.summary, line.linked))
             .collect();
@@ -1298,6 +1384,50 @@ mod tests {
                     Some("Send \u{201c}Notes from Tuesday\u{201d} waits for your approval".into())
                 ),
                 ("search".into(), r#"{"query":"from:grace review"}"#.into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_command_is_the_one_for_this_install() {
+        let at = |install, exe: &str| connect_command(install, Path::new(exe));
+        let said = [
+            at(Install::AppImage, "/tmp/.mount_Merle/usr/bin/merle"),
+            at(Install::Deb, "/usr/bin/merle"),
+            at(Install::App, "/Applications/Merle.app/Contents/MacOS/merle"),
+            at(Install::Nsis, "C:/Program Files/Merle/merle.exe"),
+            at(Install::Unpackaged, "/work/target/debug/merle"),
+        ];
+        assert_eq!(
+            said.each_ref().map(Option::as_deref),
+            [
+                None,
+                Some("merle-mcp"),
+                Some("/Applications/Merle.app/Contents/MacOS/merle-mcp"),
+                Some("C:/Program Files/Merle/merle-mcp.exe"),
+                Some("/work/target/debug/merle-mcp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_is_quoted_for_a_terminal_and_escaped_for_json_only_where_it_must_be() {
+        let paths = [
+            "merle-mcp",
+            "/Users/Ada Byron/merle-mcp",
+            "/home/o'neil/$x/merle-mcp",
+            r"C:\Users\First Last\Merle\merle-mcp.exe",
+        ];
+        assert_eq!(
+            paths.map(|path| (in_a_shell(path), in_json(path))),
+            [
+                (None, None),
+                (Some("'/Users/Ada Byron/merle-mcp'".to_owned()), None),
+                (Some(r"'/home/o'\''neil/$x/merle-mcp'".to_owned()), None),
+                (
+                    Some(r#""C:\Users\First Last\Merle\merle-mcp.exe""#.to_owned()),
+                    Some(r#""C:\\Users\\First Last\\Merle\\merle-mcp.exe""#.to_owned()),
+                ),
             ]
         );
     }
