@@ -84,11 +84,8 @@ screenshot appearance-dusk.png
 appearance light
 # A click in the middle of the slider picks Larger; the arrow keys step it.
 click text-size
-expect-label text-size Text size: Larger
 key left
-expect-label text-size Text size: Default
 key right
-expect-label text-size Text size: Larger
 screenshot appearance-larger.png
 key left
 click appearance-light

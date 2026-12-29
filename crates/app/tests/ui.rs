@@ -3014,6 +3014,7 @@ async fn show_keys_on_buttons_changes_the_open_window_at_once(cx: &mut TestAppCo
         (kept, texts_in(cx, *window, "search").contains(&"/".to_owned()))
     };
     let before = state(cx);
+    scroll_appearance_to_end(cx, *window);
     click(cx, *window, "show-keys");
     let on = state(cx);
     click(cx, *window, "show-keys");
@@ -3344,6 +3345,16 @@ async fn sent_lists_who_each_message_went_to(cx: &mut TestAppContext) {
     assert!(label.contains("Grace Hopper"), "{label}");
 }
 
+/// Appearance's last choices stand under the fold at the usual window size.
+fn scroll_appearance_to_end(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+        window.scroll("settings-view/Appearance", down, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
 fn kept_settings(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> engine::Settings {
     cx.update(|cx| inbox.read(cx).mail().read(cx).store().settings().unwrap())
 }
@@ -3449,7 +3460,17 @@ async fn the_text_size_changes_every_view_at_once_and_is_kept(cx: &mut TestAppCo
 
     // A restart: the same profile opens again, in an app that draws at the usual size until then.
     cx.update(|cx| app::theme::apply(&engine::Settings::default(), cx));
-    let profile = Profile::scratch(opened.directory.path());
+    // The first run still holds its profile, so the second opens a copy of what it left on disk.
+    let copy = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(opened.directory.path()).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if entry.file_type().unwrap().is_file() && !name.ends_with(".lock") && !name.ends_with("-shm") {
+            std::fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+        }
+    }
+    let profile = Profile::scratch(copy.path());
     let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -3475,7 +3496,16 @@ async fn the_text_size_slider_says_its_step_and_the_arrow_keys_move_it(cx: &mut 
     press(cx, *window, "ctrl-,");
     click_area(cx, *window, "Appearance");
     let said = |cx: &mut TestAppContext| {
-        let slider = find_in(cx, *window, "text-size").and_then(|slider| slider.label().map(str::to_owned));
+        let slider = cx
+            .update_window(*window, |_, window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|node| {
+                        node.role() == Some(Role::Slider) && node.path().contains(&"text-size".into())
+                    })
+                    .and_then(|node| node.label().map(str::to_owned))
+            })
+            .unwrap();
         (slider.unwrap_or_default(), kept_settings(cx, inbox).text_size)
     };
     let mut steps = vec![said(cx)];
@@ -3507,6 +3537,7 @@ async fn show_keys_on_buttons_is_the_setting_the_keys_are_shown_by(cx: &mut Test
     let before = compose_names_its_key(cx);
     press(cx, *window, "ctrl-,");
     click_area(cx, *window, "Appearance");
+    scroll_appearance_to_end(cx, *window);
     click(cx, *window, "show-keys");
     let kept = kept_settings(cx, inbox).show_keys;
     press(cx, *window, "escape");
@@ -3524,13 +3555,14 @@ async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAp
     })
     .await;
     resize(cx, *window, 900., 700.);
-    let past = |cx: &mut TestAppContext| -> Vec<Bounds<gpui_kit::Pixels>> {
+    // Each with its path, so that a failure says what reaches past.
+    let past = |cx: &mut TestAppContext| -> Vec<(Vec<ElementId>, Bounds<gpui_kit::Pixels>)> {
         settle(cx, *window);
         cx.update_window(*window, |_, window, _| {
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
-                .map(|element| element.bounds())
-                .filter(|bounds| bounds.origin.x < px(900.) && bounds.right() > px(900.5))
+                .map(|element| (element.path().to_vec(), element.bounds()))
+                .filter(|(_, bounds)| bounds.origin.x < px(900.) && bounds.right() > px(900.5))
                 .collect()
         })
         .unwrap()

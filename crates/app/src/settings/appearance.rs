@@ -6,8 +6,8 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Axis, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, base, div, prelude::FluentBuilder as _,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, base, div,
+    prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
@@ -212,7 +212,6 @@ impl SettingsScreen {
                         h_flex()
                             .id("text-size")
                             .test_support()
-                            .aria_label(label.clone())
                             .flex_1()
                             .min_w_0()
                             .child(Slider::new(&self.text_size).accessibility_label(label)),

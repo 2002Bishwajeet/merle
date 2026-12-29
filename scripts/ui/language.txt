@@ -27,6 +27,7 @@ expect-label settings-title [Åppééååŕååñçéé]
 screenshot language-02-settings-appearance-dark.png
 appearance light
 screenshot language-02-settings-appearance-light.png
+scroll settings-view/Appearance 900
 click language
 wait 300
 expect language-system
@@ -72,10 +73,12 @@ wait-idle
 screenshot language-10-about-light.png
 click settings/Appearance
 wait 300
+scroll settings-view/Appearance 900
 click language
 wait 300
 click language-system
 wait 300
+scroll settings-view/Appearance -900
 expect-label settings-title Appearance
 key escape
 wait 300

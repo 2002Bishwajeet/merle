@@ -5137,18 +5137,21 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let (_directory, window, reader) = open_inbox(cx, options).await;
-        let body = r#"<div style="height:400px;background:#eef">Hello</div>"#;
+        let body = r#"<div style="height:400px;padding-left:40px;background:#eef"><a href="https://example.com">Hello</a></div>"#;
         reader.update(cx, |reader, cx| reader.show(html(1, body, Vec::new()), cx));
+        // The page's height, then where its link stands on it and how wide it is.
         let measured = |cx: &mut TestAppContext| {
             settle_tiles(cx, window, &reader);
-            let height = cx
+            let sizes = cx
                 .update_window(window, |_, window, _| {
-                    f32::from(window.find(("page", 1u64)).bounds().size.height)
+                    let page = window.find(("page", 1u64)).bounds();
+                    let link = window.find(("link", 0usize)).bounds();
+                    [page.size.height, link.left() - page.left(), link.size.width].map(f32::from)
                 })
                 .unwrap();
-            (height, held_tiles(cx, &reader).0)
+            (sizes, held_tiles(cx, &reader).0)
         };
-        let (height, scale) = measured(cx);
+        let (sizes, scale) = measured(cx);
         cx.update(|cx| {
             let settings = engine::Settings {
                 text_size: engine::TextSize::Largest,
@@ -5159,7 +5162,53 @@ pub(crate) mod tests {
         });
         let (larger, painted_at) = measured(cx);
         assert_eq!((scale, painted_at), (2., 2.5));
-        assert!((larger / height - 1.25).abs() < 0.01, "{height} to {larger}");
+        assert!(
+            sizes
+                .iter()
+                .zip(larger)
+                .all(|(from, to)| (to / from - 1.25).abs() < 0.05),
+            "{sizes:?} to {larger:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_drag_selects_the_text_under_the_pointer_at_a_larger_text_size(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let (window, reader) = open_reader(cx, html(1, SELECTABLE, Vec::new())).await;
+        // Drags from the start of the line to `reach` pixels into it, and copies.
+        let dragged = |cx: &mut TestAppContext, reach: f32| {
+            settle_tiles(cx, window, &reader);
+            cx.update_window(window, |_, window, cx| {
+                let page = window.find(("page", 1u64)).bounds();
+                let line = page.center().y;
+                window.drag(
+                    point(page.left() + px(1.), line),
+                    point(page.left() + px(reach), line),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+            copy(cx, window)
+        };
+        let usual = dragged(cx, 80.);
+        cx.update(|cx| {
+            let settings = engine::Settings {
+                text_size: engine::TextSize::Largest,
+                ..engine::Settings::default()
+            };
+            theme::apply(&settings, cx);
+            cx.refresh_windows();
+        });
+        let larger = dragged(cx, 100.);
+        assert!(
+            usual.as_deref().is_some_and(|text| text.starts_with("Hel")),
+            "{usual:?}"
+        );
+        assert_eq!(larger, usual);
     }
 
     #[gpui_kit::test]

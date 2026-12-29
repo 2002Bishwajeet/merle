@@ -1080,6 +1080,7 @@ impl Onboarding {
                     .child(
                         div()
                             .id("onboarding-scroll")
+                            .test_support()
                             .flex_1()
                             .min_h_0()
                             .w_full()
