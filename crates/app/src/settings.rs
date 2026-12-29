@@ -15,6 +15,7 @@ mod identities;
 mod inbox;
 mod notifications;
 mod own_keys;
+mod preview;
 mod rules;
 
 use std::collections::HashMap;
@@ -39,6 +40,7 @@ use crate::account_trouble::Fix;
 use crate::mail::Mail;
 use crate::openpgp::ContactKey;
 use crate::reasons::said;
+use crate::spelling::Languages;
 use crate::texts;
 use crate::theme;
 
@@ -247,6 +249,8 @@ pub struct SettingsScreen {
     /// What `Show how…` shows in Agents, once pressed: the command, or none for this install.
     connect: Option<Option<SharedString>>,
     category_names: Vec<(Category, Entity<InputState>)>,
+    /// What spelling can be checked in.
+    languages: Languages,
     /// The language the names were last written in.
     language: Option<String>,
     text_size: Entity<SliderState>,
@@ -342,6 +346,7 @@ impl SettingsScreen {
             log: agents::Log::default(),
             connect: None,
             category_names,
+            languages: Languages::default(),
             text_size,
             text_size_shown: size,
             about: None,
@@ -378,6 +383,9 @@ impl SettingsScreen {
             Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
             _ => None,
         };
+        if area == Area::Compose {
+            self.load_languages(cx);
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -561,28 +569,37 @@ impl Render for SettingsScreen {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let title = self.area.label();
-        let (side, top) = theme::settings_inset(theme::one_pane(window));
-        view.px(side)
-            .pt(top)
-            .pb(side)
-            .child(
-                v_flex()
-                    .id("settings-column")
-                    .test_support()
-                    .w_full()
-                    // The mail window beside Appearance's choices is #673.
-                    .max_w(match self.area {
-                        Area::Appearance if !theme::one_pane(window) => theme::appearance_width(),
-                        _ => theme::settings_width(),
-                    })
-                    .child(
-                        div()
-                            .pb(space.xl)
-                            .child(view_title(title, self.saved.is_some(), cx)),
-                    )
-                    .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
-            )
-            .into_any_element()
+        let narrow = theme::one_pane(window);
+        let picture = (self.area == Area::Appearance)
+            .then(|| preview::mail_picture(self.mail.read(cx).settings(), narrow, cx));
+        let (over, beside) = if narrow { (picture, None) } else { (None, picture) };
+        let (side, top) = theme::settings_inset(narrow);
+        let view = view.px(side).pt(top).pb(side).child(
+            v_flex()
+                .id("settings-column")
+                .test_support()
+                .w_full()
+                .max_w(match self.area {
+                    Area::Appearance if !narrow => theme::appearance_width(),
+                    _ => theme::settings_width(),
+                })
+                .child(
+                    div()
+                        .pb(space.xl)
+                        .child(view_title(title, self.saved.is_some(), cx)),
+                )
+                .children(over.map(|picture| div().pb(space.xl).child(picture)))
+                .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
+        );
+        match beside {
+            Some(picture) => div()
+                .relative()
+                .size_full()
+                .child(view)
+                .child(picture)
+                .into_any_element(),
+            None => view.into_any_element(),
+        }
     }
 }
 
@@ -1628,6 +1645,20 @@ mod tests {
             ]
             .map(|said| (Some(Role::Cell), said.to_owned()))
         );
+    }
+
+    /// Elsewhere the system's own checker answers.
+    #[cfg(target_os = "linux")]
+    #[gpui_kit::test]
+    async fn compose_names_the_dictionary_that_is_missing(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Compose, cx);
+        let missing = opened.says("spell-check-note", cx).unwrap();
+        assert!(missing.contains("no English dictionary"), "{missing}");
+        opened.click("spell-check", cx);
+        opened.click("spell-check-off", cx);
+        let off = opened.says("spell-check-note", cx).unwrap();
+        assert!(!off.contains("no English dictionary"), "{off}");
     }
 
     #[gpui_kit::test]

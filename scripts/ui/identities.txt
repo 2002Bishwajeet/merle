@@ -25,6 +25,7 @@ key ctrl-a
 type ada@work.example
 click identity-signature
 type Ada Lovelace, Analytical Engines Ltd
+scroll settings-view/Compose 400
 click finish-identity
 wait-idle
 expect identity-ada@work.example

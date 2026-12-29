@@ -263,8 +263,8 @@ jobs:
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@../comment.md >/dev/null
           else gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file ../comment.md; fi
 
-  # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. A red job stops the lander,
-  # which merges only when every check is green.
+  # macOS and Windows: the app must build, their spell checkers must answer it, and the platform-neutral crates' tests
+  # must pass. A red job stops the lander, which merges only when every check is green.
   platforms:
     name: platforms (${{ matrix.os }})
     strategy:
@@ -307,6 +307,11 @@ jobs:
       - name: Build the app
         if: steps.scope.outputs.run == 'true'
         run: cargo build -p app --locked
+      # The app's own tests run on Linux, which has neither system's spell checker.
+      - name: Ask the system's spell checker
+        if: steps.scope.outputs.run == 'true'
+        timeout-minutes: 5
+        run: cargo run -p app --locked -- --check-spelling
       - name: Test the platform-neutral crates
         if: steps.scope.outputs.run == 'true'
         # perf_* budgets are set for the Linux test job; shared macOS and Windows runners miss them without a regression.

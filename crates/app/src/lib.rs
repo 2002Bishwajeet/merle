@@ -52,6 +52,7 @@ pub mod reopen;
 pub mod settings;
 pub mod setup;
 pub mod smime;
+mod spelling;
 pub mod theme;
 mod thread_list;
 mod thumbnail;
@@ -82,6 +83,8 @@ pub use reader::{
     Body, BodyView, NO_SELECTION, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader,
     ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
+#[cfg(debug_assertions)]
+pub use spelling::check_system_spelling;
 
 /// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
 /// bar. Call once after `gpui_kit::init`.

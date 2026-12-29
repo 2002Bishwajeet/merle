@@ -45,6 +45,7 @@ play() {
   (cd "$out" && GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" <"$1") || { echo "FAIL ${1##*/}"; fail=1; }
 }
 for flow in "$PWD"/scripts/ui/*.txt; do play "$flow"; done
+DICPATH=$PWD/scripts/ui/spelling LC_ALL=en_US.UTF-8 play "$PWD/scripts/ui/spelling/spelling.txt"
 root=$PWD; mkdir -p "$out/900x700"
 (cd "$out/900x700" && GPUI_KIT_DRIVER_SIZE=900x700 GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" <"$root/scripts/ui/onboarding.txt") ||
   { echo "FAIL onboarding.txt at 900x700"; fail=1; }
