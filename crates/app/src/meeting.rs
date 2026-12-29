@@ -105,20 +105,18 @@ impl Card {
         }
         let current = changed.is_none();
         let open = !cancelled && current;
-        if let Some(refusal) = refusal.as_ref().filter(|_| open) {
-            notes.push(refusal.clone());
-        }
+        notes.extend(refusal.clone().filter(|_| open));
         let answers = organizer.filter(|_| open && refusal.is_none()).map(|organizer| {
             let to = address_of(organizer);
-            let given = known
+            let answered = known
                 .answer
                 .map(|(answer, sequence)| (answer, sequence < invitation.sequence));
-            let goes = match given {
+            let goes = match answered {
                 Some((_, false)) => text!("meeting.new_goes_to", address = to),
                 _ => text!("meeting.goes_to", address = to),
             };
-            match given {
-                Some((answer, changed)) => paragraph(&[self::given(answer, changed), goes]).into(),
+            match answered {
+                Some((answer, changed)) => paragraph(&[given(answer, changed), goes]).into(),
                 None => goes,
             }
         });

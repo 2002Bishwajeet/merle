@@ -641,7 +641,6 @@ impl Reader {
             current.subject = message.subject;
             current.sender = message.sender;
             current.recipients = message.recipients;
-            // The chip stays, or stays away, as the message was opened.
             if !current.folder.is_empty() && !message.folder.is_empty() {
                 current.folder = message.folder;
             }
