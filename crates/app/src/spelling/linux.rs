@@ -250,7 +250,8 @@ pub(crate) mod tests {
         dictionary(directory.path(), "en_US", b"SET UTF-8\n", b"1\ndoesn't\n");
         DICTIONARIES.set(directory.path().to_owned()).unwrap();
         let english = Dictionary::open(Some("en_US")).await.unwrap();
-        assert_eq!(english.misspelt("doesn\u{2019}t dosen\u{2019}t").await, [10..19]);
+        let misspelt = english.misspelt("doesn\u{2019}t dosen\u{2019}t").await;
+        assert_eq!(misspelt, vec![10..19]);
         assert_eq!(english.suggestions("dosen\u{2019}t").await, ["doesn't"]);
     }
 
