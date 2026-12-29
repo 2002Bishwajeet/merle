@@ -192,9 +192,9 @@ def noted(key, notes):
 
 
 def needs_note(text):
-    """A single word, or one that begins as if inside a sentence, can mean several things."""
-    letters = re.search(r"[^\W\d_]", re.sub(r"%\{\w+\}", "", text))
-    return bool(letters) and (" " not in text or text[0].islower())
+    """One or two words, or a text that begins as if inside a sentence, can mean several things: "All sent"."""
+    text = re.sub(r"%\{\w+\}", "", text)
+    return len(re.findall(r"[^\W\d_][\w'’-]*", text)) <= 2 or text[0].islower()
 
 
 def check(crate):

@@ -31,7 +31,7 @@ texts='{
   "mail.count.other": "%{count} messages",
   "mail.sent_to": "Sent to %{name}"
 }'
-notes='{"placeholders": {"count": "A number.", "name": "A person."}, "texts": {"day": "A day of the week.", "language": "A language."}}'
+notes='{"placeholders": {"count": "A number.", "name": "A person."}, "texts": {"day": "A day of the week.", "language": "A language.", "mail": "About mail."}}'
 # expect <name> <exit> <words the output must contain> <source> <catalogue> <notes>
 expect() {
   local name=$1 want=$2 words=$3 out code
@@ -57,6 +57,7 @@ expect "a value without a place" 1 "mail.sent_to has {'name'}" "${screen/name = 
 expect "a text nothing asks for" 1 "nothing asks for mail.sent_to" "${screen/text!(\"mail.sent_to\", name = \"ada\")/subject()}" "$texts" "$notes"
 expect "a catalogue out of order" 1 "sort it by key" "$screen" "${texts/day.1/night.1}" "$notes"
 expect "a word without a note" 1 "say what day.1 ('Monday') means" "$screen" "$texts" "${notes/\"day\": \"A day of the week.\", /}"
+expect "two words without a note" 1 "say what mail.sent_to ('Sent to %{name}') means" "$screen" "$texts" "${notes/, \"mail\": \"About mail.\"/}"
 expect "a placeholder without a note" 1 "say what %{name} stands for" "$screen" "$texts" "${notes/, \"name\": \"A person.\"/}"
 expect "a note without a text" 1 "there is no text night" "$screen" "$texts" "${notes/\"day\": /\"night\": \"A night.\", \"day\": }"
 exit $fail
