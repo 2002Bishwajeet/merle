@@ -1818,6 +1818,12 @@ impl Inbox {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
+    pub(crate) fn decline_photo(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        if let Err(error) = self.mail.update(cx, |mail, cx| mail.decline_photo(account, cx)) {
+            log::warn!("can't keep the no to a photo: {error}");
+        }
+    }
+
     /// Opens the dialog that imports the mail in `paths`, or asks where it is.
     fn import_mail(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let opener = match (self.setup(), &self.settings) {
