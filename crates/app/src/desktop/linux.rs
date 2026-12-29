@@ -1,11 +1,20 @@
-//! Notifications over the XDG notification service with notify-rust, and the tray icon over
-//! StatusNotifierItem with ksni.
+//! Notifications over the XDG notification service with notify-rust, the tray icon over
+//! StatusNotifierItem with ksni, and the print dialog of the desktop portal with ashpd.
 
+use std::fs::{File, Permissions};
+use std::io::{Seek as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
+
+use ashpd::WindowIdentifier;
+use ashpd::desktop::ResponseError;
+use ashpd::desktop::print::{PrintOptions, PrintProxy};
 use async_channel::Sender;
-use gpui_kit::App;
+use gpui_kit::{App, AppContext as _, Task, Window};
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Category, ToolTip, TrayMethods as _};
+use mail_render::{Bytes, Sheet};
 use notify_rust::{Hint, Notification};
+use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle};
 
 use super::{Desktop, Notice, Request, TrayState, unread_label, update_tray};
 
@@ -71,6 +80,57 @@ pub(super) async fn close(ids: Vec<u32>) {
             log::warn!("can't close notification {id}: {error}");
         }
     }
+}
+
+/// The paper of the first of these that is set, as the C library reads them.
+pub(super) fn paper() -> Sheet {
+    let locale = ["LC_ALL", "LC_PAPER", "LANG"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|locale| !locale.is_empty());
+    crate::print::paper_of(&locale.unwrap_or_default())
+}
+
+/// Has the desktop portal ask how to print `pdf`, over `window`, and print it.
+pub(super) fn print(title: String, pdf: Bytes, window: &Window, cx: &mut App) -> Task<Result<(), String>> {
+    let writing = cx.background_spawn(async move { unnamed_file(&pdf) });
+    window.spawn(cx, async move |cx| {
+        let file = writing.await.map_err(|error| error.to_string())?;
+        // Read right before they are used, as they are gone with the window.
+        let handles = cx.update(|window, _| {
+            let shown = HasWindowHandle::window_handle(window).ok()?.as_raw();
+            Some((shown, window.display_handle().ok()?.as_raw()))
+        });
+        let parent = match handles.ok().flatten() {
+            Some((window, display)) => WindowIdentifier::from_raw_handle(&window, Some(&display)).await,
+            None => None,
+        };
+        let answer = async {
+            let portal = PrintProxy::new().await?;
+            let options = PrintOptions::default().set_modal(true);
+            portal
+                .print(parent.as_ref(), &title, &file, options)
+                .await?
+                .response()
+        };
+        match answer.await {
+            Ok(()) | Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(()),
+            Err(ashpd::Error::PortalNotFound(_)) => {
+                Err("this desktop has no print dialog. Save it as a PDF and print that".to_owned())
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    })
+}
+
+/// A file with `content` that only this user can read and that has no name, so it is gone once the
+/// last program that reads it closes it.
+fn unnamed_file(content: &[u8]) -> std::io::Result<File> {
+    let mut file = tempfile::tempfile()?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.write_all(content)?;
+    file.rewind()?;
+    Ok(file)
 }
 
 /// The tray icon: the unread count, and a menu to open the app, mute it, or quit.
@@ -178,7 +238,22 @@ impl ksni::Tray for Tray {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+
     use super::*;
+
+    #[test]
+    fn the_file_the_print_dialog_gets_is_private_and_has_no_name() {
+        let mut file = unnamed_file(b"%PDF").unwrap();
+        let about = file.metadata().unwrap();
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).unwrap();
+        assert_eq!(
+            (about.mode() & 0o077, about.nlink(), content),
+            (0, 0, b"%PDF".to_vec())
+        );
+    }
 
     #[test]
     fn the_tooltip_counts_unread_mail() {

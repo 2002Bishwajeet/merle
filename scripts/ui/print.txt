@@ -1,0 +1,61 @@
+# Printing (#828), light and dark: the toolbar's More menu for one message and for a conversation, the
+# palette's commands, and the question before an encrypted message is printed or saved. Nothing goes to a
+# printer or a file: the question is called off each time.
+seed 12
+own-key backed-up
+wait-idle
+appearance light
+click message-options
+wait 500
+screenshot print-01-message-light.png
+appearance dark
+screenshot print-01-message-dark.png
+key escape
+wait 500
+key j 5
+wait-idle
+expect-label message-body Re: Build 11
+click message-options
+wait 500
+screenshot print-02-conversation-dark.png
+appearance light
+screenshot print-02-conversation-light.png
+key escape
+wait 500
+key ctrl-k
+type print
+wait 500
+expect dialog
+screenshot print-03-palette-light.png
+appearance dark
+screenshot print-03-palette-dark.png
+key escape
+key escape
+wait 500
+deliver encrypted
+key k 6
+wait-idle
+expect-label message-body The spare key
+key ctrl-p
+wait-idle
+wait 500
+expect dialog
+screenshot print-04-encrypted-dark.png
+appearance light
+screenshot print-04-encrypted-light.png
+key escape
+wait 500
+expect-gone dialog
+click message-options
+wait 500
+key down 2
+key enter
+wait-idle
+wait 500
+expect dialog
+screenshot print-05-encrypted-pdf-light.png
+appearance dark
+screenshot print-05-encrypted-pdf-dark.png
+key escape
+wait 500
+expect-gone dialog

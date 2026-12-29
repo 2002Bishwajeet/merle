@@ -480,7 +480,7 @@ impl NetProvider for RemoteNet {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
     use std::sync::TryLockError;
@@ -495,7 +495,7 @@ mod tests {
     use crate::tests::{painted, pixel};
     use crate::{FailedRemote, Page, REMOTE_TIMEOUT, Remote, Session, Tile, open};
 
-    const GREEN_PNG: [u8; 69] = [
+    pub(crate) const GREEN_PNG: [u8; 69] = [
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
         0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00,
         0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x68, 0x60, 0x00, 0x00, 0x01, 0x04,
@@ -504,13 +504,13 @@ mod tests {
     ];
 
     #[derive(Default)]
-    struct Requests {
-        served: AtomicUsize,
+    pub(crate) struct Requests {
+        pub(crate) served: AtomicUsize,
         open: AtomicUsize,
         peak: AtomicUsize,
     }
 
-    fn image_server(png: &[u8], delay: Duration) -> (String, Arc<Requests>) {
+    pub(crate) fn image_server(png: &[u8], delay: Duration) -> (String, Arc<Requests>) {
         let png = png.to_vec();
         let (origin, requests) = server(delay, move |_, _| png.clone());
         (format!("{origin}/pixel.png"), requests)

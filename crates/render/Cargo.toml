@@ -20,10 +20,16 @@ engine = { path = "../engine" }
 htmd = "0.7"
 # Blitz leaves the image formats to the embedder.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Writes the PDF a message is printed as; `raster-images` for its pictures.
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 mail-mime = { path = "../mime" }
 parley = { version = "0.14", default-features = false }
 peniko = "0.6"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+# Reads the text and the pages back from a printed PDF.
+lopdf = { version = "0.48", default-features = false }
 
 [lints]
 workspace = true

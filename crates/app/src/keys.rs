@@ -23,6 +23,7 @@ pub(crate) const FIND: &str = command!("f");
 pub(crate) const SETTINGS: &str = command!(",");
 /// Apple Mail's Get New Mail.
 pub(crate) const CHECK_MAIL: &str = command!("shift-n");
+pub(crate) const PRINT: &str = command!("p");
 pub(crate) const APPROVE: &str = command!("shift-enter");
 pub(crate) const REJECT: &str = command!("shift-backspace");
 pub(crate) const UNDO: &str = command!("z");
@@ -49,7 +50,7 @@ pub(crate) const HIDE: &str = "cmd-h";
 pub(crate) const QUIT: &str = "cmd-q";
 
 #[cfg(test)]
-const TABLE: [&str; 24] = [
+const TABLE: [&str; 25] = [
     PALETTE,
     SERVER_SEARCH,
     COPY,
@@ -57,6 +58,7 @@ const TABLE: [&str; 24] = [
     FIND,
     SETTINGS,
     CHECK_MAIL,
+    PRINT,
     APPROVE,
     REJECT,
     UNDO,
