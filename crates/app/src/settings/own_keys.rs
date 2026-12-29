@@ -32,25 +32,21 @@ use super::controls::{
 use crate::assets::KEY_WAVES_PATH;
 use crate::attachments::download_dir;
 use crate::components::{Avatar, error_line, muted_line, small_button};
-use crate::dates;
+use crate::format;
 use crate::openpgp::{self, Certified, KeyState, KeyStep, OwnKeys};
 use crate::photo::Photo;
+use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// Where [`KeysNote`]s about reading the keys go.
 pub(super) const OWN_KEYS: &str = "own-keys";
 
-const NO_KEY: &str =
-    "With a key, people can send you mail only you can read, and check that yours is from you.";
-const ANY_PROVIDER: &str = "It works with every provider, Gmail too, because Merle encrypts the mail itself. The \
-                            sender, the recipients, the time and the subject stay readable to your provider.";
-
 /// How long a key can be made to last from now, in years, or for ever.
-const LASTS: [(Option<i64>, &str, &str); 4] = [
-    (Some(1), "one", "One year"),
-    (Some(2), "two", "Two years"),
-    (Some(5), "five", "Five years"),
-    (None, "never", "Never expires"),
+const LASTS: [(Option<i64>, &str); 4] = [
+    (Some(1), "one"),
+    (Some(2), "two"),
+    (Some(5), "five"),
+    (None, "never"),
 ];
 /// The one of [`LASTS`] that `Extend for two years` takes, and that is chosen at first.
 const TWO_YEARS: usize = 1;
@@ -241,10 +237,10 @@ impl SettingsScreen {
         let (side, top) = theme::key_card_padding();
         let (waves_top, waves_width, waves_height) = theme::key_waves();
         let fingerprint = key.fingerprint();
-        let backup = self
-            .backups
-            .get(&fingerprint)
-            .map_or_else(|| "None yet".to_owned(), |at| dates::date(*at, now, &zone));
+        let backup = self.backups.get(&fingerprint).map_or_else(
+            || text!("keys.no_backup_yet").to_string(),
+            |at| format::date(*at, now, &zone),
+        );
         let expires = own
             .state
             .ends()
@@ -254,10 +250,13 @@ impl SettingsScreen {
                     .chain(key.signs_until(now))
                     .min()
             })
-            .map_or_else(|| "Never".to_owned(), |at| dates::full_date(at, &zone));
+            .map_or_else(
+                || text!("keys.never_expires_field").to_string(),
+                |at| format::full_date(at, &zone),
+            );
         let name = own.owner.as_ref().and_then(|owner| owner.name.clone());
         let email = key.emails().join(", ");
-        let field = |id: &'static str, name: &'static str, value: String| {
+        let field = |id: &'static str, name: SharedString, value: String| {
             v_flex()
                 .id(id)
                 .role(Role::Group)
@@ -319,7 +318,7 @@ impl SettingsScreen {
                                 h_flex()
                                     .id("key-state")
                                     .role(Role::Group)
-                                    .aria_label(words)
+                                    .aria_label(words.clone())
                                     .test_support()
                                     .flex_none()
                                     .gap(space.xs)
@@ -334,7 +333,7 @@ impl SettingsScreen {
                             div()
                                 .id("key-fingerprint")
                                 .role(Role::Group)
-                                .aria_label(format!("Fingerprint {}", spaced(&fingerprint.0)))
+                                .aria_label(text!("keys.fingerprint", fingerprint = spaced(&fingerprint.0)))
                                 .test_support()
                                 .cursor_text()
                                 .font_family(theme.mono_font_family.clone())
@@ -351,11 +350,11 @@ impl SettingsScreen {
                             .gap(space.lg)
                             .child(field(
                                 "key-created",
-                                "Created",
-                                dates::full_date(key.created(), &zone),
+                                text!("keys.created"),
+                                format::full_date(key.created(), &zone),
                             ))
-                            .child(field("key-expires", "Expires", expires))
-                            .child(field("key-backup", "Backup", backup)),
+                            .child(field("key-expires", text!("keys.expires"), expires))
+                            .child(field("key-backup", text!("keys.backup"), backup)),
                     ),
             )
     }
@@ -365,7 +364,7 @@ impl SettingsScreen {
         let space = cx.theme().spacing_tokens();
         let (id, called) = (&own.id, &own.called);
         let next = own.state.next();
-        let button = |action: &str, label: &'static str, icon: Option<IconName>, first: bool| {
+        let button = |action: &str, label: SharedString, icon: Option<IconName>, first: bool| {
             let id = format!("{action}-key-{called}");
             let button = match first {
                 true => first_button(id, label, cx),
@@ -379,14 +378,19 @@ impl SettingsScreen {
             .filter(|_| next == Some(KeyStep::Create) || matches!(own.state, KeyState::Certificate(_)));
         let create = create.map(|owner| {
             let id = id.clone();
-            button("generate", "Create a key", None, next == Some(KeyStep::Create))
-                .on_click(cx.listener(move |this, _, window, cx| this.create_key(&id, &owner, window, cx)))
+            button(
+                "generate",
+                text!("keys.create"),
+                None,
+                next == Some(KeyStep::Create),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.create_key(&id, &owner, window, cx)))
         });
         let buttons = h_flex().flex_wrap().gap(space.sm).children(create);
         let Some(key) = own.key else {
             return buttons.children(own.owner.clone().map(|owner| {
                 let id = id.clone();
-                button("bring", "Use my own key\u{2026}", None, false).on_click(cx.listener(
+                button("bring", text!("keys.use_own"), None, false).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.ask_for_key(&id, Some(owner.email.clone()), window, cx);
                     },
@@ -395,13 +399,13 @@ impl SettingsScreen {
         };
         let extend = (next == Some(KeyStep::Extend)).then(|| {
             let (id, fingerprint) = (id.clone(), key.fingerprint());
-            button("extend", "Extend for two years", None, true).on_click(cx.listener(
+            button("extend", text!("keys.extend"), None, true).on_click(cx.listener(
                 move |this, _, window, cx| this.set_expiry(&id, &fingerprint, TWO_YEARS, window, cx),
             ))
         });
         let back_up = match self.backups.contains_key(&key.fingerprint()) {
-            true => "Back up again\u{2026}",
-            false => "Back up\u{2026}",
+            true => text!("keys.back_up_again"),
+            false => text!("keys.back_up"),
         };
         let (backed_up, copied) = ((id.clone(), key.clone()), (id.clone(), key.clone()));
         buttons
@@ -419,10 +423,10 @@ impl SettingsScreen {
                 })),
             )
             .child(
-                button("copy", "Copy public key", Some(IconName::Copy), false).on_click(cx.listener(
+                button("copy", text!("keys.copy"), Some(IconName::Copy), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         let (id, key) = &copied;
-                        this.copy(id, key.to_armored().map_err(|error| error.to_string()), cx);
+                        this.copy(id, key.to_armored().map_err(said), cx);
                     },
                 )),
             )
@@ -431,7 +435,7 @@ impl SettingsScreen {
 
     fn key_form(&self, form: &KeyForm, cx: &Context<Self>) -> Div {
         let working = self.key_work.is_some();
-        let while_working = |words: &'static str| working.then_some(words);
+        let while_working = |words: SharedString| working.then_some(words);
         let secret = |id: &'static str, input: &Entity<InputState>| {
             div().id(id).test_support().w_full().child(
                 Input::new(input)
@@ -440,25 +444,32 @@ impl SettingsScreen {
             )
         };
         let (named, busy) = match &form.asks {
-            Asks::BackUp { .. } => (("export", "Save\u{2026}"), while_working("Saving\u{2026}")),
-            Asks::Import { .. } => (("import", "Import"), while_working("Importing\u{2026}")),
-            Asks::Expiry { .. } => (("expiry", "Set expiry"), while_working("Setting\u{2026}")),
+            Asks::BackUp { .. } => (
+                ("export", text!("keys.save")),
+                while_working(text!("keys.saving")),
+            ),
+            Asks::Import { .. } => (
+                ("import", text!("keys.import_button")),
+                while_working(text!("keys.importing")),
+            ),
+            Asks::Expiry { .. } => (
+                ("expiry", text!("keys.set_expiry")),
+                while_working(text!("keys.setting")),
+            ),
         };
         let asked = v_flex().w_full().gap(cx.theme().spacing_tokens().lg);
         let asked = match &form.asks {
-            Asks::BackUp { passphrase, again, .. } => asked
-                .child(muted_line(
-                    "Anyone with the file and its passphrase can read your mail and sign as you. Merle doesn't \
-                     keep the passphrase, and the file can't be opened without it.",
-                    cx,
-                ))
+            Asks::BackUp {
+                passphrase, again, ..
+            } => asked
+                .child(muted_line(text!("keys.back_up_note"), cx))
                 .child(labelled(
-                    "Passphrase",
+                    text!("keys.passphrase"),
                     secret("export-key-passphrase", passphrase),
                     cx,
                 ))
                 .child(labelled(
-                    "The same passphrase again",
+                    text!("keys.passphrase_again"),
                     secret("export-key-again", again),
                     cx,
                 )),
@@ -468,8 +479,8 @@ impl SettingsScreen {
                 passphrase,
             } => {
                 let label = match owner {
-                    Some(owner) => format!("Your secret key for {owner}"),
-                    None => "Armored public or secret key".to_owned(),
+                    Some(owner) => text!("keys.your_secret_key", owner = owner),
+                    None => text!("keys.armored_key"),
                 };
                 asked
                     .child(labelled(
@@ -492,20 +503,23 @@ impl SettingsScreen {
                         cx,
                     ))
                     .child(labelled(
-                        "Passphrase",
+                        text!("keys.passphrase"),
                         secret("import-key-passphrase", passphrase),
                         cx,
                     ))
             }
             Asks::Expiry { chosen, .. } => {
-                let choices = LASTS.iter().map(|&(years, key, name)| {
+                let choices = LASTS.iter().map(|&(years, key)| {
                     let until = match years {
                         Some(years) => {
-                            format!("Until {}.", dates::full_date(in_years(years), &TimeZone::system()))
+                            text!(
+                                "keys.until",
+                                date = format::full_date(in_years(years), &TimeZone::system())
+                            )
                         }
-                        None => "You can still set a date later.".to_owned(),
+                        None => text!("keys.date_later"),
                     };
-                    Choice::new(format!("expiry-{key}"), name, until)
+                    Choice::new(format!("expiry-{key}"), lasts_name(years), until)
                 });
                 let this = cx.weak_entity();
                 let choose = Rc::new(move |at, _: &mut Window, cx: &mut App| {
@@ -523,14 +537,11 @@ impl SettingsScreen {
                 });
                 asked
                     .child(labelled(
-                        "When the key expires",
+                        text!("keys.when_expires"),
                         radios("key-expiry", choices, Some(*chosen), choose, cx),
                         cx,
                     ))
-                    .child(muted_line(
-                        "The fingerprint stays the same. People get the new date with your next message.",
-                        cx,
-                    ))
+                    .child(muted_line(text!("keys.expiry_note"), cx))
             }
         };
         asked.child(form_buttons(
@@ -555,7 +566,7 @@ impl SettingsScreen {
                 .child(
                     Button::new("import-key")
                         .outline()
-                        .label("Import key")
+                        .label(text!("keys.import"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.ask_for_key(&CONTACT_KEYS.into(), None, window, cx);
                         })),
@@ -661,8 +672,8 @@ impl SettingsScreen {
         }
         let made = self.mail.update(cx, |mail, _| mail.generate_key(owner));
         let said = made
-            .map(|_| Some(format!("Mail from {} now uses your new key.", owner.email)))
-            .map_err(|error| format!("No key was created: {error}"));
+            .map(|_| Some(text!("keys.mail_uses_new", owner = owner.email).into()))
+            .map_err(|error| text!("keys.not_created", error = error).into());
         self.work_on_keys(place, Task::ready(said), window, cx);
     }
 
@@ -673,9 +684,9 @@ impl SettingsScreen {
         let said = armored
             .map(|armored| {
                 cx.write_to_clipboard(ClipboardItem::new_string(armored));
-                "Copied the public key.".to_owned()
+                text!("keys.copied").to_string()
             })
-            .map_err(|error| format!("The key wasn't copied: {error}"));
+            .map_err(|error| text!("keys.not_copied", error = error).into());
         self.note(place, said, cx);
     }
 
@@ -689,16 +700,16 @@ impl SettingsScreen {
         if self.key_work.is_some() {
             return;
         }
-        let armored = key.to_armored().map_err(|error| error.to_string());
+        let armored = key.to_armored().map_err(said);
         let to = ask_where(&format!("{}-public-key.asc", file_name(key)), cx);
         let saving = cx.background_spawn(async move {
             let Some(to) = to.await? else {
                 return Ok(None);
             };
             armored
-                .and_then(|armored| std::fs::write(&to, armored).map_err(|error| error.to_string()))
-                .map(|()| Some(format!("Saved the public key to {}.", to.display())))
-                .map_err(|error| format!("The key wasn't saved: {error}"))
+                .and_then(|armored| std::fs::write(&to, armored).map_err(said))
+                .map(|()| Some(text!("keys.public_saved", path = to.display()).into()))
+                .map_err(|error| text!("keys.not_saved", error = error).into())
         });
         self.work_on_keys(place, saving, window, cx);
         self.focus_in(Some(place), window, cx);
@@ -720,14 +731,15 @@ impl SettingsScreen {
         let setting = cx.background_spawn(async move {
             setting
                 .await
-                .map_err(|error| format!("The expiry wasn't set: {error}"))?;
-            Ok(Some(match until {
+                .map_err(|error| text!("keys.expiry_not_set", error = error).to_string())?;
+            let done = match until {
                 Some(until) => {
-                    let until = dates::full_date(until, &TimeZone::system());
-                    format!("The key now expires on {until}.")
+                    let until = format::full_date(until, &TimeZone::system());
+                    text!("keys.now_expires", until = until)
                 }
-                None => "The key no longer expires.".to_owned(),
-            }))
+                None => text!("keys.no_longer_expires"),
+            };
+            Ok(Some(done.into()))
         });
         self.work_on_keys(place, setting, window, cx);
     }
@@ -767,11 +779,11 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) {
         let (block, passphrase) = match owner {
-            Some(_) => ("-----BEGIN PGP PRIVATE KEY BLOCK-----", "Empty if it has none"),
-            None => (
-                "-----BEGIN PGP PUBLIC KEY BLOCK----- or PRIVATE KEY BLOCK-----",
-                "Secret keys only; empty if it has none",
+            Some(_) => (
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----".into(),
+                text!("keys.empty_if_none"),
             ),
+            None => (text!("keys.armored_hint"), text!("keys.secret_only")),
         };
         let key = cx.new(|cx| TextareaState::new(window, cx).placeholder(block));
         let passphrase = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(passphrase));
@@ -798,14 +810,14 @@ impl SettingsScreen {
             } => {
                 let passphrase = passphrase.read(cx).value().to_string();
                 let refused = if passphrase.is_empty() {
-                    Some("Choose a passphrase to protect the file.")
+                    Some(text!("keys.choose_passphrase"))
                 } else if *again.read(cx).value() != *passphrase {
-                    Some("The two passphrases aren't the same.")
+                    Some(text!("keys.passphrases_differ"))
                 } else {
                     None
                 };
                 if let Some(refused) = refused {
-                    self.note(place, Err(refused.to_owned()), cx);
+                    self.note(place, Err(refused.into()), cx);
                     return;
                 }
                 let (fingerprint, name) = (fingerprint.clone(), format!("{email}-secret-key.asc"));
@@ -850,8 +862,8 @@ impl SettingsScreen {
             saving
                 .map_err(|error| error.to_string())?
                 .await
-                .map(|()| Some(format!("Saved your key to {}.", to.display())))
-                .map_err(|error| format!("The key wasn't saved: {error}"))
+                .map(|()| Some(text!("keys.saved_to", path = to.display()).into()))
+                .map_err(|error| text!("keys.not_saved", error = error).into())
         });
         self.work_on_keys(place, saving, window, cx);
     }
@@ -870,9 +882,7 @@ impl SettingsScreen {
             return cx.background_spawn(async move { importing.await.map(Some) });
         };
         if !openpgp::holds_secret_key(&armored) {
-            return Task::ready(Err(
-                "That isn't a secret key. Paste the whole block, from its BEGIN line to its END line.".into(),
-            ));
+            return Task::ready(Err(text!("keys.not_a_secret_key").into()));
         }
         let importing = self.mail.read(cx).import_secret_key(armored, passphrase, cx);
         let mail = self.mail.downgrade();
@@ -882,15 +892,17 @@ impl SettingsScreen {
             if key.signs_for(&owner, now) && key.encrypts_for(&owner, now) {
                 mail.update(cx, |mail, _| mail.put_key_first(&key.fingerprint()))
                     .map_err(|error| error.to_string())??;
-                return Ok(Some(format!("Mail from {owner} now uses this key.")));
+                return Ok(Some(text!("keys.mail_uses_this", owner = owner).into()));
             }
-            Ok(Some(match key.has_email(&owner) {
-                true => format!("Merle keeps the key, but it can't sign and encrypt new mail from {owner}."),
-                false => format!(
-                    "That key is for {}, so mail from {owner} can't use it. Merle keeps it to open old mail.",
-                    key.emails().join(", ")
+            let kept = match key.has_email(&owner) {
+                true => text!("keys.kept_unusable", owner = owner),
+                false => text!(
+                    "keys.kept_for_other",
+                    addresses = key.emails().join(", "),
+                    owner = owner
                 ),
-            }))
+            };
+            Ok(Some(kept.into()))
         })
     }
 }
@@ -930,14 +942,14 @@ fn ask_where(name: &str, cx: &App) -> impl Future<Output = Result<Option<PathBuf
     async move {
         match chosen.await {
             Ok(Ok(to)) => Ok(to),
-            Ok(Err(error)) => Err(format!("The key wasn't saved: {error}")),
+            Ok(Err(error)) => Err(text!("keys.not_saved", error = error).into()),
             Err(_) => Ok(None),
         }
     }
 }
 
 /// The one filled button of a row, for what its key needs first.
-fn first_button(id: String, label: &'static str, cx: &App) -> Button {
+fn first_button(id: String, label: SharedString, cx: &App) -> Button {
     Button::new(SharedString::from(id))
         .primary()
         .h(theme::control_height())
@@ -946,24 +958,34 @@ fn first_button(id: String, label: &'static str, cx: &App) -> Button {
         .label(label)
 }
 
+/// What a choice of [`LASTS`] is called.
+fn lasts_name(years: Option<i64>) -> SharedString {
+    match years {
+        Some(1) => text!("keys.lasts_one"),
+        Some(2) => text!("keys.lasts_two"),
+        Some(_) => text!("keys.lasts_five"),
+        None => text!("keys.never_expires"),
+    }
+}
+
 /// How it stands with a key, as its row says it.
 fn standing(state: KeyState) -> Standing {
-    let date = |at| dates::date(at, SystemTime::now(), &TimeZone::system());
+    let date = |at| format::date(at, SystemTime::now(), &TimeZone::system());
     let words = match state {
-        KeyState::NoKey => "No key".into(),
-        KeyState::Certificate(Certified::SignsAndEncrypts) => "S/MIME certificate".into(),
-        KeyState::Certificate(Certified::Signs) => "S/MIME certificate, signs only".into(),
-        KeyState::NotBackedUp => "Not backed up".into(),
-        KeyState::BackedUp(at) => format!("Backed up on {}", date(at)),
-        KeyState::Expires(at) | KeyState::SigningExpires(at) => format!("Expires on {}", date(at)),
+        KeyState::NoKey => text!("keys.state.no_key"),
+        KeyState::Certificate(Certified::SignsAndEncrypts) => text!("keys.state.smime"),
+        KeyState::Certificate(Certified::Signs) => text!("keys.state.smime_signs"),
+        KeyState::NotBackedUp => text!("keys.state.not_backed_up"),
+        KeyState::BackedUp(at) => text!("keys.state.backed_up", date = date(at)),
+        KeyState::Expires(at) | KeyState::SigningExpires(at) => text!("keys.state.expires", date = date(at)),
         KeyState::Expired(at) | KeyState::EncryptionExpired(at) | KeyState::SigningExpired(at) => {
-            format!("Expired on {}", date(at))
+            text!("keys.state.expired_on", date = date(at))
         }
-        KeyState::CannotEncrypt => "Can't encrypt".into(),
-        KeyState::CannotSign => "Can't sign".into(),
-        KeyState::Revoked => "Revoked".into(),
-        KeyState::OtherAddress => "Key for another address".into(),
-        KeyState::Replaced => "Not in use".into(),
+        KeyState::CannotEncrypt => text!("keys.state.cannot_encrypt"),
+        KeyState::CannotSign => text!("keys.state.cannot_sign"),
+        KeyState::Revoked => text!("keys.state.revoked"),
+        KeyState::OtherAddress => text!("keys.state.other_address"),
+        KeyState::Replaced => text!("keys.state.not_in_use"),
     };
     let icon = match state {
         KeyState::NoKey | KeyState::OtherAddress | KeyState::Replaced => None,
@@ -975,28 +997,38 @@ fn standing(state: KeyState) -> Standing {
     Standing {
         needs: icon == Some(IconName::TriangleAlert),
         icon,
-        words: words.into(),
+        words,
     }
 }
 
 /// Whether a key is in use, as its card says it.
-fn in_use(state: KeyState, cx: &App) -> (Option<IconName>, &'static str, Hsla) {
+fn in_use(state: KeyState, cx: &App) -> (Option<IconName>, SharedString, Hsla) {
     let theme = cx.theme();
     let words = match state {
         KeyState::NotBackedUp
         | KeyState::BackedUp(_)
         | KeyState::Expires(_)
         | KeyState::SigningExpires(_) => {
-            return (Some(IconName::CircleCheck), "In use", theme.success);
+            return (
+                Some(IconName::CircleCheck),
+                text!("keys.state.in_use"),
+                theme.success,
+            );
         }
-        KeyState::OtherAddress => return (None, "For another address", theme.muted_foreground),
+        KeyState::OtherAddress => {
+            return (
+                None,
+                text!("keys.state.for_other_address"),
+                theme.muted_foreground,
+            );
+        }
         KeyState::NoKey | KeyState::Certificate(_) | KeyState::Replaced => {
-            return (None, "Not in use", theme.muted_foreground);
+            return (None, text!("keys.state.not_in_use"), theme.muted_foreground);
         }
-        KeyState::Expired(_) => "Expired",
-        KeyState::EncryptionExpired(_) | KeyState::CannotEncrypt => "Can't encrypt",
-        KeyState::SigningExpired(_) | KeyState::CannotSign => "Can't sign",
-        KeyState::Revoked => "Revoked",
+        KeyState::Expired(_) => text!("keys.state.expired"),
+        KeyState::EncryptionExpired(_) | KeyState::CannotEncrypt => text!("keys.state.cannot_encrypt"),
+        KeyState::SigningExpired(_) | KeyState::CannotSign => text!("keys.state.cannot_sign"),
+        KeyState::Revoked => text!("keys.state.revoked"),
     };
     (Some(IconName::TriangleAlert), words, theme.danger)
 }
@@ -1006,70 +1038,62 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
     let theme = cx.theme();
     let spare = own.owner.is_none();
     let line = match own.state {
-        KeyState::NoKey => NO_KEY,
+        KeyState::NoKey => text!("keys.no_key_advice"),
         KeyState::OtherAddress if spare => {
-            "None of your accounts uses this address. The key stays to open mail encrypted to it."
+            text!("keys.advice.spare")
         }
         KeyState::OtherAddress => {
-            "Your key is for another address, so mail from this one can't use it. With a key of its own, people \
-             can send you mail only you can read, and check that yours is from you."
+            text!("keys.advice.other_address")
         }
         KeyState::Certificate(Certified::Signs) => {
-            "Mail from this address is signed with your S/MIME certificate, but the certificate can't encrypt. If \
-             you create a key, mail uses the key instead."
+            text!("keys.advice.smime_signs")
         }
         KeyState::Certificate(Certified::SignsAndEncrypts) => {
-            "Mail from this address is signed and encrypted with your S/MIME certificate. If you create a key, \
-             mail uses the key instead."
+            text!("keys.advice.smime")
         }
         KeyState::NotBackedUp => {
-            "If you lose this computer without a backup of your key, the mail encrypted to it can't be read again."
+            text!("keys.advice.not_backed_up")
         }
         KeyState::BackedUp(_) => {
-            "Every message you send offers your public key, so people can encrypt their answer."
+            text!("keys.advice.backed_up")
         }
         KeyState::Expires(_) => {
-            "After that day nobody can encrypt to it. Extended, it is still the same key to everyone who has it."
+            text!("keys.advice.expires")
         }
         KeyState::SigningExpires(_) => {
-            "After that day it can't sign your mail. Extended, it is still the same key to everyone who has it."
+            text!("keys.advice.signing_expires")
         }
         KeyState::Expired(_) if own.certificate == Some(Certified::Signs) => {
-            "Nobody can encrypt to it any more. Until it is extended, your mail is signed with your S/MIME \
-             certificate but can't be encrypted."
+            text!("keys.advice.expired_smime_signs")
         }
         KeyState::Expired(_) if own.certificate.is_some() => {
-            "Nobody can encrypt to it any more. Until it is extended, your mail is signed and encrypted with your \
-             S/MIME certificate."
+            text!("keys.advice.expired_smime")
         }
         KeyState::Expired(_) => {
-            "Nobody can encrypt to it any more, and your mail goes out unsigned. Extended, it works again."
+            text!("keys.advice.expired")
         }
         KeyState::EncryptionExpired(_) => {
-            "Nobody can encrypt to it any more, though it still signs your mail. Extended, it works again."
+            text!("keys.advice.encryption_expired")
         }
         KeyState::SigningExpired(_) => {
-            "It can't sign your mail any more, though people can still encrypt to it. Extended, it works again."
+            text!("keys.advice.signing_expired")
         }
         KeyState::CannotEncrypt => {
-            "People can't send you encrypted mail with this key. Create a new one, and this one stays to open old \
-             mail."
+            text!("keys.advice.cannot_encrypt")
         }
         KeyState::CannotSign => {
-            "This key can't sign your mail. Create a new one, and this one stays to open old mail."
+            text!("keys.advice.cannot_sign")
         }
         KeyState::Revoked if own.certificate == Some(Certified::Signs) => {
-            "A revoked key can't be used again. Until you create a new one, your mail is signed with your S/MIME \
-             certificate but can't be encrypted."
+            text!("keys.advice.revoked_smime_signs")
         }
         KeyState::Revoked if own.certificate.is_some() => {
-            "A revoked key can't be used again. Until you create a new one, your mail is signed and encrypted with \
-             your S/MIME certificate."
+            text!("keys.advice.revoked_smime")
         }
         KeyState::Revoked => {
-            "A revoked key can't be used again. Create a new one, and this one stays to open old mail."
+            text!("keys.advice.revoked")
         }
-        KeyState::Replaced => "Your mail uses another key. This one stays to open mail encrypted to it.",
+        KeyState::Replaced => text!("keys.advice.replaced"),
     };
     let explains = own.key.is_none() && !matches!(own.state, KeyState::Certificate(_));
     v_flex()
@@ -1079,7 +1103,7 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
             div()
                 .id("key-advice")
                 .role(Role::Group)
-                .aria_label(line)
+                .aria_label(line.clone())
                 .test_support()
                 .text_role(TextRole::List)
                 .text_color(theme.muted_foreground)
@@ -1087,10 +1111,10 @@ fn advice(own: &OwnRow, cx: &App) -> Div {
         )
         .when(explains, |advice| {
             advice.child(
-                muted_line(ANY_PROVIDER, cx)
+                muted_line(text!("keys.any_provider"), cx)
                     .id("key-any-provider")
                     .role(Role::Group)
-                    .aria_label(ANY_PROVIDER)
+                    .aria_label(text!("keys.any_provider"))
                     .test_support(),
             )
         })
@@ -1107,14 +1131,14 @@ fn key_menu(own: &OwnRow, key: &PublicKey, cx: &Context<SettingsScreen>) -> impl
         .size(theme::control_height())
         .rounded(theme::accounts::small_radius())
         .icon(Icon::new(IconName::Ellipsis))
-        .accessibility_label("More for this key")
-        .tooltip("More for this key")
+        .accessibility_label(text!("keys.more"))
+        .tooltip(text!("keys.more"))
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
             let named =
                 |action: &str, icon, label| item(format!("{action}-key-{called}"), icon, label, false);
             let (saved, expiring) = ((id.clone(), key.clone()), (id.clone(), key.fingerprint()));
             menu.item(
-                named("save-public", IconName::Save, "Save public key\u{2026}").on_click(on_screen(
+                named("save-public", IconName::Save, text!("keys.save_public")).on_click(on_screen(
                     &this,
                     move |this, window, cx| {
                         this.save_public_key(&saved.0, &saved.1, window, cx);
@@ -1123,23 +1147,22 @@ fn key_menu(own: &OwnRow, key: &PublicKey, cx: &Context<SettingsScreen>) -> impl
             )
             .when(can_expire, |menu| {
                 menu.item(
-                    named("expiry", IconName::CalendarClock, "Set an expiry\u{2026}").on_click(on_screen(
-                        &this,
-                        move |this, window, cx| {
+                    named("expiry", IconName::CalendarClock, text!("keys.set_an_expiry")).on_click(
+                        on_screen(&this, move |this, window, cx| {
                             let asks = Asks::Expiry {
                                 fingerprint: expiring.1.clone(),
                                 chosen: TWO_YEARS,
                             };
                             this.ask(&expiring.0, asks, cx);
                             this.focus_in(Some(&expiring.0), window, cx);
-                        },
-                    )),
+                        }),
+                    ),
                 )
             })
             .when_some(owner.clone(), |menu, owner| {
                 let id = id.clone();
                 menu.item(
-                    named("bring", IconName::KeyRound, "Use another key\u{2026}").on_click(on_screen(
+                    named("bring", IconName::KeyRound, text!("keys.use_another")).on_click(on_screen(
                         &this,
                         move |this, window, cx| {
                             this.ask_for_key(&id, Some(owner.clone()), window, cx);

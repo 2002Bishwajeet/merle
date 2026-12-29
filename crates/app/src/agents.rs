@@ -12,13 +12,14 @@ use engine::{
     AccountId, Address, AgentAccess, AgentTool, Agents, Identities, InlineImage, LocalDraft, MailKey,
     Mailbox, MailboxId, MessageId, Uid, one_line,
 };
-use gpui_kit::RenderImage;
+use gpui_kit::{RenderImage, SharedString};
 use mail_mime::{Draft, build_message, display_address, image_texts, shown_address, shown_images};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
 
 use crate::attachments::preview;
-use crate::compose::format_size;
+use crate::format;
 use crate::reader::{Body, OpenMessage};
+use crate::texts::paragraph;
 use crate::update::Install;
 
 /// How many logged calls `Lately` shows.
@@ -52,22 +53,19 @@ impl Sentence {
     }
 }
 
-const WRITES_TO_NOBODY: &str = "can't write to anyone until you add people below.";
-const ATTACHES_PROGRAMS: &str = "attach programs or scripts";
-
 /// What agents can do now with `accounts`, all there are, from the settings the MCP server follows.
 /// What only one account allows counts as well: [`account_words`] says which.
 pub(crate) fn what_agents_can_do(agents: &Agents, accounts: &[AccountId]) -> Sentence {
     if !agents.enabled {
-        return Sentence::new("Agents can't see your mail.");
+        return Sentence::new(&text!("agents.now.off"));
     }
     let seen = accounts.iter().filter(|&&id| agents.sees_account(id)).count();
     let read = match (seen, accounts.len()) {
-        (0, _) => return Sentence::new("Agents can't see any of your accounts."),
-        (1, 1) => "your account".to_owned(),
-        (2, 2) => "both accounts".to_owned(),
-        (seen, all) if seen == all => format!("all {all} accounts"),
-        (seen, all) => format!("{seen} of {all} accounts"),
+        (0, _) => return Sentence::new(&text!("agents.now.no_account")),
+        (1, 1) => text!("agents.can.read_your_account"),
+        (2, 2) => text!("agents.can.read_both"),
+        (seen, all) if seen == all => plural!("agents.can.read_all", all),
+        (seen, all) => plural!("agents.can.read_some", all, seen = format::number(seen)),
     };
     let any = |allowed: &dyn Fn(AccountId) -> bool| accounts.iter().any(|&id| allowed(id));
     let changes = AgentTool::ALL
@@ -76,62 +74,57 @@ pub(crate) fn what_agents_can_do(agents: &Agents, accounts: &[AccountId]) -> Sen
         .count();
     let drafts = any(&|id| agents.allows(id, AgentAccess::Draft));
     let people = agents.recipients.len();
-    let mut can = vec![format!("read **{read}**")];
+    let asks = any(&|id| agents.allows(id, AgentAccess::Send));
+    let mut can = vec![read];
     if any(&|id| agents.decrypts(id)) {
-        can.push("open encrypted mail".to_owned());
+        can.push(text!("agents.can.decrypt"));
     }
     if changes > 0 {
-        can.push(format!("make **{}**", kinds_of_change(changes)));
+        can.push(plural!("agents.can.change", changes));
     }
-    if drafts && people > 0 {
-        can.push(format!("write drafts to **{}**", people_named(people)));
-        if agents.executable_attachments {
-            can.push(ATTACHES_PROGRAMS.to_owned());
-        }
-        if any(&|id| agents.allows(id, AgentAccess::Send)) {
-            can.push("ask you to send".to_owned());
-        }
+    if drafts {
+        can.push(match (people, agents.executable_attachments, asks) {
+            (0, ..) => text!("agents.can.write_to_nobody"),
+            (_, false, false) => plural!("agents.can.draft_to", people),
+            (_, true, false) => plural!("agents.can.draft_attach", people),
+            (_, false, true) => plural!("agents.can.draft_ask", people),
+            (_, true, true) => plural!("agents.can.draft_attach_ask", people),
+        });
     }
-    let nobody = match drafts && people == 0 {
-        true => format!(" They {WRITES_TO_NOBODY}"),
-        false => String::new(),
-    };
-    Sentence::new(&format!(
-        "Agents can {}.{nobody} **Nothing is sent without you.**",
-        in_a_row(&can)
-    ))
+    can.push(text!("agents.now.nothing_sent"));
+    Sentence::new(&paragraph(&can))
 }
 
 /// What agents may do with `account` in a few words, its folders in `shown` among them; while
 /// agents are off, what they may once they are on again.
 pub(crate) fn account_words(agents: &Agents, account: AccountId, shown: &[String]) -> String {
     let access = agents.access(account);
-    let mut words = vec![level_name(agents, account, access).to_owned()];
+    let mut words = vec![level_name(agents, account, access)];
     if access > AgentAccess::Nothing {
         let changes = changes(agents, account);
-        words.extend((changes > 0).then(|| kinds_of_change(changes)));
+        words.extend((changes > 0).then(|| plural!("agents.kinds_of_change", changes)));
         words.extend(
             agents
                 .decrypt_accounts
                 .contains(&account)
-                .then(|| "encrypted mail".to_owned()),
+                .then(|| text!("agents.encrypted_mail")),
         );
-        words.extend_from_slice(shown);
+        words.extend(shown.iter().map(SharedString::from));
     }
-    let words = words.join(", ");
+    let words = listed(words).unwrap_or_default();
     match agents.enabled || access == AgentAccess::Nothing {
-        true => words,
-        false => format!("Paused: {words}"),
+        true => words.into(),
+        false => text!("agents.paused", words = words).into(),
     }
 }
 
-pub(crate) fn level_name(agents: &Agents, account: AccountId, level: AgentAccess) -> &'static str {
+pub(crate) fn level_name(agents: &Agents, account: AccountId, level: AgentAccess) -> SharedString {
     match level {
-        AgentAccess::Nothing => "Nothing",
-        AgentAccess::Read if changes(agents, account) > 0 => "Read",
-        AgentAccess::Read => "Read only",
-        AgentAccess::Draft => "Read and draft",
-        AgentAccess::Send => "Ask before sending",
+        AgentAccess::Nothing => text!("agents.level.nothing"),
+        AgentAccess::Read if changes(agents, account) > 0 => text!("agents.level.read"),
+        AgentAccess::Read => text!("agents.level.read_only"),
+        AgentAccess::Draft => text!("agents.level.draft"),
+        AgentAccess::Send => text!("agents.level.send"),
     }
 }
 
@@ -143,16 +136,16 @@ pub(crate) fn level_line(
     shown: &[String],
 ) -> String {
     let line = match level {
-        AgentAccess::Nothing => "Agents don't know this account is here.".to_owned(),
-        AgentAccess::Read if shown.is_empty() => "Search and read, without Junk and Trash.".to_owned(),
-        AgentAccess::Read => format!("Search and read, {} too.", in_a_row(shown)),
-        AgentAccess::Draft => "Also write drafts, only to the people you list below.".to_owned(),
-        AgentAccess::Send => "Also ask to send. You read and approve each message first.".to_owned(),
+        AgentAccess::Nothing => text!("agents.level.nothing_line"),
+        AgentAccess::Read if shown.is_empty() => text!("agents.level.read_line"),
+        AgentAccess::Read => text!("agents.level.read_too_line", folders = in_a_row(shown)),
+        AgentAccess::Draft => text!("agents.level.draft_line"),
+        AgentAccess::Send => text!("agents.level.send_line"),
     };
     let takes_back = level < AgentAccess::Draft && level < agents.access(account);
     match takes_back && changes(agents, account) > 0 {
-        true => format!("{line} The changes you allowed go off."),
-        false => line,
+        true => paragraph(&[line, text!("agents.level.takes_back")]),
+        false => line.into(),
     }
 }
 
@@ -160,32 +153,28 @@ pub(crate) fn level_line(
 pub(crate) fn widening(agents: &Agents, from: AgentAccess, to: AgentAccess) -> String {
     let people = agents.recipients.len();
     let adds = |level| from < level && level <= to;
-    let with_people = |what: &str| match people {
-        0 => what.to_owned(),
-        people => format!("{what} to {}", people_named(people)),
-    };
+    let attaches = agents.executable_attachments;
     let mut can = Vec::new();
     if adds(AgentAccess::Read) {
-        can.push("search and read this account".to_owned());
+        can.push(text!("agents.will.read"));
     }
-    if adds(AgentAccess::Draft) {
-        can.push(with_people("write drafts"));
-        if agents.executable_attachments && people > 0 {
-            can.push(ATTACHES_PROGRAMS.to_owned());
-        }
+    can.extend(
+        match (adds(AgentAccess::Draft), adds(AgentAccess::Send), people) {
+            (false, false, _) => None,
+            (true, false, 0) => Some(text!("agents.will.draft")),
+            (true, true, 0) => Some(text!("agents.will.draft_ask")),
+            (false, true, 0) => Some(text!("agents.will.ask")),
+            (false, true, _) => Some(plural!("agents.will.ask_to", people)),
+            (true, false, _) if attaches => Some(plural!("agents.will.draft_attach", people)),
+            (true, true, _) if attaches => Some(plural!("agents.will.draft_attach_ask", people)),
+            (true, false, _) => Some(plural!("agents.will.draft_to", people)),
+            (true, true, _) => Some(plural!("agents.will.draft_ask_to", people)),
+        },
+    );
+    if to >= AgentAccess::Draft && people == 0 {
+        can.push(text!("agents.will.write_to_nobody"));
     }
-    if adds(AgentAccess::Send) {
-        can.push(match adds(AgentAccess::Draft) {
-            true => "ask you to send".to_owned(),
-            false => with_people("ask you to send"),
-        });
-    }
-    let also = if from > AgentAccess::Nothing { "also " } else { "" };
-    let nobody = match to >= AgentAccess::Draft && people == 0 {
-        true => format!(" Agents {WRITES_TO_NOBODY}"),
-        false => String::new(),
-    };
-    format!("Agents will {also}be able to {}.{nobody}", in_a_row(&can))
+    paragraph(&can)
 }
 
 /// Whether agents see `mailbox` only once the user shows it to them.
@@ -196,35 +185,34 @@ pub(crate) fn hidden_at_first(mailbox: &Mailbox) -> bool {
 /// What Settings calls `mailbox`.
 pub(crate) fn folder_label(mailbox: &Mailbox) -> String {
     let role = mailbox.role.map(crate::inbox::role_name);
-    role.unwrap_or(&mailbox.name).to_owned()
+    role.map_or_else(|| mailbox.name.clone(), String::from)
 }
 
-/// `items` as a sentence lists them: "a, b and c".
-pub(crate) fn in_a_row(items: &[String]) -> String {
-    match items.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-    }
+/// `items` as the language lists them: "a, b and c".
+pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
+    let Some((last, rest)) = items.split_last() else {
+        return String::new();
+    };
+    let last = last.as_ref();
+    let rest = rest
+        .iter()
+        .map(|item| SharedString::from(item.as_ref().to_owned()));
+    listed(rest).map_or_else(
+        || last.to_owned(),
+        |list| text!("list.last", list = list, item = last).into(),
+    )
+}
+
+/// `items` one after another: "a, b, c".
+pub(crate) fn listed(items: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
+    let mut items = items.into_iter();
+    let first = items.next()?;
+    Some(items.fold(first, |list, item| text!("list.next", list = list, item = item)))
 }
 
 /// How many kinds of change the user allowed in `account`.
 fn changes(agents: &Agents, account: AccountId) -> usize {
     agents.tools.iter().filter(|tool| tool.account == account).count()
-}
-
-fn kinds_of_change(count: usize) -> String {
-    match count {
-        1 => "1 kind of change".to_owned(),
-        count => format!("{count} kinds of change"),
-    }
-}
-
-fn people_named(count: usize) -> String {
-    match count {
-        1 => "1 person".to_owned(),
-        count => format!("{count} people"),
-    }
 }
 
 /// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too, and
@@ -309,7 +297,7 @@ pub(crate) struct ApprovalFile {
 impl ApprovalFile {
     /// Its type and size, e.g. "image/png · 2 KB".
     pub fn description(&self) -> String {
-        format!("{} \u{b7} {}", self.content_type, format_size(self.size))
+        format!("{} \u{b7} {}", self.content_type, format::size(self.size))
     }
 }
 
@@ -392,7 +380,7 @@ fn plain_line(text: &str, max: usize) -> String {
 pub fn asker(send: &AgentSend) -> String {
     let client = plain_line(&send.client, NAME_SHOWN);
     if client.is_empty() {
-        "An agent".to_owned()
+        text!("agents.an_agent").into()
     } else {
         client
     }
@@ -401,20 +389,19 @@ pub fn asker(send: &AgentSend) -> String {
 /// What the strip in Settings says of the send `send` of `draft`, one of `waiting`.
 pub(crate) fn waiting_words(send: &AgentSend, draft: &LocalDraft, waiting: usize) -> String {
     let mut recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
-    let to = recipients.next().map_or_else(
-        || "nobody".to_owned(),
-        |first| plain_line(&shown_address(first), LINE_SHOWN),
-    );
-    let others = match recipients.count() {
-        0 => String::new(),
-        1 => " and 1 other".to_owned(),
-        others => format!(" and {others} others"),
+    let first = recipients
+        .next()
+        .map(|first| plain_line(&shown_address(first), LINE_SHOWN));
+    let agent = asker(send);
+    let words = match (first, recipients.count()) {
+        (None, _) => text!("agents.waiting.nobody", agent = agent),
+        (Some(to), 0) => text!("agents.waiting.to", agent = agent, to = to),
+        (Some(to), others) => plural!("agents.waiting.to_and", others, agent = agent, to = to),
     };
-    let more = match waiting {
-        0 | 1 => String::new(),
-        waiting => format!(" \u{b7} {waiting} messages wait"),
-    };
-    format!("{} asks to send a message to {to}{others}{more}", asker(send))
+    match waiting {
+        0 | 1 => words.into(),
+        waiting => format!("{words} \u{b7} {}", plural!("agents.waiting.count", waiting)),
+    }
 }
 
 /// Under the card's title: the name above is the agent's own word, and how much text follows.
@@ -449,8 +436,10 @@ pub(crate) type ActivityPage = (Vec<Activity>, Option<u64>);
 
 /// The newest `limit` calls agents made before the one numbered `before`, or of all, each with
 /// the draft or send it wrote.
-pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> ActivityPage {
-    let mut calls = store.agent_log_before(before, limit + 1).unwrap_or_default();
+pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> Result<ActivityPage, String> {
+    let mut calls = store
+        .agent_log_before(before, limit + 1)
+        .map_err(|error| error.to_string())?;
     let more = calls.len() > limit;
     calls.truncate(limit);
     let older = calls.last().filter(|_| more).map(|&(id, _)| id);
@@ -459,7 +448,10 @@ pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> Acti
         .map(|(_, call)| Activity {
             linked: linked(store, &call),
             at: call.at,
-            client: plain_line(call.client.as_deref().unwrap_or("agent"), NAME_SHOWN),
+            client: plain_line(
+                call.client.as_deref().unwrap_or(&text!("agents.log.agent")),
+                NAME_SHOWN,
+            ),
             summary: plain_line(
                 &match call.outcome.as_str() {
                     "ok" => call.arguments,
@@ -470,10 +462,10 @@ pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> Acti
             tool: plain_line(&call.tool, NAME_SHOWN),
         })
         .collect();
-    (lines, older)
+    Ok((lines, older))
 }
 
-/// The command an agent starts to reach Merle installed as `install`, with its program at `exe`:
+/// The program an agent starts to reach Merle installed as `install`, with its own at `exe`:
 /// none for an AppImage, whose `merle-mcp` is only there while the AppImage runs.
 pub(crate) fn connect_command(install: Install, exe: &Path) -> Option<String> {
     let path = match install {
@@ -487,52 +479,68 @@ pub(crate) fn connect_command(install: Install, exe: &Path) -> Option<String> {
             exe.with_file_name(if windows { "merle-mcp.exe" } else { "merle-mcp" })
         }
     };
-    let command = path.display().to_string();
-    Some(match command.contains(char::is_whitespace) {
+    Some(path.display().to_string())
+}
+
+/// `command` as a terminal takes it, where that isn't the path as it is.
+pub(crate) fn in_a_shell(command: &str) -> Option<String> {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:".contains(c);
+    if command.chars().all(plain) {
+        return None;
+    }
+    // A Windows path can't hold a double quote; anywhere else only single quotes keep all of it.
+    Some(match command.ends_with(".exe") {
         true => format!("\"{command}\""),
-        false => command,
+        false => format!("'{}'", command.replace('\'', r"'\''")),
     })
+}
+
+/// `command` as a JSON file writes it, where it has to be escaped there.
+pub(crate) fn in_json(command: &str) -> Option<String> {
+    let json = serde_json::Value::from(command).to_string();
+    (json != format!("\"{command}\"")).then_some(json)
 }
 
 fn linked(store: &Store, call: &AgentCall) -> Option<String> {
+    let kept = call.draft.and_then(|draft| store.draft(draft).ok().flatten());
+    let subject = kept
+        .as_ref()
+        .map(|kept| plain_line(&crate::labels::subject(Some(&kept.subject)), LINE_SHOWN));
     if let Some(send) = call.send {
         let state = store.agent_send(send).ok().flatten().map(|send| send.state);
-        let subject = call
-            .draft
-            .and_then(|draft| store.draft(draft).ok().flatten())
-            .map_or_default(|draft| format!(" \u{201c}{}\u{201d}", shown_subject(&draft)));
-        return Some(match state {
-            Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
-            Some(AgentSendState::Approved) => format!("Send{subject} approved"),
-            Some(AgentSendState::Returned) => format!("Send{subject} approved, not sent"),
-            Some(AgentSendState::Sent) => format!("Send{subject} sent"),
-            Some(AgentSendState::Unconfirmed) => format!("Send{subject} may have gone out"),
-            Some(AgentSendState::Expired) => "Send not answered in time".to_owned(),
-            Some(AgentSendState::Rejected) | None => "Send rejected".to_owned(),
-        });
+        return Some(send_line(state, subject).into());
     }
-    let draft = call.draft?;
-    let kept = store.draft(draft).ok().flatten();
-    let place = match call.uid {
-        Some(uid) => format!("in Drafts, UID {}", uid.get()),
-        None if kept.as_ref().is_some_and(|kept| kept.encrypt) => "kept on this computer".to_owned(),
-        None => "waiting to be saved in Drafts".to_owned(),
+    call.draft?;
+    let encrypted = kept.is_some_and(|kept| kept.encrypt);
+    let line = match (subject, call.uid) {
+        (None, _) => text!("agents.log.draft_gone"),
+        (Some(subject), Some(uid)) => text!("agents.log.draft_saved", subject = subject, uid = uid.get()),
+        (Some(subject), None) if encrypted => text!("agents.log.draft_kept_here", subject = subject),
+        (Some(subject), None) => text!("agents.log.draft_waits", subject = subject),
     };
-    let message_id = call
-        .message_id
-        .as_deref()
-        .map_or_default(|id| format!(" \u{b7} <{id}>"));
-    Some(match kept {
-        Some(kept) => format!(
-            "Draft \u{201c}{}\u{201d} {place}{message_id}",
-            shown_subject(&kept)
-        ),
-        None => format!("Draft sent or discarded{message_id}"),
+    Some(match &call.message_id {
+        Some(id) => format!("{line} \u{b7} <{id}>"),
+        None => line.into(),
     })
 }
 
-fn shown_subject(draft: &LocalDraft) -> String {
-    plain_line(&crate::labels::subject(Some(&draft.subject)), LINE_SHOWN)
+/// What became of a send, with the `subject` of its draft while that is kept.
+fn send_line(state: Option<AgentSendState>, subject: Option<String>) -> SharedString {
+    use AgentSendState::{Approved, Expired, Pending, Rejected, Returned, Sent, Unconfirmed};
+    match (state, subject) {
+        (Some(Pending), Some(subject)) => text!("agents.log.send_waits_named", subject = subject),
+        (Some(Pending), None) => text!("agents.log.send_waits"),
+        (Some(Approved), Some(subject)) => text!("agents.log.send_approved_named", subject = subject),
+        (Some(Approved), None) => text!("agents.log.send_approved"),
+        (Some(Returned), Some(subject)) => text!("agents.log.send_returned_named", subject = subject),
+        (Some(Returned), None) => text!("agents.log.send_returned"),
+        (Some(Sent), Some(subject)) => text!("agents.log.send_sent_named", subject = subject),
+        (Some(Sent), None) => text!("agents.log.send_sent"),
+        (Some(Unconfirmed), Some(subject)) => text!("agents.log.send_unconfirmed_named", subject = subject),
+        (Some(Unconfirmed), None) => text!("agents.log.send_unconfirmed"),
+        (Some(Expired), _) => text!("agents.log.send_expired"),
+        (Some(Rejected) | None, _) => text!("agents.log.send_rejected"),
+    }
 }
 
 /// The demo send's body, as an agent writes it with format `markdown`: taller than its approval
@@ -621,6 +629,7 @@ mod tests {
     use engine::MailboxRole;
 
     use super::*;
+    use crate::texts::tests::{in_the_test_language, is_put_together};
 
     const ADA: AccountId = AccountId(1);
     const STUDIO: AccountId = AccountId(2);
@@ -669,13 +678,13 @@ mod tests {
             (
                 agents(&[(ADA, Draft), (STUDIO, Read)], 4),
                 both,
-                "Agents can read **both accounts** and write drafts to **4 people**. \
+                "Agents can read **both accounts**. They can write drafts to **4 people**. \
                  **Nothing is sent without you.**",
             ),
             (
                 agents(&[(ADA, Send), (CHOIR, Read)], 1),
                 three,
-                "Agents can read **2 of 3 accounts**, write drafts to **1 person** and ask you to send. \
+                "Agents can read **2 of 3 accounts**. They can write drafts to **1 person** and ask you to send. \
                  **Nothing is sent without you.**",
             ),
             (
@@ -687,12 +696,29 @@ mod tests {
             (
                 extras,
                 both,
-                "Agents can read **both accounts**, open encrypted mail, make **2 kinds of change**, write \
-                 drafts to **1 person**, attach programs or scripts and ask you to send. \
+                "Agents can read **both accounts**. They can open encrypted mail. They can make **2 kinds of \
+                 change**. They can write drafts to **1 person**, attach programs or scripts and ask you to send. \
                  **Nothing is sent without you.**",
             ),
         ] {
             assert_eq!(what_agents_can_do(&agents, accounts), Sentence::new(said));
+        }
+    }
+
+    #[test]
+    fn no_sentence_on_agents_is_put_together() {
+        use AgentAccess::{Draft, Nothing, Read, Send};
+        in_the_test_language();
+        for (people, attaches) in [(0, false), (1, false), (5, false), (5, true)] {
+            for level in [Read, Draft, Send] {
+                let mut agents = agents(&[(ADA, level)], people);
+                agents.executable_attachments = attaches;
+                let widened = [Nothing, Read, Draft].into_iter().filter(|&from| from < level);
+                let widened = widened.map(|from| widening(&agents, from, level));
+                for shown in widened.chain([what_agents_can_do(&agents, &[ADA]).text]) {
+                    assert!(!is_put_together(&shown), "{shown}");
+                }
+            }
         }
     }
 
@@ -798,8 +824,8 @@ mod tests {
                 Nothing,
                 Send,
                 2,
-                "Agents will be able to search and read this account, write drafts to 2 people and ask you \
-                 to send.",
+                "Agents will be able to search and read this account. Agents will also be able to write drafts \
+                 to 2 people and ask you to send.",
             ),
             (
                 Read,
@@ -1212,6 +1238,50 @@ mod tests {
     }
 
     #[test]
+    fn the_activity_is_told_in_the_language_in_use() {
+        use AgentSendState::{Approved, Expired, Pending, Rejected, Returned, Sent, Unconfirmed};
+        let (_directory, mut store, account) = store();
+        let mut kept = LocalDraft {
+            encrypt: true,
+            ..LocalDraft::new(0, account, address("demo1@example.org"))
+        };
+        store.put_agent_draft(&mut kept, "", "m1@example.org").unwrap();
+        let call = |draft: u64, uid: Option<u32>| AgentCall {
+            at: SystemTime::now(),
+            client: None,
+            grant: None,
+            tool: "create_draft".into(),
+            arguments: "{}".into(),
+            outcome: "ok".into(),
+            account: Some(account),
+            draft: Some(draft),
+            message_id: None,
+            send: None,
+            uid: uid.and_then(Uid::new),
+        };
+        for logged in [
+            call(kept.id, None),
+            call(kept.id, Some(7)),
+            call(kept.id + 1, None),
+        ] {
+            store.log_agent_call(&logged).unwrap();
+        }
+        in_the_test_language();
+        let calls = activity(&store, None, LOG_PAGE).unwrap().0.into_iter();
+        let calls = calls.flat_map(|line| [Some(line.client), line.linked]);
+        let states = [Pending, Approved, Returned, Sent, Unconfirmed, Expired, Rejected];
+        let sends = states.into_iter().flat_map(|state| {
+            [None, Some("5".to_owned())].map(|subject| Some(send_line(Some(state), subject).into()))
+        });
+        let shown: Vec<_> = calls.chain(sends).map(Option::unwrap).collect();
+        assert_eq!(shown.len(), 3 * 2 + 7 * 2);
+        for line in shown {
+            let no_subject = text!("message.no_subject");
+            assert!(!is_put_together(&line.replace(no_subject.as_str(), "")), "{line}");
+        }
+    }
+
+    #[test]
     fn a_draft_to_be_encrypted_is_logged_as_kept_on_this_computer() {
         let (_directory, mut store, account) = store();
         let mut draft = LocalDraft {
@@ -1238,6 +1308,7 @@ mod tests {
             })
             .unwrap();
         let linked: Vec<_> = activity(&store, None, LOG_PAGE)
+            .unwrap()
             .0
             .into_iter()
             .map(|line| line.linked)
@@ -1286,6 +1357,7 @@ mod tests {
             store.log_agent_call(entry).unwrap();
         }
         let shown: Vec<(String, String, Option<String>)> = activity(&store, None, LOG_PAGE)
+            .unwrap()
             .0
             .into_iter()
             .map(|line| (line.tool, line.summary, line.linked))
@@ -1333,8 +1405,30 @@ mod tests {
                 None,
                 Some("merle-mcp"),
                 Some("/Applications/Merle.app/Contents/MacOS/merle-mcp"),
-                Some("\"C:/Program Files/Merle/merle-mcp.exe\""),
+                Some("C:/Program Files/Merle/merle-mcp.exe"),
                 Some("/work/target/debug/merle-mcp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_is_quoted_for_a_terminal_and_escaped_for_json_only_where_it_must_be() {
+        let paths = [
+            "merle-mcp",
+            "/Users/Ada Byron/merle-mcp",
+            "/home/o'neil/$x/merle-mcp",
+            r"C:\Users\First Last\Merle\merle-mcp.exe",
+        ];
+        assert_eq!(
+            paths.map(|path| (in_a_shell(path), in_json(path))),
+            [
+                (None, None),
+                (Some("'/Users/Ada Byron/merle-mcp'".to_owned()), None),
+                (Some(r"'/home/o'\''neil/$x/merle-mcp'".to_owned()), None),
+                (
+                    Some(r#""C:\Users\First Last\Merle\merle-mcp.exe""#.to_owned()),
+                    Some(r#""C:\\Users\\First Last\\Merle\\merle-mcp.exe""#.to_owned()),
+                ),
             ]
         );
     }

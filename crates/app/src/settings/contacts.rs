@@ -25,9 +25,14 @@ pub(super) const CONTACT_KEYS: &str = "contact-keys";
 impl SettingsScreen {
     pub(super) fn contacts(&self, cx: &Context<Self>) -> Group {
         let this = cx.entity().downgrade();
-        Group::new("Contacts' keys")
-            .note("Used to encrypt to people and check their signatures. Imported here, collected from mail that offers one in its Autocrypt header, or found online. A key found online is used once you accept it; verify it when you have compared its fingerprint with its owner.")
-            .child(contact_list(self.contact_keys.clone(), self.loading_contacts.is_some(), &this, cx))
+        Group::new(text!("contacts.title"))
+            .note(text!("contacts.note"))
+            .child(contact_list(
+                self.contact_keys.clone(),
+                self.loading_contacts.is_some(),
+                &this,
+                cx,
+            ))
             .children(self.failed(CONTACT_KEYS, cx))
             .child(find_form(&self.find, self.finding.is_some(), cx))
             .child(self.contact_key_import(cx))
@@ -41,11 +46,7 @@ impl SettingsScreen {
         }
         let email = self.find.read(cx).value().trim().to_owned();
         if !is_valid_email(&email) {
-            self.note(
-                CONTACT_KEYS,
-                Err("Type the email address to find a key for.".into()),
-                cx,
-            );
+            self.note(CONTACT_KEYS, Err(text!("contacts.type_address").into()), cx);
             return;
         }
         let finding = self.mail.read(cx).find_key(email, cx);
@@ -101,7 +102,7 @@ fn contact_list(
         CONTACT_KEYS,
         keys,
         loading,
-        "No contacts' keys yet.",
+        text!("contacts.none"),
         move |key, cx| {
             let theme = cx.theme();
             let space = theme.spacing_tokens();
@@ -112,13 +113,13 @@ fn contact_list(
                 .overflow_hidden()
                 .gap(space.xs)
                 .child(mono(spaced(&key.fingerprint.0), cx))
-                .child(format!("\u{b7} {}", origin_label(key.origin)))
+                .child(SharedString::from(format!("\u{b7} {}", origin_label(key.origin))))
                 .when_some(key.pending.as_ref(), |line, pending| {
-                    line.child("\u{b7} Mail offered a new key:")
+                    line.child(text!("contacts.new_key"))
                         .child(mono(spaced(&pending.0), cx))
                 });
             let pending = key.pending.is_some().then(|| {
-                let decide = |use_it: bool, label: &'static str| {
+                let decide = |use_it: bool, label: SharedString| {
                     let (email, this) = (email.clone(), this.clone());
                     let id = if use_it { "use" } else { "dismiss" };
                     Button::new(SharedString::from(format!("{id}-pending-key-{email}")))
@@ -130,7 +131,10 @@ fn contact_list(
                                 .ok();
                         })
                 };
-                [decide(true, "Use new key"), decide(false, "Keep this key")]
+                [
+                    decide(true, text!("contacts.use_new")),
+                    decide(false, text!("contacts.keep_this")),
+                ]
             });
             let acceptance = ButtonGroup::new(SharedString::from(format!("acceptance-{email}")))
                 .outline()
@@ -162,8 +166,8 @@ fn contact_list(
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Copy))
-                            .accessibility_label("Copy public key")
-                            .hint(Hint::new("Copy public key"), cx)
+                            .accessibility_label(text!("keys.copy"))
+                            .hint(Hint::new(text!("keys.copy")), cx)
                             .on_click(move |_, _, cx| {
                                 this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
                             }),
@@ -181,7 +185,7 @@ pub(super) fn contacts_list<T: 'static>(
     id: &'static str,
     items: Rc<[T]>,
     loading: bool,
-    empty: &'static str,
+    empty: SharedString,
     row: impl Fn(&T, &App) -> (String, AnyElement, AnyElement) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -241,12 +245,12 @@ pub(super) fn contacts_list<T: 'static>(
     .into_any_element()
 }
 
-fn acceptance_label(acceptance: Acceptance) -> &'static str {
+fn acceptance_label(acceptance: Acceptance) -> SharedString {
     match acceptance {
-        Acceptance::Undecided => "Undecided",
-        Acceptance::Rejected => "Rejected",
-        Acceptance::Accepted => "Accepted",
-        Acceptance::Verified => "Verified",
+        Acceptance::Undecided => text!("contacts.undecided"),
+        Acceptance::Rejected => text!("contacts.rejected"),
+        Acceptance::Accepted => text!("contacts.accepted"),
+        Acceptance::Verified => text!("contacts.verified"),
     }
 }
 
@@ -254,7 +258,7 @@ fn acceptance_label(acceptance: Acceptance) -> &'static str {
 fn find_form(find: &Entity<InputState>, finding: bool, cx: &Context<SettingsScreen>) -> Div {
     let space = cx.theme().spacing_tokens();
     labelled(
-        "Find a key online",
+        text!("contacts.find_online"),
         h_flex()
             .w_full()
             .gap(space.sm)
@@ -268,7 +272,11 @@ fn find_form(find: &Entity<InputState>, finding: bool, cx: &Context<SettingsScre
             .child(
                 Button::new("find-key")
                     .outline()
-                    .label(if finding { "Finding\u{2026}" } else { "Find key" })
+                    .label(if finding {
+                        text!("contacts.finding")
+                    } else {
+                        text!("contacts.find")
+                    })
                     .disabled(finding)
                     .on_click(cx.listener(|this, _, _, cx| this.find_key(cx))),
             ),

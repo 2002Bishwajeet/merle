@@ -19,12 +19,13 @@ use engine::UpdateChannel;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{
-    Anchor, AnyWindowHandle, App, AsyncApp, Entity, Global, PromptButton, PromptLevel, WeakEntity, Window,
+    Anchor, AnyWindowHandle, App, AsyncApp, Entity, Global, PromptButton, PromptLevel, SharedString,
+    WeakEntity, Window,
 };
 use jiff::tz::TimeZone;
 use tempfile::NamedTempFile;
 
-use crate::dates;
+use crate::format;
 use crate::mail::Mail;
 use crate::settings;
 
@@ -45,8 +46,6 @@ const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// More than a manifest or its signature ever holds; a longer answer isn't one.
 const MAX_MANIFEST: u64 = 64 * 1024;
-pub(crate) const RESTART: &str = "Restart to update";
-pub(crate) const PACKAGE_MANAGER: &str = "Update with your package manager";
 
 /// How this copy of Merle was installed, which decides whether it can replace itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,38 +402,39 @@ impl State {
 }
 
 /// Where the updater is, in a few words.
-fn headline(state: Option<&State>) -> String {
+fn headline(state: Option<&State>) -> SharedString {
     match state {
-        None => "This build doesn't update itself".to_owned(),
-        Some(State::Idle) => "Merle hasn't checked for updates yet".to_owned(),
-        Some(State::Checking) => "Checking for updates…".to_owned(),
-        Some(State::UpToDate(_)) => "Merle is up to date".to_owned(),
-        Some(State::Downloading(version)) => format!("Downloading Merle {version}…"),
-        Some(State::Ready(ready)) => format!("Merle {} is ready", ready.update.version),
-        Some(State::Available(version)) => format!("Merle {version} is out"),
-        Some(State::Installing(version)) => format!("Installing Merle {version}…"),
-        Some(State::Failed { download: None, .. }) => "Couldn't check for updates".to_owned(),
+        None => text!("update.off_headline"),
+        Some(State::Idle) => text!("update.not_checked"),
+        Some(State::Checking) => text!("update.checking"),
+        Some(State::UpToDate(_)) => text!("update.current"),
+        Some(State::Downloading(version)) => text!("update.downloading", version = version),
+        Some(State::Ready(ready)) => text!("update.ready", version = ready.update.version),
+        Some(State::Available(version)) => text!("update.out", version = version),
+        Some(State::Installing(version)) => text!("update.installing", version = version),
+        Some(State::Failed { download: None, .. }) => text!("update.not_checked_now"),
         Some(State::Failed {
             download: Some(version),
             ..
-        }) => format!("Merle {version} didn't download"),
-        Some(State::InstallFailed { version, .. }) => format!("Merle {version} didn't install"),
+        }) => text!("update.not_downloaded", version = version),
+        Some(State::InstallFailed { version, .. }) => text!("update.not_installed", version = version),
     }
 }
-
-const NO_ANSWER: &str = "GitHub didn't answer. Check your internet connection.";
 
 /// Why `error` ended a check, a download or an install, in a sentence for the user.
 fn reason(error: &Error) -> String {
     match error {
-        Error::Reqwest(_) => NO_ANSWER.to_owned(),
-        Error::Io(error) if error.kind() == ErrorKind::NotConnected => NO_ANSWER.to_owned(),
-        Error::ReleaseNotFound => "This channel has no version yet.".to_owned(),
-        Error::Network(_) | Error::Http(_) => "GitHub gave no usable answer.".to_owned(),
+        Error::Reqwest(_) => text!("update.no_answer").into(),
+        Error::Io(error) if error.kind() == ErrorKind::NotConnected => text!("update.no_answer").into(),
+        Error::ReleaseNotFound => text!("update.no_version").to_string(),
+        Error::Network(_) | Error::Http(_) => text!("update.no_usable_answer").to_string(),
         Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
-            "It isn't signed with Merle's key, so Merle didn't use it.".to_owned()
+            text!("update.not_signed").to_string()
         }
-        other => format!("{}.", other.to_string().trim_end_matches('.')),
+        other => {
+            let detail = other.to_string();
+            text!("update.other_failure", detail = detail.trim_end_matches('.')).into()
+        }
     }
 }
 
@@ -447,11 +447,11 @@ pub(crate) enum Offer {
 }
 
 impl Offer {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> SharedString {
         match self {
-            Self::CheckNow => "Check now",
-            Self::TryAgain => "Try again",
-            Self::Restart => RESTART,
+            Self::CheckNow => text!("update.check_now"),
+            Self::TryAgain => text!("trouble.try_again"),
+            Self::Restart => text!("update.restart"),
         }
     }
 }
@@ -459,7 +459,7 @@ impl Offer {
 /// What the About page says about updates, and its one button. A build that never checks has none.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Report {
-    pub(crate) words: String,
+    pub(crate) words: SharedString,
     pub(crate) offer: Option<Offer>,
     /// What the button does is under way.
     pub(crate) busy: bool,
@@ -467,15 +467,27 @@ pub(crate) struct Report {
 
 pub(crate) fn report(state: Option<&State>, now: SystemTime, zone: &TimeZone) -> Report {
     let headline = headline(state);
+    let failed = |words| (words, Some(Offer::TryAgain));
     let (words, offer) = match state {
-        None => ("This build never checks for updates".to_owned(), None),
+        None => (text!("update.never_checks"), None),
         Some(State::UpToDate(checked)) => (
-            format!("Up to date, checked {}", dates::checked(*checked, now, zone)),
+            text!("update.checked", when = format::checked(*checked, now, zone)),
             Some(Offer::CheckNow),
         ),
-        Some(State::Available(_)) => (format!("{headline}. {PACKAGE_MANAGER}."), Some(Offer::CheckNow)),
-        Some(State::Failed { reason, .. } | State::InstallFailed { reason, .. }) => {
-            (format!("{headline}. {reason}"), Some(Offer::TryAgain))
+        Some(State::Available(version)) => (
+            text!("update.out_package_manager", version = version),
+            Some(Offer::CheckNow),
+        ),
+        Some(State::Failed {
+            download: None,
+            reason,
+        }) => failed(text!("update.check_failed", why = reason)),
+        Some(State::Failed {
+            download: Some(version),
+            reason,
+        }) => failed(text!("update.download_failed", version = version, why = reason)),
+        Some(State::InstallFailed { version, reason }) => {
+            failed(text!("update.install_failed", version = version, why = reason))
         }
         Some(State::Ready(_) | State::Installing(_)) => (headline, Some(Offer::Restart)),
         Some(State::Idle | State::Checking | State::Downloading(_)) => (headline, Some(Offer::CheckNow)),
@@ -492,13 +504,12 @@ pub(crate) fn report(state: Option<&State>, now: SystemTime, zone: &TimeZone) ->
 
 /// The one toast an update gets, once it is ready or, for an install that can't replace itself,
 /// once it is out.
-fn toast_text(state: &State) -> Option<String> {
-    let follow_up = match state {
-        State::Ready(_) => RESTART,
-        State::Available(_) => PACKAGE_MANAGER,
-        _ => return None,
-    };
-    Some(format!("{} · {follow_up}", headline(Some(state))))
+fn toast_text(state: &State) -> Option<SharedString> {
+    match state {
+        State::Ready(ready) => Some(text!("update.ready_toast", version = ready.update.version)),
+        State::Available(version) => Some(text!("update.out_toast", version = version)),
+        _ => None,
+    }
 }
 
 /// What the checker is asked to do.
@@ -665,7 +676,7 @@ fn set_state(state: State, cx: &mut App) {
 struct UpdateToast;
 
 /// Shows `text` in the active window, or the first, at the bottom left like the undo toast.
-fn show_toast(text: String, cx: &mut App) {
+fn show_toast(text: SharedString, cx: &mut App) {
     let Some(window) = front_window(cx) else {
         return;
     };
@@ -676,11 +687,11 @@ fn front_window(cx: &App) -> Option<AnyWindowHandle> {
     cx.active_window().or_else(|| cx.windows().first().copied())
 }
 
-fn toast(text: String) -> Notification {
+fn toast(text: impl Into<SharedString>) -> Notification {
     Notification::new()
         .id::<UpdateToast>()
         .placement(Anchor::BottomLeft)
-        .message(text)
+        .message(text.into())
         .autohide(true)
 }
 
@@ -707,7 +718,7 @@ fn tell(window: &mut Window, cx: &mut App) {
     let detail = match state {
         None => "Download new versions from Merle's page on GitHub.".to_owned(),
         Some(State::Ready(_)) => "Merle restarts to install it.".to_owned(),
-        Some(State::Available(_)) => format!("{PACKAGE_MANAGER}."),
+        Some(State::Available(_)) => text!("update.use_package_manager").into(),
         Some(State::Failed { reason, .. }) => reason.clone(),
         Some(State::InstallFailed { reason, .. }) => {
             format!("{reason} Check for updates to download it again.")
@@ -716,7 +727,10 @@ fn tell(window: &mut Window, cx: &mut App) {
     };
     let answers = if ready {
         cx.global_mut::<Updates>().toasted = true;
-        vec![PromptButton::ok(RESTART), PromptButton::cancel("Later")]
+        vec![
+            PromptButton::ok(text!("update.restart")),
+            PromptButton::cancel("Later"),
+        ]
     } else {
         vec![PromptButton::ok("OK")]
     };
@@ -1596,7 +1610,7 @@ mod tests {
         assert_eq!(
             (headline(Some(&ready)), toast_text(&ready).as_deref()),
             (
-                "Merle 0.4.0 is ready".to_owned(),
+                "Merle 0.4.0 is ready".into(),
                 Some("Merle 0.4.0 is ready · Restart to update")
             )
         );
@@ -1670,7 +1684,7 @@ mod tests {
             let report = report(state.as_ref(), now, &TimeZone::UTC);
             assert_eq!(
                 (report.words.as_str(), report.offer.map(Offer::label), report.busy),
-                (words, button, busy)
+                (words, button.map(SharedString::from), busy)
             );
         }
     }
@@ -1900,7 +1914,7 @@ mod tests {
         let waits = cx.update(|cx| matches!(cx.global::<Updates>().state, State::Ready(_)));
         cx.update_window(window, |_, window, cx| check_and_tell(window, cx))
             .unwrap();
-        cx.simulate_prompt_answer(RESTART);
+        cx.simulate_prompt_answer("Restart to update");
         cx.run_until_parked();
         let told = cx.pending_prompt().map(|(message, _)| message);
         assert_eq!(

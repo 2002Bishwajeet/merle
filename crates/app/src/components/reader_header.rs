@@ -23,7 +23,7 @@ pub enum Signature {
     Accepted(SharedString),
     /// Signed by the sender, named here, with a key the user hasn't decided on, from where the
     /// second names: an Autocrypt header or a lookup online, which anyone could have answered.
-    Undecided(SharedString, &'static str),
+    Undecided(SharedString, SharedString),
     /// Signed by the sender, named here, with a key the user rejected.
     Rejected(SharedString),
     /// Signed, but no key is kept for the sender's address, named here, to check it with.
@@ -462,7 +462,7 @@ mod tests {
                 true,
             ),
             (
-                trust(false, Signature::Undecided(alice(), "Autocrypt")),
+                trust(false, Signature::Undecided(alice(), "Autocrypt".into())),
                 "Signed by Alice · Key not verified, offered by Autocrypt",
                 Tone::Unchecked,
                 true,

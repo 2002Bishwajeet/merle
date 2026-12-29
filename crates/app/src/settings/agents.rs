@@ -25,28 +25,22 @@ use super::{Area, SettingsEvent, SettingsScreen};
 use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label, in_a_row};
 use crate::components::{Avatar, muted_line, small_button};
 use crate::mail::AccountState;
+use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::update::Install;
-
-const AGENT_CHANGES: &str = "What agents may change in this account's mail; they never delete mail. Changes are logged, and an agent can undo most of them, but not every move.";
 
 /// The control that keeps the addresses agents may write to.
 const RECIPIENTS: &str = "agents-recipients";
 
-/// Said before any account is shared, and again in the question (#744).
-const WHERE_MAIL_GOES: &str = "What an agent reads goes to the company that runs it, under that company's terms. An agent that runs on your own computer keeps it there.";
-
-const DECRYPTED: &str = "Agents see it decrypted, and that text goes to the same company. Off, they see only that it is encrypted.";
-
-const HOSTILE: &str = "Mail in here may try to give agents orders.";
-
 /// The columns after an account's name, with the ids of their cells.
-const COLUMNS: [(&str, &str); 4] = [
-    ("read", "Read"),
-    ("draft", "Draft"),
-    ("send", "Ask to send"),
-    ("change", "Change"),
-];
+fn columns() -> [(&'static str, SharedString); 4] {
+    [
+        ("read", text!("agents.column.read")),
+        ("draft", text!("agents.column.draft")),
+        ("send", text!("agents.column.send")),
+        ("change", text!("agents.column.change")),
+    ]
+}
 
 /// The activity log as Agents shows it: `Lately`, or a page of `Show everything`.
 #[derive(Default)]
@@ -60,6 +54,8 @@ pub(super) struct Log {
     /// The state of the log when it was last read.
     stamp: (u64, Option<u64>),
     reading: Option<Task<()>>,
+    /// The last read failed, so there is no page to show.
+    failed: bool,
 }
 
 /// A higher level picked for an account, which counts only once the user allows it.
@@ -115,19 +111,17 @@ impl SettingsScreen {
                 |settings, on| settings.agents.enabled = on,
                 cx,
             )
-            .accessibility_label("Let agents in")
+            .accessibility_label(text!("agents.let_in"))
         });
         let let_in = (!enabled).then(|| {
-            h_flex()
-                .pt(space.md)
-                .child(
-                    Button::new(SWITCH)
-                        .primary()
-                        .label("Let agents in")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.save(SWITCH, |settings| settings.agents.enabled = true, cx);
-                        })),
-                )
+            h_flex().pt(space.md).child(
+                Button::new(SWITCH)
+                    .primary()
+                    .label(text!("agents.let_in"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save(SWITCH, |settings| settings.agents.enabled = true, cx);
+                    })),
+            )
         });
         h_flex()
             .w_full()
@@ -187,7 +181,7 @@ impl SettingsScreen {
                     Button::new("agents-read-send")
                         .primary()
                         .flex_shrink_0()
-                        .label("Read it")
+                        .label(text!("agents.read_it"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReadAgentSend))),
                 ),
         )
@@ -199,27 +193,34 @@ impl SettingsScreen {
         let space = theme.spacing_tokens();
         let goes = div()
             .id("agents-where-mail-goes")
-            .aria_label(WHERE_MAIL_GOES)
+            .aria_label(text!("agents.where_mail_goes"))
             .max_w(theme::accounts::settings_note_width())
             .text_role(TextRole::Chrome)
-            .child(WHERE_MAIL_GOES)
+            .child(text!("agents.where_mail_goes"))
             .test_support();
         let accounts = self.mail.read(cx).accounts();
         let group = Group::default().child(goes);
         if accounts.is_empty() {
-            return group.child(muted_line("No accounts yet.", cx));
+            return group.child(muted_line(text!("agents.no_accounts"), cx));
         }
-        let head = |column: usize, key: &str, name: &'static str| {
+        let head = |column: usize, key: &str, name: SharedString| {
             TableHead::new(SharedString::from(format!("agents-column-{key}")), column)
-                .aria_label(name)
-                .child(muted_line(name, cx))
+                .aria_label(name.clone())
+                .child(muted_line(name, cx).min_w_0())
         };
-        let columns =
-            h_flex().children(
-                COLUMNS.into_iter().enumerate().zip(theme::agents_columns()).map(
-                    |((at, (key, name)), width)| head(at + 2, key, name).w(width).flex().justify_center(),
-                ),
-            );
+        let columns = h_flex().children(
+            columns()
+                .into_iter()
+                .enumerate()
+                .zip(theme::agents_columns())
+                .map(|((at, (key, name)), width)| {
+                    head(at + 2, key, name)
+                        .w(width)
+                        .flex()
+                        .justify_center()
+                        .text_center()
+                }),
+        );
         let above_chevrons = div().w(TextRole::List.size());
         let heads = TableRow::new("agents-columns", 1)
             .flex()
@@ -228,13 +229,13 @@ impl SettingsScreen {
             .pb(space.sm)
             .border_b_1()
             .border_color(theme.border)
-            .child(head(1, "account", "Accounts").flex_1())
+            .child(head(1, "account", text!("accounts.title")).flex_1())
             .child(columns)
             .child(above_chevrons);
         let listed = accounts.iter().map(|state| self.agents_account(state, cx));
         group.child(
             Table::new("agents-accounts")
-                .accessibility_label("What agents may do with each account")
+                .accessibility_label(text!("agents.table"))
                 .w_full()
                 .child(heads)
                 .child(rows(listed, cx)),
@@ -272,18 +273,26 @@ impl SettingsScreen {
             agents.allows(id, AgentAccess::Send),
             AgentTool::ALL.iter().any(|&tool| agents.allows_tool(id, tool)),
         ];
-        let cells = COLUMNS
+        let cells = columns()
             .into_iter()
             .zip(theme::agents_columns())
             .zip(allowed)
             .enumerate()
             .map(|(at, (((key, name), width), allowed))| {
                 let (icon, colour, said) = match allowed {
-                    true => (IconName::Check, theme.primary, "allowed"),
-                    false => (IconName::Minus, theme.muted_foreground, "not allowed"),
+                    true => (
+                        IconName::Check,
+                        theme.primary,
+                        text!("agents.column_allowed", column = name),
+                    ),
+                    false => (
+                        IconName::Minus,
+                        theme.muted_foreground,
+                        text!("agents.column_not_allowed", column = name),
+                    ),
                 };
                 TableCell::new(SharedString::from(format!("agents-{key}-{}", id.0)), at + 2)
-                    .aria_label(format!("{name}: {said}"))
+                    .aria_label(said)
                     .w(width)
                     .flex()
                     .justify_center()
@@ -460,7 +469,7 @@ impl SettingsScreen {
                     .child(
                         Button::new("agents-allow")
                             .primary()
-                            .label("Allow")
+                            .label(text!("agents.allow"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.allow_widening(&label, window, cx);
                             })),
@@ -468,7 +477,7 @@ impl SettingsScreen {
                     .child(
                         Button::new("agents-cancel")
                             .ghost()
-                            .label("Cancel")
+                            .label(text!("dialog.cancel"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel_widening(window, cx);
                             })),
@@ -490,7 +499,7 @@ impl SettingsScreen {
             .ml(-space.sm)
             .px(space.sm)
             .icon(Icon::new(icon))
-            .label("Folders, encrypted mail and changes")
+            .label(text!("agents.extras"))
             .text_color(theme.muted_foreground)
             .aria_expanded(open)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -522,13 +531,13 @@ impl SettingsScreen {
                     );
                 }));
             let warning = (shown && agents::hidden_at_first(folder)).then(|| {
-                muted_line(HOSTILE, cx)
+                muted_line(text!("agents.hostile"), cx)
                     .pl(space.xl)
                     .id(SharedString::from(format!(
                         "agents-hostile-{}-{}",
                         id.0, folder.name
                     )))
-                    .aria_label(HOSTILE)
+                    .aria_label(text!("agents.hostile"))
                     .test_support()
             });
             v_flex()
@@ -538,8 +547,8 @@ impl SettingsScreen {
                 .into_any_element()
         });
         let folder_boxes = checkboxes(
-            "Folders",
-            "Junk and Trash are hidden unless you show them.",
+            text!("agents.folders"),
+            text!("agents.folders_note"),
             folder_boxes,
             cx,
         )
@@ -547,7 +556,7 @@ impl SettingsScreen {
         let decrypt = self
             .switch_row(
                 format!("agents-decrypt-{}", id.0),
-                "Open encrypted mail",
+                text!("agents.open_encrypted"),
                 agents.decrypt_accounts.contains(&id),
                 true,
                 move |settings, on| settings.agents.allow_decryption(id, on),
@@ -556,8 +565,8 @@ impl SettingsScreen {
             .note(
                 div()
                     .id(("agents-decrypt-note", id.0))
-                    .aria_label(DECRYPTED)
-                    .child(DECRYPTED)
+                    .aria_label(text!("agents.decrypted"))
+                    .child(text!("agents.decrypted"))
                     .test_support(),
             );
         let control = SharedString::from(format!("agents-tools-{}", id.0));
@@ -577,10 +586,11 @@ impl SettingsScreen {
         });
         let explained = div()
             .id(("agents-changes", id.0))
-            .aria_label(AGENT_CHANGES)
-            .child(AGENT_CHANGES)
+            .aria_label(text!("agents.changes_note"))
+            .child(text!("agents.changes_note"))
             .test_support();
-        let changes = checkboxes("Changes", explained, tool_boxes, cx).children(self.failed(&control, cx));
+        let changes = checkboxes(text!("agents.changes"), explained, tool_boxes, cx)
+            .children(self.failed(&control, cx));
         [folder_boxes, div().w_full().child(decrypt), changes]
     }
 
@@ -593,7 +603,7 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = SharedString::from(format!("Let agents see \u{201c}{label}\u{201d}?"));
+        let title = text!("agents.let_see_question", label = label);
         let description = SharedString::from(self.what_agents_would_see(account, level, cx));
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -607,8 +617,8 @@ impl SettingsScreen {
                         .child(description.clone())
                         .test_support(),
                 )
-                .ok_text("Let agents see it")
-                .cancel_text("Cancel")
+                .ok_text(text!("agents.let_see"))
+                .cancel_text(text!("dialog.cancel"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
@@ -632,17 +642,17 @@ impl SettingsScreen {
             .filter(|(_, mailbox)| !agreed.sees_mailbox(account, &mailbox.name, mailbox.purpose()))
             .map(|(_, mailbox)| folder_label(mailbox))
             .collect();
-        let folders = match hidden.is_empty() {
-            false => format!("in every folder except {}", in_a_row(&hidden)),
+        let sees = match hidden.is_empty() {
+            false => text!("agents.would_see.except", folders = in_a_row(&hidden)),
             // Before the first sync there are no folders to name, only the ones hidden by default.
-            true if mailboxes.is_empty() => "in every folder except Junk and Trash".to_owned(),
-            true => "in every folder".to_owned(),
+            true if mailboxes.is_empty() => text!("agents.would_see.usual"),
+            true => text!("agents.would_see.all"),
         };
         let encrypted = match agreed.decrypts(account) {
-            true => "Encrypted mail reaches them decrypted.",
-            false => "Encrypted mail stays encrypted to them.",
+            true => text!("agents.would_see.decrypted"),
+            false => text!("agents.would_see.encrypted"),
         };
-        format!("Agents will be able to search and read its mail {folders}. {encrypted} {WHERE_MAIL_GOES}")
+        paragraph(&[sees, encrypted, text!("agents.where_mail_goes")])
     }
 
     /// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.
@@ -662,21 +672,21 @@ impl SettingsScreen {
             .child(
                 Button::new("agents-recipient-add")
                     .outline()
-                    .label("Add")
+                    .label(text!("agents.add"))
                     .on_click(cx.listener(|this, _, window, cx| this.allow_recipient(window, cx))),
             );
         let list = match recipients.is_empty() {
-            true => muted_line("Agents can't write to anyone.", cx),
+            true => muted_line(text!("agents.writes_to_nobody"), cx),
             false => h_flex()
                 .w_full()
                 .flex_wrap()
                 .gap(space.sm)
                 .children(recipients.iter().map(|email| self.recipient_chip(email, cx))),
         };
-        Group::new("People agents may write to")
-            .note("Drafts and sends to anyone else are refused. Only you can add people.")
+        Group::new(text!("agents.people"))
+            .note(text!("agents.people_note"))
             .child(list)
-            .child(labelled("Address", add, cx).children(self.failed(RECIPIENTS, cx)))
+            .child(labelled(text!("agents.address"), add, cx).children(self.failed(RECIPIENTS, cx)))
     }
 
     fn recipient_chip(&self, email: &str, cx: &Context<Self>) -> Div {
@@ -698,8 +708,8 @@ impl SettingsScreen {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Close))
-                    .tooltip("Remove")
-                    .accessibility_label(format!("Remove {email}"))
+                    .tooltip(text!("dialog.remove"))
+                    .accessibility_label(text!("agents.remove_person", email = email))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.save(
                             RECIPIENTS,
@@ -750,8 +760,13 @@ impl SettingsScreen {
                 this.log.reading = None;
                 match read {
                     Ok((lines, older)) => (this.log.lines, this.log.older) = (Some(lines), older),
-                    Err(error) => log::warn!("the agents' log wasn't read: {error}"),
+                    // With no lines kept, the next change in mail reads it again.
+                    Err(error) => {
+                        log::warn!("the agents' log wasn't read: {error}");
+                        (this.log.lines, this.log.older) = (None, None);
+                    }
                 }
+                this.log.failed = this.log.lines.is_none();
                 cx.notify();
             })
             .ok();
@@ -772,7 +787,7 @@ impl SettingsScreen {
         let lines = self.log.lines.as_deref().unwrap_or_default();
         let (now, zone) = (SystemTime::now(), jiff::tz::TimeZone::system());
         let rows = lines.iter().enumerate().map(|(index, line)| {
-            let date = crate::dates::short(line.at, now, &zone);
+            let date = crate::format::short(line.at, now, &zone);
             let shown: Vec<String> = match everything {
                 true => [
                     format!("{date} \u{b7} {} \u{b7} {}", line.client, line.tool),
@@ -807,15 +822,34 @@ impl SettingsScreen {
                 .test_support()
         });
         let empty = self.log.lines.as_ref().is_some_and(Vec::is_empty) && !everything;
+        let failed = self.log.failed.then(|| {
+            v_flex()
+                .gap(space.sm)
+                .child(
+                    div()
+                        .id("agents-log-failed")
+                        .aria_label(text!("agents.log.unread"))
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.danger)
+                        .child(text!("agents.log.unread"))
+                        .test_support(),
+                )
+                .child(
+                    h_flex().child(
+                        small_button("agents-log-retry", text!("trouble.try_again"), cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.read_log(cx))),
+                    ),
+                )
+        });
         let reading = self.log.reading.is_some();
         let older = self.log.older;
         let controls = (!lines.is_empty() || everything).then(|| {
             let all = small_button(
                 "agents-log-all",
                 if everything {
-                    "Show less"
+                    text!("agents.log.less")
                 } else {
-                    "Show everything"
+                    text!("agents.log.everything")
                 },
                 cx,
             )
@@ -830,7 +864,7 @@ impl SettingsScreen {
             }));
             let turns = everything.then(|| {
                 [
-                    small_button("agents-log-newer", "Newer", cx)
+                    small_button("agents-log-newer", text!("agents.log.newer"), cx)
                         .disabled(reading || self.log.pages.len() < 2)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.turn_log(
@@ -840,7 +874,7 @@ impl SettingsScreen {
                                 cx,
                             );
                         })),
-                    small_button("agents-log-older", "Older", cx)
+                    small_button("agents-log-older", text!("agents.log.older"), cx)
                         .disabled(reading || older.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.turn_log(|pages| pages.push(older), cx);
@@ -857,8 +891,8 @@ impl SettingsScreen {
             true => (controls, None),
             false => (None, controls),
         };
-        Group::new("Lately")
-            .note("The names are what agents call themselves.")
+        Group::new(text!("agents.log.lately"))
+            .note(text!("agents.log.note"))
             .children(above)
             .child(
                 v_flex()
@@ -869,13 +903,14 @@ impl SettingsScreen {
                         list.child(
                             div()
                                 .id("agents-log-empty")
-                                .aria_label("No agent has made a call yet.")
+                                .aria_label(text!("agents.no_calls"))
                                 .text_role(TextRole::Chrome)
                                 .text_color(muted)
-                                .child("No agent has made a call yet.")
+                                .child(text!("agents.no_calls"))
                                 .test_support(),
                         )
                     })
+                    .children(failed)
                     .children(rows),
             )
             .children(below)
@@ -887,17 +922,17 @@ impl SettingsScreen {
         let attach = self
             .switch_row(
                 "agents-executables",
-                "Let agents attach programs and scripts",
+                text!("agents.attach_switch"),
                 agents.executable_attachments,
                 agents.enabled,
                 |settings, on| settings.agents.executable_attachments = on,
                 cx,
             )
-            .note("Files such as .exe, .js or .sh, which run when opened.");
-        let connect = Row::new("Connect an agent")
-            .note("An agent that can start a local MCP server connects to Merle.")
+            .note(text!("agents.attach_note"));
+        let connect = Row::new(text!("agents.connect.title"))
+            .note(text!("agents.connect.note"))
             .control(
-                small_button("agents-connect", "Show how\u{2026}", cx)
+                small_button("agents-connect", text!("agents.connect.show"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.show_how(cx))),
             );
         Group::default()
@@ -928,34 +963,63 @@ fn connect_block(command: Option<&SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
     let Some(command) = command else {
-        return v_flex().child(muted_line(
-            "An AppImage keeps merle-mcp inside itself, where an agent can't start it. The .deb \
-             puts it on your PATH.",
-            cx,
-        ));
+        return v_flex().child(muted_line(text!("agents.connect.appimage"), cx));
+    };
+    let other = |id: &'static str, copy: &'static str, said: SharedString, form: String| {
+        let form = SharedString::from(form);
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .child(muted_line(said, cx))
+            .child(command_line(id, form.clone(), cx))
+            .child(
+                h_flex().child(small_button(copy, text!("agents.connect.copy"), cx).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(form.to_string()));
+                    },
+                )),
+            )
     };
     v_flex()
         .w_full()
         .gap(space.sm)
-        .child(muted_line(
-            "Give your agent this command as a local (stdio) MCP server.",
-            cx,
-        ))
-        .child(
-            div()
-                .id("agents-command")
-                .aria_label(command.clone())
-                .w_full()
-                .px(space.md)
-                .py(space.sm)
-                .rounded(theme::accounts::note_radius())
-                .bg(theme.muted)
-                .font_family(theme.mono_font_family.clone())
-                .text_role(TextRole::Chrome)
-                .child(command.clone())
-                .test_support(),
-        )
-        .child(h_flex().child(done("agents-copied", "Copied", cx)))
+        .child(muted_line(text!("agents.connect.give"), cx))
+        .child(command_line("agents-command", command.clone(), cx))
+        .child(h_flex().child(done("agents-copied", text!("agents.connect.copied"), cx)))
+        .children(agents::in_a_shell(command).map(|form| {
+            other(
+                "agents-command-shell",
+                "agents-copy-shell",
+                text!("agents.connect.shell"),
+                form,
+            )
+        }))
+        .children(agents::in_json(command).map(|form| {
+            other(
+                "agents-command-json",
+                "agents-copy-json",
+                text!("agents.connect.json"),
+                form,
+            )
+        }))
+}
+
+/// A line to copy, as code.
+fn command_line(id: &'static str, line: SharedString, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    div()
+        .id(id)
+        .aria_label(line.clone())
+        .w_full()
+        .px(space.md)
+        .py(space.sm)
+        .rounded(theme::accounts::note_radius())
+        .bg(theme.muted)
+        .font_family(theme.mono_font_family.clone())
+        .text_role(TextRole::Chrome)
+        .child(line)
+        .test_support()
 }
 
 /// What turning agents on brings: the approval card every send waits on, with nothing on it that
@@ -964,7 +1028,7 @@ fn sample_card(cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
     let muted = theme.muted_foreground;
-    let field = |name: &'static str, value: &'static str| {
+    let field = |name: SharedString, value: SharedString| {
         h_flex()
             .gap(space.sm)
             .text_role(TextRole::Chrome)
@@ -974,7 +1038,7 @@ fn sample_card(cx: &App) -> impl IntoElement {
     v_flex()
         .id("agents-sample")
         .role(Role::Group)
-        .aria_label("An example of the card you approve a message on. Nothing on it works.")
+        .aria_label(text!("agents.sample.about"))
         .w_full()
         .p(space.xl)
         .gap(space.md)
@@ -989,24 +1053,27 @@ fn sample_card(cx: &App) -> impl IntoElement {
                     .rounded(theme::chip_radius())
                     .bg(theme.secondary)
                     .text_role(TextRole::Chip)
-                    .child("Example"),
+                    .child(text!("agents.sample.chip")),
             ),
         )
         .child(
             div()
                 .text_role(TextRole::SectionTitle)
-                .child("my-agent asks to send this email"),
+                .child(text!("agents.sample.title", agent = "my-agent")),
         )
         .child(
             v_flex()
                 .gap(space.xs)
-                .child(field("To", "grace@example.org"))
-                .child(field("Subject", "Notes from Tuesday")),
+                .child(field(text!("agents.sample.to"), "grace@example.org".into()))
+                .child(field(
+                    text!("agents.sample.subject"),
+                    text!("agents.sample.subject_line"),
+                )),
         )
         .child(
             div()
                 .text_role(TextRole::Chrome)
-                .child("Hi Grace, here are the notes from Tuesday's review."),
+                .child(text!("agents.sample.body")),
         )
         .child(
             h_flex()
@@ -1015,14 +1082,14 @@ fn sample_card(cx: &App) -> impl IntoElement {
                     Button::new("agents-sample-approve")
                         .primary()
                         .small()
-                        .label("Approve and send")
+                        .label(text!("agents.sample.approve"))
                         .disabled(true),
                 )
                 .child(
                     Button::new("agents-sample-reject")
                         .outline()
                         .small()
-                        .label("Reject")
+                        .label(text!("agents.sample.reject"))
                         .disabled(true),
                 ),
         )
@@ -1031,7 +1098,7 @@ fn sample_card(cx: &App) -> impl IntoElement {
 
 /// `boxes` in three columns under their name and a `note` on them.
 fn checkboxes(
-    name: &'static str,
+    name: SharedString,
     note: impl IntoElement,
     boxes: impl IntoIterator<Item = AnyElement>,
     cx: &App,
@@ -1070,15 +1137,15 @@ fn level_control(account: AccountId) -> String {
     format!("agents-access-{}", account.0)
 }
 
-fn tool_label(tool: AgentTool) -> &'static str {
+fn tool_label(tool: AgentTool) -> SharedString {
     match tool {
-        AgentTool::MarkRead => "Mark as read",
-        AgentTool::MarkUnread => "Mark as unread",
-        AgentTool::Flag => "Flag",
-        AgentTool::Unflag => "Remove flags",
-        AgentTool::Move => "Move and archive",
-        AgentTool::AddKeyword => "Add keywords",
-        AgentTool::RemoveKeyword => "Remove keywords",
-        AgentTool::Trash => "Move to Trash",
+        AgentTool::MarkRead => text!("agents.tool.mark_read"),
+        AgentTool::MarkUnread => text!("agents.tool.mark_unread"),
+        AgentTool::Flag => text!("agents.tool.flag"),
+        AgentTool::Unflag => text!("agents.tool.unflag"),
+        AgentTool::Move => text!("agents.tool.move"),
+        AgentTool::AddKeyword => text!("agents.tool.add_keyword"),
+        AgentTool::RemoveKeyword => text!("agents.tool.remove_keyword"),
+        AgentTool::Trash => text!("agents.tool.trash"),
     }
 }

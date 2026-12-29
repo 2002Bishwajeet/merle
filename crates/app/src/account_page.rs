@@ -21,8 +21,9 @@ use crate::assets::Etching;
 use crate::components::{
     Avatar, address_lines, error_line, first_sync, muted_line, page_button, page_heading, small_button,
 };
-use crate::mail::{Mail, SyncProgress};
+use crate::mail::{Mail, NotKept, SyncProgress};
 use crate::quiet::{Print, printed};
+use crate::reasons::said;
 use crate::settings::fingerprint;
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -178,7 +179,7 @@ impl AccountPage {
             let accounts = mail.accounts();
             let state = accounts.iter().find(|state| state.account.id == added.account);
             let owner = state
-                .ok_or("The account was removed.")?
+                .ok_or_else(|| said(NotKept::Removed))?
                 .account
                 .identities
                 .default_identity()
