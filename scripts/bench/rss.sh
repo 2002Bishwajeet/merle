@@ -12,7 +12,7 @@
 # alone meanwhile. Without a desktop they open in Xvfb with Mesa's software renderer, whose numbers say nothing about a
 # computer with a GPU. It resets the mail fixture.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$0")/../.." || exit
 runs=${RUNS:-5} rest=${REST:-300}
 busy=1200 # seconds a client may take to sync, and to come to rest: Thunderbird indexes mail for over five minutes
 [ $# -gt 0 ] || set -- merle thunderbird
@@ -33,7 +33,7 @@ if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   [ -z "$lavapipe" ] || export VK_ICD_FILENAMES=$lavapipe
   # Under a session bus of its own, podman finds no systemd to start a container with.
   flock -o /tmp/rust-mail-fixture.lock scripts/fixture/up.sh || exit 1
-  exec dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' "$0" "${clients[@]}"
+  exec dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' scripts/bench/rss.sh "${clients[@]}"
 fi
 
 work=$(mktemp -d)

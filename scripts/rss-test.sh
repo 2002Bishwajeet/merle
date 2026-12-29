@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
-#   scripts/rss-test.sh [split|processes|budget|growth|row|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused]
-# The mac-* tests run rss-mac.sh against made-up macOS tools.
+#   scripts/rss-test.sh [split|processes|budget|growth|row|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused|bench]
+# The mac-* tests run rss-mac.sh against made-up macOS tools, and bench runs bench/rss.sh on a computer with no
+# display, with the tools it starts itself again through made up.
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
 tmp=$(mktemp -d)
@@ -344,6 +345,23 @@ while True:
     -- --idle "$waking" 100 2 "a program"
   check idle "fails when threads that have ended used the CPU" 1 -- --idle "$busy" 20 1000000 "a program"
   check idle "fails when there is no process to watch" 2 "idle: no process 99999998 to measure" -- --idle 99999998
+fi
+
+if [ -z "$only" ] || [ "$only" = bench ]; then
+  ran=1
+  mkdir "$tmp/bench"
+  printf '#!/bin/sh\n' >"$tmp/bench/flock"
+  printf '#!/bin/sh\nshift; exec "$@"\n' >"$tmp/bench/dbus-run-session"
+  printf '#!/bin/sh\nshift 3; DISPLAY=:0 exec "$@"\n' >"$tmp/bench/xvfb-run"
+  chmod +x "$tmp/bench"/*
+  bench=${rss%/*}/bench
+  # Without a build to measure it stops right after it has started again, before it touches the fixture.
+  for call in "$bench ./rss.sh" "${rss%/*/*} scripts/bench/rss.sh" "$tmp $bench/rss.sh"; do
+    dir=${call% *} script=${call##* }
+    out=$(cd "$dir" && env -u DISPLAY -u WAYLAND_DISPLAY PATH="$tmp/bench:$PATH" MERLE=/no/build timeout 20 "$script" merle 2>&1)
+    if grep -qx "FAIL memory: no build of Merle" <<<"$out"; then echo "ok starts again without a display, called as $script"
+    else echo "FAIL starts again without a display, called as $script:"; sed 's/^/    /' <<<"$out"; fail=1; fi
+  done
 fi
 [ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
 exit $fail
