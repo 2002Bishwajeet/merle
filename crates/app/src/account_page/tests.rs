@@ -731,15 +731,21 @@ async fn no_thanks_ends_the_offer_for_that_account_over_restarts_and_no_other(cx
     opened.settle(cx);
     let other = photo_offer(&opened, cx);
     let profile = crate::Profile::scratch(opened.directory.path());
-    let restarted = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-    let offered = cx.update(|cx| {
-        let accounts = restarted.read(cx).accounts();
-        [first, second].map(|id| {
-            let state = accounts.iter().find(|state| state.account.id == id).unwrap();
-            state.photo_offer().is_some()
-        })
-    });
-    assert_eq!((declined, other, offered), ([false; 4], [true; 4], [false, true]));
+    let store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+    let kept = [first, second].map(|id| store.photo_offer_declined(id).unwrap());
+    assert_eq!((declined, other, kept), ([false; 4], [true; 4], [true, false]));
+}
+
+#[gpui_kit::test]
+async fn a_launch_makes_no_photo_offer_to_an_account_told_no(cx: &mut TestAppContext) {
+    let opened = open_with(cx, DEMO, None, |store, _| {
+        let demo = store.accounts().unwrap()[0].id;
+        store.decline_photo_offer(demo).unwrap();
+    })
+    .await;
+    let demo = first_account(&opened, cx);
+    clear_trouble(&opened, cx, &[demo]);
+    assert_eq!(photo_offer(&opened, cx), [false; 4]);
 }
 
 #[gpui_kit::test]
