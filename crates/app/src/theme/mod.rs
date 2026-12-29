@@ -260,6 +260,12 @@ pub fn narrow_window_size() -> Size<Pixels> {
     size(px(900.), px(700.))
 }
 
+/// A window that leaves the compose pane at the narrowest it is checked at.
+#[cfg(test)]
+pub fn compose_narrow_window_size() -> Size<Pixels> {
+    size(px(560.), px(700.))
+}
+
 /// The width of the message list column for a saved `width`, held between 308 and 504 px.
 pub fn message_list_width(width: u32) -> Rems {
     let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
@@ -951,7 +957,7 @@ pub fn agents_chip_height() -> Rems {
 
 /// The columns of that table: Read, Draft, Ask to send and Change.
 pub fn agents_columns() -> [Rems; 4] {
-    [56., 56., 88., 64.].map(|width| rems(width / REM_SIZE))
+    [64., 64., 112., 80.].map(|width| rems(width / REM_SIZE))
 }
 
 /// The height of the picture on a settings tile.

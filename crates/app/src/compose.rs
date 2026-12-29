@@ -32,7 +32,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
-use crate::dates;
+use crate::format;
 use crate::keys;
 use crate::labels;
 use crate::mail::{Mail, MailEvent};
@@ -400,23 +400,12 @@ fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
     if total > LARGE_ATTACHMENTS {
         let note = format!(
             "{files}, {} in total. Many mail servers refuse messages over {}.",
-            format_size(total),
-            format_size(LARGE_ATTACHMENTS)
+            format::size(total),
+            format::size(LARGE_ATTACHMENTS)
         );
         (note, true)
     } else {
-        (format!("{files}, {}", format_size(total)), false)
-    }
-}
-
-// Adapted from Aviary's `src/ui/attachments.rs` (`format_size`, Apache-2.0), see
-// THIRD_PARTY_NOTICES.md.
-pub(crate) fn format_size(size: u64) -> String {
-    match size {
-        1 => "1 byte".to_owned(),
-        0..1_000 => format!("{size} bytes"),
-        1_000..1_000_000 => format!("{:.0} KB", size as f64 / 1e3),
-        _ => format!("{:.1} MB", size as f64 / 1e6),
+        (format!("{files}, {}", format::size(total)), false)
     }
 }
 
@@ -456,8 +445,6 @@ pub struct Compose {
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     protection_chosen: bool,
-    /// The draft opened encrypted and unsigned, and the user hasn't turned Sign on or off since.
-    opened_unsigned: bool,
     /// The recipients not to look up online: those the draft opened with, and those added since
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
@@ -588,7 +575,6 @@ impl Compose {
             over_text: false,
             keys: KeyStatus::default(),
             protection_chosen,
-            opened_unsigned: false,
             looked_up,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
@@ -598,7 +584,6 @@ impl Compose {
         if !kept && !compose.keys.own {
             compose.draft.sign = false;
         }
-        compose.opened_unsigned = compose.draft.encrypt && !compose.draft.sign;
         if answering {
             compose.body.update(cx, |body, cx| body.focus(window, cx));
         } else {
@@ -740,7 +725,6 @@ impl Compose {
     fn toggle_sign(&mut self, cx: &mut Context<Self>) {
         if self.keys.own || self.draft.sign {
             self.protection_chosen = true;
-            self.opened_unsigned = false;
             self.draft.sign = !self.draft.sign;
             self.changed(cx);
         }
@@ -862,7 +846,7 @@ impl Compose {
             self.failed_keeps += 1;
             return Err(problem);
         }
-        self.saved = Some(dates::time(SystemTime::now(), &TimeZone::system()));
+        self.saved = Some(format::time(SystemTime::now(), &TimeZone::system()));
         self.unkept = false;
         self.unsaved_on_server = Some(0);
         self.failed_keeps = 0;
@@ -905,9 +889,16 @@ impl Compose {
     /// [`Self::close`] as the user asks for it: a draft that can't be saved is closed only once
     /// they say so.
     fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.unkept || self.keep(cx).is_ok() {
+        if self.kept_or_asks(window, cx) {
             self.close(cx);
-            return;
+        }
+    }
+
+    /// Whether the draft is kept, or can be now. One that can't be saved asks whether to close
+    /// without it.
+    pub(crate) fn kept_or_asks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.unkept || self.keep(cx).is_ok() {
+            return true;
         }
         cx.notify();
         let this = cx.weak_entity();
@@ -925,6 +916,7 @@ impl Compose {
                     true
                 })
         });
+        false
     }
 
     /// Asks when to send the draft, then sends it then.
@@ -1150,7 +1142,7 @@ impl Compose {
                     window.push_notification(
                         format!(
                             "The pasted image is over {}. Save it to a file and attach that instead.",
-                            format_size(INLINE_MAX)
+                            format::size(INLINE_MAX)
                         ),
                         cx,
                     );
@@ -1187,7 +1179,7 @@ impl Compose {
             window.push_notification(
                 format!(
                     "{name} is over {}, so it is attached rather than shown in the text.",
-                    format_size(INLINE_MAX)
+                    format::size(INLINE_MAX)
                 ),
                 cx,
             );
@@ -1275,12 +1267,18 @@ impl Compose {
 
     /// What the lock's tooltip says: what being encrypted means, or why it isn't.
     fn encrypt_tooltip(&self) -> String {
-        if self.draft.encrypt {
-            "Encrypted: only the recipients can read it".into()
-        } else if !encrypt_offered(&self.keys) && !self.keys.own {
+        let encrypt = self.draft.encrypt;
+        if !encrypt && !encrypt_offered(&self.keys) && !self.keys.own {
             "Not encrypted: generate a key in Settings to encrypt and sign".into()
         } else if !self.keys.missing.is_empty() {
-            format!("Not encrypted. {}", lacking(&self.keys))
+            let state = if encrypt {
+                "Can't be encrypted yet."
+            } else {
+                "Not encrypted."
+            };
+            format!("{state} {}", lacking(&self.keys))
+        } else if encrypt {
+            "Encrypted: only the recipients can read it".into()
         } else {
             "Not encrypted".into()
         }
@@ -1621,11 +1619,10 @@ impl Compose {
     }
 
     /// [`key_notes`], and a line where the signature differs from what the bar's word says: a
-    /// signed message that isn't encrypted, or one that still goes out encrypted and unsigned as
-    /// it opened though a key can sign it, as a reply started while none could.
+    /// signed message that isn't encrypted, or an encrypted one that a key could sign.
     fn notes(&self, draft: &LocalDraft) -> Vec<(String, bool)> {
         let mut notes = key_notes(draft, &self.keys);
-        if draft.encrypt && !draft.sign && self.keys.own && self.opened_unsigned {
+        if draft.encrypt && !draft.sign && self.keys.own {
             notes.push((
                 "Sign is off: this message goes out encrypted but not signed.".into(),
                 false,
@@ -1784,7 +1781,7 @@ impl Compose {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(file.name.clone()))
-                        .description(AttachmentDescription::new(format_size(file.size)).tabular_figures()),
+                        .description(AttachmentDescription::new(format::size(file.size)).tabular_figures()),
                 )
                 .tooltip(file.path.clone())
                 .on_remove(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))
@@ -1901,7 +1898,7 @@ mod tests {
 
     use engine::Address;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, Bounds, Pixels, TestAppContext, WindowOptions, px, size};
+    use gpui_kit::{AnyWindowHandle, Bounds, Pixels, TestAppContext, WindowOptions};
     use mail_pgp::Unusable;
 
     use super::*;
@@ -2421,16 +2418,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn encrypting_a_new_draft_by_hand_shows_no_note_about_sign(cx: &mut TestAppContext) {
+    async fn a_draft_encrypted_but_not_signed_says_so_however_sign_went_off(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
             ada_with_a_key(mail, false, cx);
             to_ada(account)
         })
         .await;
+        let unsigned = (
+            "Sign is off: this message goes out encrypted but not signed.".to_owned(),
+            false,
+        );
         cx.update(|cx| compose.update(cx, Compose::toggle_encrypt));
         assert_eq!(
             (protection(&compose, cx), shown_notes(&compose, cx)),
-            ((true, false), Vec::new())
+            ((true, false), vec![unsigned.clone()])
+        );
+        cx.update(|cx| {
+            compose.update(cx, |compose, cx| {
+                compose.toggle_sign(cx);
+                compose.toggle_encrypt(cx);
+                compose.toggle_sign(cx);
+                compose.toggle_encrypt(cx);
+            });
+        });
+        assert_eq!(
+            (protection(&compose, cx), shown_notes(&compose, cx)),
+            ((true, false), vec![unsigned])
         );
     }
 
@@ -3289,14 +3302,6 @@ mod tests {
     }
 
     #[test]
-    fn sizes_read_in_bytes_kilobytes_and_megabytes() {
-        assert_eq!(
-            [1, 999, 1_500, 20_000_001].map(format_size),
-            ["1 byte", "999 bytes", "2 KB", "20.0 MB"]
-        );
-    }
-
-    #[test]
     fn attachments_over_20_mb_in_total_warn() {
         assert_eq!(
             [
@@ -3410,12 +3415,15 @@ mod tests {
                 "{id} is cut off: {part:?} in {bar:?}"
             );
             assert!(
-                (part.center().y - bar.center().y).abs() <= px(1.),
+                (part.center().y - bar.center().y).abs() <= theme::hairline(),
                 "{id} is off the line: {part:?} in {bar:?}"
             );
         }
         for (pair, ids) in parts.windows(2).zip(BAR.windows(2)) {
-            assert!(pair[0].right() <= pair[1].left() + px(1.), "{ids:?}: {pair:?}");
+            assert!(
+                pair[0].right() <= pair[1].left() + theme::hairline(),
+                "{ids:?}: {pair:?}"
+            );
         }
         parts.to_vec()
     }
@@ -3430,7 +3438,10 @@ mod tests {
         autosaved(cx, &compose);
         let parts = bar(cx, window);
         let (word, saved) = (parts[4], parts[5]);
-        assert!(saved.left() - word.right() > px(40.), "{word:?} {saved:?}");
+        assert!(
+            saved.left() - word.right() > word.size.width,
+            "{word:?} {saved:?}"
+        );
         assert!(shown(cx, window, "compose-sign").is_none());
     }
 
@@ -3458,6 +3469,11 @@ mod tests {
                 Some("Not encrypted"),
                 "Not encrypted. No key for bob@example.org."
             )
+        );
+        cx.update(|cx| compose.update(cx, Compose::toggle_encrypt));
+        assert_eq!(
+            cx.update(|cx| compose.read(cx).encrypt_tooltip()),
+            "Can't be encrypted yet. No key for bob@example.org."
         );
     }
 
@@ -3558,7 +3574,7 @@ mod tests {
             to_ada(account)
         })
         .await;
-        cx.simulate_window_resize(window, size(px(560.), px(700.)));
+        cx.simulate_window_resize(window, theme::compose_narrow_window_size());
         autosaved(cx, &compose);
         for word in ["Not encrypted", "Encrypted"] {
             assert_eq!(label(cx, window, "compose-encrypt").as_deref(), Some(word));
