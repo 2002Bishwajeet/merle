@@ -383,8 +383,8 @@ impl AccountSetup {
         self.stage
     }
 
-    /// From the sign-in or the Homebase name back to the address, giving up a browser sign-in that waits. A password
-    /// being checked is not abandoned halfway.
+    /// From the sign-in or the Homebase name back to the address, giving up a browser sign-in that
+    /// waits. A password being checked is not abandoned halfway.
     pub fn back_to_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.signing_in() {
             self.cancel(cx);

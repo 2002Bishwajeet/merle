@@ -300,7 +300,6 @@ mod tests {
                 [format!("{ADDRESS} on this laptop")].as_slice()
             )
         );
-        // Servers that anyone on the network could have named get no password, and none is made for them.
         for net in ["http://", "nowhere"] {
             let identity = Frodo::default();
             let refused = set_up(&identity, Arc::new(Autoconfig(net)), &login, "this laptop");
@@ -385,7 +384,6 @@ mod tests {
         kept.keep(&passwords, &account).unwrap();
         assert_eq!(Kept::of(&passwords, &account).unwrap(), Some(kept.clone()));
         assert!(!format!("{kept:?}").contains("token"));
-        // The account's own password is another entry.
         assert!(passwords.get(&account.host, &account.username).unwrap().is_none());
         Kept::forget(&passwords, &account).unwrap();
         assert_eq!(Kept::of(&passwords, &account).unwrap(), None);

@@ -112,7 +112,6 @@ fn a_name_is_an_identity_only_when_it_answers_as_one() {
         SignIn::with(identity.agent(), name, DEVICE).unwrap().check()
     };
     assert_eq!(check(&[], DOMAIN), Ok(()));
-    // The same server under another name, and a website that has nothing there or shows a page.
     assert_eq!(check(&[], "sam.example.com"), Err(Error::NotAnIdentity));
     for status in [404, 403, 302, 200] {
         assert_eq!(

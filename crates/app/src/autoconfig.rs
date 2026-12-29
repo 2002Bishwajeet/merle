@@ -2,8 +2,8 @@ use engine::Secret;
 use engine::autoconfig::Net;
 use mail_service::homebase::{AppPassword, Approval, Error, Homebase, Mailbox};
 
-/// Answers nothing, to autoconfig, key lookups and what is asked of Homebase: for tests and scratch profiles, which must not
-/// reach the network.
+/// Answers nothing, to autoconfig, key lookups and what is asked of Homebase: for tests and scratch
+/// profiles, which must not reach the network.
 pub struct Offline;
 
 impl Net for Offline {

@@ -814,7 +814,6 @@ impl Reader {
         self.message.as_ref().map(OpenMessage::id)
     }
 
-    /// Whether the shown message's body is still on its way.
     /// Whether the key that is missing is being asked for.
     pub(crate) fn set_asking_homebase(&mut self, asking: bool, cx: &mut Context<Self>) {
         self.asking_homebase = asking;
@@ -832,6 +831,7 @@ impl Reader {
         }
     }
 
+    /// Whether the shown message's body is still on its way.
     pub fn waits_for_body(&self) -> bool {
         self.message
             .as_ref()
