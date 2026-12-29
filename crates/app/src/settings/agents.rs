@@ -79,11 +79,10 @@ impl SettingsScreen {
                 .or_insert_with(|| cx.focus_handle());
         }
         let enabled = mail.settings().agents.enabled;
-        let mut card = Group::default().child(self.agents_now(cx));
-        card = card.children(self.waiting_strip(cx));
-        if !enabled {
-            card = card.child(sample_card(cx));
-        }
+        let card = Group::default()
+            .child(self.agents_now(cx))
+            .children(self.waiting_strip(cx))
+            .children((!enabled).then(|| sample_card(cx)));
         vec![
             card,
             self.agents_accounts(cx),
@@ -774,20 +773,21 @@ impl SettingsScreen {
         let (now, zone) = (SystemTime::now(), jiff::tz::TimeZone::system());
         let rows = lines.iter().enumerate().map(|(index, line)| {
             let date = crate::dates::short(line.at, now, &zone);
-            let what = line
-                .linked
-                .clone()
-                .unwrap_or_else(|| format!("{} {}", line.tool, line.summary));
-            let shown = match everything {
-                true => {
-                    let mut shown = vec![
-                        format!("{date} \u{b7} {} \u{b7} {}", line.client, line.tool),
-                        line.summary.clone(),
-                    ];
-                    shown.extend(line.linked.clone());
-                    shown
+            let shown: Vec<String> = match everything {
+                true => [
+                    format!("{date} \u{b7} {} \u{b7} {}", line.client, line.tool),
+                    line.summary.clone(),
+                ]
+                .into_iter()
+                .chain(line.linked.clone())
+                .collect(),
+                false => {
+                    let what = line
+                        .linked
+                        .clone()
+                        .unwrap_or_else(|| format!("{} {}", line.tool, line.summary));
+                    vec![format!("{date} \u{b7} {} \u{b7} {what}", line.client)]
                 }
-                false => vec![format!("{date} \u{b7} {} \u{b7} {what}", line.client)],
             };
             v_flex()
                 .id(SharedString::from(format!("agent-call-{index}")))
@@ -853,7 +853,6 @@ impl SettingsScreen {
                 .child(all)
                 .children(turns.into_iter().flatten())
         });
-        // Above a whole page, so that a turn shows the next one from its first line.
         let (above, below) = match everything {
             true => (controls, None),
             false => (None, controls),
@@ -901,12 +900,13 @@ impl SettingsScreen {
                 small_button("agents-connect", "Show how\u{2026}", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.show_how(cx))),
             );
-        let group = Group::default().child(rows([attach.into_any_element(), connect.into_any_element()], cx));
-        group.children(
-            self.connect
-                .as_ref()
-                .map(|command| connect_block(command.as_ref(), cx)),
-        )
+        Group::default()
+            .child(rows([attach.into_any_element(), connect.into_any_element()], cx))
+            .children(
+                self.connect
+                    .as_ref()
+                    .map(|command| connect_block(command.as_ref(), cx)),
+            )
     }
 
     /// Shows the command that starts Merle's MCP server here, and copies it.
