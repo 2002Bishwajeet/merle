@@ -257,12 +257,14 @@ pub(crate) fn numbered(key: &str, number: i8) -> SharedString {
     text(&format!("{key}.{number}"))
 }
 
-/// Those of `shown` that read as one of the English texts, with any words in its placeholders.
+/// Those of `shown` that read as one of the English texts, with any words in its placeholders, but for the
+/// languages' own names, which the menu of languages has in every language.
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn english_among(shown: impl IntoIterator<Item = String>) -> Vec<String> {
     let texts = read(ENGLISH_TEXTS);
     let mut shown: Vec<_> = shown
         .into_iter()
+        .filter(|shown| LANGUAGES.iter().all(|language| language.name != shown))
         .filter(|shown| texts.values().any(|text| reads_as(shown, text)))
         .collect();
     shown.sort();

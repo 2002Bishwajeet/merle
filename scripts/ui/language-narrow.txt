@@ -1,7 +1,7 @@
 # Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the
-# least room: the list, its menu, rows checked, the reader, a reply, a new message and the question before
-# sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, an empty folder,
-# each area of Settings, and an account being edited and added. No text of our own may show in English
+# least room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
+# before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
+# before printing, an empty folder, each area of Settings, and an account being edited and added. No text of our own may show in English
 # (`expect-translated`), which is also what a unit test plays this file for; look at the pictures for one
 # that is cut off.
 seed 30
@@ -35,6 +35,12 @@ wait-idle
 expect message-body
 expect-translated
 screenshot language-900x700-04-reader-light.png
+click message-options
+wait 500
+expect-translated
+screenshot language-900x700-04b-reader-menu-light.png
+key escape
+wait 500
 key r
 wait-idle
 expect compose
@@ -48,6 +54,7 @@ key c
 wait-idle
 click compose-show-cc
 click compose-show-bcc
+click compose-formatting
 wait 300
 expect-translated
 screenshot language-900x700-06-compose-light.png
@@ -75,7 +82,8 @@ key b
 wait 300
 expect-translated
 screenshot language-900x700-09-snooze-light.png
-key down 3
+type Pîîçķ
+wait 300
 key enter
 wait 300
 expect dialog
@@ -103,6 +111,21 @@ expect-translated
 screenshot language-900x700-13-photo-light.png
 key escape
 wait 500
+deliver encrypted
+click demo1@example.org/Inbox
+wait-idle
+key enter
+wait-idle
+key ctrl-p
+wait-idle
+wait 500
+expect dialog
+expect-translated
+screenshot language-900x700-13b-print-light.png
+key escape
+wait 500
+click back
+wait-idle
 click local/Snoozed
 wait-idle
 expect quiet

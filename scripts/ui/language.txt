@@ -11,6 +11,13 @@ click reject-agent-send
 wait-idle
 wait 12000
 expect-gone agent-send
+# The top bar says until when the notifications are paused.
+key ctrl-k
+type Pause until tomorrow
+wait 500
+key enter
+wait 500
+expect paused
 language en-XA
 wait 500
 appearance light
