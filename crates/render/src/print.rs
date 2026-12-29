@@ -938,23 +938,33 @@ mod tests {
 
     #[test]
     fn long_html_is_laid_out_a_piece_at_a_time_and_printed_to_its_end() {
-        let paragraph = "It has no pretensions to originate anything. ".repeat(6);
-        let paragraphs: String = (0..3000)
-            .map(|at| format!("<p>part-{at}. {paragraph}</p>"))
-            .collect();
-        let long = message("Long", html(&format!("<div>{paragraphs}</div>"), Vec::new()));
-        let bodies = sources(long.clone()).skip(1);
-        let longest = bodies.map(|source| match source.body {
-            PrintedBody::Html { html, .. } => html.html.len(),
-            PrintedBody::Text(text) => text.len(),
-        });
-        let longest = longest.max().unwrap();
-        assert!(longest < HTML_PIECE + 1024, "a piece of {longest} bytes");
-        let text = pages(&printed(vec![long])).join(" ");
-        let wrong: Vec<usize> = (0..3000)
-            .filter(|at| text.matches(&format!("part-{at}.")).count() != 1)
-            .collect();
-        assert!(wrong.is_empty(), "{wrong:?}");
+        let words = "It has no pretensions to originate anything. ".repeat(2);
+        for (before, [open, close], after) in [
+            ("<div>", ["<p>", "</p>"], "</div>"),
+            ("<table>", ["<tr><td>Row</td><td>", "</td></tr>"], "</table>"),
+            ("<font face=\"Arial\"><ol>", ["<li>", "</li>"], "</ol></font>"),
+            ("<pre>", ["", "\n"], "</pre>"),
+        ] {
+            let parts: String = (0..3000)
+                .map(|at| format!("{open}part-{at}. {words}{close}"))
+                .collect();
+            let long = message("Long", html(&format!("{before}{parts}{after}"), Vec::new()));
+            let bodies = sources(long.clone()).skip(1);
+            let longest = bodies.map(|source| match source.body {
+                PrintedBody::Html { html, .. } => html.html.len(),
+                PrintedBody::Text(text) => text.len(),
+            });
+            let longest = longest.max().unwrap();
+            assert!(
+                longest < HTML_PIECE + 1024,
+                "{before}: a piece of {longest} bytes"
+            );
+            let text = pages(&printed(vec![long])).join(" ");
+            let wrong: Vec<usize> = (0..3000)
+                .filter(|at| text.matches(&format!("part-{at}.")).count() != 1)
+                .collect();
+            assert!(wrong.is_empty(), "{before}: {wrong:?}");
+        }
     }
 
     #[test]
