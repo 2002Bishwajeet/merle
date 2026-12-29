@@ -745,10 +745,12 @@ async fn enter_on_a_draft_opens_it_for_writing(cx: &mut TestAppContext) {
     );
 }
 
-/// Clicks the second row of the Inbox; whether the reader shows its message then.
-fn open_second_row(cx: &mut TestAppContext, opened: &Opened) -> bool {
+/// Clicks the Inbox's row at `index`, whose message the reader does not show yet; whether it does
+/// then.
+fn open_row(cx: &mut TestAppContext, opened: &Opened, index: usize) -> bool {
     let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
-    let row = rows(cx, &opened.inbox, inbox_id)[1].message;
+    let row = rows(cx, &opened.inbox, inbox_id)[index].message;
+    assert_ne!(shown_message(cx, &opened.inbox), Some(row));
     cx.update_window(opened.window, |_, window, cx| {
         window.click(("message", row.0), cx);
     })
@@ -759,9 +761,14 @@ fn open_second_row(cx: &mut TestAppContext, opened: &Opened) -> bool {
 
 #[gpui_kit::test]
 async fn opening_a_message_shows_it_beside_the_new_one_being_written(cx: &mut TestAppContext) {
-    let opened = &composing(cx).await;
+    let opened = &open_inbox(cx).await;
+    // The panel lies over every row but the first.
+    for key in ["j", "c"] {
+        press(cx, opened.window, key);
+        settle(cx, opened.window);
+    }
     type_text(cx, opened.window, "grace@example.org");
-    let shown = open_second_row(cx, opened);
+    let shown = open_row(cx, opened, 0);
     let to = cx.update(|cx| {
         let compose = opened.inbox.read(cx).compose()?;
         Some(compose.read(cx).draft(cx).to[0].email.clone())
@@ -774,7 +781,7 @@ async fn opening_a_message_while_answering_another_shows_it_and_keeps_the_draft(
     let opened = &replying(cx).await;
     let answered = shown_message(cx, &opened.inbox).unwrap();
     type_text(cx, opened.window, "Thanks, Ada.");
-    let shown = open_second_row(cx, opened);
+    let shown = open_row(cx, opened, 1);
     let (writing, kept) = cx.update(|cx| {
         let inbox = opened.inbox.read(cx);
         let mail = inbox.mail().read(cx);

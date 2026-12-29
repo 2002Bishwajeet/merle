@@ -162,8 +162,8 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, ClipboardItem, Focusable as _, ScrollDelta, TestAppContext, Window,
-        WindowBounds, WindowOptions, px,
+        AnyWindowHandle, AppContext as _, ClipboardItem, Focusable as _, Point, ScrollDelta, TestAppContext,
+        Window, WindowBounds, WindowOptions, px,
     };
     use mail_store::Store;
 
@@ -175,6 +175,14 @@ mod tests {
     /// A page taller than any window here, whose first line can be dragged across.
     const PAGE: &str = "From: Nora <nora@example.net>\r\nSubject: Lisbon\r\nContent-Type: text/html\r\n\r\n\
         <p style=\"margin:0;font-size:20px;line-height:24px\">Hello there world</p><div style=\"height:3000px\"></div>\r\n";
+
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
+    fn area(width: f32, height: f32) -> Size<Pixels> {
+        size(px(width), px(height))
+    }
 
     struct Opened {
         _directory: tempfile::TempDir,
@@ -200,7 +208,7 @@ mod tests {
             seed(&mut store);
             drop(store);
             let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+            let bounds = Bounds::new(Point::default(), area(width, height));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..WindowOptions::default()
@@ -311,12 +319,7 @@ mod tests {
             |cx: &mut TestAppContext| opened.act(cx, |window, _| window.find(("page", message.0)).bounds());
         let before = page(cx);
         opened.act(cx, |window, cx| {
-            let line = before.top() + px(12.);
-            window.drag(
-                point(before.left() + px(1.), line),
-                point(before.left() + px(300.), line),
-                cx,
-            );
+            window.drag(before.origin + at(1., 12.), before.origin + at(300., 12.), cx);
         });
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("before".into())));
         opened.press(cx, &[COPY_KEY]);
@@ -324,15 +327,12 @@ mod tests {
             .update(|cx| cx.read_from_clipboard())
             .and_then(|item| item.text());
         opened.act(cx, |window, cx| {
-            let down = ScrollDelta::Pixels(point(px(0.), px(-200.)));
+            let down = ScrollDelta::Pixels(at(0., -200.));
             window.scroll(("message-body", message.0), down, cx);
         });
-        let scrolled = (before.top() - page(cx).top()).round();
+        let scrolled = f32::from((before.top() - page(cx).top()).round());
         opened.press(cx, &["f6", "f6", "j"]);
-        assert_eq!(
-            (copied.as_deref(), scrolled),
-            (Some("Hello there world"), px(200.))
-        );
+        assert_eq!((copied.as_deref(), scrolled), (Some("Hello there world"), 200.));
         assert_ne!(
             opened.shown(cx),
             Some(message),
@@ -455,21 +455,21 @@ mod tests {
         // The caret in view at the end, then scrolled out of it.
         for scroll in [0., 400.] {
             opened.act(cx, |window, cx| {
-                window.scroll("compose-body", ScrollDelta::Pixels(point(px(0.), px(scroll))), cx);
+                window.scroll("compose-body", ScrollDelta::Pixels(at(0., scroll)), cx);
             });
             let before = stands(cx);
-            assert!(before.2.y < px(0.), "scrolled: {:?}", before.2);
+            assert!(before.2.y < Pixels::ZERO, "scrolled: {:?}", before.2);
             opened.click(cx, "compose-large");
             let large = stands(cx);
             assert_eq!((&large.0, &large.1), (&before.0, &before.1));
             let place = opened.bounds(cx, "compose-panel").expect("open");
-            assert_eq!(place.size, size(px(880.), px(700.)));
+            assert_eq!(place.size, area(880., 700.));
             opened.press(cx, &["escape"]);
             assert_eq!(stands(cx), before);
             let place = opened
                 .bounds(cx, "compose-panel")
                 .expect("Esc goes back to the panel");
-            assert_eq!(place.size, size(px(600.), px(472.)));
+            assert_eq!(place.size, area(600., 472.));
         }
         opened.press(cx, &[keys::UNDO]);
         let undone = opened.text(cx).expect("open");
@@ -496,7 +496,7 @@ mod tests {
         let place = opened.bounds(cx, "compose-panel").expect("open");
         assert_eq!(
             (place.size, opened.focus(cx), opened.text(cx).as_deref()),
-            (size(px(600.), px(472.)), "list", Some("Hello Nora"))
+            (area(600., 472.), "list", Some("Hello Nora"))
         );
     }
 
@@ -505,7 +505,7 @@ mod tests {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         opened.press(cx, &["c"]);
         let stands = |cx: &mut TestAppContext, (width, height): (f32, f32)| {
-            cx.simulate_window_resize(opened.window, size(px(width), px(height)));
+            cx.simulate_window_resize(opened.window, area(width, height));
             let place = opened.bounds(cx, "compose-panel").expect("open");
             let sides = [
                 place.left(),
@@ -557,7 +557,7 @@ mod tests {
             window.dispatch_action(Box::new(OpenSettings), cx);
         });
         let place = opened.bounds(cx, "compose-panel").expect("open");
-        assert_eq!(place.size.width, px(600.), "Large would hide Settings");
+        assert_eq!(place.size, area(600., 472.), "Large would hide Settings");
         write_on(cx, "settings-title", "one ");
         opened.act(cx, |window, cx| {
             window.dispatch_action(Box::new(crate::inbox::AddAccount), cx);
@@ -581,7 +581,7 @@ mod tests {
         let approvable = |cx: &mut TestAppContext| {
             opened.settle(cx);
             opened.act(cx, |window, cx| {
-                let to_the_end = ScrollDelta::Pixels(point(px(0.), px(-9999.)));
+                let to_the_end = ScrollDelta::Pixels(at(0., -9999.));
                 window.scroll(("message-body", send), to_the_end, cx);
             });
             opened.settle(cx);
@@ -590,7 +590,7 @@ mod tests {
             })
         };
         let beside = approvable(cx);
-        cx.simulate_window_resize(opened.window, size(px(SIZES[1].0), px(SIZES[1].1)));
+        cx.simulate_window_resize(opened.window, area(SIZES[1].0, SIZES[1].1));
         let under = approvable(cx);
         opened.click(cx, "compose-close");
         assert_eq!((beside, under, approvable(cx)), (true, false, true));
