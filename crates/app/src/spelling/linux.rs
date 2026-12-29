@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::words::{script_of, words};
 use super::{SUGGESTIONS, primary};
@@ -62,7 +62,12 @@ fn installed(directories: &[PathBuf]) -> BTreeMap<String, PathBuf> {
     found
 }
 
+/// What the system says of its distribution. Read along with the languages, off the UI thread.
+static RELEASE: LazyLock<String> =
+    LazyLock::new(|| std::fs::read_to_string("/etc/os-release").unwrap_or_default());
+
 pub(super) async fn languages() -> Vec<String> {
+    LazyLock::force(&RELEASE);
     installed(&directories()).into_keys().collect()
 }
 
@@ -86,8 +91,7 @@ pub(super) fn system_language() -> Option<String> {
 
 /// What to do about a missing dictionary for `language`, as this distribution names its package.
 pub(super) fn how_to_install(language: &str) -> String {
-    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-    match package(language, &release) {
+    match package(language, &RELEASE) {
         Some(package) => format!("Install the package {package}"),
         None => format!("Install the Hunspell dictionary {language}"),
     }

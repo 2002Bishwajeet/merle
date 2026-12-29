@@ -126,8 +126,11 @@ impl Languages {
         }
     }
 
-    /// Which dictionary `choice` lacks and how to get it, if it does.
+    /// Which dictionary `choice` lacks and how to get it, if it does; nothing before they are loaded.
     pub(crate) fn missing(&self, choice: &SpellCheck) -> Option<String> {
+        if *self == Self::default() {
+            return None;
+        }
         let (wanted, lacking) = match choice {
             SpellCheck::Off => return None,
             SpellCheck::System => {
@@ -524,6 +527,8 @@ mod tests {
         for choice in [SpellCheck::Off, SpellCheck::Language("en_GB".into())] {
             assert_eq!(checked.missing(&choice), None);
         }
+        let unloaded = Languages::default();
+        assert_eq!(unloaded.missing(&SpellCheck::Language("pt_BR".into())), None);
     }
 
     #[test]
