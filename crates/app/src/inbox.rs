@@ -113,6 +113,10 @@ actions!(
         CheckForMail,
         /// Turns the notifications of new mail off, or back on.
         ToggleDoNotDisturb,
+        /// Pauses the notifications of new mail until tomorrow morning.
+        PauseUntilTomorrow,
+        /// Ends the pause of the notifications.
+        ResumeNotifications,
         /// Asks each account's server for more messages matching the search, 25 at a time.
         SearchOnServer,
         OpenPalette,
@@ -3992,6 +3996,12 @@ impl Inbox {
             "Turn off do not disturb"
         };
         entries.push(Entry::action(do_not_disturb, ToggleDoNotDisturb));
+        let paused = crate::desktop::paused(cx).is_some();
+        let pause = crate::desktop::pause_label(paused);
+        entries.push(match paused {
+            true => Entry::action(pause, ResumeNotifications),
+            false => Entry::action(pause, PauseUntilTomorrow),
+        });
         entries.push(Entry::action("Add an account", AddAccount));
         entries.push(Entry::action("Import mail from another app", ImportMail));
         if self.settings.is_none() {
@@ -5418,16 +5428,17 @@ impl Inbox {
             .gap(space.sm)
             .child(mark)
             .when(!compact, |brand| brand.child(wordmark));
-        let do_not_disturb = (!crate::desktop::notifies(cx)).then(|| {
-            ToolbarButton::new(
+        let muted = |id: &'static str, label: SharedString, action: &dyn gpui_kit::Action| {
+            ToolbarButton::new(id, IconName::BellOff, label, action, WINDOW_KEY_CONTEXT).icon_only(compact)
+        };
+        let muted = match crate::desktop::notifies(cx) {
+            false => Some(muted(
                 "do-not-disturb",
-                IconName::BellOff,
-                "Do not disturb is on",
+                "Do not disturb is on".into(),
                 &ToggleDoNotDisturb,
-                WINDOW_KEY_CONTEXT,
-            )
-            .icon_only(compact)
-        });
+            )),
+            true => crate::desktop::paused(cx).map(|until| muted("paused", until, &ResumeNotifications)),
+        };
         let account = self.render_account_menu(cx);
         let bar = h_flex()
             .id("top-bar")
@@ -5440,7 +5451,7 @@ impl Inbox {
                 h_flex()
                     .flex_shrink_0()
                     .gap(space.xs)
-                    .children(do_not_disturb)
+                    .children(muted)
                     .child(account),
             );
         crate::desktop::drag_area(bar, window, cx).test_support()
@@ -5749,6 +5760,8 @@ impl Render for Inbox {
             .on_action(|_: &ToggleDoNotDisturb, _, cx| {
                 crate::desktop::set_notifies(!crate::desktop::notifies(cx), cx);
             })
+            .on_action(|_: &PauseUntilTomorrow, _, cx| crate::desktop::set_paused(true, cx))
+            .on_action(|_: &ResumeNotifications, _, cx| crate::desktop::set_paused(false, cx))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 if let Some(page) = this.setup().cloned() {
                     return page.update(cx, |page, cx| page.leave(window, cx));
@@ -8614,6 +8627,37 @@ mod tests {
         assert_eq!(
             [before, by_key, on(cx)],
             [(false, true), (true, false), (false, true)]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_pause_starts_and_ends_in_the_palette_and_the_top_bar_says_until_when(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        cx.update(crate::desktop::start_detached);
+        let choose = |cx: &mut TestAppContext, command: &str| {
+            demo.press(cx, keys::PALETTE);
+            cx.update_window(demo.window, |_, window, cx| window.input(command, cx))
+                .unwrap();
+            cx.run_until_parked();
+            demo.press(cx, "enter");
+        };
+        let said = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            label_of(&demo, cx, "paused")
+        };
+        let before = said(cx);
+        choose(cx, "Pause until tomorrow");
+        let paused = said(cx);
+        choose(cx, "Resume");
+        let resumed = said(cx);
+        choose(cx, "Pause until tomorrow");
+        let again = said(cx);
+        click(&demo, cx, "paused");
+        let until = Some("Notifications paused until Tomorrow, 08:00".to_owned());
+        assert_eq!(
+            [before, paused, resumed, again, said(cx)],
+            [None, until.clone(), None, until, None]
         );
     }
 

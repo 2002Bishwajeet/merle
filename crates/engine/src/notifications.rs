@@ -2,6 +2,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+
+use crate::settings::time_of;
 use crate::{
     AccountId, Address, Category, Download, Envelope, Error, FlagUpdate, Listed, Mailbox, MailboxId,
     MailboxRole, MessageId, MessageSummary, Messages, NotifyMail, NotifyShows, NotifySound, Pop3Store,
@@ -17,6 +22,10 @@ const MAX_QUEUED: usize = 1000;
 const FORMAT: &str = "rust-mail notifications 1";
 /// Starts the line of a message still waiting to be filed in what [`Notifier::save`] writes.
 const WAITING: &str = "waiting ";
+/// Starts the line that says when a pause ends in what [`Notifier::save`] writes.
+const PAUSE: &str = "pause ";
+/// When a pause until tomorrow ends without quiet hours, in minutes of the day.
+const MORNING: u16 = 8 * 60;
 /// Subjects that header protection puts outside an encrypted message: "[...]" (RFC 9788
 /// §4.2.1) and the older "..." of Autocrypt and Enigmail.
 const PROTECTED_SUBJECTS: [&str; 2] = ["[...]", "..."];
@@ -95,8 +104,8 @@ pub enum AlertKind {
         encrypted: bool,
     },
     /// Several new messages, newest first and never none: more than [`SUMMARY_OVER`] of one
-    /// account at once, one account's mail from before a restart that was never shown, or every
-    /// account's that came under do not disturb.
+    /// account at once, or one account's mail that came in a quiet time or was never shown before a
+    /// restart.
     Summary { mail: Vec<MailKey> },
 }
 
@@ -110,9 +119,19 @@ struct Queued {
 /// Decides which new Inbox mail raises a notification and which notification to withdraw.
 /// Its queue outlives the app ([`Notifier::save`]): mail notifies once, and mail queued but
 /// never shown is shown on the next start.
+///
+/// It is a quiet time, in which mail is only queued, while any of these holds: do not disturb, a
+/// pause until tomorrow, quiet hours, a quiet weekend. All but the first follow the clock, which
+/// it hears of through [`Notifier::follow_clock`]. What ends a quiet time says so, and
+/// [`Notifier::recovered`] then raises what came in it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Notifier {
+    /// Do not disturb.
     quiet: bool,
+    /// When the pause ends by the clock of wherever the computer is then.
+    pause: Option<DateTime>,
+    /// Whether a pause, quiet hours or a quiet weekend held when it last heard of the clock.
+    timed: bool,
     queue: VecDeque<Queued>,
     /// Mail of accounts that notify only from Primary, not filed under a category yet.
     waiting: VecDeque<MailKey>,
@@ -123,7 +142,7 @@ impl Notifier {
     /// The alerts for `mail`, queued until [`Notifier::shown`]. Mail already seen, already
     /// queued, landing in `viewing`, the mailbox on screen, or of an account whose mail isn't to
     /// notify raises none. Mail that notifies only from Primary waits for [`Notifier::filed`].
-    /// Under do not disturb the mail is only queued.
+    /// In a quiet time the mail is only queued.
     pub fn arrived(&mut self, mail: &[NewMail], viewing: &[MailboxId], settings: &Settings) -> Vec<Alert> {
         let mut fresh = Vec::new();
         for mail in mail {
@@ -173,7 +192,7 @@ impl Notifier {
 
     fn raise(&mut self, mut fresh: Vec<&NewMail>, settings: &Settings) -> Vec<Alert> {
         fresh.sort_unstable_by_key(|m| (m.key.account, m.key.uid));
-        if self.quiet {
+        if self.is_quiet_time() {
             for mail in fresh {
                 self.enqueue([mail.key]);
             }
@@ -203,23 +222,68 @@ impl Notifier {
         alerts
     }
 
-    /// Whether do not disturb is on: new mail raises nothing.
+    /// Whether do not disturb is on.
     pub fn quiet(&self) -> bool {
         self.quiet
     }
 
-    /// Turns do not disturb on or off. Turning it off returns one summary, of every account, for
-    /// the mail that came under it and is still new, up to the 1000 messages the queue holds.
-    pub fn set_quiet(&mut self, quiet: bool, settings: &Settings) -> Option<Alert> {
-        let was_quiet = std::mem::replace(&mut self.quiet, quiet);
-        if quiet || !was_quiet {
-            return None;
-        }
-        let held = self.take_unshown();
-        (!held.is_empty()).then(|| self.summary(held, settings))
+    /// Turns do not disturb on or off. Returns whether that ended a quiet time.
+    pub fn set_quiet(&mut self, quiet: bool) -> bool {
+        self.change_quiet(|this| this.quiet = quiet)
     }
 
-    /// The mail queued and not on screen, as under do not disturb, oldest first.
+    /// Pauses until quiet hours end tomorrow, or until 08:00 when there are none.
+    pub fn pause_until_tomorrow(&mut self, now: SystemTime, zone: &TimeZone, settings: &Settings) {
+        let ends = if settings.quiet_hours {
+            settings.quiet_to
+        } else {
+            MORNING
+        };
+        let now = Timestamp::try_from(now).ok();
+        let tomorrow = now.and_then(|now| zone.to_datetime(now).date().tomorrow().ok());
+        self.pause = tomorrow.and_then(|day| time_of(day, ends));
+        self.timed |= self.pause.is_some();
+    }
+
+    /// Ends the pause. Returns whether that ended a quiet time.
+    pub fn resume(&mut self, now: SystemTime, zone: &TimeZone, settings: &Settings) -> bool {
+        self.pause = None;
+        self.follow_clock(now, zone, settings)
+    }
+
+    /// When the pause ends, if there is one.
+    pub fn paused_until(&self, zone: &TimeZone) -> Option<SystemTime> {
+        SystemTime::try_from(zone.to_timestamp(self.pause?).ok()?).ok()
+    }
+
+    /// Hears that it is `now` in `zone`: call it before mail is raised, and while
+    /// [`Notifier::waits_for_clock`]. It ends a pause that is over. Returns whether a quiet time is
+    /// over.
+    pub fn follow_clock(&mut self, now: SystemTime, zone: &TimeZone, settings: &Settings) -> bool {
+        self.change_quiet(|this| {
+            if this.paused_until(zone).is_none_or(|end| end <= now) {
+                this.pause = None;
+            }
+            this.timed = this.pause.is_some() || settings.quiet_at(now, zone);
+        })
+    }
+
+    /// Whether a pause, quiet hours or a quiet weekend holds, which ends with time.
+    pub fn waits_for_clock(&self) -> bool {
+        self.timed
+    }
+
+    fn is_quiet_time(&self) -> bool {
+        self.quiet || self.timed
+    }
+
+    fn change_quiet(&mut self, change: impl FnOnce(&mut Self)) -> bool {
+        let was_quiet = self.is_quiet_time();
+        change(self);
+        was_quiet && !self.is_quiet_time()
+    }
+
+    /// The mail queued and not on screen, as in a quiet time, oldest first.
     pub fn unshown(&self) -> Vec<MailKey> {
         let unshown = self.queue.iter().filter(|q| !q.shown);
         unshown.map(|q| q.key).collect()
@@ -268,10 +332,13 @@ impl Notifier {
         touched
     }
 
-    /// The queue and the do-not-disturb setting as text. It names mail by account, mailbox
+    /// The queue, do not disturb and the pause as text. It names mail by account, mailbox
     /// and UID only: senders and subjects stay in the encrypted store (ADR-0003).
     pub fn save(&self) -> String {
         let mut text = format!("{FORMAT}\nquiet {}\n", u8::from(self.quiet));
+        if let Some(end) = self.pause {
+            text += &format!("{PAUSE}{end}\n");
+        }
         for q in &self.queue {
             text += &format!("{} {} {}\n", key_text(q.key), q.alert.0, u8::from(q.shown));
         }
@@ -291,6 +358,8 @@ impl Notifier {
         for line in lines {
             if let Some(quiet) = line.strip_prefix("quiet ") {
                 notifier.quiet = quiet == "1";
+            } else if let Some(end) = line.strip_prefix(PAUSE) {
+                notifier.pause = end.parse().ok();
             } else if let Some(waiting) = line.strip_prefix(WAITING) {
                 notifier.waiting.extend(parse_waiting(waiting));
             } else if let Some(queued) = parse_queued(line) {
@@ -304,11 +373,11 @@ impl Notifier {
         notifier
     }
 
-    /// The alerts for mail that was queued but not shown before a restart: one summary per
-    /// account, as its sender and subject were not saved. Under do not disturb that mail stays
-    /// queued and raises nothing.
+    /// The alerts for mail that was queued but not shown, in a quiet time that is over or before a
+    /// restart: one summary per account, as its sender and subject were not kept. In a quiet time
+    /// that mail stays queued and raises nothing.
     pub fn recovered(&mut self, settings: &Settings) -> Vec<Alert> {
-        if self.quiet {
+        if self.is_quiet_time() {
             return Vec::new();
         }
         let mut unshown = self.take_unshown();
@@ -972,14 +1041,21 @@ mod tests {
         assert_eq!(quiet().arrived(&batch(ADA, 1..=5), &[], &Settings::default()), []);
     }
 
+    /// What turning do not disturb off raises.
+    fn turned_off(notifier: &mut Notifier) -> Vec<Alert> {
+        match notifier.set_quiet(false) {
+            true => notifier.recovered(&Settings::default()),
+            false => Vec::new(),
+        }
+    }
+
     #[test]
-    fn turning_do_not_disturb_off_raises_one_summary_of_what_came_meanwhile() {
+    fn turning_do_not_disturb_off_raises_one_summary_per_account_of_what_came_meanwhile() {
         let mut notifier = quiet();
         notifier.arrived(&batch(ADA, 1..=2), &[], &Settings::default());
         notifier.arrived(&batch(BOB, 7..=7), &[], &Settings::default());
-        let summary = notifier.set_quiet(false, &Settings::default()).unwrap();
-        let mail = [keys(BOB, [7]), keys(ADA, [2, 1])].concat();
-        assert_eq!(summary.kind, AlertKind::Summary { mail });
+        let summaries = [keys(ADA, [2, 1]), keys(BOB, [7])].map(|mail| AlertKind::Summary { mail });
+        assert_eq!(kinds(&turned_off(&mut notifier)), summaries);
     }
 
     #[test]
@@ -988,8 +1064,8 @@ mod tests {
         notifier.arrived(&batch(ADA, 1..=2), &[], &Settings::default());
         notifier.arrived(&batch(ADA, 3..=3), &[INBOX], &Settings::default());
         notifier.withdraw(&[key(ADA, 1)]);
-        let summary = notifier.set_quiet(false, &Settings::default()).unwrap();
-        assert_eq!(summary.kind, AlertKind::Summary { mail: keys(ADA, [2]) });
+        let mail = keys(ADA, [2]);
+        assert_eq!(kinds(&turned_off(&mut notifier)), [AlertKind::Summary { mail }]);
     }
 
     #[test]
@@ -998,13 +1074,8 @@ mod tests {
         notifier.arrived(&batch(ADA, 1..=5), &[], &Settings::default());
         notifier.arrived(&batch(BOB, 1..=2), &[], &Settings::default());
         notifier.forget(ADA);
-        let summary = notifier.set_quiet(false, &Settings::default()).unwrap();
-        assert_eq!(
-            summary.kind,
-            AlertKind::Summary {
-                mail: keys(BOB, [2, 1])
-            }
-        );
+        let mail = keys(BOB, [2, 1]);
+        assert_eq!(kinds(&turned_off(&mut notifier)), [AlertKind::Summary { mail }]);
     }
 
     #[test]
@@ -1012,20 +1083,18 @@ mod tests {
         let mut notifier = Notifier::default();
         let alert = notifier.arrived(&batch(ADA, 1..=1), &[], &Settings::default())[0].id;
         notifier.shown(alert);
-        assert_eq!(
-            [true, false, false].map(|quiet| notifier.set_quiet(quiet, &Settings::default())),
-            [None, None, None]
-        );
+        notifier.set_quiet(true);
+        assert_eq!([(); 2].map(|()| turned_off(&mut notifier)), [vec![], vec![]]);
     }
 
     #[test]
     fn do_not_disturb_summarises_its_mail_only_once() {
         let mut notifier = quiet();
         notifier.arrived(&batch(ADA, 1..=1), &[], &Settings::default());
-        let summary = notifier.set_quiet(false, &Settings::default()).unwrap().id;
+        let summary = turned_off(&mut notifier)[0].id;
         notifier.shown(summary);
-        notifier.set_quiet(true, &Settings::default());
-        assert_eq!(notifier.set_quiet(false, &Settings::default()), None);
+        notifier.set_quiet(true);
+        assert_eq!(turned_off(&mut notifier), []);
     }
 
     #[test]
@@ -1179,11 +1248,11 @@ mod tests {
         let mut notifier = quiet();
         notifier.arrived(&batch(ADA, 1..=2), &[], &Settings::default());
         let (mut restarted, recovered) = restarted(&notifier);
-        let summary = restarted
-            .set_quiet(false, &Settings::default())
-            .map(|alert| alert.kind);
         let mail = keys(ADA, [2, 1]);
-        assert_eq!((recovered, summary), (vec![], Some(AlertKind::Summary { mail })));
+        assert_eq!(
+            (recovered, kinds(&turned_off(&mut restarted))),
+            (vec![], vec![AlertKind::Summary { mail }])
+        );
     }
 
     /// Mailboxes with their sync state and the UIDs stored in them.
