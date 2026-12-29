@@ -865,8 +865,8 @@ pub fn remote_bar_height() -> Rems {
 }
 
 /// The window width below which the reader toolbar's buttons drop their labels and keep their icons
-/// and tooltips, and the room their words have at that width: words that need more need as much more
-/// window. 1280 px, and 808 px in `one_pane`, where the button back to the list is one of them.
+/// and tooltips, and the room their words have at that width: in another language than English, words
+/// that need more need as much more window. 1280 px, and 808 px in `one_pane`, where the button back to the list is one of them.
 pub fn toolbar_labels_from(one_pane: bool) -> (Rems, Rems) {
     let (window, words) = match one_pane {
         true => (808., 345.),

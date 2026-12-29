@@ -214,6 +214,11 @@ fn first_of(wanted: impl IntoIterator<Item = String>, languages: &[Language]) ->
     })
 }
 
+/// Whether Merle shows its English texts, whose lengths the screens are designed for.
+pub(crate) fn in_english() -> bool {
+    held().tag == ENGLISH.tag
+}
+
 /// The key of the form of `key` for `count`. A language that lacks it gets the English one, by the English
 /// rule.
 pub(crate) fn form(key: &str, count: usize) -> String {

@@ -1754,8 +1754,15 @@ mod tests {
             &mut driver,
             "click demo1@example.org/Trash\nwait-idle\nkey enter\nwait-idle\nexpect-label delete Delete forever",
         );
-        assert_eq!(toolbar_labels(&mut driver), (false, true), "Trash");
-        play(&mut driver, "resize 808x800\nwait-idle");
+        assert!(toolbar_labels(&mut driver).0, "Trash");
+        for (width, labelled) in [(1280, false), (1600, true), (900, false)] {
+            play(
+                &mut driver,
+                &format!("language en-XA\nresize {width}x800\nwait-idle"),
+            );
+            assert_eq!(toolbar_labels(&mut driver), (labelled, true), "{width}");
+        }
+        play(&mut driver, "language en\nresize 808x800\nwait-idle");
         for place in ["all/Inbox", "local/Snoozed"] {
             play(
                 &mut driver,

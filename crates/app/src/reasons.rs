@@ -11,6 +11,7 @@ use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
 use crate::format;
 use crate::mail::NotKept;
+use crate::photo::NoPhoto;
 
 /// An error the screens can show.
 pub(crate) trait Said {
@@ -113,6 +114,18 @@ impl Said for Error {
             Self::UidValidityChanged { mailbox } => text!("error.renumbered", mailbox = mailbox),
             Self::TooLarge => text!("error.too_large"),
             Self::Store(detail) => text!("error.store", detail = detail),
+        }
+        .into()
+    }
+}
+
+impl Said for NoPhoto {
+    fn said(&self) -> String {
+        match self {
+            Self::NotAPicture => text!("photo.not_a_picture"),
+            Self::TooLarge(side) => text!("photo.image_too_large", pixels = side),
+            Self::Damaged => text!("photo.damaged"),
+            Self::Unread(error) => return error.said(),
         }
         .into()
     }

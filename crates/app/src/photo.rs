@@ -13,8 +13,14 @@ use crate::attachments::render_image;
 use crate::reasons::said;
 use crate::thumbnail::{limits, png_size, thumbnail_within};
 
-pub(crate) fn not_a_picture() -> String {
-    text!("photo.not_a_picture").into()
+/// Why a picture can't be a photo.
+#[derive(Debug)]
+pub(crate) enum NoPhoto {
+    NotAPicture,
+    /// A side is over this many pixels.
+    TooLarge(u32),
+    Damaged,
+    Unread(std::io::Error),
 }
 
 /// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::settings_photo`]) at 2x.
@@ -121,7 +127,7 @@ impl Picture {
         let unread = |error: std::io::Error| text!("photo.unread", error = error);
         let file = fs::metadata(path).map_err(unread)?;
         if !file.is_file() {
-            return Err(not_a_picture());
+            return Err(said(NoPhoto::NotAPicture));
         }
         if file.len() > MAX_FILE {
             return Err(text!("photo.file_too_large", megabytes = MAX_FILE >> 20).into());
@@ -131,7 +137,7 @@ impl Picture {
 
     /// The picture `source` holds, at most [`PLACED_SIDE`] on its short side.
     pub(crate) fn decode(source: impl BufRead + Seek) -> Result<Self, String> {
-        let image = decoded(DECODE_BUDGET, MAX_SIDE, source, (PLACED_SIDE, PLACED_MAX))?;
+        let image = decoded(DECODE_BUDGET, MAX_SIDE, source, (PLACED_SIDE, PLACED_MAX)).map_err(said)?;
         Ok(Self {
             shown: Photo::of(image.clone()),
             image,
@@ -173,15 +179,15 @@ fn decoded(
     max_side: u32,
     mut source: impl BufRead + Seek,
     (short_side, longest): (u32, u32),
-) -> Result<RgbaImage, String> {
+) -> Result<RgbaImage, NoPhoto> {
     let mut reader = ImageReader::new(&mut source)
         .with_guessed_format()
-        .map_err(said)?;
+        .map_err(NoPhoto::Unread)?;
     if !matches!(
         reader.format(),
         Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
     ) {
-        return Err(not_a_picture());
+        return Err(NoPhoto::NotAPicture);
     }
     let size = if reader.format() == Some(ImageFormat::Png) {
         png_size(reader.into_inner())
@@ -189,14 +195,14 @@ fn decoded(
         reader.limits(limits(budget));
         reader.into_dimensions().ok()
     };
-    let (width, height) = size.ok_or_else(not_a_picture)?;
+    let (width, height) = size.ok_or(NoPhoto::NotAPicture)?;
     let (short, long) = (width.min(height), width.max(height));
     if long > max_side {
-        return Err(text!("photo.image_too_large", pixels = max_side).into());
+        return Err(NoPhoto::TooLarge(max_side));
     }
-    source.seek(SeekFrom::Start(0)).map_err(said)?;
+    source.seek(SeekFrom::Start(0)).map_err(NoPhoto::Unread)?;
     let fits = (short_side * long).div_ceil(short.max(1)).min(longest);
-    thumbnail_within(budget, source, fits).ok_or_else(|| text!("photo.damaged").into())
+    thumbnail_within(budget, source, fits).ok_or(NoPhoto::Damaged)
 }
 
 /// The middle of a sender's picture, as the PNG to keep; `None` when `encoded` is over
