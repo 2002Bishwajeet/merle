@@ -453,6 +453,15 @@ impl PlainText {
     }
 }
 
+/// What printing takes from the reader.
+pub(crate) struct Printable {
+    pub(crate) message: MessageId,
+    /// Its inline images, as far as they are here.
+    pub(crate) images: Arc<[Option<Bytes>]>,
+    /// The messages of its thread, oldest first, when there are several.
+    pub(crate) thread: Vec<MessageId>,
+}
+
 /// The selected message: its header, the remote content bar and its body.
 pub struct Reader {
     message: Option<OpenMessage>,
@@ -853,6 +862,15 @@ impl Reader {
                 how,
             });
         }
+    }
+
+    pub(crate) fn printable(&self) -> Option<Printable> {
+        let message = self.message.as_ref()?;
+        Some(Printable {
+            message: message.message,
+            images: message.attachments.images.clone(),
+            thread: message.thread.iter().map(|entry| entry.message).collect(),
+        })
     }
 
     /// The invitation the shown message holds, with the message and whether it was encrypted.

@@ -29,8 +29,8 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Placement, Sizable as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Axis, Context, DispatchPhase, DragMoveEvent, ElementId, Entity,
@@ -61,12 +61,13 @@ use crate::memory;
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
+use crate::print;
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
     self, AcceptInvitation, AlwaysLoadRemoteContent, Body, CopySelection, DeclineInvitation, FindInMessage,
     LineDown, LineUp, LoadAllRemoteContent, MaybeInvitation, NewestMessage, NextInThread, NextMessage,
     OpenInCalendar, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
-    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
+    Printable, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
     ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
@@ -120,6 +121,12 @@ actions!(
         Forward,
         /// Opens the draft shown in Drafts for editing.
         EditDraft,
+        /// Prints the message shown.
+        PrintMessage,
+        /// Prints every message of the thread shown, oldest first.
+        PrintConversation,
+        /// Saves the message shown as a PDF.
+        SavePdf,
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
@@ -186,6 +193,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::FIND, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::PRINT, PrintMessage, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
         KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
@@ -432,6 +440,8 @@ pub struct Inbox {
     compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
+    /// Making the pages of what is printed.
+    printing: Option<Task<()>>,
     last_undo: Option<Undoable>,
     /// Ends the undo-send window of the last send.
     send_window: Option<Task<()>>,
@@ -586,6 +596,7 @@ impl Inbox {
             agent_scroll_for: None,
             compose_events: Vec::new(),
             opening: None,
+            printing: None,
             last_undo: None,
             send_window: None,
             agent_preview: None,
@@ -702,6 +713,7 @@ impl Inbox {
             && self.parsing.is_none()
             && self.marking_read.is_none()
             && self.opening.is_none()
+            && self.printing.is_none()
             && !self.reader.read(cx).rendering()
             && self.agent_card_settled(cx)
             && self.setup().is_none_or(|page| page.read(cx).settled(cx))
@@ -3700,6 +3712,52 @@ impl Inbox {
             )
     }
 
+    /// What prints the message in the reader, or with `conversation` all of its thread.
+    pub(crate) fn print_job(&self, conversation: bool, cx: &App) -> Option<print::Job> {
+        let Printable {
+            message,
+            images,
+            thread,
+        } = self.reader.read(cx).printable()?;
+        let mail = self.mail.read(cx);
+        let printed = match conversation && !thread.is_empty() {
+            true => thread,
+            false => vec![message],
+        };
+        let stored = |id| mail.store().message(id).ok().flatten();
+        Some(print::Job {
+            bodies: mail.bodies(),
+            messages: printed.into_iter().filter_map(stored).collect(),
+            shown: (message, images),
+            zone: self.zone.clone(),
+        })
+    }
+
+    /// Makes the pages of the message in the reader, or of its thread, and hands them `to` the printer or
+    /// a file.
+    fn print(&mut self, conversation: bool, to: print::To, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.reader_hidden(cx) || self.shows_draft(cx);
+        if hidden || self.printing.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(job) = self.print_job(conversation, cx) else {
+            return;
+        };
+        let sheet = crate::desktop::paper();
+        let making = cx.background_spawn(async move { job.pages(sheet) });
+        self.printing = Some(cx.spawn_in(window, async move |this, cx| {
+            let made = making.await;
+            this.update_in(cx, |this, window, cx| {
+                this.printing = None;
+                match made {
+                    Ok(pages) => print::hand_over(pages, to, window, cx),
+                    Err(error) => print::not_printed(&error, window, cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }
@@ -4011,6 +4069,9 @@ impl Inbox {
             Entry::action("Reply all", ReplyAll),
             Entry::action("Forward", Forward),
             Entry::action("Edit draft", EditDraft),
+            Entry::action("Print…", PrintMessage),
+            Entry::action("Print conversation…", PrintConversation),
+            Entry::action("Save as PDF…", SavePdf),
             Entry::action("Next message in the thread", NextInThread),
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
@@ -5460,7 +5521,7 @@ impl Inbox {
             true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
             false => button("read", IconName::Mail, "Mark unread", &ToggleRead),
         };
-        vec![
+        let mut buttons = vec![
             button("archive", IconName::Archive, "Archive", &Archive).into_any_element(),
             button("delete", IconName::Trash, delete, &Delete).into_any_element(),
             junk.icon_only(true).into_any_element(),
@@ -5469,7 +5530,36 @@ impl Inbox {
             button("move", IconName::FolderInput, "Move", &MoveTo).into_any_element(),
             toolbar_rule(space.xs),
             read.into_any_element(),
-        ]
+        ];
+        if !self.lists_marked(cx) {
+            buttons.push(self.render_message_options(cx).into_any_element());
+        }
+        buttons
+    }
+
+    /// What else can be done with the message in the reader.
+    fn render_message_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let printable = self.reader.read(cx).printable();
+        let thread = printable
+            .as_ref()
+            .is_some_and(|printable| !printable.thread.is_empty());
+        Button::new("message-options")
+            .ghost()
+            .size(theme::control_height())
+            .icon(Icon::new(IconName::Ellipsis))
+            .accessibility_label("More")
+            .hint(Hint::new("More"), cx)
+            .tooltip_placement(Placement::Bottom)
+            .disabled(printable.is_none())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                menu.item(PopupMenuItem::new("Print…").action(Box::new(PrintMessage)))
+                    .when(thread, |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Print conversation…").action(Box::new(PrintConversation)),
+                        )
+                    })
+                    .item(PopupMenuItem::new("Save as PDF…").action(Box::new(SavePdf)))
+            })
     }
 
     /// The marked rows in the reader's place, each with a button that unmarks it.
@@ -5740,6 +5830,15 @@ impl Render for Inbox {
                         cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)),
                     )
                     .on_action(cx.listener(Self::edit_draft))
+                    .on_action(cx.listener(|this, _: &PrintMessage, window, cx| {
+                        this.print(false, print::To::Printer, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &PrintConversation, window, cx| {
+                        this.print(true, print::To::Printer, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SavePdf, window, cx| {
+                        this.print(false, print::To::File, window, cx);
+                    }))
             })
             .size_full()
             .bg(frame)
@@ -6125,7 +6224,7 @@ fn delete_folder_warning(count: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use engine::{SyncEvent, SyncState, Wake};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
@@ -7406,11 +7505,11 @@ mod tests {
     type Step<'a> = &'a dyn Fn(&mut Inbox, &mut Window, &mut Context<Inbox>);
 
     /// An inbox window over a demo account.
-    struct Demo {
+    pub(crate) struct Demo {
         _directory: tempfile::TempDir,
-        mail: Entity<Mail>,
-        window: gpui_kit::AnyWindowHandle,
-        inbox: Entity<Inbox>,
+        pub(crate) mail: Entity<Mail>,
+        pub(crate) window: gpui_kit::AnyWindowHandle,
+        pub(crate) inbox: Entity<Inbox>,
     }
 
     impl Demo {
@@ -7422,7 +7521,10 @@ mod tests {
         }
 
         /// The window on the store `seed` fills.
-        async fn open_on(cx: &mut TestAppContext, seed: impl FnOnce(&mut mail_store::Store)) -> Demo {
+        pub(crate) async fn open_on(
+            cx: &mut TestAppContext,
+            seed: impl FnOnce(&mut mail_store::Store),
+        ) -> Demo {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::init(cx);
@@ -7472,7 +7574,7 @@ mod tests {
             cx.update(|cx| self.inbox.read(cx).row_count(cx))
         }
 
-        fn press(&self, cx: &mut TestAppContext, key: &str) {
+        pub(crate) fn press(&self, cx: &mut TestAppContext, key: &str) {
             cx.update_window(self.window, |_, window, cx| window.press(key, cx))
                 .unwrap();
             cx.run_until_parked();

@@ -14,6 +14,8 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{any_window_miniaturized, panel_takes, show_about_panel};
+#[cfg(windows)]
+use windows as platform;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,8 +26,10 @@ use engine::{
 };
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
-    App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Window,
+    App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Task,
+    Window,
 };
+use mail_render::{Bytes, Sheet};
 
 use crate::mail::AccountState;
 use crate::{Mail, labels};
@@ -219,6 +223,30 @@ pub fn start(cx: &mut App) {
     linux::spawn_tray(requests, cx);
     #[cfg(windows)]
     windows::start(requests, cx);
+}
+
+/// What the print dialog would have been given, each with its title, for the tests that set it.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Printed(pub(crate) Vec<(String, Bytes)>);
+
+#[cfg(test)]
+impl Global for Printed {}
+
+/// Opens the system's print dialog over `window` and prints `pdf`, named `title`, as the user says
+/// there. Fails with why it couldn't, never because the user called it off.
+pub(crate) fn print(title: String, pdf: Bytes, window: &Window, cx: &mut App) -> Task<Result<(), String>> {
+    #[cfg(test)]
+    if cx.has_global::<Printed>() {
+        cx.global_mut::<Printed>().0.push((title, pdf));
+        return Task::ready(Ok(()));
+    }
+    platform::print(title, pdf, window, cx)
+}
+
+/// The paper the system prints on.
+pub(crate) fn paper() -> Sheet {
+    platform::paper()
 }
 
 /// Reports what sync changed in an Inbox, as [`engine::InboxChanges`] tells it: new mail

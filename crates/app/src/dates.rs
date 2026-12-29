@@ -94,6 +94,11 @@ pub(crate) fn sent(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String
     })
 }
 
+/// When a message was sent, as it is printed: "Tuesday 8 December 2026, 18:00".
+pub(crate) fn sent_in_full(date: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|date| date.strftime("%A %-d %B %Y, %H:%M").to_string())
+}
+
 /// A time to come, as a snooze or a scheduled send shows it: "Today, 18:00", "Tomorrow, 08:00",
 /// "Mon, 08:00" within the week, "Dec 24, 08:00" later this year, "Jan 4, 2027, 08:00" after.
 pub(crate) fn when(at: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
