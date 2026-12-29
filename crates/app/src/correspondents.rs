@@ -15,7 +15,7 @@ use crate::smime;
 pub struct Correspondent {
     pub email: String,
     pub name: Option<String>,
-    /// When mail last went between them and the user, if they ever wrote.
+    /// The date of the last mail from them, if they ever wrote.
     pub wrote_at: Option<SystemTime>,
     pub key: Option<ContactKey>,
     pub certificate: Option<Certificate>,
@@ -150,6 +150,11 @@ mod tests {
             })
             .collect();
         store.add_messages(*inbox, &mail).unwrap();
+        let answered = engine::Address {
+            name: None,
+            email: "both@example.org".to_owned(),
+        };
+        store.record_sent("answer", &[answered], at(400)).unwrap();
         for who in ["both", "late", "changed", "silent"] {
             let email = format!("{who}@example.org");
             let key = TestKey::new(&[&email]).public_key().to_bytes().unwrap();
