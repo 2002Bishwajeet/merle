@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/brand/merle-mark.svg without its tile, inside the circle every launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="22" android:translateY="19">
+        <path android:pathData="M13 40V24q0-4 3.5-1.5L24 30l7.5-7.5q.5-.5 1 0L40 30l7.5-7.5Q51 20 51 24v16"
+            android:strokeColor="#ffffff" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M13 49q4.5-4 9.5 0t9.5 0 9.5 0 9.5 0"
+            android:strokeColor="#8cffffff" android:strokeWidth="3.2" android:strokeLineCap="round" />
+    </group>
+</vector>

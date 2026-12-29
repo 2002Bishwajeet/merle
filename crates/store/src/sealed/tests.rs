@@ -1244,6 +1244,19 @@ fn a_server_seals_each_private_key_for_its_purpose_and_fingerprint() {
 }
 
 #[test]
+fn a_removed_secret_key_is_gone_and_the_others_stay() {
+    let server = Server::new();
+    let mut store = server.open(true).unwrap().0.store;
+    store.save_secret_key("AB12", b"openpgp").unwrap();
+    store.save_secret_key("CD34", b"another").unwrap();
+    let removed = [(); 2].map(|()| store.remove_secret_key("AB12").unwrap());
+    assert_eq!(
+        (removed, store.secret_keys().unwrap()),
+        ([true, false], vec![b"another".to_vec()])
+    );
+}
+
+#[test]
 fn a_private_key_copied_to_another_fingerprint_does_not_open() {
     let server = Server::new();
     let mut store = server.open(true).unwrap().0.store;

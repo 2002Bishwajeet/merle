@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags,
-    Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
-    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Address, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density,
+    Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol,
+    Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -58,6 +58,7 @@ use crate::components::{
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::compose_panel;
 use crate::import_dialog;
+use crate::inbox_tabs::CarriedOver;
 use crate::inbox_tabs::EditTabs;
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::meeting::{self, Card};
@@ -226,6 +227,13 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("enter", NewestMessage, Some(reader::KEY_CONTEXT)),
     ]);
+    // Before any binding: Esc ends a drag and does nothing else, whatever has the focus.
+    cx.intercept_keystrokes(|event, window, cx| {
+        if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
 }
 
 /// What the dialog asking for a folder name shows, and the names of `account`'s other folders it
@@ -238,6 +246,16 @@ struct FolderPrompt {
     /// The path a folder of this name goes under, up to and with the last separator.
     parent: String,
     taken: Vec<String>,
+}
+
+/// What a button calls `sender`: their first name, or the address without one.
+fn first_name(sender: &Address) -> String {
+    let name = sender
+        .name
+        .as_deref()
+        .and_then(|name| name.split_whitespace().next());
+    name.map_or(sender.email.as_str(), |name| name.trim_end_matches(','))
+        .to_owned()
 }
 
 /// A thread to act on, with the account and messages it has in its mailbox.
@@ -435,6 +453,7 @@ pub struct Inbox {
     pub(crate) category: Category,
     /// The focus of the tab shown, whichever it is.
     pub(crate) tabs_focus: FocusHandle,
+    pub(crate) carried: CarriedOver,
     /// Shown instead of the current mailbox.
     local: Option<LocalView>,
     pub(crate) listing: Listing,
@@ -618,6 +637,7 @@ impl Inbox {
             current: None,
             category: Category::default(),
             tabs_focus: cx.focus_handle().tab_stop(true),
+            carried: CarriedOver::default(),
             local: None,
             listing: Listing::Nothing,
             any_word: false,
@@ -2268,18 +2288,44 @@ impl Inbox {
     /// The marked threads, or the selected one, with the messages of each in its mailbox. Says so
     /// when none of them can be acted on yet.
     fn targets(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Target> {
-        let mut rows = self
-            .list
-            .update(cx, |list, cx| list.delegate_mut().checked_rows(cx));
-        if rows.is_empty() {
-            rows.extend(self.selected(cx));
-        }
+        let rows = self.picked_rows(cx);
+        self.movable_targets(rows, window, cx)
+    }
+
+    /// `targets_of` the rows someone picked, saying so when none of them can be acted on yet.
+    fn movable_targets(
+        &mut self,
+        rows: Vec<ThreadRow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Target> {
         let picked = !rows.is_empty();
         let targets = self.targets_of(rows, cx);
         if picked && targets.is_empty() {
             window.push_notification(STILL_MOVING, cx);
         }
         targets
+    }
+
+    /// The marked rows, or the selected one.
+    fn picked_rows(&mut self, cx: &mut Context<Self>) -> Vec<ThreadRow> {
+        let mut rows = self
+            .list
+            .update(cx, |list, cx| list.delegate_mut().checked_rows(cx));
+        if rows.is_empty() {
+            rows.extend(self.selected(cx));
+        }
+        rows
+    }
+
+    /// The rows `dragged` carries.
+    fn dragged_rows(&mut self, dragged: &Dragged, cx: &mut Context<Self>) -> Vec<ThreadRow> {
+        match dragged.marked {
+            true => self
+                .list
+                .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+            false => vec![dragged.row.clone()],
+        }
     }
 
     fn targets_of(&self, rows: Vec<ThreadRow>, cx: &App) -> Vec<Target> {
@@ -2732,6 +2778,19 @@ impl Inbox {
         self.file_under(&targets, category, window, cx);
     }
 
+    /// Moves the rows dropped on the tab of `category` under it.
+    pub(crate) fn drop_on_tab(
+        &mut self,
+        dragged: &Dragged,
+        category: Category,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.dragged_rows(dragged, cx);
+        let targets = self.movable_targets(rows, window, cx);
+        self.file_under(&targets, category, window, cx);
+    }
+
     /// Moves those of `targets` that are in an Inbox to `category`, which trains the model, and
     /// offers to undo it and, when they are all from one sender, to always do it.
     fn file_under(
@@ -2742,7 +2801,7 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         let mut messages: Vec<(AccountId, Vec<MessageId>)> = Vec::new();
-        let mut senders: Vec<String> = Vec::new();
+        let mut senders: Vec<(String, String)> = Vec::new();
         for (row, account, _) in targets {
             if !self.is_inbox(row.mailbox) {
                 continue;
@@ -2753,7 +2812,11 @@ impl Inbox {
                 Some((_, messages)) => messages.extend(thread),
                 None => messages.push((*account, thread.collect())),
             }
-            senders.extend(row.from.iter().map(|sender| sender.email.to_lowercase()));
+            senders.extend(
+                row.from
+                    .iter()
+                    .map(|sender| (sender.email.to_lowercase(), first_name(sender))),
+            );
         }
         if messages.is_empty() {
             return;
@@ -2763,7 +2826,7 @@ impl Inbox {
             messages.dedup();
         }
         senders.sort_unstable();
-        senders.dedup();
+        senders.dedup_by(|a, b| a.0 == b.0);
         let moved: Result<Vec<_>, String> = self.mail.update(cx, |mail, cx| {
             let moves = messages.into_iter().map(|(account, messages)| {
                 let from = mail.move_to_category(account, &messages, category, cx)?;
@@ -2789,9 +2852,9 @@ impl Inbox {
         self.send_window = None;
         let inbox = cx.weak_entity();
         let toast = self.undo_toast(done.clone(), window, cx);
-        let toast = match <[String; 1]>::try_from(senders) {
-            Ok([sender]) => {
-                let offer = format!("Always for {sender}");
+        let toast = match <[(String, String); 1]>::try_from(senders) {
+            Ok([(sender, name)]) => {
+                let offer = format!("Always from {name}");
                 let hint = format!("Always do this for mail from {sender}");
                 with_offer(toast, done, (offer, hint), move |window, cx| {
                     let sender = sender.clone();
@@ -4199,6 +4262,15 @@ impl Inbox {
                 run: Run::UndoSend(seconds),
             }
         }));
+        if self.shows_mail()
+            && let Some(row) = self.picked_rows(cx).into_iter().next()
+        {
+            let moves = self.other_categories(&row, cx).into_iter();
+            entries.extend(moves.map(|(category, name)| Entry {
+                label: format!("Move to {name}").into(),
+                run: Run::File(category),
+            }));
+        }
         if let Listing::Place(place, _) = self.listing {
             let categories = &self.mail.read(cx).settings().categories;
             entries.extend(self.categories(place, cx).into_iter().map(|category| Entry {
@@ -4567,12 +4639,7 @@ impl Inbox {
     ) -> SidebarMenuItem {
         let id = mailbox.id;
         let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-            let rows = match dragged.marked {
-                true => this
-                    .list
-                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
-                false => vec![dragged.row.clone()],
-            };
+            let rows = this.dragged_rows(dragged, cx);
             this.move_dragged(rows, id, window, cx);
         });
         MailboxRow::new(mailbox.label(), mailbox.icon())
@@ -5902,9 +5969,10 @@ impl Inbox {
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_agent_scroll(window, cx);
-        // The drag left the window again.
+        // The drag left the window again, or a dragged row was let go.
         if !cx.has_active_drag() {
             self.dragged_in = None;
+            self.carried = CarriedOver::default();
         }
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
@@ -6559,7 +6627,7 @@ fn delete_folder_warning(count: usize, account: AccountId) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use engine::{SyncEvent, SyncState, Wake};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
@@ -8487,6 +8555,237 @@ pub(crate) mod tests {
                 None
             )
         );
+    }
+
+    /// The element of the row at `at`.
+    fn row_element(demo: &Demo, cx: &mut TestAppContext, at: usize) -> ElementId {
+        ("message", row_at(demo, cx, at).message.0).into()
+    }
+
+    fn row_at(demo: &Demo, cx: &mut TestAppContext, at: usize) -> ThreadRow {
+        cx.update(|cx| {
+            let list = demo.inbox.read(cx).list.clone();
+            list.update(cx, |list, cx| list.delegate_mut().row(at, cx).cloned())
+                .unwrap()
+        })
+    }
+
+    fn check(demo: &Demo, cx: &mut TestAppContext, rows: [usize; 2]) {
+        demo.run(cx, &move |inbox, _, cx| {
+            for row in rows {
+                inbox.toggle_checked(row, cx);
+            }
+        });
+    }
+
+    fn drop_row(demo: &Demo, cx: &mut TestAppContext, at: usize, on: &'static str) {
+        let row = row_element(demo, cx, at);
+        cx.update_window(demo.window, |_, window, cx| window.drag_to(row, on, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Presses on the row at `at` and carries it over `to`, the button still down.
+    fn carry(demo: &Demo, cx: &mut TestAppContext, at: usize, to: &'static str) {
+        let row = row_element(demo, cx, at);
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let from = window.find(row).bounds().center();
+            window.pointer_down(from, MouseButton::Left, cx);
+        })
+        .unwrap();
+        move_over(demo, cx, to);
+    }
+
+    fn move_over(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let at = window.find(id).bounds().center();
+            // The first move starts the drag, the next is one of it.
+            window.pointer_move(at, Some(MouseButton::Left), cx);
+            window.pointer_move(at, Some(MouseButton::Left), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn let_go(demo: &Demo, cx: &mut TestAppContext, over: &'static str) {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let at = window.find(over).bounds().center();
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn shows(demo: &Demo, cx: &mut TestAppContext, id: &'static str) -> bool {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    }
+
+    /// How many rows Updates and Primary list, which leaves Primary shown.
+    fn updates_and_primary(demo: &Demo, cx: &mut TestAppContext) -> [usize; 2] {
+        [Category::Updates, Category::Primary].map(|category| listed_in(demo, cx, category))
+    }
+
+    #[gpui_kit::test]
+    async fn a_row_dropped_on_a_tab_moves_its_thread_and_a_checked_one_moves_all_checked(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 3).await;
+        let [updates, primary] = updates_and_primary(&demo, cx);
+        drop_row(&demo, cx, 0, "category-updates");
+        let one = updates_and_primary(&demo, cx);
+        check(&demo, cx, [0, 1]);
+        drop_row(&demo, cx, 0, "category-updates");
+        assert_eq!(
+            (one, updates_and_primary(&demo, cx)),
+            ([updates + 1, primary - 1], [updates + 3, primary - 3])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_toast_of_a_move_offers_always_from_one_sender_by_name_and_only_undo_for_several(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 3).await;
+        listed_in(&demo, cx, Category::Primary);
+        let sender = row_at(&demo, cx, 0).from[0].clone();
+        let name = sender.name.as_deref().unwrap().split_whitespace().next().unwrap();
+        drop_row(&demo, cx, 0, "category-updates");
+        let one = (label_of(&demo, cx, "toast-offer"), shows(&demo, cx, "undo"));
+        assert_eq!(one, (Some(format!("Always from {name}")), true));
+
+        let first = row_at(&demo, cx, 0).from[0].email.clone();
+        let other = (1..)
+            .find(|&at| row_at(&demo, cx, at).from[0].email != first)
+            .unwrap();
+        check(&demo, cx, [0, other]);
+        drop_row(&demo, cx, 0, "category-updates");
+        assert_eq!(
+            (shows(&demo, cx, "toast-offer"), shows(&demo, cx, "undo")),
+            (false, true)
+        );
+
+        let unnamed = Address {
+            name: None,
+            email: "noreply@example.org".into(),
+        };
+        assert_eq!(first_name(&unnamed), "noreply@example.org");
+    }
+
+    #[gpui_kit::test]
+    async fn the_tab_under_a_carried_row_is_marked_and_the_shown_one_takes_nothing(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let before = updates_and_primary(&demo, cx);
+        carry(&demo, cx, 0, "category-updates");
+        let over_another = shows(&demo, cx, "takes-updates");
+        move_over(&demo, cx, "category-primary");
+        let over_shown = ["takes-updates", "takes-primary"].map(|id| shows(&demo, cx, id));
+        let_go(&demo, cx, "category-primary");
+        let undo = shows(&demo, cx, "undo");
+        assert_eq!(
+            (over_another, over_shown, undo, updates_and_primary(&demo, cx)),
+            (true, [false, false], false, before)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_row_held_over_n_more_opens_its_tabs_which_take_the_drop(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let social = listed_in(&demo, cx, Category::Social);
+        let primary = listed_in(&demo, cx, Category::Primary);
+        carry(&demo, cx, 0, "more-tabs");
+        let held = |cx: &mut TestAppContext, millis| {
+            cx.executor().advance_clock(Duration::from_millis(millis));
+            cx.run_until_parked();
+            shows(&demo, cx, "more-social")
+        };
+        let open = [held(cx, 400), held(cx, 100)];
+        move_over(&demo, cx, "more-social");
+        let_go(&demo, cx, "more-social");
+        let gone = !shows(&demo, cx, "more-social");
+        assert_eq!(
+            (
+                open,
+                gone,
+                listed_in(&demo, cx, Category::Social),
+                listed_in(&demo, cx, Category::Primary)
+            ),
+            ([false, true], true, social + 1, primary - 1)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn escape_cancels_a_drag_and_a_folder_in_the_sidebar_still_takes_a_drop(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let before = updates_and_primary(&demo, cx);
+        demo.run(cx, &select_first);
+        let cursor =
+            |cx: &mut TestAppContext| cx.update(|cx| demo.inbox.read(cx).list.read(cx).delegate().cursor());
+        carry(&demo, cx, 0, "category-updates");
+        demo.press(cx, "escape");
+        let carried = cx.update(|cx| cx.has_active_drag());
+        let kept = cursor(cx);
+        let_go(&demo, cx, "category-updates");
+        assert_eq!(
+            (carried, kept, updates_and_primary(&demo, cx)),
+            (false, Some(0), before)
+        );
+
+        let [trash] = demo.held(cx, [MailboxRole::Trash]);
+        let row = row_element(&demo, cx, 0);
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let folder = crate::driver::element(window, "demo1@example.org/Trash").unwrap();
+            window.drag_to(row, folder, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(demo.held(cx, [MailboxRole::Trash]), [trash + 1]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_rows_menu_and_the_palette_offer_the_same_moves_to_tabs(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        listed_in(&demo, cx, Category::Primary);
+        demo.run(cx, &select_first);
+        let row = row_element(&demo, cx, 0);
+        cx.update_window(demo.window, |_, window, cx| window.right_click(row, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let menu: Vec<_> = menu_items(&demo, cx)
+            .into_iter()
+            .filter(|item| item.starts_with("Move to "))
+            .collect();
+        demo.press(cx, "escape");
+        let others = [
+            Category::Updates,
+            Category::Promotions,
+            Category::Social,
+            Category::Forums,
+        ];
+        assert_eq!(
+            menu,
+            others.map(|category| format!("Move to {}", category.label()))
+        );
+
+        for (command, category) in menu.iter().zip(others) {
+            let before = listed_in(&demo, cx, category);
+            listed_in(&demo, cx, Category::Primary);
+            demo.run(cx, &select_first);
+            demo.press(cx, keys::PALETTE);
+            cx.update_window(demo.window, |_, window, cx| window.input(command, cx))
+                .unwrap();
+            cx.run_until_parked();
+            demo.press(cx, "enter");
+            assert_eq!(listed_in(&demo, cx, category), before + 1, "{command}");
+            undo(&demo, cx);
+        }
     }
 
     #[gpui_kit::test]
