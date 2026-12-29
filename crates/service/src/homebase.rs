@@ -151,6 +151,8 @@ pub struct Kept {
     pub identity: String,
     /// What the mail server knows the account's app password by.
     pub password_id: String,
+    /// What Homebase lists it as.
+    pub password_label: String,
     pub login: Secret,
 }
 
@@ -164,20 +166,26 @@ impl Kept {
         let Some(kept) = passwords.get(&host(account), &account.username)? else {
             return Ok(None);
         };
-        let mut parts = kept.expose().splitn(3, '\n');
-        let (Some(identity), Some(password_id), Some(login)) = (parts.next(), parts.next(), parts.next())
-        else {
+        let parts: Vec<_> = kept.expose().splitn(4, '\n').collect();
+        let &[identity, password_id, password_label, login] = parts.as_slice() else {
             return Err(PasswordError::Read("it holds no Homebase login".into()));
         };
         Ok(Some(Kept {
             identity: identity.to_owned(),
             password_id: password_id.to_owned(),
+            password_label: password_label.to_owned(),
             login: login.into(),
         }))
     }
 
     pub fn keep(&self, passwords: &Passwords, account: &Account) -> std::result::Result<(), PasswordError> {
-        let kept = Secret::from([&self.identity, &self.password_id, self.login.expose()].join("\n"));
+        let parts = [
+            &self.identity,
+            &self.password_id,
+            &self.password_label,
+            self.login.expose(),
+        ];
+        let kept = Secret::from(parts.join("\n"));
         passwords.set(&host(account), &account.username, kept.expose())
     }
 
@@ -223,6 +231,7 @@ mod tests {
             }
             Ok(AppPassword {
                 id: "7/a".into(),
+                label: format!("Merle on {device}"),
                 secret: "app-password".into(),
             })
         }
@@ -379,6 +388,7 @@ mod tests {
         let kept = Kept {
             identity: "frodo.example.com".into(),
             password_id: "7/a".into(),
+            password_label: "Merle on this laptop".into(),
             login: "token shared app".into(),
         };
         kept.keep(&passwords, &account).unwrap();

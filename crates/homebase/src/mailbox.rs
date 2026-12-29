@@ -63,6 +63,8 @@ pub struct Keyring {
 pub struct AppPassword {
     /// What the mail server knows it by.
     pub id: String,
+    /// What the Homebase app lists it as.
+    pub label: String,
     pub secret: Secret,
 }
 
@@ -236,6 +238,7 @@ impl Login {
         }
         Ok(AppPassword {
             id: issued.id,
+            label,
             secret: issued.secret,
         })
     }

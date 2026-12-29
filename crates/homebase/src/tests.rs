@@ -234,6 +234,7 @@ fn an_app_password_is_named_after_the_device_and_recorded_on_the_drive() {
             password,
             Ok(AppPassword {
                 id: "7/a".into(),
+                label: "Merle on Bag End".into(),
                 secret: PASSWORD.into(),
             })
         );

@@ -10,6 +10,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Entity, TestAppContext, Window, WindowOptions,
 };
 
+use crate::account_page::AccountPage;
 use crate::fake_homebase::{DECLINES, FRODO, FakeHomebase, NO_EMAIL, OFFLINE, STANDARD, WAITS};
 use crate::inbox::{AddAccount, Inbox, Place};
 use crate::mail::{Mail, Status};
@@ -108,14 +109,17 @@ impl Opened {
 
     /// Waits until the page neither looks up nor checks, unless it waits for the browser.
     fn settle(&self, cx: &mut TestAppContext) {
+        self.wait_until(cx, |page, cx| {
+            page.settled(cx) || page.setup().read(cx).signing_in()
+        });
+    }
+
+    fn wait_until(&self, cx: &mut TestAppContext, settled: impl Fn(&AccountPage, &App) -> bool) {
         for _ in 0..1000 {
             cx.run_until_parked();
             let settled = cx.update(|cx| {
                 let page = self.inbox.read(cx).setup();
-                page.is_none_or(|page| {
-                    let page = page.read(cx);
-                    page.settled(cx) || page.setup().read(cx).signing_in()
-                })
+                page.is_none_or(|page| settled(page.read(cx), cx))
             });
             if settled {
                 return;
@@ -666,6 +670,12 @@ fn choose_homebase(opened: &Opened, cx: &mut TestAppContext) {
     opened.click(cx, "setup-homebase");
 }
 
+/// Names `identity`, and waits until its owner has answered in the browser and what follows is done.
+fn approve_on(opened: &Opened, cx: &mut TestAppContext, identity: &str) {
+    opened.answer(cx, identity);
+    opened.wait_until(cx, AccountPage::settled);
+}
+
 #[gpui_kit::test]
 async fn the_homebase_choice_asks_for_the_name_alone_and_opens_the_browser(cx: &mut TestAppContext) {
     let opened = open(cx, BEA, None).await;
@@ -715,7 +725,7 @@ async fn the_last_step_says_what_homebase_set_up(cx: &mut TestAppContext) {
     ] {
         let opened = open(cx, BEA, None).await;
         choose_homebase(&opened, cx);
-        opened.answer(cx, identity);
+        approve_on(&opened, cx, identity);
         assert_eq!(
             (
                 opened.title(cx),
@@ -744,7 +754,7 @@ async fn each_way_homebase_can_fail_says_what_to_do_next(cx: &mut TestAppContext
         (DECLINES, "Try again and approve it in the browser"),
         (NO_EMAIL, "Set it up in the Homebase app"),
     ] {
-        opened.answer(cx, identity);
+        approve_on(&opened, cx, identity);
         let (error, _) = opened.shown_error(cx);
         let error = error.unwrap_or_default();
         assert!(error.contains(next), "{identity}: {error}");

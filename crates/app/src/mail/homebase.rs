@@ -9,7 +9,7 @@ use gpui_kit::{App, AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use mail_service::homebase::{
     Error, Homebase, Imported, Kept, Keyring, Mode, NotReady, import_keyrings, set_up,
 };
-use mail_store::Store;
+use mail_store::{PasswordError, Passwords, Store};
 
 use super::{AccountError, AccountField, CancelOnDrop, Mail, MailEvent, NewAccount, NotKept};
 use crate::reasons::said;
@@ -24,6 +24,29 @@ pub struct HomebaseAccount {
     pub unreadable: usize,
 }
 
+/// What the keyring held of the identity behind a removed account.
+pub(super) struct Left {
+    kept: Result<Option<Kept>, PasswordError>,
+    forgotten: Result<(), PasswordError>,
+}
+
+impl Left {
+    /// Takes it out of the keyring.
+    pub(super) fn take(passwords: &Passwords, account: &Account) -> Self {
+        // Signed in to by a provider, it is no identity's, whatever the keyring answers.
+        if account.oauth.is_some() {
+            return Self {
+                kept: Ok(None),
+                forgotten: Ok(()),
+            };
+        }
+        Self {
+            kept: Kept::of(passwords, account),
+            forgotten: Kept::forget(passwords, account),
+        }
+    }
+}
+
 /// What this computer is called on the identity.
 fn device() -> String {
     let name = gethostname::gethostname().to_string_lossy().into_owned();
@@ -31,11 +54,6 @@ fn device() -> String {
         None | Some("") => text!("homebase.this_computer").into(),
         Some(name) => name.to_owned(),
     }
-}
-
-/// What Homebase lists this computer's app password as.
-fn password_label() -> String {
-    format!("Merle on {}", device())
 }
 
 /// Runs `work` on a thread of its own, as it may wait for the network or for the user.
@@ -127,6 +145,7 @@ impl Mail {
             let kept = Kept {
                 identity,
                 password_id: ready.password.id,
+                password_label: ready.password.label,
                 login,
             };
             let added = async {
@@ -136,12 +155,13 @@ impl Mail {
                 adding.await
             };
             if let Err(error) = added.await {
+                let still_works = still_works(&kept);
                 let revoked = cx.update(|cx| revoke(homebase, kept, cx)).await;
                 let revoked =
                     revoked.inspect_err(|error| log::warn!("an app password wasn't revoked: {error}"));
                 let mut message = text!("homebase.not_added", why = error.message).to_string();
                 if revoked.is_err() {
-                    message = format!("{message} {}", still_works());
+                    message = format!("{message} {still_works}");
                 }
                 return Err(AccountError {
                     field: AccountField::Form,
@@ -191,7 +211,7 @@ impl Mail {
         let keeping = cx.background_spawn(async move {
             let before = Kept::of(&passwords, &account).unwrap_or_default();
             kept.keep(&passwords, &account)?;
-            Ok::<_, mail_store::PasswordError>(before)
+            Ok::<_, PasswordError>(before)
         });
         match keeping.await {
             Ok(None) => {}
@@ -237,17 +257,17 @@ impl Mail {
     /// Merle on again if it takes the login no more. `false` when there is none.
     pub(crate) fn new_key_from_homebase(
         &self,
-        account: AccountId,
+        id: AccountId,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool, String>> {
-        let Some(account) = self.account(account).cloned() else {
+        let Some(account) = self.account(id).cloned() else {
             return Task::ready(Err(said(NotKept::Removed)));
         };
         let (homebase, passwords) = (self.profile.homebase.clone(), self.profile.passwords.clone());
         cx.spawn(async move |this, cx| {
             let gone = |_| said(NotKept::Removed);
-            let (read, of) = (passwords.clone(), account.clone());
-            let reading = cx.background_spawn(async move { Kept::of(&read, &of) });
+            let read = passwords.clone();
+            let reading = cx.background_spawn(async move { Kept::of(&read, &account) });
             let mut kept = reading
                 .await
                 .map_err(said)?
@@ -264,6 +284,10 @@ impl Mail {
                         .read_with(cx, |mail, cx| mail.approve_homebase(identity, cx))
                         .map_err(gone)?;
                     let login = approving.await.map_err(said)?;
+                    let account = this
+                        .read_with(cx, |mail, _| mail.account(id).cloned())
+                        .map_err(gone)?
+                        .ok_or_else(|| said(NotKept::Removed))?;
                     kept.login = login.clone();
                     let keeping = cx.background_spawn(async move { kept.keep(&passwords, &account) });
                     keeping.await.map_err(said)?;
@@ -294,23 +318,33 @@ impl Mail {
         let kept = Kept {
             identity: login.into(),
             password_id: crate::fake_homebase::PASSWORD_ID.into(),
+            password_label: crate::fake_homebase::PASSWORD_LABEL.into(),
             login: login.into(),
         };
         self.profile.homebase = homebase;
         kept.keep(&self.profile.passwords, account).map_err(said)
     }
 
-    /// Revokes the app password of the account `email`, which was just removed.
-    pub(super) fn revoke_homebase(&self, email: String, kept: Kept, cx: &mut Context<Self>) {
+    /// Revokes the app password of the account `email`, which was just removed, if it was from Homebase.
+    pub(super) fn leave_homebase(&self, email: String, left: Left, cx: &mut Context<Self>) {
+        let kept = match left.kept {
+            Ok(Some(kept)) => kept,
+            Ok(None) => return,
+            Err(error) => {
+                let problem = text!("homebase.perhaps_not_revoked", email = email, why = said(error));
+                return cx.emit(MailEvent::Problem(problem.into()));
+            }
+        };
+        if let Err(error) = left.forgotten {
+            let problem = text!("homebase.login_not_deleted", email = email, why = said(error));
+            cx.emit(MailEvent::Problem(problem.into()));
+        }
+        let still_works = still_works(&kept);
         let revoking = revoke(self.profile.homebase.clone(), kept, cx);
         cx.spawn(async move |this, cx| {
             if let Err(error) = revoking.await {
                 log::warn!("the app password of a removed account wasn't revoked: {error}");
-                let problem = format!(
-                    "{} {}",
-                    text!("homebase.not_revoked", email = email),
-                    still_works()
-                );
+                let problem = format!("{} {still_works}", text!("homebase.not_revoked", email = email));
                 this.update(cx, |_, cx| cx.emit(MailEvent::Problem(problem))).ok();
             }
         })
@@ -326,8 +360,8 @@ fn revoke(homebase: Arc<dyn Homebase>, kept: Kept, cx: &App) -> Task<Result<(), 
 }
 
 /// Where the user revokes the app password themselves.
-fn still_works() -> String {
-    text!("homebase.revoke_there", label = password_label()).into()
+fn still_works(kept: &Kept) -> String {
+    text!("homebase.revoke_there", label = &kept.password_label).into()
 }
 
 #[cfg(test)]
@@ -337,11 +371,12 @@ mod tests {
     use std::time::Duration;
 
     use engine::autoconfig::{ISPDB, Net};
+    use engine::oauth::Provider;
     use engine::testing::FakeServer;
     use gpui_kit::{Entity, Subscription, TestAppContext};
 
     use super::*;
-    use crate::fake_homebase::{FORGOT, FRODO, FakeHomebase, KEEPS, PASSWORD_ID, REPLACED};
+    use crate::fake_homebase::{FORGOT, FRODO, FakeHomebase, KEEPS, PASSWORD_ID, PASSWORD_LABEL, REPLACED};
     use crate::profile::Profile;
 
     const ADDRESS: &str = "frodo@shire.example";
@@ -423,6 +458,16 @@ mod tests {
             self.mail.read_with(cx, |mail, _| {
                 Kept::of(&mail.profile.passwords, &mail.accounts.last()?.account).unwrap()
             })
+        }
+
+        fn wait_for_problems(&self, cx: &mut TestAppContext, count: usize) {
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if self.problems.borrow().len() == count {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
 
         /// Waits until as much was asked of the identity as `asked` says.
@@ -518,23 +563,106 @@ mod tests {
                 .update(cx, |mail, cx| mail.remove_account(account, cx))
                 .await;
             opened.expect_asked(cx, &["revoke 7/a"]);
-            for _ in 0..200 {
-                cx.run_until_parked();
-                if opened.problems.borrow().len() == usize::from(says) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            opened.wait_for_problems(cx, usize::from(says));
             let expected = says.then(|| {
                 format!(
                     "{ADDRESS} is removed, but its app password still works. In the Homebase app, open Email \
-                     secrets and revoke “{}”.",
-                    password_label()
+                     secrets and revoke “{PASSWORD_LABEL}”."
                 )
             });
             assert_eq!(
                 *opened.problems.borrow(),
                 expected.into_iter().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn removing_an_account_whose_homebase_login_cannot_be_read_says_what_may_still_work(
+        cx: &mut TestAppContext,
+    ) {
+        for signed_in_by_provider in [false, true] {
+            let opened = Opened::new(cx, PASSWORD);
+            let account = opened.add(cx, FRODO).await.unwrap().account;
+            opened.homebase.asked();
+            let removing = opened.mail.update(cx, |mail, cx| {
+                let removed = &mut mail.accounts.last_mut().unwrap().account;
+                removed.oauth = signed_in_by_provider.then_some(Provider::Google);
+                let host = format!("homebase:{}", removed.host);
+                mail.profile.passwords.fail_next(&host, &removed.username);
+                mail.remove_account(account, cx)
+            });
+            removing.await;
+            let problems = opened.problems.borrow();
+            let says = |text| problems.iter().any(|problem: &String| problem.contains(text));
+            assert_eq!(
+                (
+                    problems.len(),
+                    says("its app password may still work. In the Homebase app, open Email secrets"),
+                    says("locked")
+                ),
+                match signed_in_by_provider {
+                    true => (0, false, false),
+                    false => (1, true, true),
+                }
+            );
+            assert!(opened.homebase.asked().is_empty());
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_homebase_login_left_in_the_keyring_is_said_and_its_password_still_revoked(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = Opened::new(cx, PASSWORD);
+        opened.add(cx, FRODO).await.unwrap();
+        opened.homebase.asked();
+        let left = Left {
+            kept: Ok(opened.kept(cx)),
+            forgotten: Err(PasswordError::Remove("locked".into())),
+        };
+        opened
+            .mail
+            .update(cx, |mail, cx| mail.leave_homebase(ADDRESS.into(), left, cx));
+        opened.expect_asked(cx, &["revoke 7/a"]);
+        opened.wait_for_problems(cx, 1);
+        let problems = opened.problems.borrow();
+        assert!(
+            problems[0].contains("its Homebase sign-in is still in the keyring"),
+            "{problems:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_approval_is_kept_for_the_account_as_it_is_by_then(cx: &mut TestAppContext) {
+        let removed: fn(&mut Mail) = |mail| mail.accounts.clear();
+        let renamed: fn(&mut Mail) = |mail| mail.accounts[0].account.username = "sam".into();
+        let cases = [
+            (removed, Err(said(NotKept::Removed)), [Some(FORGOT), None]),
+            (renamed, Ok(true), [Some(FORGOT), Some(REPLACED)]),
+        ];
+        for (meanwhile, answer, logins) in cases {
+            let opened = Opened::new(cx, PASSWORD);
+            let id = opened.add(cx, FRODO).await.unwrap().account;
+            let homebase = opened.homebase.clone();
+            let (before, asking) = opened.mail.update(cx, |mail, cx| {
+                mail.came_from_homebase(homebase, FORGOT).unwrap();
+                let before = mail.account(id).unwrap().clone();
+                let asking = mail.new_key_from_homebase(id, cx);
+                meanwhile(mail);
+                (before, asking)
+            });
+            assert_eq!(asking.await, answer);
+            let after = Account {
+                username: "sam".into(),
+                ..before.clone()
+            };
+            let kept = opened.mail.read_with(cx, |mail, _| {
+                [before, after].map(|account| Kept::of(&mail.profile.passwords, &account).unwrap())
+            });
+            assert_eq!(
+                kept.map(|kept| kept.map(|kept| kept.login)),
+                logins.map(|login| login.map(Secret::from))
             );
         }
     }

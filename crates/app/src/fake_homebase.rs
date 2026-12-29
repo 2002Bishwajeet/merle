@@ -35,6 +35,7 @@ pub(crate) const NO_EMAIL: &str = "no-email.example.com";
 pub(crate) const OFFLINE: &str = "offline.example.com";
 
 pub(crate) const PASSWORD_ID: &str = "7/a";
+pub(crate) const PASSWORD_LABEL: &str = "Merle on Bag End";
 
 pub(crate) struct FakeHomebase {
     address: String,
@@ -143,6 +144,7 @@ impl Homebase for FakeHomebase {
         self.note(format!("password for {address}"));
         Ok(AppPassword {
             id: PASSWORD_ID.into(),
+            label: PASSWORD_LABEL.into(),
             secret: self.password.as_str().into(),
         })
     }

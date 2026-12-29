@@ -2683,18 +2683,10 @@ impl Mail {
         let email = removed.identities.default_identity().email;
         let removing = self.runtime.get_or_insert_with(runtime).spawn_blocking(move || {
             Store::open(&database, &key)?.remove_account(account)?;
-            let homebase = Kept::of(&passwords, &removed)
-                .inspect_err(|error| log::warn!("{error}"))
-                .unwrap_or_default();
-            for deleted in [
-                passwords.delete(&removed.host, &removed.username),
-                Kept::forget(&passwords, &removed),
-            ] {
-                if let Err(error) = deleted {
-                    log::warn!("{error}");
-                }
+            if let Err(error) = passwords.delete(&removed.host, &removed.username) {
+                log::warn!("{error}");
             }
-            Ok::<_, mail_store::Error>(homebase)
+            Ok::<_, mail_store::Error>(homebase::Left::take(&passwords, &removed))
         });
         cx.spawn(async move |this, cx| {
             let removed = match removing.await {
@@ -2704,8 +2696,7 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
                 match removed {
-                    Ok(Some(kept)) => mail.revoke_homebase(email, kept, cx),
-                    Ok(None) => {}
+                    Ok(left) => mail.leave_homebase(email, left, cx),
                     Err(error) => cx.emit(MailEvent::Problem(format!(
                         "Couldn't delete the mail of {email}: {error}"
                     ))),
