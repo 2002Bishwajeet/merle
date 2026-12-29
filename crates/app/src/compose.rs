@@ -2451,10 +2451,14 @@ mod tests {
             .unwrap();
     }
 
-    fn shown_notes(compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<(SharedString, bool)> {
+    fn shown_notes(compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<(String, bool)> {
         cx.update(|cx| {
             let compose = compose.read(cx);
-            compose.notes(&compose.draft).lines
+            let lines = compose.notes(&compose.draft).lines;
+            lines
+                .into_iter()
+                .map(|(line, warns)| (line.into(), warns))
+                .collect()
         })
     }
 
@@ -2513,7 +2517,7 @@ mod tests {
         mail.update(cx, |mail, cx| ada_with_a_key(mail, true, cx));
         cx.update(|cx| compose.update(cx, Compose::refresh_keys));
         let unsigned = (
-            "Sign is off: this message goes out encrypted but not signed.".into(),
+            "Sign is off: this message goes out encrypted but not signed.".to_owned(),
             false,
         );
         assert_eq!(
@@ -2561,7 +2565,7 @@ mod tests {
         })
         .await;
         let unsigned = (
-            "Sign is off: this message goes out encrypted but not signed.".into(),
+            "Sign is off: this message goes out encrypted but not signed.".to_owned(),
             false,
         );
         cx.update(|cx| compose.update(cx, Compose::toggle_encrypt));
@@ -3700,7 +3704,10 @@ mod tests {
         press(window, &["enter"], cx);
         assert_eq!(
             (protection(&compose, cx), shown_notes(&compose, cx)),
-            ((false, true), vec![("Signed, but not encrypted.".into(), false)])
+            (
+                (false, true),
+                vec![("Signed, but not encrypted.".to_owned(), false)]
+            )
         );
     }
 

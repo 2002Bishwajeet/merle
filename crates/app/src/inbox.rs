@@ -3729,7 +3729,7 @@ impl Inbox {
         let bodies = mail.bodies();
         let preparing = cx.background_spawn(async move {
             let saved = bodies.open(message)?.ok_or(text!("reader.edit_undownloaded"))?;
-            editable(&saved, &identities)
+            editable(&saved, &identities).map_err(said)
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
@@ -6273,9 +6273,9 @@ pub(crate) fn toolbar_rule(beside: Pixels) -> AnyElement {
 pub(crate) fn editable(
     saved: &crate::openpgp::Readable,
     identities: &engine::Identities,
-) -> Result<mail_mime::Draft, String> {
+) -> Result<mail_mime::Draft, mail_mime::Uneditable> {
     if saved.trust.encrypted {
-        return Err(text!("drafts.encrypted").to_string());
+        return Err(mail_mime::Uneditable::Encrypted);
     }
     mail_mime::Draft::edit(&saved.message, identities)
 }
@@ -6540,6 +6540,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
     use crate::onboarding::Step as OnboardingStep;
+
+    const QUEUED: &str = "Queued, will send when online";
 
     #[test]
     fn rows_gained_above_follow_the_longest_run_of_rows_drawn() {
@@ -7962,7 +7964,7 @@ pub(crate) mod tests {
         let demo = Demo::open(cx, 3).await;
         let outcomes = [
             (Sending::Sent, Some("Sent")),
-            (Sending::Waiting, Some("Queued, will send when online")),
+            (Sending::Waiting, Some(QUEUED)),
             (Sending::Failed("refused".into()), None),
         ];
         for (outcome, said) in outcomes {

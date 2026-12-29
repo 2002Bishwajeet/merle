@@ -3,6 +3,7 @@
 
 use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
+use mail_mime::Uneditable;
 use mail_pgp::Unusable;
 use mail_render::NotUnsubscribed;
 use mail_service::{Stopped, Unprotected};
@@ -221,6 +222,17 @@ impl Said for NotUnsubscribed {
     }
 }
 
+impl Said for Uneditable {
+    fn said(&self) -> String {
+        match self {
+            Self::Encrypted => text!("drafts.encrypted"),
+            Self::Attachments => text!("drafts.attachments"),
+            Self::Formatted => text!("drafts.formatted"),
+        }
+        .into()
+    }
+}
+
 impl Said for NotKept {
     fn said(&self) -> String {
         match self {
@@ -375,7 +387,7 @@ mod tests {
     #[test]
     fn errors_are_told_in_the_language_in_use() {
         let detail = || "refused".to_owned();
-        let errors: [(String, &dyn Said); 14] = [
+        let errors: [(String, &dyn Said); 17] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -394,6 +406,9 @@ mod tests {
                 NotUnsubscribed::HostNotFound.to_string(),
                 &NotUnsubscribed::HostNotFound,
             ),
+            (Uneditable::Encrypted.to_string(), &Uneditable::Encrypted),
+            (Uneditable::Attachments.to_string(), &Uneditable::Attachments),
+            (Uneditable::Formatted.to_string(), &Uneditable::Formatted),
             (NotKept::Removed.to_string(), &NotKept::Removed),
             (NotKept::LastIdentity.to_string(), &NotKept::LastIdentity),
             (mail_pgp::Error::TooLarge.to_string(), &mail_pgp::Error::TooLarge),

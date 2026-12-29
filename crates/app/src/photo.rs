@@ -246,6 +246,7 @@ mod tests {
 
     const RED: [u8; 3] = [255, 0, 0];
     const GREEN: [u8; 3] = [0, 255, 0];
+    const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
 
     /// Green in the middle square, red on both sides of it.
     fn wide(width: u32, height: u32) -> DynamicImage {
@@ -336,16 +337,15 @@ mod tests {
             Picture::open(huge.path()),
             Picture::open(folder.path()),
         ];
-        let not_a_picture = "That file isn't a picture Merle can open.";
         assert_eq!(
             refused.map(|refused| refused.err().unwrap()),
             [
-                not_a_picture,
-                not_a_picture,
+                NOT_A_PICTURE,
+                NOT_A_PICTURE,
                 "That image is damaged or too large to open. Choose another one.",
                 "That image is over 16384 pixels wide or tall. Choose a smaller one.",
                 "That file is over 20 MB. Choose a smaller one.",
-                not_a_picture,
+                NOT_A_PICTURE,
             ]
         );
     }

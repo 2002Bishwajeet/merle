@@ -607,11 +607,15 @@ mod tests {
     use engine::MailboxRole;
 
     use super::*;
-    use crate::texts::tests::{in_the_test_language, is_put_together};
+    use crate::texts::tests::{as_written, in_the_test_language, is_put_together};
 
     const ADA: AccountId = AccountId(1);
     const STUDIO: AccountId = AccountId(2);
     const CHOIR: AccountId = AccountId(3);
+
+    fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
+        as_written(super::approval_fields(draft))
+    }
 
     /// Agents on, with these levels, and `people` they may write to.
     fn agents(levels: &[(AccountId, AgentAccess)], people: usize) -> Agents {
@@ -923,11 +927,11 @@ mod tests {
             (approval_fields(&draft), approval_body(&draft, &identities)),
             (
                 vec![
-                    ("From".into(), "demo1@example.org".to_owned()),
-                    ("To".into(), "grace@example.org".to_owned()),
-                    ("Cc".into(), "ada@example.org".to_owned()),
-                    ("Bcc".into(), "bea@example.org".to_owned()),
-                    ("Subject".into(), "Notes".to_owned()),
+                    ("From", "demo1@example.org".to_owned()),
+                    ("To", "grace@example.org".to_owned()),
+                    ("Cc", "ada@example.org".to_owned()),
+                    ("Bcc", "bea@example.org".to_owned()),
+                    ("Subject", "Notes".to_owned()),
                 ],
                 "Here they are.\n-- \nAda\n\nGrace wrote:\n> Notes?".to_owned()
             )
@@ -1107,8 +1111,8 @@ mod tests {
             (fields(false), fields(true)),
             (
                 vec![
-                    ("Image text".into(), "Q3 & Q4".to_owned()),
-                    ("Image text".into(), "Again".to_owned())
+                    ("Image text", "Q3 & Q4".to_owned()),
+                    ("Image text", "Again".to_owned())
                 ],
                 Vec::new()
             )

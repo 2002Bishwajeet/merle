@@ -718,10 +718,10 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::texts::tests::in_the_test_language;
+    use crate::texts::tests::{as_written, in_the_test_language};
 
-    fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(SharedString, String)> {
-        protections(store, draft).iter().map(Protection::line).collect()
+    fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
+        as_written(protections(store, draft).iter().map(Protection::line))
     }
 
     fn store() -> (TempDir, Store) {
@@ -834,17 +834,17 @@ pub(crate) mod tests {
             ),
             (
                 vec![
-                    ("Signed with".into(), ann_key.fingerprint().0),
+                    ("Signed with", ann_key.fingerprint().0),
                     (
-                        "Encrypted to".into(),
+                        "Encrypted to",
                         format!("ann@example.org: {}", ann_key.fingerprint().0)
                     ),
                     (
-                        "Encrypted to".into(),
+                        "Encrypted to",
                         format!("bob@example.org: {}", bob_key.fingerprint().0)
                     ),
                 ],
-                vec![("Protection".into(), "Not signed, not encrypted".to_owned())]
+                vec![("Protection", "Not signed, not encrypted".to_owned())]
             )
         );
     }
@@ -861,7 +861,7 @@ pub(crate) mod tests {
         assert_eq!(
             protection_lines(&ann_store, &local).last(),
             Some(&(
-                "Encrypted to".into(),
+                "Encrypted to",
                 format!("bob @ xn--exmple-4nf.org: {}", key.fingerprint().0)
             ))
         );
@@ -1314,8 +1314,8 @@ pub(crate) mod tests {
             signature: String::new(),
         });
         assert_eq!(
-            crate::inbox::editable(&read, &identities).err().as_deref(),
-            Some("An encrypted draft can't be edited here.")
+            crate::inbox::editable(&read, &identities),
+            Err(mail_mime::Uneditable::Encrypted)
         );
     }
 
@@ -1860,9 +1860,9 @@ pub(crate) mod tests {
                     },
                     Err(format!("the key for bob@example.org {says}")),
                     vec![
-                        ("Signed with".into(), own.fingerprint().0),
+                        ("Signed with", own.fingerprint().0),
                         (
-                            "Encrypted to".into(),
+                            "Encrypted to",
                             format!("ann@example.org: {}", own.fingerprint().0)
                         ),
                     ]
@@ -1888,9 +1888,9 @@ pub(crate) mod tests {
                 (true, true, Vec::new()),
                 Some(new.fingerprint()),
                 vec![
-                    ("Signed with".into(), new.fingerprint().0),
+                    ("Signed with", new.fingerprint().0),
                     (
-                        "Encrypted to".into(),
+                        "Encrypted to",
                         format!("ann@example.org: {}", new.fingerprint().0)
                     ),
                 ]
@@ -1937,9 +1937,9 @@ pub(crate) mod tests {
         assert_eq!(
             protection_lines(&store, &local),
             vec![
-                ("Signed with".into(), signs.fingerprint().0),
+                ("Signed with", signs.fingerprint().0),
                 (
-                    "Encrypted to".into(),
+                    "Encrypted to",
                     format!("ann@example.org: {}", encrypts.fingerprint().0)
                 ),
             ]

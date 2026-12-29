@@ -178,20 +178,18 @@ mod tests {
     use jiff::tz::Offset;
 
     use super::*;
+    use crate::texts::tests::as_written;
 
     /// Thursday 10 December 2026 at `hour`:`minute` UTC.
     fn thursday(hour: u64, minute: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(1_796_860_800 + hour * 3600 + minute * 60)
     }
 
-    fn shown(now: SystemTime, zone: &TimeZone) -> Vec<(SharedString, String)> {
-        presets(now, zone)
-            .into_iter()
-            .filter_map(|(label, at)| {
-                let at = format::local(at, zone)?;
-                Some((label, at.datetime().to_string()))
-            })
-            .collect()
+    fn shown(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, String)> {
+        as_written(presets(now, zone).into_iter().filter_map(|(label, at)| {
+            let at = format::local(at, zone)?;
+            Some((label, at.datetime().to_string()))
+        }))
     }
 
     #[test]
@@ -199,9 +197,9 @@ mod tests {
         assert_eq!(
             shown(thursday(10, 20), &TimeZone::UTC),
             [
-                ("Later today".into(), "2026-12-10T14:00:00".into()),
-                ("Tomorrow".into(), "2026-12-11T08:00:00".into()),
-                ("Next week".into(), "2026-12-14T08:00:00".into()),
+                ("Later today", "2026-12-10T14:00:00".into()),
+                ("Tomorrow", "2026-12-11T08:00:00".into()),
+                ("Next week", "2026-12-14T08:00:00".into()),
             ]
         );
     }
@@ -220,7 +218,7 @@ mod tests {
         let sunday = thursday(10, 0) + Duration::from_secs(3 * 24 * 3600);
         assert_eq!(
             shown(sunday, &TimeZone::UTC)[2],
-            ("Next week".into(), "2026-12-21T08:00:00".into())
+            ("Next week", "2026-12-21T08:00:00".into())
         );
     }
 
@@ -229,7 +227,7 @@ mod tests {
         let india = TimeZone::fixed(Offset::from_seconds(5 * 3600 + 1800).unwrap());
         assert_eq!(
             shown(thursday(17, 0), &india)[0],
-            ("Tomorrow".into(), "2026-12-11T08:00:00".into())
+            ("Tomorrow", "2026-12-11T08:00:00".into())
         );
     }
 }

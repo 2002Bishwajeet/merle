@@ -384,6 +384,16 @@ pub(crate) mod tests {
         switch_to(&TEST_LANGUAGE);
     }
 
+    /// Labelled values, with the labels as a test writes them.
+    pub(crate) fn as_written<T>(
+        labelled: impl IntoIterator<Item = (SharedString, T)>,
+    ) -> Vec<(&'static str, T)> {
+        labelled
+            .into_iter()
+            .map(|(label, value)| (&*label.to_string().leak(), value))
+            .collect()
+    }
+
     fn catalogue(language: &Language) -> BTreeMap<&'static str, &'static str> {
         let Texts::Catalogue(catalogue) = language.texts else {
             return BTreeMap::new();
