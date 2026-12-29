@@ -84,3 +84,26 @@ wait-idle
 screenshot compose-11-900x700-light.png
 appearance dark
 screenshot compose-11-900x700-dark.png
+# The narrowest the pane gets, about 560 px: the bar with its word and the saved time (#682). The
+# resize closes the pane over the list, so it is opened again there.
+resize 626x700
+wait-idle
+key c
+wait-idle
+type grace
+key enter
+wait 3500
+appearance dark
+expect-label compose-encrypt Not encrypted
+expect-label compose-saved Saved
+screenshot compose-12-narrow-dark.png
+appearance light
+screenshot compose-12-narrow-light.png
+text-size largest
+wait-idle
+expect-label compose-encrypt Not encrypted
+screenshot compose-13-narrow-largest-light.png
+appearance dark
+screenshot compose-13-narrow-largest-dark.png
+appearance light
+text-size default
