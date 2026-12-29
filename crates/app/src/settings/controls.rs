@@ -92,7 +92,7 @@ impl SettingsScreen {
 
     /// A row for a setting that is `current`, with a menu of `options`: a value, its key and its
     /// name. Its button says `shown`.
-    pub(super) fn menu_setting<T: Copy + PartialEq + 'static>(
+    pub(super) fn menu_setting<T: Clone + PartialEq + 'static>(
         &self,
         (id, name): (impl Into<SharedString>, &'static str),
         (current, shown): (T, SharedString),
@@ -101,7 +101,7 @@ impl SettingsScreen {
         cx: &Context<Self>,
     ) -> Row {
         let id = id.into();
-        let values = options.iter().map(|(value, ..)| *value).collect();
+        let values = options.iter().map(|(value, ..)| value.clone()).collect();
         let choose = self.choose(id.clone(), values, set, cx);
         self.menu_row((id, name), (current, shown), options, choose, cx)
     }
@@ -129,7 +129,7 @@ impl SettingsScreen {
     }
 
     /// Saves the one of `values` picked, for the control `id`.
-    pub(super) fn choose<T: Copy + 'static>(
+    pub(super) fn choose<T: Clone + 'static>(
         &self,
         id: impl Into<SharedString>,
         values: Vec<T>,
@@ -138,7 +138,7 @@ impl SettingsScreen {
     ) -> Choose {
         let (this, id) = (cx.weak_entity(), id.into());
         Rc::new(move |at, _, cx| {
-            if let Some(&value) = values.get(at) {
+            if let Some(value) = values.get(at).cloned() {
                 this.update(cx, |this, cx| {
                     this.save(id.clone(), |settings| set(settings, value), cx);
                 })

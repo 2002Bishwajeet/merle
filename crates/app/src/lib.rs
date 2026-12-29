@@ -46,6 +46,7 @@ pub mod reopen;
 pub mod settings;
 pub mod setup;
 pub mod smime;
+mod spelling;
 pub mod theme;
 mod thread_list;
 mod thumbnail;

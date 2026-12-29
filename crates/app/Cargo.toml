@@ -61,9 +61,15 @@ sha2 = "0.10"
 # Private directories for attachments handed to the system's default app.
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
+# The words of a message whose spelling is checked, and the script each is in; the versions GPUI already builds.
+unicode-script = "0.5"
+unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Hunspell dictionaries for spell checking (src/spelling/linux.rs), and the encodings they are in.
+encoding_rs = "0.8"
+spellbook = "0.4"
 # GPUI's own window and renderer crates, here and for the other systems below, to let go of what a
 # minimised window draws with: our copies in third_party/, as GPUI has no call for it.
 gpui-pre-linux = { version = "0.3", default-features = false }
@@ -83,7 +89,8 @@ gpui-pre-d3d11 = "0.3"
 # The notification-area icon and its menu (muda, re-exported).
 tray-icon = { version = "0.28", default-features = false }
 # Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+# The system's spell checker, a COM object.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Globalization", "Win32_System_Com"] }
 windows-registry = "0.6"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
@@ -92,13 +99,14 @@ windows-registry = "0.6"
 notify-rust = "4.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The system's About panel, the Dock badge and the permission to show it, with the bindings GPUI
+# The system's About panel, the Dock badge and the permission to show it, and its spell checker, with the bindings GPUI
 # already builds.
 block2 = "0.6"
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 gpui-pre-apple = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSError", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSpellChecker", "NSWindow", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSOrthography", "NSRange", "NSString", "NSTextCheckingResult"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]

@@ -25,6 +25,7 @@ None of the three is a full model for us. All of them store mail unencrypted, tw
 | HTML reader via Blitz: document on its own thread, band rasteriser around the viewport, `cid:` images, gated remote fetch, Outlook HTML fixes, 74 tests | Aviary | `src/ui/blitz_body.rs`, `blitz_body/{bands,paint,net,outlook}.rs` | #12, #55. Use much smaller budgets (≈32 MB, 2 live docs) |
 | Virtual message list with cached row sizes | Aviary | `src/ui/inbox/messages.rs` | #13 |
 | Tray and notifications | Aviary | `src/tray.rs`, `src/notify.rs` | #22 |
+| Spell check: which words to leave out, the system's Hunspell dictionaries | Aviary | `src/ui/spellcheck.rs`, `src/ui/block_editor/proofreading.rs` | #827. Checked with `spellbook`; the system's checker on macOS and Windows |
 | Keyring: oo7 on Linux, Security.framework on macOS, no plain-file fallback, audit log | Overlook | `overlook-app/src/credentials.rs` | #26, #53 |
 | Account autoconfig: presets, then Thunderbird ISPDB, then guesses. Add the domain's own autoconfig URL, SRV (RFC 6186) and MX, which Overlook lacks | Overlook | `overlook-app/src/autoconfig.rs` | #26 |
 | MCP: scopes per grant, a token per grant, `if_revision` on writes, receipts and undo | Overlook | `overlook-app/src/mcp/` | #14. Not its send approval (the agent passes `confirmed: true` itself). We need human approval (#27) and fenced untrusted content (mcp-gateway) |

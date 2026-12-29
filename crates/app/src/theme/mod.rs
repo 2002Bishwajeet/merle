@@ -20,8 +20,8 @@ use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
     App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Point,
-    Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, point, px, relative,
-    rems, size,
+    Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, UnderlineStyle, Window, point,
+    px, relative, rems, size,
 };
 
 use crate::assets::Etching;
@@ -135,6 +135,15 @@ fn caret_blink(reduce_motion: bool) -> CursorBlink {
 /// The opaque fill of a checked row or a chosen option: the `selected` role.
 pub fn selected_fill(theme: &Theme) -> Hsla {
     theme.sidebar_accent
+}
+
+/// How a misspelt word is underlined: a wave in the `error` role, apart from a link's straight line.
+pub fn misspelt(theme: &Theme) -> UnderlineStyle {
+    UnderlineStyle {
+        thickness: px(1.),
+        color: Some(theme.danger),
+        wavy: true,
+    }
 }
 
 /// GPUI Kit's light, dark and Dusk themes for `palette` with `accent`.
@@ -1308,6 +1317,23 @@ mod tests {
                 "{} {name}: {ratio:.2} < {minimum}",
                 theme.theme_name()
             );
+        }
+    }
+
+    #[test]
+    fn a_misspelt_words_underline_stands_out_in_every_theme() {
+        for &accent in Accent::ALL {
+            let (light, dark, dusk) = themes_with(accent);
+            for theme in [light, dark, dusk] {
+                let UnderlineStyle { color, wavy, .. } = misspelt(&theme);
+                let color = color.unwrap();
+                let ratio = contrast(color, theme.background, theme.background);
+                assert!(
+                    wavy && color != theme.link && ratio >= 3.,
+                    "{}, {accent:?}: {ratio:.2}",
+                    theme.theme_name()
+                );
+            }
         }
     }
 

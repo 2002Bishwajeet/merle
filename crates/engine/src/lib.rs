@@ -70,7 +70,7 @@ pub use settings::{
     Accent, Acceptance, AccountAccess, AgentAccess, AgentTool, Agents, Appearance, Categories, ComposeCorner,
     ComposePlace, DEFAULT_LIST_WIDTH, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
     MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings,
-    Tab, TextSize, ToolAccess, UpdateChannel,
+    SpellCheck, Tab, TextSize, ToolAccess, UpdateChannel,
 };
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{

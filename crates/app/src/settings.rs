@@ -37,6 +37,7 @@ use mail_smime::Certificate;
 use crate::account_trouble::Fix;
 use crate::mail::Mail;
 use crate::openpgp::ContactKey;
+use crate::spelling::Languages;
 use crate::theme;
 
 pub(crate) use accounts::item;
@@ -219,6 +220,8 @@ pub struct SettingsScreen {
     /// Whether the account open in Agents shows its folders, encrypted mail and changes.
     extras_open: bool,
     category_names: Vec<(Category, Entity<InputState>)>,
+    /// What spelling can be checked in.
+    languages: Languages,
     /// What About shows, while it does.
     about: Option<about::About>,
 }
@@ -295,6 +298,7 @@ impl SettingsScreen {
             widening: None,
             extras_open: false,
             category_names,
+            languages: Languages::default(),
             about: None,
         };
         screen.reload_keys(cx);
@@ -324,6 +328,9 @@ impl SettingsScreen {
             Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
             _ => None,
         };
+        if area == Area::Compose {
+            self.load_languages(cx);
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -1357,6 +1364,20 @@ mod tests {
             ]
             .map(|said| (Some(Role::Cell), said.to_owned()))
         );
+    }
+
+    /// Elsewhere the system's own checker answers.
+    #[cfg(target_os = "linux")]
+    #[gpui_kit::test]
+    async fn compose_names_the_dictionary_that_is_missing(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Compose, cx);
+        let missing = opened.says("spell-check-note", cx).unwrap();
+        assert!(missing.contains("no English dictionary"), "{missing}");
+        opened.click("spell-check", cx);
+        opened.click("spell-check-off", cx);
+        let off = opened.says("spell-check-note", cx).unwrap();
+        assert!(!off.contains("no English dictionary"), "{off}");
     }
 
     #[gpui_kit::test]
