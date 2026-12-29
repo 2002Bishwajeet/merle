@@ -27,3 +27,13 @@ time	run	lane	peak	command
 2026-12-28T14:58:58+05:30	2026-12-28T23:53:20+05:30	792	5693M	bash /tmp/claude-1000/s/898610632177/scratchpad/build.sh fat fat -p app x	20261228T115320-1411438	3020286818
 2026-12-28T15:21:21+05:30	2026-12-28T23:53:20+05:30	792	5649M	bash /tmp/claude-1000/s/898610632177/scratchpad/fat.sh -p app x	20261228T115320-1411438	3020286818
 2026-12-28T15:45:01+05:30	2026-12-28T23:53:20+05:30	base	2109M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_photo_is_the_middle_of_the_picture_at_the_size_kept'	20261228T115320-1411438	162037705
+2026-12-29T03:03:06+05:30	2026-12-29T13:00:00+05:30	731	3072M	bash /tmp/claude-1000/s/898610632177/scratchpad/relr/build.sh	20261229T024144-2245091	162037705
+2026-12-29T08:13:55+05:30	2026-12-29T17:00:00+05:30	829	3072M	bash /tmp/claude-1000/s/898610632177/scratchpad/shots829.sh	20261229T075449-3025439	162037705
+2026-12-29T08:44:42+05:30	2026-12-29T17:00:00+05:30	830	3072M	env IMPORT_MB=2048 TMPDIR=~/.cache/ergane-830-measure cargo nextest run --release -p mail-store -E binary(import_memory) --no-capture	20261229T075449-3025439	162037705
+2026-12-29T10:51:52+05:30	2026-12-29T17:00:00+05:30	28	3072M	env RUNS=1 REST=60 scripts/bench/rss.sh	20261229T094421-3747047	162037705
+2026-12-29T11:38:45+05:30	2026-12-29T17:00:00+05:30	828	2840M	bash ~/.cache/rust-mail-target-wt/slot-3-3725294/x828/check.sh x86_64-pc-windows-msvc	20261229T094421-3747047	162037705
+2026-12-29T13:44:52+05:30	2026-12-29T17:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'settings::tests::find_matches_names_and_addresses_offers_a_lookup_and_escape_clears_it'	20261229T094421-3747047	162037705
+2026-12-29T13:54:24+05:30	2026-12-29T17:00:00+05:30	691	2084M	bash -c scripts/harness/rerun-test.sh 'settings::tests::find_matches_names_and_addresses_offers_a_lookup_and_escape_clears_it'	20261229T094421-3747047	162037705
+2026-12-29T15:02:56+05:30	2026-12-29T17:00:00+05:30	wip-28-lane4	6144M	cargo build --release -p app --features driver --locked	20261229T094421-3747047	162037705
+2026-12-29T15:09:59+05:30	2026-12-29T17:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'compose::tests::a_refusal_stays_when_sending_turns_the_typed_address_into_a_chip'	20261229T094421-3747047	162037705
+2026-12-29T15:17:08+05:30	2026-12-29T17:00:00+05:30	wip-28-lane4	5737M	cargo build --release -p app --features driver --locked	20261229T094421-3747047	136299451
