@@ -88,7 +88,11 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 
 `scripts/bench/rss.sh` does steps 2 to 5 with a build of its own, and the same for Thunderbird: `docs/BENCHMARKS.md`.
 
-On the G14, where builds next to it push Merle into swap, run it in the build queue as a job that shares with no other, with a build made before (the queue stops a job after 45 minutes): `HEAVY_EXCLUSIVE=1 MERLE=<path> scripts/harness/serial.sh scripts/bench/rss.sh`. Jobs that started earlier may still run, so it can fail for swap all the same; run it again then.
+On the G14, builds next to it push Merle into swap. Run it there in the build queue, on a build made before: `HEAVY_EXCLUSIVE=1 HEAVY_ALONE=1 HEAVY_TIMEOUT=2h MERLE=<path> scripts/harness/serial.sh scripts/bench/rss.sh`.
+
+- `HEAVY_ALONE` keeps nearly all free memory for the job, so another one starts next to it only when more memory comes free. Jobs that started earlier still run on, so the script can fail for swap all the same. Run it again then.
+- Without `HEAVY_TIMEOUT` the queue stops a job after 45 minutes. Both clients take about an hour and a half, and the table comes only at the end. Merle alone (`scripts/bench/rss.sh merle`) takes about 35 minutes.
+- Run it outside a harness lane: a lane stops every job after 45 minutes, whatever `HEAVY_TIMEOUT` says.
 
 A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
 
