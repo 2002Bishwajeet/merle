@@ -620,7 +620,10 @@ impl Reader {
             current.subject = message.subject;
             current.sender = message.sender;
             current.recipients = message.recipients;
-            current.folder = message.folder;
+            // The chip stays, or stays away, as the message was opened.
+            if !current.folder.is_empty() && !message.folder.is_empty() {
+                current.folder = message.folder;
+            }
             current.date = message.date;
             current.thread = message.thread;
             current.junk = message.junk;
@@ -4498,7 +4501,11 @@ pub(crate) mod tests {
     async fn the_shown_message_takes_its_words_in_the_language_it_is_shown_again_in(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::text("Hello")), cx);
+            let opened = OpenMessage {
+                folder: "Drafts".into(),
+                ..message(1, Body::text("Hello"))
+            };
+            reader.show(opened, cx);
             let translated = OpenMessage {
                 subject: "(kein Betreff)".into(),
                 sender: "Unbekannt".into(),
