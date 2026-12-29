@@ -1358,6 +1358,7 @@ impl Inbox {
             loads_remote_content,
             load_pictures: !imported && self.mail.read(cx).settings().load_pictures,
             junk,
+            imported_junk: self.is_imported_junk(key.mailbox),
             draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
             invitation: None,
@@ -1439,6 +1440,17 @@ impl Inbox {
     fn holds_junk(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
             .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.purpose()))
+    }
+
+    /// Whether `mailbox` is an imported folder. Mail there has no Inbox to go back to.
+    fn is_imported(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| mailbox.account == IMPORTED)
+    }
+
+    /// Whether `mailbox` is the Junk of imported mail, which only a move to a folder takes mail out of.
+    fn is_imported_junk(&self, mailbox: MailboxId) -> bool {
+        self.is_imported(mailbox) && self.holds_junk(mailbox)
     }
 
     /// Whether the message is in Junk, or was marked junk where it is.
@@ -2837,10 +2849,16 @@ impl Inbox {
         if self.listing == Listing::Snoozed {
             return vec![RowButton::Archive, RowButton::Delete, RowButton::Unsnooze];
         }
+        let imported = self.is_imported(row.mailbox);
         if self.holds_junk(row.mailbox) {
-            return vec![RowButton::NotJunk, RowButton::Delete];
+            return match imported {
+                true => vec![RowButton::Delete],
+                false => vec![RowButton::NotJunk, RowButton::Delete],
+            };
         }
         match self.account_of(row.mailbox).and_then(MailboxEntry::purpose) {
+            Some(MailboxRole::Trash) if imported => vec![RowButton::DeleteForever],
+            Some(MailboxRole::Archive) if imported => vec![RowButton::Delete, RowButton::Snooze],
             Some(MailboxRole::Trash) => vec![RowButton::MoveToInbox, RowButton::DeleteForever],
             Some(MailboxRole::Drafts) => vec![RowButton::Delete],
             Some(MailboxRole::Archive) => {
@@ -3086,10 +3104,9 @@ impl Inbox {
     /// Marks `targets` as junk and moves them to Junk, or as not junk and moves those in Junk to
     /// the Inbox. The junk filter learns from it.
     fn mark_junk(&mut self, targets: Vec<Target>, junk: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Imported mail has no Inbox to go back to.
         let from_junk = targets
             .iter()
-            .any(|(row, account, _)| *account != IMPORTED && self.holds_junk(row.mailbox));
+            .any(|(row, ..)| self.holds_junk(row.mailbox) && !self.is_imported(row.mailbox));
         let done = match (junk, from_junk) {
             (true, _) => "Moved to Junk",
             (false, true) => "Moved to Inbox",
@@ -3176,7 +3193,14 @@ impl Inbox {
                 Box::new(Delete),
                 Inbox::delete_targets,
             ));
-        categories.fold(menu, PopupMenu::item).item(junk)
+        let menu = categories.fold(menu, PopupMenu::item);
+        match rows
+            .iter()
+            .all(|row| inbox.read(cx).is_imported_junk(row.mailbox))
+        {
+            true => menu,
+            false => menu.item(junk),
+        }
     }
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
@@ -5501,6 +5525,10 @@ impl Inbox {
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
         };
         let junk = match in_junk {
+            true if rows.iter().all(|row| self.is_imported_junk(row.mailbox)) => {
+                button("not-junk", IconName::Inbox, "Not junk", &NotJunk)
+                    .disabled_because(Some("Imported mail has no Inbox. Move it to a folder instead"))
+            }
             true => button("not-junk", IconName::Inbox, "Not junk", &NotJunk),
             false => button("junk", IconName::OctagonAlert, "Junk", &Junk),
         };

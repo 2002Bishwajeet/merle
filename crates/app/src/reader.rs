@@ -299,6 +299,8 @@ pub struct OpenMessage {
     pub load_pictures: bool,
     /// It is in Junk or marked junk: its remote content never loads, and a banner says so.
     pub junk: bool,
+    /// It is imported mail in Junk, which has no Inbox to go back to: the banner offers no way out.
+    pub imported_junk: bool,
     /// It is in Drafts: it is edited, not answered.
     pub draft: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
@@ -602,6 +604,7 @@ impl Reader {
             let loaded_by_itself = current.loads_by_itself();
             current.thread = message.thread;
             current.junk = message.junk;
+            current.imported_junk = message.imported_junk;
             current.load_pictures = message.load_pictures;
             let loads_by_itself = current.loads_by_itself();
             let drops_remote = current.junk && self.remote == Remote::Allowed;
@@ -2261,20 +2264,21 @@ impl Reader {
                     .text_color(theme.foreground)
                     .child(Icon::new(IconName::OctagonAlert).small())
                     .child(div().min_w_0().truncate().child("This looks like junk"))
-                    .child(div().flex_shrink_0().child("·"))
-                    .child(
-                        Button::new("not-junk-banner")
-                            .ghost()
-                            .small()
-                            .label("Not junk")
-                            .hint(
-                                Hint::new("Mark as not junk")
-                                    .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
-                                    .beside_label(true),
-                                cx,
-                            )
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
-                    ),
+                    .when(!message.imported_junk, |bar| {
+                        bar.child(div().flex_shrink_0().child("·")).child(
+                            Button::new("not-junk-banner")
+                                .ghost()
+                                .small()
+                                .label("Not junk")
+                                .hint(
+                                    Hint::new("Mark as not junk")
+                                        .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
+                                        .beside_label(true),
+                                    cx,
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
+                        )
+                    }),
             ),
         )
     }
@@ -3314,6 +3318,7 @@ pub(crate) mod tests {
             loads_remote_content: false,
             load_pictures: false,
             junk: false,
+            imported_junk: false,
             draft: false,
             unsubscribe: None,
             invitation: None,

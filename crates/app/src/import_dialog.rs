@@ -482,6 +482,7 @@ fn folder_row(folder: &FoundFolder, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use engine::MailboxId;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, ElementId, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext,
@@ -595,13 +596,17 @@ mod tests {
             names
         }
 
-        /// Shows the imported folder `name`, which opens its newest message.
-        fn read_newest_in(&self, cx: &mut TestAppContext, name: &str) {
-            let folder = cx.update(|cx| {
+        fn folder(&self, cx: &mut TestAppContext, name: &str) -> MailboxId {
+            cx.update(|cx| {
                 let mail = self.inbox.read(cx).mail().read(cx);
                 let mut folders = mail.store().mailboxes(IMPORTED).unwrap().into_iter();
                 folders.find(|(_, folder)| folder.name == name).unwrap().0
-            });
+            })
+        }
+
+        /// Shows the imported folder `name`, which opens its newest message.
+        fn read_newest_in(&self, cx: &mut TestAppContext, name: &str) {
+            let folder = self.folder(cx, name);
             let inbox = self.inbox.clone();
             self.run(cx, |window, cx| {
                 inbox.update(cx, |inbox, cx| inbox.select(Place::Mailbox(folder), window, cx));
@@ -696,6 +701,50 @@ mod tests {
         assert_eq!((account, remote), (Some(IMPORTED), Remote::Blocked));
         assert!(demo.label(cx, "toggle-remote-content").is_some());
         assert_eq!(demo.label(cx, "always-load-remote-content"), None);
+    }
+
+    #[gpui_kit::test]
+    async fn imported_mail_is_never_offered_an_inbox(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx).await;
+        demo.import(cx);
+        demo.click(cx, "import-close");
+        for (key, folder) in [("!", "Junk"), ("e", "Archive"), ("#", "Trash")] {
+            demo.read_newest_in(cx, "Inbox");
+            demo.run(cx, |window, cx| window.press(key, cx));
+            demo.read_newest_in(cx, folder);
+            let shown = cx.update(|cx| demo.inbox.read(cx).reader().read(cx).shown());
+            let row = ("message", shown.expect(folder).1.0);
+            demo.run(cx, |window, cx| {
+                window.hover(row, cx);
+                let row = window.within(row);
+                assert!(row.try_find("row-delete").is_some(), "{folder}");
+                assert!(row.try_find("row-inbox").is_none(), "{folder}");
+            });
+        }
+        demo.read_newest_in(cx, "Junk");
+        demo.run(cx, |window, _| {
+            assert!(window.try_find("junk-bar").is_some());
+            assert!(window.try_find("not-junk-banner").is_none());
+            assert_eq!(window.find("not-junk").disabled(), Some(true));
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn imported_mail_moved_out_of_junk_can_be_marked_not_junk(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx).await;
+        demo.import(cx);
+        demo.click(cx, "import-close");
+        demo.read_newest_in(cx, "Inbox");
+        demo.run(cx, |window, cx| window.press("!", cx));
+        demo.read_newest_in(cx, "Junk");
+        let sent = demo.folder(cx, "Sent");
+        let inbox = demo.inbox.clone();
+        demo.run(cx, |window, cx| {
+            inbox.update(cx, |inbox, cx| inbox.move_selection_to(sent, window, cx));
+        });
+        demo.read_newest_in(cx, "Sent");
+        demo.click(cx, "not-junk-banner");
+        assert!(demo.run(cx, |window, _| window.try_find("junk-bar").is_none()));
     }
 
     #[gpui_kit::test]
