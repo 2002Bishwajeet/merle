@@ -6929,7 +6929,11 @@ dependencies = [
 name = "mobile-core"
 version = "0.2.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "engine",
+ "mail-mime",
+ "mail-pgp",
+ "mail-service",
  "mail-store",
  "mobile-core",
  "tempfile",

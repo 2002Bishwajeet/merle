@@ -1,0 +1,336 @@
+//! Reading: a conversation, and one email of it decrypted, checked and ready to show.
+
+use std::fmt::Write as _;
+use std::time::SystemTime;
+
+use base64::Engine as _;
+use engine::{Acceptance, Address, INLINE_TYPES, MailboxRole, MessageId, ThreadId};
+use mail_mime::{Attachment, ParsedMessage};
+use mail_pgp::Fingerprint;
+use mail_service::openpgp;
+use mail_store::{Store, StoredMessage};
+
+use crate::protection::{Protection, protection};
+use crate::{MailError, MailStore, Person, count, role_of, shown};
+
+/// The most an email's inline images come to in one page, in bytes: more stay out, so that one email can't
+/// fill the phone's memory.
+const INLINE_LIMIT: usize = 8 * 1024 * 1024;
+
+/// A conversation, whichever folders its emails are in.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Conversation {
+    pub subject: Option<String>,
+    pub starred: bool,
+    /// Oldest first.
+    pub messages: Vec<MessageSummary>,
+}
+
+/// An email of a conversation before it is opened.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MessageSummary {
+    pub id: u64,
+    pub sender: Person,
+    pub date: Option<SystemTime>,
+    pub snippet: String,
+    pub encrypted: bool,
+    pub unread: bool,
+}
+
+/// An email as the reader shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedMessage {
+    pub id: u64,
+    pub subject: Option<String>,
+    pub sender: Person,
+    /// "To Nora Lindqvist, you", or `None` when it went to the user alone.
+    pub recipients: Option<String>,
+    /// How many people Reply all would write to.
+    pub correspondents: u64,
+    pub date: Option<SystemTime>,
+    pub body: Body,
+    pub images: RemoteImages,
+    pub protection: Option<Protection>,
+    pub attachments: Vec<AttachedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Body {
+    /// Only the header is on this phone.
+    NotDownloaded,
+    Text {
+        text: String,
+    },
+    /// A whole page for a web view, with a policy that lets nothing run and nothing load from the network
+    /// but the images the reader asked for. The web view must have JavaScript off all the same.
+    Html {
+        page: String,
+    },
+}
+
+/// What becomes of the images an email would load from the network, which tell the sender it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RemoteImages {
+    None,
+    /// Not loaded until the reader asks.
+    Blocked,
+    /// Never loaded, even when asked: they could leak what an encrypted email says.
+    NeverInEncrypted,
+    NeverInJunk,
+    Loaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AttachedFile {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KeyDecision {
+    /// The user compared the fingerprint with its owner.
+    Checked,
+    Rejected,
+}
+
+#[uniffi::export]
+impl MailStore {
+    /// The emails of conversation `thread`, opened from `folder`: those in `folder`, and the rest but for drafts
+    /// and what is only in Trash or Junk.
+    pub fn conversation(&self, folder: u64, thread: u64) -> Result<Conversation, MailError> {
+        let store = self.lock();
+        let folder = engine::MailboxId(folder);
+        let mut messages = Vec::new();
+        for message in store.thread(ThreadId(thread))? {
+            let held = store.mailboxes_holding(message.id)?;
+            let mut elsewhere = false;
+            for &mailbox in &held {
+                elsewhere |= !matches!(
+                    role_of(&store, mailbox)?,
+                    Some(MailboxRole::Drafts | MailboxRole::Trash | MailboxRole::Junk)
+                );
+            }
+            if held.contains(&folder) || elsewhere && !message.flags.draft {
+                messages.push(message);
+            }
+        }
+        Ok(Conversation {
+            subject: messages
+                .iter()
+                .find_map(|message| message.envelope.subject.clone()),
+            starred: messages.iter().any(|message| message.flags.flagged),
+            messages: messages.into_iter().map(summary).collect(),
+        })
+    }
+
+    /// Opens an email: decrypts it, checks its signature and makes its text safe to show. `load_images` is the
+    /// reader asking for this email's remote images; encrypted mail and junk never load them.
+    pub fn open_message(&self, id: u64, load_images: bool) -> Result<OpenedMessage, MailError> {
+        let mut store = self.lock();
+        let stored = store.message(MessageId(id))?.ok_or(MailError::Gone)?;
+        let junk = is_junk(&store, &stored)?;
+        let from = stored.envelope.from.first().cloned();
+        let Some(raw) = store.body(stored.id)? else {
+            return opened(&store, &stored, Body::NotDownloaded);
+        };
+        let smime = mail_mime::smime_payload(&raw).is_some();
+        let readable = openpgp::read(raw, from.as_ref(), stored.envelope.date, &mut store);
+        let asked = load_images
+            || store.settings()?.load_pictures
+            || match &from {
+                Some(from) => store.loads_remote_content(&from.email)?,
+                None => false,
+            };
+        let policy = match (readable.trust.encrypted, junk) {
+            (true, _) => RemoteImages::NeverInEncrypted,
+            (false, true) => RemoteImages::NeverInJunk,
+            (false, false) if asked => RemoteImages::Loaded,
+            (false, false) => RemoteImages::Blocked,
+        };
+        let (body, images) = body(&readable.message, &readable.raw, policy);
+        let subject = readable.message.envelope.subject.clone();
+        Ok(OpenedMessage {
+            subject: subject.or_else(|| stored.envelope.subject.clone()),
+            images,
+            protection: protection(&readable.trust, smime, from.as_ref(), &store),
+            attachments: readable.message.attachments.iter().map(attached).collect(),
+            ..opened(&store, &stored, body)?
+        })
+    }
+
+    /// Loads remote images in all mail from `email` from now on, or no longer.
+    pub fn always_load_images(&self, email: &str, load: bool) -> Result<(), MailError> {
+        Ok(self.lock().set_loads_remote_content(email, load)?)
+    }
+
+    /// Records what the user decided about the key of `email` whose `fingerprint` they were shown. Refused with
+    /// [`MailError::KeyChanged`] when another key has taken its place since.
+    pub fn decide_key(
+        &self,
+        email: &str,
+        fingerprint: String,
+        decision: KeyDecision,
+    ) -> Result<(), MailError> {
+        let acceptance = match decision {
+            KeyDecision::Checked => Acceptance::Verified,
+            KeyDecision::Rejected => Acceptance::Rejected,
+        };
+        match openpgp::decide(&mut self.lock(), email, &Fingerprint(fingerprint), acceptance)? {
+            true => Ok(()),
+            false => Err(MailError::KeyChanged),
+        }
+    }
+}
+
+/// `stored` with `body` and nothing to say of its protection yet.
+fn opened(store: &Store, stored: &StoredMessage, body: Body) -> Result<OpenedMessage, MailError> {
+    let envelope = &stored.envelope;
+    let mut own = Vec::new();
+    for account in store.accounts()? {
+        own.extend(
+            account
+                .identities
+                .all()
+                .into_iter()
+                .map(|identity| identity.email.to_lowercase()),
+        );
+    }
+    let is_own = |address: &Address| own.contains(&address.email.to_lowercase());
+    let to: Vec<&Address> = envelope.to.iter().chain(&envelope.cc).collect();
+    let others = to.iter().filter(|address| !is_own(address)).count();
+    let from_other = envelope.from.first().is_some_and(|from| !is_own(from));
+    Ok(OpenedMessage {
+        id: stored.id.0,
+        subject: envelope.subject.clone(),
+        sender: Person::of(envelope.from.first()),
+        recipients: (others > 0).then(|| recipients(&to, is_own)),
+        correspondents: count(others + usize::from(from_other)),
+        date: envelope.date,
+        body,
+        images: RemoteImages::None,
+        protection: None,
+        attachments: Vec::new(),
+    })
+}
+
+/// "To Ada, Grace and you": the user last, where they are one of them.
+fn recipients(to: &[&Address], is_own: impl Fn(&Address) -> bool) -> String {
+    let (own, others): (Vec<&Address>, Vec<&Address>) = to.iter().partition(|address| is_own(address));
+    let mut names: Vec<String> = others.into_iter().map(shown).collect();
+    if !own.is_empty() {
+        names.push("you".to_owned());
+    }
+    match names.as_slice() {
+        [first @ .., last] if !first.is_empty() => format!("To {} and {last}", first.join(", ")),
+        _ => format!("To {}", names.join("")),
+    }
+}
+
+fn summary(message: StoredMessage) -> MessageSummary {
+    MessageSummary {
+        id: message.id.0,
+        sender: Person::of(message.envelope.from.first()),
+        date: message.envelope.date,
+        encrypted: message.envelope.marks.encrypted,
+        snippet: preview(message.snippet, message.envelope.marks.encrypted),
+        unread: !message.flags.seen,
+    }
+}
+
+/// The start of a message's text for a row: none of an encrypted one, which is armor or nothing.
+pub(crate) fn preview(snippet: String, encrypted: bool) -> String {
+    if encrypted { String::new() } else { snippet }
+}
+
+fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
+    if role_of(store, stored.mailbox)? == Some(MailboxRole::Junk) {
+        return Ok(true);
+    }
+    let marked = |mark: &str| {
+        let mut keywords = stored.flags.keywords.iter();
+        keywords.any(|keyword| keyword.eq_ignore_ascii_case(mark))
+    };
+    Ok(marked(engine::JUNK) && !marked(engine::NOT_JUNK))
+}
+
+fn attached(file: &Attachment) -> AttachedFile {
+    AttachedFile {
+        name: file.name.clone().unwrap_or_else(|| "Unnamed file".to_owned()),
+        size: count(file.size),
+    }
+}
+
+/// The body to show, and what became of its remote images under `policy`.
+fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, RemoteImages) {
+    let Some(html) = &message.html else {
+        let text = message.plain_text();
+        return (Body::Text { text }, RemoteImages::None);
+    };
+    let safe = mail_mime::sanitize_html(html, &message.attachments);
+    let sources = inline_images(&safe.inline, &message.attachments, raw);
+    let html = mail_mime::with_image_sources(&safe.html, |index| {
+        let source = sources.iter().find(|(inline, _)| *inline == index);
+        source.map(|(_, source)| source.as_str())
+    });
+    let images = match safe.remote_resources.is_empty() {
+        true => RemoteImages::None,
+        false => policy,
+    };
+    let page = match images {
+        RemoteImages::Loaded => page(
+            &mail_mime::with_remote_sources(&html, &safe.remote_resources),
+            true,
+        ),
+        _ => page(&html, false),
+    };
+    (Body::Html { page }, images)
+}
+
+/// The images `inline` points at, as `data:` URLs.
+fn inline_images(inline: &[usize], attachments: &[Attachment], raw: &[u8]) -> Vec<(usize, String)> {
+    let mut left = INLINE_LIMIT;
+    let mut images = Vec::new();
+    for &index in inline {
+        let content = attachments
+            .get(index)
+            .filter(|attachment| attachment.size <= left)
+            .and_then(|attachment| mail_mime::part_content(raw, &attachment.part));
+        let Some(content) = content.filter(|content| content.len() <= left) else {
+            continue;
+        };
+        let Some(kind) = mail_mime::sniffed_type(&content).filter(|kind| INLINE_TYPES.contains(kind)) else {
+            continue;
+        };
+        left -= content.len();
+        let mut source = format!("data:{kind};base64,");
+        base64::engine::general_purpose::STANDARD.encode_string(&content, &mut source);
+        images.push((index, source));
+    }
+    images
+}
+
+/// `html`, sanitised, as a page of its own on white: mail is written for white paper. Newsletters set to 600 wide
+/// are laid out again at the phone's width, so their text keeps its size: WebKit holds a table to its width even
+/// where that is more than `max-width`. The viewport has no scale, so that a web view shrinks what still doesn't fit.
+fn page(html: &str, loads_images: bool) -> String {
+    let (images, styles, upgrade) = match loads_images {
+        true => (" https:", " https:", "; upgrade-insecure-requests"),
+        false => ("", "", ""),
+    };
+    let mut page = String::with_capacity(html.len() + 1024);
+    let _ = write!(
+        page,
+        "<!doctype html><html><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{images}; \
+         style-src 'unsafe-inline'{styles}{upgrade}\">\
+         <meta name=\"referrer\" content=\"no-referrer\">\
+         <meta name=\"viewport\" content=\"width=device-width\">\
+         <style>:root{{color-scheme:light}}body{{margin:0;background:#fff;color:#19202a;\
+         font:16px/1.5 system-ui,sans-serif;overflow-wrap:break-word}}\
+         body *{{max-width:100%}}img{{height:auto}}\
+         table:not([width*='%'],[style*='%']){{width:auto!important}}a{{color:#1f5fa6}}pre{{white-space:pre-wrap}}\
+         blockquote{{margin:0 0 0 8px;padding-left:12px;border-left:2px solid #e2e7ee}}</style>\
+         </head><body>{html}</body></html>"
+    );
+    page
+}

@@ -12,15 +12,20 @@ crate-type = ["lib", "staticlib", "cdylib"]
 [features]
 # The program that writes the Swift and Kotlin sides of this crate (mobile/build-ios.sh, mobile/build-android.sh).
 bindgen = ["uniffi/cli"]
-# `MailStore::add_sample_mail`, for debug builds of the apps and the tests.
-sample = []
+# `MailStore::add_sample_mail`, for debug builds of the apps and the tests, with keys made on the spot.
+sample = ["mail-pgp/testing"]
 
 [[bin]]
 name = "uniffi-bindgen"
 required-features = ["bindgen"]
 
 [dependencies]
+# Inline images as `data:` URLs; the version rPGP already builds.
+base64 = "0.22"
 engine = { path = "../engine" }
+mail-mime = { path = "../mime" }
+mail-pgp = { path = "../pgp" }
+mail-service = { path = "../service" }
 mail-store = { path = "../store" }
 thiserror = "2"
 uniffi = "0.33"
