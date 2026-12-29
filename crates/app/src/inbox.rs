@@ -2275,6 +2275,16 @@ impl Inbox {
     /// when none of them can be acted on yet.
     fn targets(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Target> {
         let rows = self.picked_rows(cx);
+        self.movable_targets(rows, window, cx)
+    }
+
+    /// `targets_of` the rows someone picked, saying so when none of them can be acted on yet.
+    fn movable_targets(
+        &mut self,
+        rows: Vec<ThreadRow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Target> {
         let picked = !rows.is_empty();
         let targets = self.targets_of(rows, cx);
         if picked && targets.is_empty() {
@@ -2763,10 +2773,7 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         let rows = self.dragged_rows(dragged, cx);
-        let targets = self.targets_of(rows, cx);
-        if targets.is_empty() {
-            window.push_notification(STILL_MOVING, cx);
-        }
+        let targets = self.movable_targets(rows, window, cx);
         self.file_under(&targets, category, window, cx);
     }
 
@@ -2780,7 +2787,6 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         let mut messages: Vec<(AccountId, Vec<MessageId>)> = Vec::new();
-        // Each sender's address, for the rule, and the name the offer calls them by.
         let mut senders: Vec<(String, String)> = Vec::new();
         for (row, account, _) in targets {
             if !self.is_inbox(row.mailbox) {
@@ -4175,11 +4181,9 @@ impl Inbox {
                 run: Run::UndoSend(seconds),
             }
         }));
-        let picked = match self.shows_mail() {
-            false => None,
-            true => self.picked_rows(cx).into_iter().next(),
-        };
-        if let Some(row) = picked {
+        if self.shows_mail()
+            && let Some(row) = self.picked_rows(cx).into_iter().next()
+        {
             let moves = self.other_categories(&row, cx).into_iter();
             entries.extend(moves.map(|(category, name)| Entry {
                 label: format!("Move to {name}").into(),
