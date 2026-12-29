@@ -823,7 +823,7 @@ fn decrypt_for_agents(store: &mut Store, id: AccountId, on: bool) -> Result<(), 
             "on",
             format!(
                 "agents may now read the text and attachments of account {}'s OpenPGP encrypted mail, in the \
-                 mailboxes they see, when a Curve25519 key that `pgp list` prints opens it",
+                 mailboxes they see, when a Curve25519, P-256, P-384 or P-521 key that `pgp list` prints opens it",
                 id.0
             ),
         ),

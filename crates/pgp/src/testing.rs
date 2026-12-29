@@ -100,7 +100,7 @@ impl TestKey {
             .subkeys(subkeys)
             .build()
             .expect("key parameters")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("a generated key");
         for user in &mut key.details.users {
             user.signatures.clear();
@@ -248,7 +248,7 @@ impl TestKey {
                 let agreed = self.0.secret_subkeys[subkey as usize]
                     .key
                     .sign_primary_key_binding(
-                        rand::thread_rng(),
+                        &mut rand::rng(),
                         self.0.primary_key.public_key(),
                         &Password::empty(),
                     )
@@ -326,7 +326,7 @@ impl TestKey {
     fn config(&self, typ: SignatureType, on: u32, says: Vec<SubpacketData>) -> SignatureConfig {
         let primary = &self.0.primary_key;
         let mut config =
-            SignatureConfig::from_key(rand::thread_rng(), primary, typ).expect("a signature by the key");
+            SignatureConfig::from_key(&mut rand::rng(), primary, typ).expect("a signature by the key");
         config.hashed_subpackets = [
             SubpacketData::SignatureCreationTime(timestamp(on)),
             SubpacketData::IssuerFingerprint(primary.fingerprint()),
