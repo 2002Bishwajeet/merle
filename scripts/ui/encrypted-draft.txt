@@ -28,7 +28,13 @@ expect-label compose-saved Saved
 screenshot encrypted-draft-00-narrow-light.png
 appearance dark
 screenshot encrypted-draft-00-narrow-dark.png
+text-size largest
+wait-idle
+expect-label compose-encrypt Encrypted
+screenshot encrypted-draft-00-narrow-largest-dark.png
 appearance light
+screenshot encrypted-draft-00-narrow-largest-light.png
+text-size default
 resize 1280x800
 wait-idle
 screenshot encrypted-draft-00-written-light.png

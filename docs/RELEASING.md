@@ -76,7 +76,7 @@ The channels workflow has no access to the signing secrets. It has the job's own
 It needs:
 - [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) (MIT or Apache-2.0, a build tool, not a dependency): `cargo install cargo-packager --locked --version 0.11.8`;
 - `jq`;
-- on Linux, `dpkg-deb` (in Debian's and Ubuntu's own `dpkg`);
+- on Linux, `dpkg-deb` (in Debian's and Ubuntu's own `dpkg`) and `readelf` (binutils);
 - on macOS, Python 3.11 or later and the Xcode command line tools. The script installs [dmgbuild](https://github.com/dmgbuild/dmgbuild) (MIT, a build tool), pinned by hash in `scripts/release/dmg-requirements.txt`, into a temporary environment;
 - on Linux, GPUI's system libraries (the list in "What the release workflow runs", below).
 
@@ -86,6 +86,10 @@ The packaging config is `[package.metadata.packager]` in `crates/app/Cargo.toml`
 - binaries `merle` (the main one) and `merle-mcp`, so agents find the MCP server wherever Merle is installed: `/usr/bin/merle-mcp` from the .deb, `Merle.app/Contents/MacOS/merle-mcp` on macOS, and beside `merle.exe` on Windows;
 - the Linux desktop entry `packaging/linux/merle.desktop`;
 - the icons in `packaging/icons/`.
+
+On Linux, `merle` and `merle-mcp` are linked with packed relative relocations (`-z pack-relative-relocs`, DT_RELR, read by glibc 2.36 and later), and the script stops when they aren't.
+
+`scripts/release/package-app-test.sh <dir>` starts the app from the .deb and the AppImage in a clean Ubuntu 24.04 container (it needs podman). The release workflow runs it on the Linux installers.
 
 On first use, cargo-packager downloads the tools it packages with into the user's cache directory: linuxdeploy and AppRun for the AppImage, and NSIS on Windows. The AppImage builds without FUSE.
 

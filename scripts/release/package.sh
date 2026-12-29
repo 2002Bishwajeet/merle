@@ -10,7 +10,7 @@ cd "$(git rev-parse --show-toplevel)"
 out=${1:-dist}
 os=$(uname -s)
 case $os in
-  Linux) formats=deb,appimage tools=dpkg-deb ;;
+  Linux) formats=deb,appimage tools='dpkg-deb readelf' ;;
   Darwin) formats=app ;;
   MINGW* | MSYS* | CYGWIN*)
     formats=nsis
@@ -26,7 +26,9 @@ done
 # PRs can't read the update-signing secrets, so they arrive empty, and cargo-packager signs whenever the key is set.
 [ -n "${CARGO_PACKAGER_SIGN_PRIVATE_KEY:-}" ] || unset CARGO_PACKAGER_SIGN_PRIVATE_KEY CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
 
-cargo build --release --locked -p app -p mail-mcp
+# Packed relative relocations (DT_RELR): the loader reads them in full at every start. glibc 2.36 reads them, and these
+# builds need 2.39. Only the x86_64 Linux target reads this variable; merle-server is built without it (#731).
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C link-arg=-Wl,-z,pack-relative-relocs' cargo build --release --locked -p app -p mail-mcp
 # cargo-packager only reads its own config with --config, so this passes it what it would take from Cargo.toml
 # itself, plus the signing identity, which it reads from no environment variable.
 config=$(cargo metadata --format-version 1 --no-deps --locked | jq -c '
@@ -44,6 +46,11 @@ if [ "$os" = Linux ]; then
   [ -f "$apprun" ] || curl -fsSL --create-dirs -o "$apprun" \
     "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$(uname -m)"
   chmod 755 "$apprun"
+  bins=$(jq -r .binariesDir <<<"$config")
+  for bin in merle merle-mcp; do
+    readelf -S "$bins/$bin" | grep -F .relr.dyn >/dev/null ||
+      { echo "package.sh: $bin has no .relr.dyn, so its relocations aren't packed" >&2; exit 1; }
+  done
 fi
 
 mkdir -p "$out"

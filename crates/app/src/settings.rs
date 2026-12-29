@@ -105,6 +105,7 @@ pub(crate) fn show_keys(cx: &App) -> bool {
 pub enum SettingsEvent {
     Close,
     AddAccount,
+    ImportMail,
     EditAccount(AccountId),
     /// Do what ends the account's trouble.
     FixAccount(AccountId, Fix),
@@ -2266,7 +2267,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
-            crate::theme::show_largest_text(cx);
+            crate::theme::show_largest_text(true, cx);
         });
         let mut kept = None;
         let opened = open_in_app(cx, |store| {

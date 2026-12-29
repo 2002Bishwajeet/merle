@@ -1,0 +1,67 @@
+# Import mail (#830) on a demo account, which never syncs. The dialog opens from Settings and says what it
+# reads; a folder with the made-up mail of Thunderbird is dropped on the window, and what is in it is
+# listed before anything is imported; the import names the one damaged message; the folders then stand
+# under Imported in the sidebar, a newsletter in one waits with its picture, and search finds the mail.
+# The same folder again adds nothing. Light and dark.
+seed 30
+wait-idle
+appearance light
+click open-settings
+wait-idle
+click settings-import-mail
+wait 500
+expect import-files
+expect import-folder
+screenshot import-01-choose-light.png
+appearance dark
+screenshot import-01-choose-dark.png
+click import-cancel
+wait 500
+key escape
+wait-idle
+import thunderbird
+wait 500
+expect-label import-found 10 messages in 4 folders
+screenshot import-02-found-dark.png
+appearance light
+screenshot import-02-found-light.png
+click import-start
+wait 500
+expect-label import-done Imported 9 messages
+expect import-skipped
+screenshot import-03-done-light.png
+appearance dark
+screenshot import-03-done-dark.png
+click import-close
+wait 500
+click imported/Inbox
+wait-idle
+expect-label row:0 The Lighthouse
+screenshot import-04-folder-dark.png
+appearance light
+screenshot import-04-folder-light.png
+import thunderbird
+wait 500
+click import-start
+wait 500
+expect-label import-done Nothing new to import
+screenshot import-05-again-light.png
+appearance dark
+screenshot import-05-again-dark.png
+click import-close
+wait 500
+key /
+type mooring
+wait-idle
+expect-label row:0 Mooring lines
+screenshot import-06-search-dark.png
+appearance light
+screenshot import-06-search-light.png
+resize 900x700
+wait-idle
+import thunderbird
+wait 500
+expect import-found
+screenshot import-07-narrow-light.png
+appearance dark
+screenshot import-07-narrow-dark.png

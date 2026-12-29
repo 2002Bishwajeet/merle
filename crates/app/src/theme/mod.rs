@@ -52,7 +52,7 @@ impl Render for RemSize {
 
 impl RootPlugin for RemSize {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_rem_size(px(REM_SIZE));
+        window.set_rem_size(rem_size(cx));
         // Changing reduced motion only redraws the windows, so a draw is where to see it.
         let blink = caret_blink(cx.reduce_motion());
         if Theme::global(cx).cursor_blink != blink {
@@ -66,25 +66,30 @@ impl RootPlugin for RemSize {
     }
 }
 
-/// Sets the rem of the windows opened from now on to what the largest text size gives, 1.25 times the
-/// usual one (docs/DESIGN.md, "Settings").
-#[cfg(test)]
-pub fn show_largest_text(cx: &mut App) {
-    struct LargestText;
+/// Draws every window from its next frame with the rem the largest text size gives, 1.25 times
+/// the usual one (docs/DESIGN.md, "Settings"), or with the usual one again.
+#[cfg(any(test, feature = "driver"))]
+pub fn show_largest_text(largest: bool, cx: &mut App) {
+    cx.set_global(LargestText(largest));
+    cx.refresh_windows();
+}
 
-    impl Render for LargestText {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            Empty
-        }
+#[cfg(any(test, feature = "driver"))]
+struct LargestText(bool);
+
+#[cfg(any(test, feature = "driver"))]
+impl gpui_kit::Global for LargestText {}
+
+#[cfg_attr(
+    not(any(test, feature = "driver")),
+    expect(unused_variables, reason = "only tests and the driver ask for larger text")
+)]
+fn rem_size(cx: &App) -> Pixels {
+    #[cfg(any(test, feature = "driver"))]
+    if cx.try_global::<LargestText>().is_some_and(|largest| largest.0) {
+        return px(REM_SIZE * 1.25);
     }
-
-    impl RootPlugin for LargestText {
-        fn prepare(&mut self, window: &mut Window, _: &mut Context<Self>) {
-            window.set_rem_size(px(REM_SIZE * 1.25));
-        }
-    }
-
-    Root::register_plugin::<LargestText>(cx, |_, _| LargestText);
+    px(REM_SIZE)
 }
 
 /// Applies the appearance and accent the user chose, in every window. Does nothing before
@@ -313,6 +318,11 @@ pub fn traffic_lights() -> Point<Pixels> {
 /// The room the top bar leaves on its left for the macOS traffic lights.
 pub fn traffic_lights_inset() -> Rems {
     rems(80. / REM_SIZE)
+}
+
+/// The most of a list of folders, or of messages left out, "Import mail" shows without scrolling.
+pub fn import_list_height() -> Rems {
+    rems(240. / REM_SIZE)
 }
 
 /// The height of chrome controls: the top bar's search field and toolbar buttons.

@@ -99,3 +99,11 @@ expect-label compose-saved Saved
 screenshot compose-12-narrow-dark.png
 appearance light
 screenshot compose-12-narrow-light.png
+text-size largest
+wait-idle
+expect-label compose-encrypt Not encrypted
+screenshot compose-13-narrow-largest-light.png
+appearance dark
+screenshot compose-13-narrow-largest-dark.png
+appearance light
+text-size default
