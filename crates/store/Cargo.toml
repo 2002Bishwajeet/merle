@@ -32,6 +32,10 @@ tempfile = "3"
 thiserror = "2"
 zeroize = "1"
 
+# `keyring` doesn't compile for iPhones without this feature. It has no keyring there: the app hands in its key.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
 [dev-dependencies]
 criterion.workspace = true
 engine = { path = "../engine", features = ["testing"] }

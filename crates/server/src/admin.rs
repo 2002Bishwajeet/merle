@@ -15,6 +15,7 @@ use engine::{
 };
 use jiff::Timestamp;
 use mail_mcp::{SEND_SCOPE, ScopeError, check_scope};
+use mail_pgp::Fingerprint;
 use mail_service::autoconfig::HttpNet;
 use mail_service::diagnostics::OneLine;
 use mail_service::{Login, runtime};
@@ -27,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::serve::trusted;
 use crate::usual_tls;
-use crate::{keys, oauth};
+use crate::{keys, oauth, pgp};
 
 /// The wrapper in packaging/linux/ that gives a command the server's root key.
 pub(crate) const WRAPPER: &str = "merle-ctl";
@@ -46,6 +47,8 @@ pub(crate) enum Command {
     ListAgents,
     /// How far agents may go with an account, by the word for it.
     AllowAgents(AccountId, AgentAccess),
+    /// Lets agents read an account's encrypted mail decrypted, or not any more.
+    DecryptForAgents(AccountId, bool),
     /// Lets agents write to an address, or not any more.
     AllowRecipient(String, bool),
     ListRecipients,
@@ -60,6 +63,10 @@ pub(crate) enum Command {
     ListGrants,
     /// One grant, or all of them.
     RevokeGrants(Option<u64>),
+    /// The secret key in a file, or on standard input when that is called `-`.
+    ImportKey(PathBuf),
+    ListKeys,
+    RemoveKey(Fingerprint),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +145,24 @@ pub(crate) enum Failed {
     NoApprovalPage,
     #[error("agents can't see account {id}: open it to them first with `agents show {id}`", id = .0.0)]
     Closed(AccountId),
+    #[error("the key can't be read: {0}")]
+    KeyFile(io::Error),
+    #[error("nothing was saved: that is no armored OpenPGP secret key")]
+    NotASecretKey,
+    #[error(
+        "nothing was saved: the key has a passphrase, and none was given. In a pipe it is the line after the key"
+    )]
+    NoKeyPassphrase,
+    #[error("nothing was saved: the passphrase is wrong, or the key is damaged")]
+    KeyNotImported,
+    #[error(transparent)]
+    KeyStore(mail_pgp::Error),
+    #[error("one of the OpenPGP keys kept here is damaged")]
+    KeptKey,
+    #[error("there is no key {0}")]
+    NoKey(Fingerprint),
+    #[error("nothing was removed")]
+    KeyKept,
     #[error("it is done, but isn't in the client log: {0}")]
     Unlogged(mail_store::Error),
     #[error("the export can't be read: {0}")]
@@ -197,6 +222,7 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
             let allowed = client_action("agents.allow", Some(id), None, &format!("ok, {}", access.key()));
             store.log_client_action(&allowed).map_err(Failed::Unlogged)
         }
+        Command::DecryptForAgents(id, on) => decrypt_for_agents(&mut store, id, on),
         Command::AllowRecipient(email, allowed) => {
             store.change_settings(|settings| settings.agents.allow_recipient(&email, allowed))?;
             let action = if allowed {
@@ -231,6 +257,9 @@ pub(crate) fn run(command: Command, profile: Option<PathBuf>) -> Result<(), Fail
         Command::RemovePasskey(id) => remove_passkey(&mut store, id),
         Command::ListGrants => list_grants(&store),
         Command::RevokeGrants(id) => revoke(&mut store, id, false),
+        Command::ImportKey(file) => pgp::import(&mut store, &file),
+        Command::ListKeys => pgp::list(&mut store),
+        Command::RemoveKey(fingerprint) => pgp::remove(&mut store, fingerprint),
     }
 }
 
@@ -253,7 +282,7 @@ pub(crate) fn record(fields: &[&str]) -> String {
     line
 }
 
-fn logged(
+pub(crate) fn logged(
     store: &mut Store,
     action: &str,
     account: Option<AccountId>,
@@ -264,7 +293,7 @@ fn logged(
         .map_err(Failed::Unlogged)
 }
 
-fn client_action(
+pub(crate) fn client_action(
     action: &str,
     account: Option<AccountId>,
     mailbox: Option<MailboxId>,
@@ -292,7 +321,7 @@ fn logged_grant(store: &mut Store, kind: &str, id: u64, done: &str) -> Result<()
     store.log_client_action(&action).map_err(Failed::Unlogged)
 }
 
-fn say(done: &str) {
+pub(crate) fn say(done: &str) {
     log::info!("{done}");
     to_journal(6, done);
 }
@@ -730,11 +759,11 @@ fn sync_status(store: &Store, account: &Account) -> Result<(&'static str, Option
     Ok((if synced { "synced" } else { "waiting" }, synced_at))
 }
 
-fn utc_or_never(time: Option<SystemTime>) -> io::Result<String> {
+pub(crate) fn utc_or_never(time: Option<SystemTime>) -> io::Result<String> {
     time.map_or_else(|| Ok("-".to_owned()), utc)
 }
 
-fn utc(time: SystemTime) -> io::Result<String> {
+pub(crate) fn utc(time: SystemTime) -> io::Result<String> {
     let time = Timestamp::try_from(time).map_err(io::Error::other)?;
     Ok(time.to_string())
 }
@@ -783,6 +812,34 @@ fn show_agents(store: &mut Store, id: AccountId, mailbox: Option<&str>, visible:
     logged(store, action, Some(id), mailbox.map(|(id, _)| id))
 }
 
+fn decrypt_for_agents(store: &mut Store, id: AccountId, on: bool) -> Result<(), Failed> {
+    stored(store, id)?;
+    if on && store.settings()?.agents.access(id) == AgentAccess::Nothing {
+        return Err(Failed::Closed(id));
+    }
+    store.change_settings(|settings| settings.agents.allow_decryption(id, on))?;
+    let (switch, done) = match on {
+        true => (
+            "on",
+            format!(
+                "agents may now read the text and attachments of account {}'s OpenPGP encrypted mail, in the \
+                 mailboxes they see, when a Curve25519, P-256, P-384 or P-521 key that `pgp list` prints opens it",
+                id.0
+            ),
+        ),
+        false => (
+            "off",
+            format!(
+                "agents no longer read account {}'s encrypted mail, only that it is encrypted",
+                id.0
+            ),
+        ),
+    };
+    say(&done);
+    let action = client_action("agents.decrypt", Some(id), None, &format!("ok, {switch}"));
+    store.log_client_action(&action).map_err(Failed::Unlogged)
+}
+
 fn list_agents(store: &Store) -> Result<(), Failed> {
     let mut agents = store.settings()?.agents;
     let mut lines = record(&["agents", if agents.enabled { "on" } else { "off" }]);
@@ -793,6 +850,8 @@ fn list_agents(store: &Store) -> Result<(), Failed> {
         let id = account.id.0.to_string();
         let email = account.identities.default_identity().email;
         lines += &record(&["account", &id, &email, agents.access(account.id).key()]);
+        let decrypts = agents.decrypts(account.id);
+        lines += &record(&["decrypt", &id, if decrypts { "on" } else { "off" }]);
         for (_, mailbox) in store.mailboxes(account.id)? {
             let visible = word(agents.sees_mailbox(account.id, &mailbox.name, mailbox.purpose()));
             lines += &record(&["mailbox", &id, &mailbox.name, visible]);

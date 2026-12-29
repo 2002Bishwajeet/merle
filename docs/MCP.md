@@ -205,8 +205,10 @@ Nothing in Merle changes an entry, or deletes one before it is a year old. When 
 written, a read returns no mail, and a write says that its entry is missing.
 
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, let them
-read the account and turn on its decryption switch in the app's Settings; the server
-follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
+read the account and turn on its decryption switch in the app's Settings, or on a server with
+`merle-ctl agents decrypt <id> on`; the server follows the change on the next call, with no restart. It also
+needs the account's OpenPGP secret keys in the store. On a server, [`merle-ctl pgp import`](SERVER.md#encrypted-mail)
+puts them there.
 
 S/MIME encrypted messages are always a placeholder, with `encryption` `not_decrypted`,
 whatever that switch says. Replying to or forwarding one takes none of its text or files.
@@ -367,9 +369,9 @@ has sent. After 10 wrong tokens in a minute the next gets 429, and 20 in ten min
 an hour. A valid token keeps working through that. A page in a browser can't use the endpoint: a request with
 an `Origin`, or for another host, is refused.
 
-A message encrypted to an RSA key, or to any OpenPGP key that is not Curve25519, is not decrypted over HTTP,
-whatever the settings say: the time that takes could tell a caller about the key. The keys Merle makes are
-Curve25519.
+A message encrypted to an RSA key is not decrypted over HTTP, whatever the settings say: the server still uses a
+library for S/MIME whose RSA takes a time that could tell a caller about the key. OpenPGP keys on Curve25519,
+which Merle makes, and on P-256, P-384 and P-521 are decrypted. Keys of any other kind are not.
 
 ## From elsewhere, through a gateway
 

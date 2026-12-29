@@ -32,6 +32,8 @@ cargo-packager-updater = "0.2"
 dirs = "6"
 engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
+# How long a look-up of senders' photos waits, so it doesn't say when mail came; GPUI already builds it.
+fastrand = "2"
 # Default features: GPUI (gpui-pre), components, icons, X11; Wayland is always on for Linux.
 gpui-kit = "=0.13.0"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with

@@ -1,7 +1,7 @@
 # Categories (#175) on a demo account, which never syncs: file its mail and go through the five
 # tabs over the Inbox, then move a message from Promotions to Social, see the toast that offers to
-# always do it for its sender, and take that. In Settings call Forums "Lists" and turn Social off,
-# then see the tabs that are left. Light and dark at each step.
+# always do it for its sender, and take that. In Settings turn Social off and go from the row of Forums
+# to the tab editor, call it "Lists" there, then see the tabs that are left. Light and dark at each step.
 seed 30
 categorise
 wait-idle
@@ -10,6 +10,22 @@ expect-label row:0 Build 29 passed
 screenshot categories-01-primary-light.png
 appearance dark
 screenshot categories-01-primary-dark.png
+# A row carried over a tab, then held over "n more" (#696); Esc lets go of it.
+hold row:0 category-updates
+expect takes-updates
+screenshot categories-drag-01-over-tab-dark.png
+appearance light
+screenshot categories-drag-01-over-tab-light.png
+key escape
+expect-gone takes-updates
+hold row:0 more-tabs
+wait 600
+expect more-social
+screenshot categories-drag-02-over-more-light.png
+appearance dark
+screenshot categories-drag-02-over-more-dark.png
+key escape
+expect-gone more-social
 click category-updates
 wait-idle
 wait 400
@@ -77,20 +93,26 @@ expect-gone undo
 key ctrl-,
 wait-idle
 click settings/Inbox
-click category-row-forums
-click category-name-forums
-key ctrl-a
-type Lists
 click category-on-social
+wait-idle
 wait 300
 screenshot categories-09-settings-light.png
 appearance dark
 screenshot categories-09-settings-dark.png
-key escape
+click category-row-forums
+wait-idle
+expect tab-editor
+expect-gone settings-title
+key ctrl-a
+type Lists
+key enter
+click tabs-done
+expect-gone tab-editor
 wait-idle
 wait 400
 expect-gone category-social
 expect category-forums
+appearance dark
 screenshot categories-10-renamed-dark.png
 appearance light
 screenshot categories-10-renamed-light.png
@@ -120,11 +142,6 @@ wait 300
 screenshot tabs-04-options-light.png
 key escape
 wait 300
-click new-tab
-wait-idle
-expect settings-title
-key escape
-wait-idle
 
 resize 900x700
 wait-idle
@@ -141,3 +158,80 @@ wait 300
 screenshot tabs-06-menu-dark.png
 appearance light
 screenshot tabs-06-menu-light.png
+# A row dropped on a tab moves its thread and offers to always do it for its sender (#696).
+click category-primary
+wait-idle
+drag row:0 category-updates
+wait-idle
+wait 500
+expect undo
+expect toast-offer
+screenshot categories-drag-03-dropped-light.png
+appearance dark
+screenshot categories-drag-03-dropped-dark.png
+
+# The tab editor (#695): + makes a tab and its rules show the mail they would take while they are typed,
+# with the rule that caught it, or the tab above that takes it first. Own tabs are own-9 and own-10 here.
+resize 1280x800
+appearance light
+click category-primary
+wait-idle
+click new-tab
+expect tab-editor
+wait-idle
+expect-label tab-summary Add a rule, or drag a message onto the tab.
+type Slides
+key enter
+click rule-subject
+type slides,
+wait-idle
+click tabs-done
+wait-idle
+expect-gone tab-editor
+click new-tab
+wait-idle
+type Planning
+click rule-subject
+type nothing like it
+wait 200
+wait-idle
+expect-label tab-summary Nothing in your Inbox matches yet.
+key ctrl-a
+type planning,
+type slides
+wait 200
+wait-idle
+expect-label tab-summary 5 messages in your Inbox belong here
+key enter
+click rule-from
+type Gra
+wait 300
+screenshot tab-editor-01-contacts-1280-light.png
+key enter
+wait-idle
+expect rule-from-chip-0
+appearance light
+screenshot tab-editor-02-rules-1280-light.png
+appearance dark
+screenshot tab-editor-02-rules-1280-dark.png
+# Slides goes above Planning again, and takes its mail first.
+drag grip-own-10 grip-own-9
+wait-idle
+expect-label tab-summary 4 messages belong here, 2 to a tab above
+appearance dark
+screenshot tab-editor-03-order-1280-dark.png
+appearance light
+screenshot tab-editor-03-order-1280-light.png
+# In one pane the count stands in the row. A row in Settings opens there too.
+resize 900x700
+key ctrl-,
+wait-idle
+click settings/Inbox
+click category-row-own-10
+wait-idle
+expect tab-editor
+expect tab-summary
+appearance light
+screenshot tab-editor-04-one-pane-900-light.png
+appearance dark
+screenshot tab-editor-04-one-pane-900-dark.png

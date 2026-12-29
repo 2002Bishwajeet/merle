@@ -50,10 +50,12 @@ mod reasons;
 mod recipients;
 #[cfg(any(test, feature = "driver"))]
 pub mod reopen;
+mod sender_photos;
 pub mod settings;
 pub mod setup;
 pub mod smime;
 mod spelling;
+mod tab_editor;
 pub mod theme;
 mod thread_list;
 mod thumbnail;
@@ -98,6 +100,7 @@ pub fn init(cx: &mut App) {
     inbox_tabs::init(cx);
     compose::init(cx);
     recipients::init(cx);
+    tab_editor::init(cx);
     settings::init(cx);
     account_page::init(cx);
     photo_dialog::init(cx);

@@ -39,21 +39,21 @@ use crate::account_trouble::Fix;
 use crate::mail::Mail;
 use crate::reasons::said;
 use crate::spelling::Languages;
+use crate::tab_editor::{TabEditor, TabEditorEvent};
 use crate::texts;
 use crate::theme;
 
 pub(crate) use accounts::item;
 pub(crate) use controls::{fingerprint, segment};
-pub(crate) use inbox::category_name;
+pub(crate) use inbox::{category_label, category_name};
 
 use controls::view_title;
-use inbox::category_label;
 
 actions!(settings, [CloseSettings]);
 
 pub(crate) const KEY_CONTEXT: &str = "Settings";
 /// How long the "Saved" stamp stays after a control saves.
-const SAVED_FOR: Duration = Duration::from_secs(2);
+pub(crate) const SAVED_FOR: Duration = Duration::from_secs(2);
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
@@ -113,6 +113,8 @@ pub enum SettingsEvent {
     AccountRemoved,
     /// Show the approval card of the send an agent asks for.
     ReadAgentSend,
+    /// Open a tab in the tab editor, or with `None` a new one.
+    EditTab(Option<Category>),
 }
 
 /// A settings area: one view each, listed in the sidebar while Settings is open.
@@ -245,7 +247,8 @@ pub struct SettingsScreen {
     log: agents::Log,
     /// What `Show how…` shows in Agents, once pressed: the command, or none for this install.
     connect: Option<Option<SharedString>>,
-    category_names: Vec<(Category, Entity<InputState>)>,
+    /// The rows of the tabs, while Inbox shows.
+    tabs: Option<Entity<TabEditor>>,
     /// What spelling can be checked in.
     languages: Languages,
     /// The language the names were last written in.
@@ -255,6 +258,8 @@ pub struct SettingsScreen {
     text_size_shown: TextSize,
     /// What About shows, while it does.
     about: Option<about::About>,
+    /// What Notifications keeps.
+    page: notifications::Page,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -280,32 +285,12 @@ impl SettingsScreen {
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
             .detach();
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
-        let categories = mail.read(cx).settings().categories.clone();
         cx.on_release(|this, cx| {
             if let Some(Err(error)) = this.keep_name(cx) {
                 log::warn!("an account's name wasn't saved: {error}");
             }
         })
         .detach();
-        let mut category_names = Vec::new();
-        for category in Category::BUILT_IN {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(category_label(category))
-                    .default_value(category_name(&categories, category))
-            });
-            cx.subscribe_in(
-                &input,
-                window,
-                move |this, input, event: &InputEvent, window, cx| {
-                    if let InputEvent::Change = event {
-                        this.rename_category(category, input, window, cx);
-                    }
-                },
-            )
-            .detach();
-            category_names.push((category, input));
-        }
         let size = mail.read(cx).settings().text_size;
         let text_size = Self::text_size_slider(size, window, cx);
         cx.observe_in(&mail, window, |this, mail, window, cx| {
@@ -313,7 +298,6 @@ impl SettingsScreen {
             let settings = mail.read(cx).settings();
             if this.language != settings.language {
                 this.language.clone_from(&settings.language);
-                this.name_categories(window, cx);
                 this.find.update(cx, |find, cx| {
                     find.set_placeholder(text!("contacts.find_by"), window, cx);
                 });
@@ -353,12 +337,19 @@ impl SettingsScreen {
             extras_open: false,
             log: agents::Log::default(),
             connect: None,
-            category_names,
+            tabs: None,
             languages: Languages::default(),
             text_size,
             text_size_shown: size,
             about: None,
+            page: notifications::Page::new(cx),
         };
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.follow_permission(cx);
+            }
+        })
+        .detach();
         cx.observe(&screen.mail, |this, _, cx| this.follow_log(cx))
             .detach();
         screen.reload_keys(cx);
@@ -393,6 +384,9 @@ impl SettingsScreen {
             Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
             _ => None,
         };
+        self.tabs = (area == Area::Inbox).then(|| self.tab_rows(window, cx));
+        self.page = notifications::Page::new(cx);
+        self.follow_permission(cx);
         if area == Area::Compose {
             self.load_languages(cx);
         }
@@ -431,6 +425,17 @@ impl SettingsScreen {
         done
     }
 
+    fn tab_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TabEditor> {
+        let tabs = cx.new(|cx| TabEditor::in_settings(self.mail.clone(), window, cx));
+        cx.subscribe(&tabs, |this, _, event: &TabEditorEvent, cx| match event {
+            TabEditorEvent::Edit(tab) => cx.emit(SettingsEvent::EditTab(*tab)),
+            TabEditorEvent::Saved => this.stamp(cx),
+            _ => {}
+        })
+        .detach();
+        tabs
+    }
+
     /// Shows the quiet "Saved" stamp for a while.
     pub(crate) fn stamp(&mut self, cx: &mut Context<Self>) {
         self.failed = None;
@@ -460,6 +465,7 @@ impl SettingsScreen {
                 .is_some_and(|import| import.importing.is_some())
             || self.finding.is_some()
             || self.about.as_ref().is_some_and(|about| about.loading(cx))
+            || self.tabs.as_ref().is_some_and(|tabs| !tabs.read(cx).settled())
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -564,9 +570,9 @@ impl Render for SettingsScreen {
         let groups = match self.area {
             Area::Accounts => self.accounts(window, cx),
             Area::Appearance => self.appearance(window, cx),
-            Area::Inbox => self.inbox(window, cx),
+            Area::Inbox => self.inbox(cx),
             Area::Rules => self.rules(cx),
-            Area::Notifications => self.notifications(cx),
+            Area::Notifications => self.notifications(window, cx),
             Area::Compose => self.compose(cx),
             Area::Encryption => self.encryption(window, cx),
             Area::Agents => self.agents(cx),
@@ -574,7 +580,10 @@ impl Render for SettingsScreen {
         };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let title = self.area.label();
+        let title = match self.area {
+            Area::Notifications => self.notifications_title(cx),
+            area => view_title(area.label(), self.saved.is_some(), cx),
+        };
         let narrow = theme::one_pane(window);
         let picture = (self.area == Area::Appearance)
             .then(|| preview::mail_picture(self.mail.read(cx).settings(), narrow, cx));
@@ -589,11 +598,7 @@ impl Render for SettingsScreen {
                     Area::Appearance if !narrow => theme::appearance_width(),
                     _ => theme::settings_width(),
                 })
-                .child(
-                    div()
-                        .pb(space.xl)
-                        .child(view_title(title, self.saved.is_some(), cx)),
-                )
+                .child(div().pb(space.xl).child(title))
                 .children(over.map(|picture| div().pb(space.xl).child(picture)))
                 .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
         );
@@ -618,10 +623,10 @@ mod tests {
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
-        WindowOptions, px, size,
+        WindowOptions, point, px, size,
     };
 
-    use engine::{Acceptance, AgentAccess, AgentTool, Agents};
+    use engine::{Acceptance, AgentAccess, AgentTool, Agents, NotifyMail};
     use mail_smime::testing::Ca;
 
     use crate::agents::hidden_at_first;
@@ -997,15 +1002,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inbox_area_keeps_category_names_the_ones_turned_off_and_the_largest_message(
-        cx: &mut TestAppContext,
-    ) {
+    async fn the_inbox_area_keeps_the_tabs_hidden_and_the_largest_message(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::Inbox, cx);
         opened.click("category-on-social", cx);
-        opened.click("category-row-forums", cx);
-        opened.click("category-name-forums", cx);
-        opened.act(cx, |window, cx| window.input(" and lists", cx));
         let ten = 10 * 1024 * 1024;
         opened.click("max-body", cx);
         opened.click(&format!("max-body-{ten}"), cx);
@@ -1013,78 +1013,39 @@ mod tests {
         assert_eq!(
             (
                 kept.categories.is_on(Category::Social),
-                kept.categories.name(Category::Forums),
-                kept.categories.name(Category::Social),
+                kept.categories.is_on(Category::Forums),
                 kept.max_body
             ),
-            (false, "Forums and lists", "Social", ten)
+            (false, true, ten)
         );
     }
 
     #[gpui_kit::test]
-    async fn a_category_name_another_has_is_refused_under_its_field(cx: &mut TestAppContext) {
+    async fn a_tabs_row_and_the_button_under_them_go_to_the_editor(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
-        opened
-            .mail
-            .update(cx, |mail, cx| {
-                let rename = |settings: &mut Settings| {
-                    settings.categories.rename(Category::Social, "Forums2").unwrap();
-                };
-                mail.change_settings(rename, cx)
+        opened.show(Area::Inbox, cx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _listening = cx.update(|cx| {
+            let asked = asked.clone();
+            cx.subscribe(&opened.screen, move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::EditTab(tab) = event {
+                    asked.borrow_mut().push(*tab);
+                }
             })
-            .unwrap();
-        opened.show(Area::Inbox, cx);
+        });
+        opened.press("tab", cx);
+        opened.press("space", cx);
+        opened.press("enter", cx);
         opened.click("category-row-forums", cx);
-        opened.click("category-name-forums", cx);
-        opened.act(cx, |window, cx| window.input("2", cx));
-        let reason = opened.find("failed/category-name-forums", cx).unwrap();
+        opened.click("add-tab", cx);
         assert_eq!(
-            (
-                reason.label().unwrap_or_default(),
-                opened.stored(cx).categories.name(Category::Forums)
-            ),
-            ("Not saved: There is a tab called Forums2 already.", "Forums")
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn a_row_opens_with_the_keyboard_and_closes_the_one_that_was_open(cx: &mut TestAppContext) {
-        let opened = open_settings(cx, one_account).await;
-        opened.show(Area::Inbox, cx);
-        for _ in 0..5 {
-            if opened.row("category-row-primary", cx).1 != Some(true) {
-                opened.press("tab", cx);
-            }
-        }
-        let mut states = vec![opened.row("category-row-primary", cx)];
-        for key in ["space", "enter", "enter", "space"] {
-            opened.press(key, cx);
-            states.push(opened.row("category-row-primary", cx));
-        }
-        assert_eq!(
-            states,
-            [false, true, false, true, false].map(|open| (Some(open), Some(true)))
-        );
-
-        opened.click("category-row-forums", cx);
-        let first = opened.row("category-row-forums", cx);
-        opened.click("category-name-forums", cx);
-        opened.click("category-row-updates", cx);
-        assert_eq!(
-            (
-                first,
-                opened.row("category-row-forums", cx),
-                opened.row("category-row-updates", cx),
-                opened.find("category-name-forums", cx).is_some(),
-                opened.find("category-name-updates", cx).is_some(),
-            ),
-            (
-                (Some(true), Some(true)),
-                (Some(false), Some(false)),
-                (Some(true), Some(true)),
-                false,
-                true
-            )
+            *asked.borrow(),
+            [
+                Some(Category::Primary),
+                Some(Category::Primary),
+                Some(Category::Forums),
+                None
+            ]
         );
     }
 
@@ -1637,11 +1598,9 @@ mod tests {
                 .unwrap()
                 .label()
                 .map(str::to_owned);
-            let names = &opened
-                .screen
-                .read_with(cx, |screen, _| screen.category_names[1].1.clone());
-            let updates = names.read_with(cx, |input, _| input.value().to_string());
-            (title.unwrap(), updates, opened.stored(cx).language)
+            let stored = opened.stored(cx);
+            let updates = cx.update(|_| category_name(&stored.categories, Category::Updates));
+            (title.unwrap(), updates.to_string(), stored.language)
         };
         let english = ("Appearance".to_owned(), "Updates".to_owned(), None);
         assert_eq!(shown(&opened, cx), english);
@@ -1712,19 +1671,8 @@ mod tests {
         opened.show(Area::Inbox, cx);
         opened.click("category-on-social", cx);
         reasons.push(said("category-on-social", "category-on-social", cx));
-        let switch = opened.find("category-on-social", cx).unwrap().checked();
-        opened.click("category-row-forums", cx);
-        opened.click("category-name-forums", cx);
-        opened.act(cx, |window, cx| window.input("x", cx));
-        reasons.push(said("category-name-forums", "category-name-forums", cx));
-        let name = cx.update(|cx| {
-            let names = &opened.screen.read(cx).category_names;
-            let (_, input) = names
-                .iter()
-                .find(|(named, _)| *named == Category::Forums)
-                .unwrap();
-            input.read(cx).value().to_string()
-        });
+        let eye = opened.find("category-on-social", cx).unwrap();
+        let eye = eye.label();
         opened.click("max-body", cx);
         opened.click(&format!("max-body-{}", u64::MAX), cx);
         reasons.push(said("max-body", "max-body", cx));
@@ -1739,8 +1687,8 @@ mod tests {
             "{reasons:?}"
         );
         assert_eq!(
-            (switch, name.as_str(), density, opened.stored(cx)),
-            (Some(true), "Forums", Some(false), before)
+            (eye, density, opened.stored(cx)),
+            (Some("Hide Social"), Some(false), before)
         );
     }
 
@@ -2197,11 +2145,227 @@ mod tests {
             assert!(opened.find("settings-saved", cx).is_none(), "{id}");
         }
 
+        opened.click("pause-notifications", cx);
+        let reason = opened.says("failed/pause-notifications", cx).unwrap_or_default();
+        assert!(reason.starts_with("Not saved: "), "{reason}");
+        assert_eq!(cx.update(|cx| crate::desktop::paused(cx)), None);
+
         std::fs::remove_dir(&in_the_way).unwrap();
         opened.click("notify-new-mail", cx);
         assert!(opened.find("settings-saved", cx).is_some());
         assert!(opened.find("failed/keep-running", cx).is_none());
         assert!(std::fs::read_to_string(&state).unwrap().contains("quiet 1"));
+    }
+
+    /// Notifications of `accounts` demo accounts, with the pause and the switches but no tray.
+    async fn on_notifications(accounts: usize, cx: &mut TestAppContext) -> Opened {
+        let opened = open_settings(cx, |store| (0..accounts).for_each(|_| one_account(store))).await;
+        cx.update(crate::desktop::start_detached);
+        opened.show(Area::Notifications, cx);
+        opened
+    }
+
+    #[gpui_kit::test]
+    async fn the_sample_notification_follows_the_choices(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        let mut said = vec![opened.says("sample-notification", cx).unwrap()];
+        for shows in ["sender_only", "only_that_mail_came"] {
+            opened.click(&format!("notify-shows-{shows}"), cx);
+            said.push(opened.says("sample-notification", cx).unwrap());
+        }
+        assert_eq!(
+            said,
+            ["Marek Dvořák, Minutes from Thursday", "Marek Dvořák", "New mail"]
+        );
+
+        let mut numbers = vec![opened.says("sample-number", cx)];
+        for number in ["primary", "none"] {
+            opened.click("icon-number", cx);
+            opened.click(&format!("icon-number-{number}"), cx);
+            numbers.push(opened.says("sample-number", cx));
+        }
+        assert_eq!(numbers, [Some("12".to_owned()), Some("7".to_owned()), None]);
+    }
+
+    #[gpui_kit::test]
+    async fn each_account_has_its_menu_of_which_mail_notifies(cx: &mut TestAppContext) {
+        let mut shown = Vec::new();
+        for accounts in 0..=2 {
+            let opened = on_notifications(accounts, cx).await;
+            shown.push([1, 2].map(|account| opened.says(&format!("notify-mail-{account}"), cx)));
+        }
+        let menu = |account| Some(format!("demo{account}@example.org: All new mail"));
+        assert_eq!(shown, [[None, None], [menu(1), None], [menu(1), menu(2)]]);
+
+        let opened = on_notifications(2, cx).await;
+        for (menu, mail) in [("notify-mail-1", "primary"), ("notify-mail-2", "nothing")] {
+            opened.click(menu, cx);
+            opened.click(&format!("{menu}-{mail}"), cx);
+        }
+        let kept = opened.stored(cx).notify_accounts;
+        assert_eq!(
+            [1, 2].map(|account| kept.mail(AccountId(account))),
+            [NotifyMail::Primary, NotifyMail::Nothing]
+        );
+        assert_eq!(
+            opened.says("notify-mail-1", cx).unwrap(),
+            "demo1@example.org: Primary only"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn quiet_hours_move_by_either_end(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        opened.click("quiet-hours", cx);
+        let said = |cx: &mut TestAppContext| {
+            let [from, until] = ["quiet-from", "quiet-until"].map(|end| opened.says(end, cx).unwrap());
+            let settings = opened.stored(cx);
+            (from, until, settings.quiet_from, settings.quiet_to)
+        };
+        let hours = |from: &str, until: &str| {
+            let minute = |time: &str| {
+                let (hour, minute) = time.split_once(':').unwrap();
+                hour.parse::<u16>().unwrap() * 60 + minute.parse::<u16>().unwrap()
+            };
+            (
+                format!("from {from}"),
+                format!("until {until}"),
+                minute(from),
+                minute(until),
+            )
+        };
+        assert_eq!(said(cx), hours("22:00", "08:00"));
+
+        opened.reach("quiet-from", "right", cx);
+        assert_eq!(said(cx), hours("22:30", "08:00"));
+        for _ in 0..4 {
+            opened.press("right", cx);
+        }
+        assert_eq!(said(cx), hours("00:30", "08:00"));
+        opened.press("left", cx);
+        opened.reach("quiet-until", "left", cx);
+        assert_eq!(said(cx), hours("00:00", "07:30"));
+
+        let drag = |end: &str, hours: f32, cx: &mut TestAppContext| {
+            let end = SharedString::from(end.to_owned());
+            opened.act(cx, |window, cx| {
+                let hour = window.find("quiet-track").bounds().size.width / 24.;
+                let from = window.find(end).bounds().center();
+                window.drag(from, point(from.x + hour * hours, from.y), cx);
+            });
+        };
+        drag("quiet-from", -3., cx);
+        assert_eq!(said(cx), hours("21:00", "07:30"));
+        drag("quiet-until", -8.2, cx);
+        assert_eq!(said(cx), hours("21:00", "23:30"));
+        drag("quiet-until", 9.9, cx);
+        assert_eq!(said(cx), hours("21:00", "09:30"));
+        assert!(opened.find("settings-saved", cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    async fn quiet_hours_follow_the_systems_clock(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        let said = |cx: &mut TestAppContext| {
+            opened.show(Area::Notifications, cx);
+            ["quiet-from", "quiet-until", "quiet-times"].map(|id| opened.says(id, cx).unwrap())
+        };
+        assert_eq!(said(cx), ["from 22:00", "until 08:00", "22:00 to 08:00"]);
+        crate::format::use_twelve_hours();
+        assert_eq!(
+            said(cx),
+            ["from 10:00 PM", "until 8:00 AM", "10:00 PM to 8:00 AM"]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_pause_at_the_title_is_the_palettes_and_the_trays(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        let said = |cx: &mut TestAppContext| {
+            opened.act(cx, |_, _| {});
+            (
+                opened.says("pause-notifications", cx).unwrap(),
+                opened.says("paused-until", cx),
+                cx.update(|cx| crate::desktop::paused(cx).map(String::from)),
+            )
+        };
+        let running = ("Pause until tomorrow".to_owned(), None, None);
+        let paused = (
+            "Resume".to_owned(),
+            Some("Paused until Tomorrow, 08:00".to_owned()),
+            Some("Notifications paused until Tomorrow, 08:00".to_owned()),
+        );
+        assert_eq!(said(cx), running);
+        opened.click("pause-notifications", cx);
+        assert_eq!(said(cx), paused);
+        // As the palette and the tray do.
+        cx.update(|cx| crate::desktop::set_paused(false, cx));
+        assert_eq!(said(cx), running);
+        cx.update(|cx| crate::desktop::set_paused(true, cx));
+        assert_eq!(said(cx), paused);
+        opened.click("pause-notifications", cx);
+        assert_eq!(said(cx), running);
+    }
+
+    #[gpui_kit::test]
+    async fn with_notifications_off_everything_under_the_switch_is_disabled_and_kept(
+        cx: &mut TestAppContext,
+    ) {
+        const UNDER: [&str; 11] = [
+            "notify-shows-sender_only",
+            "notify-shows-sender_and_subject",
+            "notify-mail-1",
+            "quiet-hours",
+            "quiet-from",
+            "quiet-until",
+            "quiet-weekends",
+            "notify-sound",
+            "icon-number",
+            "keep-running",
+            "notify-shows-only_that_mail_came",
+        ];
+        let opened = on_notifications(1, cx).await;
+        for id in ["quiet-hours", "notify-shows-sender_only"] {
+            opened.click(id, cx);
+        }
+        let disabled = |cx: &mut TestAppContext| {
+            UNDER.map(|id| opened.find(id, cx).expect(id).disabled().unwrap_or_default())
+        };
+        let kept = opened.stored(cx);
+        assert_eq!(disabled(cx), [false; UNDER.len()]);
+
+        opened.click("notify-new-mail", cx);
+        assert_eq!(disabled(cx), [true; UNDER.len()]);
+        for id in UNDER {
+            opened.click(id, cx);
+        }
+        assert_eq!(opened.stored(cx), kept);
+        assert!(cx.update(|cx| crate::desktop::wants_to_keep_running(cx)));
+
+        opened.click("notify-new-mail", cx);
+        assert_eq!((disabled(cx), opened.stored(cx)), ([false; UNDER.len()], kept));
+    }
+
+    #[gpui_kit::test]
+    async fn a_blocked_system_shows_the_strip_with_a_way_to_its_page(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        assert!(opened.find("notifications-blocked", cx).is_none());
+        opened.screen.update(cx, |screen, cx| {
+            screen.page.allowed = Some(false);
+            cx.notify();
+        });
+        opened.act(cx, |_, _| {});
+        assert_eq!(
+            opened.says("notifications-blocked", cx).unwrap(),
+            "This computer doesn't let Merle show notifications."
+        );
+        opened.click("open-system-settings", cx);
+        let url = cx.opened_url().expect("the system's settings open");
+        assert!(
+            url.starts_with("x-apple.systempreferences:")
+                && url.ends_with("?id=io.github.2002bishwajeet.merle"),
+            "{url}"
+        );
     }
 
     /// Keeps `key` for the user, and says it was backed up just now if `backed_up`.

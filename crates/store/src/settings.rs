@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::messages::unix_seconds;
 use crate::sealed::{SECRET_KEYS, SMIME_KEYS};
-use crate::{Result, Store, tabs};
+use crate::{Result, Store, sender_photos, tabs};
 
 const APPEARANCE: &str = "appearance";
 const DENSITY: &str = "density";
@@ -89,6 +89,18 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
                 .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
         },
     ))
+}
+
+/// Whose photos are shown, by the saved settings.
+pub(crate) fn sender_photos_on(conn: &Connection) -> Result<SenderPhotos> {
+    let saved: Option<String> = conn
+        .prepare_cached("SELECT value FROM settings WHERE name = ?1")?
+        .query_row([SENDER_PHOTOS], |row| row.get(0))
+        .optional()?;
+    Ok(saved
+        .as_deref()
+        .and_then(SenderPhotos::from_key)
+        .unwrap_or_default())
 }
 
 fn notify_mail_setting(account: AccountId) -> String {
@@ -351,6 +363,7 @@ impl Store {
                 params![name, value],
             )?;
         }
+        sender_photos::forget_disallowed(tx, settings.sender_photos)?;
         tabs::keep(tx, &settings.categories.tabs)?;
         tx.execute("DELETE FROM junk_accounts", [])?;
         let mut accounts = settings.junk.unfiltered_accounts.clone();
@@ -480,6 +493,12 @@ impl Store {
             keys.push(SECRET_KEYS.opened(self.root.as_deref(), row)?);
         }
         Ok(keys.iter_mut().map(|key| std::mem::take(&mut **key)).collect())
+    }
+
+    /// Whether the secret key with `fingerprint` was there to remove.
+    pub fn remove_secret_key(&mut self, fingerprint: &str) -> Result<bool> {
+        let delete = "DELETE FROM secret_keys WHERE fingerprint = ?1";
+        Ok(self.conn.execute(delete, [fingerprint])? > 0)
     }
 
     /// Copies every row that holds a secret key to `fingerprint` as it is, for tests.

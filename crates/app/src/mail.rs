@@ -46,13 +46,16 @@ use crate::openpgp::{self, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
 use crate::profile::Profile;
 use crate::reasons::{self, Said, said};
+use crate::sender_photos::SenderPhotos;
 use crate::smime;
 
 mod google_photo;
 mod on_gravatar;
+mod tabs;
 
 use google_photo::Ask;
 use on_gravatar::OnGravatar;
+pub(crate) use tabs::TabsHold;
 
 const SUGGESTIONS: usize = 8;
 /// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
@@ -385,7 +388,10 @@ impl Bodies {
         }
     }
 
-    fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> mail_store::Result<T>) -> mail_store::Result<T> {
+    pub(crate) fn with_store<T>(
+        &self,
+        work: impl FnOnce(&mut Store) -> mail_store::Result<T>,
+    ) -> mail_store::Result<T> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
             Some(store) => store,
@@ -507,7 +513,7 @@ pub enum NotKept {
 }
 
 pub struct Mail {
-    profile: Profile,
+    pub(crate) profile: Profile,
     store: Store,
     settings: Settings,
     bodies: Bodies,
@@ -557,6 +563,7 @@ pub struct Mail {
     /// Makes the agent watcher check now.
     look_for_agents: async_channel::Sender<()>,
     _watching_agents: Task<()>,
+    pub(crate) sender_photos: SenderPhotos,
     _syncing: SyncLock,
 }
 
@@ -626,6 +633,7 @@ impl Mail {
                 loading_files: None,
                 look_for_agents,
                 _watching_agents: watching,
+                sender_photos: SenderPhotos::default(),
                 _syncing: syncing,
             };
             mail.load_accounts();
@@ -679,6 +687,9 @@ impl Mail {
             || settings.language != self.settings.language
         {
             cx.emit(MailEvent::Changed);
+        }
+        if settings.sender_photos != self.settings.sender_photos {
+            self.forget_sender_photos(cx);
         }
         self.settings = settings;
         crate::settings::publish(&self.settings, cx);
@@ -1633,6 +1644,9 @@ impl Mail {
         self.giving_back = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(memory::QUIET).await;
             this.update(cx, |mail, cx| {
+                if cx.windows().is_empty() {
+                    mail.forget_sender_photos(cx);
+                }
                 let code_unused = std::mem::take(&mut mail.code_unused)
                     && cx.windows().is_empty()
                     && !matches!(cx.try_global(), Some(crate::MainWindow::Opening(_)));

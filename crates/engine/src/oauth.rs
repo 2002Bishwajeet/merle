@@ -233,23 +233,18 @@ struct CodeRequest {
     client: Client,
     url: String,
     redirect: Redirect,
-    redirect_uri: String,
     verifier: Secret,
 }
 
 impl CodeRequest {
-    /// Asks for `email`'s consent, with the answer sent to `port` of the browser's own machine.
-    fn new(client: Client, port: u16, email: &str) -> Result<CodeRequest> {
+    /// Asks for `email`'s consent, with the answer sent to `redirect`.
+    fn new(client: Client, redirect: Redirect, email: &str) -> Result<CodeRequest> {
         let pkce = Pkce::from_random(&random_bytes::<32>()?);
-        let state = URL_SAFE_NO_PAD.encode(random_bytes::<16>()?);
-        let authority = format!("{}:{port}", client.redirect_host);
-        let redirect_uri = format!("http://{authority}/");
-        let url = authorization_url(&client, &redirect_uri, &state, &pkce.challenge, email);
+        let url = authorization_url(&client, &redirect.uri(), &redirect.state, &pkce.challenge, email);
         Ok(CodeRequest {
-            redirect: Redirect { authority, state },
             client,
             url,
-            redirect_uri,
+            redirect,
             verifier: pkce.verifier,
         })
     }
@@ -261,7 +256,7 @@ impl CodeRequest {
                 ("grant_type", "authorization_code"),
                 ("code", code.expose()),
                 ("code_verifier", self.verifier.expose()),
-                ("redirect_uri", self.redirect_uri.as_str()),
+                ("redirect_uri", self.redirect.uri().as_str()),
             ],
         )?;
         Grant::from_tokens(self.client, tokens)
@@ -272,12 +267,11 @@ impl CodeRequest {
 /// will receive the code.
 pub struct SignIn {
     request: CodeRequest,
-    listeners: Vec<TcpListener>,
-    cancelled: Arc<AtomicBool>,
+    loopback: Loopback,
 }
 
-/// Ends a [`SignIn`]'s wait from another thread: [`SignIn::finish`] then gives up within a
-/// moment, closing the loopback listener.
+/// Ends a [`SignIn`]'s or a [`Loopback`]'s wait from another thread: [`SignIn::finish`] then gives up
+/// within a moment, closing the loopback listener.
 #[derive(Clone, Debug)]
 pub struct CancelSignIn(Arc<AtomicBool>);
 
@@ -285,12 +279,16 @@ impl CancelSignIn {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 impl fmt::Debug for SignIn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignIn")
-            .field("redirect_uri", &self.request.redirect_uri)
+            .field("redirect_uri", &self.request.redirect.uri())
             .finish_non_exhaustive()
     }
 }
@@ -298,17 +296,16 @@ impl fmt::Debug for SignIn {
 impl SignIn {
     /// Opens the loopback listener and builds the authorization request for `email`.
     pub fn start(client: Client, email: &str) -> Result<SignIn> {
-        let (listeners, port) = bind(client.redirect_host == "localhost")?;
+        let loopback = Loopback::open(&client.redirect_host)?;
         Ok(SignIn {
-            request: CodeRequest::new(client, port, email)?,
-            listeners,
-            cancelled: Arc::default(),
+            request: CodeRequest::new(client, loopback.redirect.clone(), email)?,
+            loopback,
         })
     }
 
     /// A handle that cancels [`SignIn::finish`].
     pub fn canceller(&self) -> CancelSignIn {
-        CancelSignIn(self.cancelled.clone())
+        self.loopback.canceller()
     }
 
     /// The URL to open in the system browser.
@@ -318,9 +315,8 @@ impl SignIn {
 
     /// Waits up to `timeout` for the browser's redirect, then trades its code for a grant. Blocks.
     pub fn finish(self, timeout: Duration) -> Result<Grant> {
-        let code = wait_for_code(&self.listeners, &self.request.redirect, timeout, &self.cancelled)?;
-        drop(self.listeners);
-        self.request.trade(&code)
+        let answer = self.loopback.finish(&["code"], timeout)?;
+        self.request.trade(&answer[0])
     }
 }
 
@@ -333,7 +329,8 @@ impl PastedSignIn {
     pub fn start(client: Client, email: &str) -> Result<PastedSignIn> {
         // One of the ports no service is assigned (RFC 6335 §6), so the browser finds nobody there.
         let port = 0xc000 | u16::from_be_bytes(random_bytes()?);
-        CodeRequest::new(client, port, email).map(PastedSignIn)
+        let redirect = Redirect::new(&client.redirect_host, port)?;
+        CodeRequest::new(client, redirect, email).map(PastedSignIn)
     }
 
     /// The URL to open on any device.
@@ -344,21 +341,21 @@ impl PastedSignIn {
     /// Trades the code in `address`, the one the browser ended on, for a grant. An address that
     /// this sign-in's URL didn't lead to is refused, and ends the sign-in too. Blocks.
     pub fn finish(self, address: &str) -> Result<Grant> {
-        let code = self.code(address).ok_or_else(|| {
+        let answer = self.answer(address).ok_or_else(|| {
             Error::Protocol(
                 "the address is not the one this sign-in ends on. Start again, and copy all of it".into(),
             )
         })??;
-        self.0.trade(&code)
+        self.0.trade(&answer[0])
     }
 
-    fn code(&self, address: &str) -> Option<Result<Secret>> {
+    fn answer(&self, address: &str) -> Option<Result<Vec<Secret>>> {
         let query = address
             .trim()
-            .strip_prefix(&self.0.redirect_uri)?
+            .strip_prefix(&self.0.redirect.uri())?
             .strip_prefix('?')?;
         let query = query.split_once('#').map_or(query, |(query, _)| query);
-        callback_code(query, &self.0.redirect.state)
+        callback_values(query, &self.0.redirect.state, &["code"])
     }
 }
 
@@ -741,6 +738,91 @@ struct Redirect {
     state: String,
 }
 
+impl Redirect {
+    fn new(host: &str, port: u16) -> Result<Redirect> {
+        Ok(Redirect {
+            authority: format!("{host}:{port}"),
+            state: URL_SAFE_NO_PAD.encode(random_bytes::<16>()?),
+        })
+    }
+
+    fn uri(&self) -> String {
+        format!("http://{}/", self.authority)
+    }
+}
+
+/// The port of this machine that a sign-in's page sends the browser back to with its answer. [`SignIn`] has
+/// its own; this is for a sign-in that isn't OAuth's, such as Homebase's.
+pub struct Loopback {
+    listeners: Vec<TcpListener>,
+    redirect: Redirect,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for Loopback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Loopback")
+            .field("redirect_uri", &self.redirect.uri())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Loopback {
+    /// Takes a free port, for a page that sends browsers to `host`: `127.0.0.1` or `localhost`.
+    pub fn open(host: &str) -> Result<Loopback> {
+        let (listeners, port) = bind(host == "localhost")?;
+        Ok(Loopback {
+            listeners,
+            redirect: Redirect::new(host, port)?,
+            cancelled: Arc::default(),
+        })
+    }
+
+    pub fn redirect_uri(&self) -> String {
+        self.redirect.uri()
+    }
+
+    /// What the answer has to carry as its `state`: a new one for each sign-in.
+    pub fn state(&self) -> &str {
+        &self.redirect.state
+    }
+
+    /// A handle that cancels [`Loopback::finish`].
+    pub fn canceller(&self) -> CancelSignIn {
+        CancelSignIn(self.cancelled.clone())
+    }
+
+    /// Waits up to `timeout` for the browser to bring the answer, and gives the values that it has for
+    /// `names`, in their order. [`Error::Auth`] when the owner declined. Blocks.
+    pub fn finish(self, names: &[&str], timeout: Duration) -> Result<Vec<Secret>> {
+        let started = Instant::now();
+        while started.elapsed() < timeout {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err(Error::Auth("the sign-in was cancelled".into()));
+            }
+            let mut idle = true;
+            for listener in &self.listeners {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        idle = false;
+                        if let Some(answer) = answer_redirect(stream, &self.redirect, names) {
+                            return answer;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(Error::Network(format!("the sign-in listener failed: {e}"))),
+                }
+            }
+            if idle {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        Err(Error::Network(
+            "the browser didn't come back from the sign-in in time".into(),
+        ))
+    }
+}
+
 /// A listener on an ephemeral port of 127.0.0.1 and, for a redirect to `localhost`, the same
 /// port of `::1`: a browser may try either, so no other program may hold the second. A machine
 /// without IPv6 needs only the first.
@@ -767,56 +849,26 @@ fn bind(both: bool) -> Result<(Vec<TcpListener>, u16)> {
     ))
 }
 
-/// The authorization code of the first request on `listeners` that is exactly `redirect`, once
-/// it has had its answer. Anything else, such as a favicon or a forged request, is answered 400.
-fn wait_for_code(
-    listeners: &[TcpListener],
-    redirect: &Redirect,
-    timeout: Duration,
-    cancelled: &AtomicBool,
-) -> Result<Secret> {
-    let started = Instant::now();
-    while started.elapsed() < timeout {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::Auth("the sign-in was cancelled".into()));
-        }
-        let mut idle = true;
-        for listener in listeners {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    idle = false;
-                    if let Some(answer) = answer_redirect(stream, redirect) {
-                        return answer;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(Error::Network(format!("the sign-in listener failed: {e}"))),
-            }
-        }
-        if idle {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    Err(Error::Network(
-        "the browser didn't come back from the sign-in in time".into(),
-    ))
-}
-
 /// Reads one request and, when it is the redirect, sends the browser on to a page of merle.email
-/// and returns its code, or the refusal it carries. The website gets neither.
-fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<Secret>> {
+/// and returns its values for `names`, or the refusal it carries. The website gets neither. Anything else,
+/// such as a favicon or a forged request, is answered 400.
+fn answer_redirect(
+    mut stream: TcpStream,
+    redirect: &Redirect,
+    names: &[&str],
+) -> Option<Result<Vec<Secret>>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = [0; 8192];
     let n = stream.read(&mut buf).ok()?;
     let request = String::from_utf8_lossy(&buf[..n]);
-    let Some(code) = redirected_code(&request, redirect) else {
+    let Some(answer) = redirected_values(&request, redirect, names) else {
         drop(stream.write_all(
             b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
         ));
         return None;
     };
-    let page = match code {
+    let page = match answer {
         Ok(_) => "signed-in",
         Err(_) => "sign-in-cancelled",
     };
@@ -829,14 +881,14 @@ fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<
             .as_bytes(),
         ),
     );
-    Some(code)
+    Some(answer)
 }
 
-/// The code of `request` when it is exactly the redirect: `GET /?<query> HTTP/1.1` with one
+/// The values for `names` of `request` when it is exactly the redirect: `GET /?<query> HTTP/1.1` with one
 /// `Host` header naming the listener and the request's `state`. A query with the state that
 /// carries an error instead is the user declining, reported as [`Error::Auth`] without
 /// reflecting what it says.
-fn redirected_code(request: &str, redirect: &Redirect) -> Option<Result<Secret>> {
+fn redirected_values(request: &str, redirect: &Redirect, names: &[&str]) -> Option<Result<Vec<Secret>>> {
     let mut words = request.lines().next()?.split_whitespace();
     if words.next()? != "GET" {
         return None;
@@ -857,34 +909,43 @@ fn redirected_code(request: &str, redirect: &Redirect) -> Option<Result<Secret>>
     if hosts != [redirect.authority.as_str()] {
         return None;
     }
-    callback_code(query, &redirect.state)
+    callback_values(query, &redirect.state, names)
 }
 
-/// The code in a redirect's query whose `state` is `state`. A repeated `code`, `state` or
-/// `error`, or a code beside an error, is refused, so a polluted redirect can't slip in another
-/// code.
-fn callback_code(query: &str, state: &str) -> Option<Result<Secret>> {
-    let (mut code, mut given, mut error) = (None, None, None);
+/// The values for `names`, in their order, in a redirect's query whose `state` is `state` and that has them
+/// all. A repeated name, `state` or `error`, or a value beside an error, is refused, so a polluted redirect
+/// can't slip in another code.
+fn callback_values(query: &str, state: &str, names: &[&str]) -> Option<Result<Vec<Secret>>> {
+    let (mut values, mut given, mut error) = (vec![None; names.len()], None, None);
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let slot = match url_decode(name).as_str() {
-            "code" => &mut code,
             "state" => &mut given,
             "error" => &mut error,
-            _ => continue,
+            name => match names.iter().position(|wanted| *wanted == name) {
+                Some(at) => &mut values[at],
+                None => continue,
+            },
         };
         if slot.replace(url_decode(value)).is_some() {
             return None;
         }
     }
-    match (given.as_deref() == Some(state), code, error) {
-        (true, Some(code), None) if !code.is_empty() => Some(Ok(code.into())),
-        (true, None, Some(_)) => Some(Err(declined())),
-        _ => None,
+    if given.as_deref() != Some(state) {
+        return None;
     }
+    if error.is_some() {
+        return values.iter().all(Option::is_none).then(|| Err(declined()));
+    }
+    let values = values.into_iter().map(|value| {
+        let value: String = value?;
+        (!value.is_empty()).then(|| Secret::from(value))
+    });
+    values.collect::<Option<Vec<Secret>>>().map(Ok)
 }
 
-fn url_encode(text: &str) -> String {
+/// `text` as a value in a URL's query, or as one segment of its path.
+pub fn url_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {
@@ -895,7 +956,8 @@ fn url_encode(text: &str) -> String {
     out
 }
 
-pub(crate) fn url_decode(text: &str) -> String {
+/// A value of a URL's query as it was before [`url_encode`].
+pub fn url_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1103,6 +1165,50 @@ mod tests {
             ),
             ([true; 5], true, "at", 1)
         );
+    }
+
+    #[test]
+    fn a_loopback_hands_over_the_values_asked_for() {
+        let loopback = Loopback::open("localhost").unwrap();
+        let (redirect, state) = (loopback.redirect_uri(), loopback.state().to_owned());
+        let port: u16 = redirect
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .trim_end_matches('/')
+            .parse()
+            .unwrap();
+        let waiting =
+            std::thread::spawn(move || loopback.finish(&["public_key", "salt"], Duration::from_secs(20)));
+        let answers = [
+            format!("public_key=k&state={state}"),
+            format!("public_key=k&salt=&state={state}"),
+            format!("public_key=k&salt=s&state={state}&salt=t"),
+            "public_key=k&salt=s&state=other".to_owned(),
+            format!("salt=s%2B%2F%3D&identity=x&public_key=k&state={state}"),
+        ]
+        .map(|query| {
+            let answer = browse(
+                port,
+                &format!("GET /?{query} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+            );
+            answer[..12].to_owned()
+        });
+        let values = waiting.join().unwrap().unwrap();
+        assert_eq!(
+            (redirect, answers.each_ref().map(String::as_str)),
+            (
+                format!("http://localhost:{port}/"),
+                [
+                    "HTTP/1.1 400",
+                    "HTTP/1.1 400",
+                    "HTTP/1.1 400",
+                    "HTTP/1.1 400",
+                    "HTTP/1.1 303"
+                ]
+            )
+        );
+        assert_eq!(values, [Secret::from("k"), Secret::from("s+/=")]);
     }
 
     #[test]

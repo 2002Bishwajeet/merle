@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, MailboxRole, holds_junk, is_automated};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use crate::messages::{FIRST_COPY, PURPOSE, decode_addresses, parse_role, unix_seconds};
@@ -313,8 +313,8 @@ fn distinct<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Vec<&'a Add
         .collect()
 }
 
-fn is_own_address(tx: &Transaction, email: &str) -> Result<bool> {
-    Ok(tx
+pub(crate) fn is_own_address(conn: &Connection, email: &str) -> Result<bool> {
+    Ok(conn
         .prepare_cached("SELECT EXISTS (SELECT 1 FROM identities WHERE lower(email) = ?1)")?
         .query_row([email], |row| row.get(0))?)
 }
@@ -411,6 +411,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::tests::median;
     use crate::{KeySource, TestKey, query_plan};
 
     fn store(dir: &TempDir) -> Store {
@@ -927,20 +928,6 @@ mod tests {
         );
     }
 
-    /// The median of nine timed runs of `f`, after one run to warm the page cache.
-    fn median<T>(mut f: impl FnMut() -> T) -> Duration {
-        std::hint::black_box(f());
-        let mut times: Vec<Duration> = (0..9)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                std::hint::black_box(f());
-                started.elapsed()
-            })
-            .collect();
-        times.sort_unstable();
-        times[times.len() / 2]
-    }
-
     #[test]
     fn perf_suggests_among_20000_contacts() {
         let dir = TempDir::new().unwrap();
@@ -955,7 +942,7 @@ mod tests {
             .unwrap();
         for (prefix, expected) in [("number1", 8), ("qqq", 0), ("zzy", 1)] {
             assert_eq!(store.suggest(prefix, 8).unwrap().len(), expected, "{prefix}");
-            let took = median(|| store.suggest(prefix, 8).unwrap());
+            let took = median(9, || store.suggest(prefix, 8).unwrap());
             eprintln!("{prefix}: median {took:?}");
             assert!(took < Duration::from_millis(20), "{prefix}: median {took:?}");
         }

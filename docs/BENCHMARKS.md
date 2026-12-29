@@ -84,7 +84,7 @@ A GitHub-hosted `ubuntu-24.04` runner with an Intel Xeon Platinum 8573C, nothing
 
 ### Results
 
-Taken on 29 December 2026: the median of five runs, with the lowest and highest.
+Taken on 29 December 2026: the median of five runs, with the lowest and highest. Merle has changed since, so this is a reading of that day's build.
 
 | Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
 |---|---|---|---|---|---|---|

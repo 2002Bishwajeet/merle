@@ -8,6 +8,7 @@ use engine::{
     category_by_model, category_by_rules, category_model_is_ready, category_tokens, fallback_category,
     header_fields, list_id,
 };
+use mail_mime::ParsedMessage;
 use rusqlite::types::Null;
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params, params_from_iter};
 
@@ -21,21 +22,11 @@ use crate::{Result, Store};
 
 const LESSONS: Lessons = Lessons {
     marks: "category_marks",
-    counter: |mark| Category::from_key(mark).map(counter),
+    counter: |mark| Category::from_key(mark).map(|category| Counter::Tab(tabs::id(category))),
     learns: |conn, mark| Ok(tabs::learns(conn, mark)?.unwrap_or(false)),
     tokens: category_tokens,
+    newest: Some(50),
 };
-
-fn counter(category: Category) -> Counter {
-    Counter::Column(match category {
-        Category::Primary => "in_primary",
-        Category::Updates => "in_updates",
-        Category::Promotions => "in_promotions",
-        Category::Social => "in_social",
-        Category::Forums => "in_forums",
-        Category::Own(tab) => return Counter::Tab(tab),
-    })
-}
 
 /// Holds for the messages `m` the user moved to a category.
 const MOVED: &str =
@@ -424,10 +415,8 @@ fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header
         return is(category, None, None);
     }
     let envelope = &mut stored.envelope;
-    for sender in &envelope.from {
-        if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
-            return is(category, None, None);
-        }
+    if let Some(category) = always_from(conn, envelope)? {
+        return is(category, None, None);
     }
     let (account, unmarked, unlisted, is_new): (AccountId, bool, bool, bool) = conn
         .prepare_cached(
@@ -451,47 +440,164 @@ fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header
         }
         envelope.list_id.clone_from(&header.list_id);
     }
-    let taking = tabs.taking(envelope);
-    let own = |ruled| taking.filter(|&&(place, _)| tabs.comes_before(place, ruled));
     let known = wrote_to_sender(conn, envelope)?;
+    let went = by_rules_and_model(conn, tabs, account, envelope, known, None, || {
+        let raw = match raw.take() {
+            Some(raw) => Some(raw),
+            None => inflated_body(conn, message)?,
+        };
+        let is_lacking = raw.is_none() && is_new && !is_last;
+        Ok((!is_lacking).then(|| raw.map_or_default(|raw| mail_mime::parse(&raw))))
+    })?;
+    match went {
+        Some((category, rule)) => is(category, found, rule),
+        None => Ok(Some(Judged::Lacks(Lacking::Body(message)))),
+    }
+}
+
+/// Where the rules of the tabs and the model put a message of `account`, and the rule of a tab of the
+/// user's own that took it. `known`: the user wrote to its sender. `body` is asked for the message where
+/// its header doesn't settle that, and `None` from it is the answer then. `filed` is what the message
+/// was filed under before, with its body at hand: it spares reading that again to see whether it marks a
+/// transaction.
+fn by_rules_and_model(
+    conn: &Connection,
+    tabs: &Tabs,
+    account: AccountId,
+    envelope: &Envelope,
+    known: bool,
+    filed: Option<Category>,
+    mut body: impl FnMut() -> Result<Option<ParsedMessage>>,
+) -> Result<Option<(Category, Option<TabRule>)>> {
+    let taking = tabs.taking(envelope);
+    let own = |ruled| {
+        let taking = taking.filter(|&&(place, _)| tabs.comes_before(place, ruled));
+        taking.map(|(place, rule)| (tabs.at(*place), Some(rule.clone())))
+    };
     let by_header = category_by_rules(envelope, known, None);
     let by_header_alone = by_header.filter(|&category| category != Category::Promotions);
-    let whatever_the_body = by_header_alone.is_some() || own(Some(Category::Updates)).is_some();
-    if let Some((place, rule)) = own(by_header)
-        && whatever_the_body
-    {
-        return is(tabs.at(*place), found, Some(rule.clone()));
+    let transaction = own(Some(Category::Updates));
+    let whatever_the_body = by_header_alone.is_some() || transaction.is_some();
+    if whatever_the_body && let Some(taken) = own(by_header) {
+        return Ok(Some(taken));
     }
     if let Some(category) = by_header_alone {
-        return is(category, found, None);
+        return Ok(Some((category, None)));
     }
-    if raw.is_none() {
-        raw = inflated_body(conn, message)?;
-    }
-    if raw.is_none() && is_new && !is_last {
-        return Ok(Some(Judged::Lacks(Lacking::Body(message))));
-    }
-    let parsed = raw.map_or_default(|raw| mail_mime::parse(&raw));
-    let html = parsed.html.as_deref().filter(|_| !parsed.is_encrypted());
-    let ruled = category_by_rules(envelope, known, html);
-    if let Some((place, rule)) = own(ruled) {
-        return is(tabs.at(*place), found, Some(rule.clone()));
+    let transactions_go_to = transaction.map_or(Category::Updates, |(tab, _)| tab);
+    let is_no_transaction =
+        filed.is_some_and(|filed| ![Category::Updates, transactions_go_to].contains(&filed));
+    let (ruled, parsed) = match is_no_transaction {
+        true => (by_header, None),
+        false => {
+            let Some(parsed) = body()? else {
+                return Ok(None);
+            };
+            let html = parsed.html.as_deref().filter(|_| !parsed.is_encrypted());
+            (category_by_rules(envelope, known, html), Some(parsed))
+        }
+    };
+    if let Some(taken) = own(ruled) {
+        return Ok(Some(taken));
     }
     let category = match ruled {
         Some(category) => Some(category),
         None => by_model(conn, account, tabs, || {
-            category_tokens(envelope, &readable(&parsed))
+            let parsed = match parsed {
+                Some(parsed) => parsed,
+                None => body()?.unwrap_or_default(),
+            };
+            Ok(category_tokens(envelope, &readable(&parsed)))
         })?,
     };
     let category = category.unwrap_or_else(|| fallback_category(envelope.marks));
-    is(category, found, None)
+    Ok(Some((category, None)))
+}
+
+/// Where filed messages would go by other tabs.
+pub(crate) struct Foresight<'a> {
+    conn: &'a Connection,
+    tabs: Tabs,
+    /// By the address: where the user always files its mail, and whether they wrote to it.
+    senders: HashMap<String, (Option<Category>, bool)>,
+}
+
+/// Where a message would go.
+pub(crate) struct Foreseen {
+    pub(crate) category: Category,
+    /// Whether the user moved it there, or always files its sender's mail there.
+    pub(crate) by_user: bool,
+    /// The rule of a tab of the user's own that would take it.
+    pub(crate) rule: Option<TabRule>,
+}
+
+impl<'a> Foresight<'a> {
+    pub(crate) fn new(conn: &'a Connection, tabs: Tabs) -> Self {
+        Self {
+            conn,
+            tabs,
+            senders: HashMap::new(),
+        }
+    }
+
+    /// Where `message` of `account`, now `filed`, would go by what is kept of its header, and by its body
+    /// where only that tells.
+    pub(crate) fn of(
+        &mut self,
+        message: MessageId,
+        account: AccountId,
+        envelope: &Envelope,
+        filed: Category,
+    ) -> Result<Foreseen> {
+        let by_user = |category| Foreseen {
+            category,
+            by_user: true,
+            rule: None,
+        };
+        if let Some(category) = moved_to(self.conn, message)? {
+            return Ok(by_user(category));
+        }
+        let mut known = false;
+        for sender in &envelope.from {
+            let (always, wrote) = match self.senders.get(&sender.email) {
+                Some(&sender) => sender,
+                None => {
+                    let alone = Envelope {
+                        from: vec![sender.clone()],
+                        ..Envelope::default()
+                    };
+                    let told = (
+                        always_from(self.conn, &alone)?,
+                        wrote_to_sender(self.conn, &alone)?,
+                    );
+                    self.senders.insert(sender.email.clone(), told);
+                    told
+                }
+            };
+            if let Some(category) = always {
+                return Ok(by_user(category));
+            }
+            known |= wrote;
+        }
+        let (conn, tabs) = (self.conn, &self.tabs);
+        let went = by_rules_and_model(conn, tabs, account, envelope, known, Some(filed), || {
+            let raw = inflated_body(conn, message)?;
+            Ok(Some(raw.map_or_default(|raw| mail_mime::parse(&raw))))
+        })?;
+        let (category, rule) = went.unwrap_or((filed, None));
+        Ok(Foreseen {
+            category,
+            by_user: false,
+            rule,
+        })
+    }
 }
 
 fn by_model(
     conn: &Connection,
     account: AccountId,
     tabs: &Tabs,
-    tokens: impl FnOnce() -> Vec<String>,
+    tokens: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<Option<Category>> {
     let categories = tabs.learned();
     let Some(messages) = learned(conn, account, &categories, &[MESSAGES.to_owned()])?.pop() else {
@@ -501,7 +607,7 @@ fn by_model(
     if !category_model_is_ready(&messages) {
         return Ok(None);
     }
-    let learned = learned(conn, account, &categories, &tokens())?;
+    let learned = learned(conn, account, &categories, &tokens()?)?;
     Ok(category_by_model(&messages, &learned))
 }
 
@@ -514,42 +620,44 @@ fn learned(
     tokens: &[String],
 ) -> Result<Vec<Vec<u32>>> {
     const AT_ONCE: usize = 100;
-    let at = |wanted| categories.iter().position(|&category| category == wanted);
+    let tabs: Vec<u32> = categories.iter().map(|&category| tabs::id(category)).collect();
     let some = ["?"; AT_ONCE].join(", ");
-    let mut built_in = conn.prepare_cached(&format!(
-        "SELECT token, in_primary, in_updates, in_promotions, in_social, in_forums FROM junk_tokens
-         WHERE account_id = ? AND token IN ({some})"
+    let mut words = conn.prepare_cached(&format!(
+        "SELECT token, tab, seen FROM category_words WHERE account_id = ? AND token IN ({some}) ORDER BY token"
     ))?;
-    let mut own = conn.prepare_cached(&format!(
-        "SELECT token, tab, seen FROM category_words WHERE account_id = ? AND token IN ({some})"
-    ))?;
-    let have_own = categories
-        .iter()
-        .any(|category| matches!(category, Category::Own(_)));
-    let mut learned: HashMap<String, Vec<u32>> = HashMap::with_capacity(tokens.len());
-    let mut count = |token: String, category: Category, seen: u32| {
-        if let Some(at) = at(category) {
-            learned.entry(token).or_insert_with(|| vec![0; categories.len()])[at] = seen;
-        }
-    };
+    let mut learned: Vec<Vec<u32>> = Vec::with_capacity(tokens.len());
     for tokens in tokens.chunks(AT_ONCE) {
         let tokens = tokens.iter().map(|token| token as &dyn ToSql);
         let filled = tokens.chain(repeat(&Null as &dyn ToSql)).take(AT_ONCE);
-        let asked: Vec<&dyn ToSql> = once(&account.0 as &dyn ToSql).chain(filled).collect();
-        let mut rows = built_in.query(params_from_iter(&asked))?;
+        let asked = once(&account.0 as &dyn ToSql).chain(filled);
+        let mut rows = words.query(params_from_iter(asked))?;
+        let mut last = None;
         while let Some(row) = rows.next()? {
-            for (column, category) in (1..).zip(Category::BUILT_IN) {
-                count(row.get(0)?, category, row.get(column)?);
+            let tab: u32 = row.get(1)?;
+            let Some(at) = tabs.iter().position(|&wanted| wanted == tab) else {
+                continue;
+            };
+            let token = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            if last.as_deref() != Some(token) {
+                last = Some(token.to_owned());
+                learned.push(vec![0; tabs.len()]);
             }
-        }
-        if have_own {
-            let mut rows = own.query(params_from_iter(&asked))?;
-            while let Some(row) = rows.next()? {
-                count(row.get(0)?, Category::Own(row.get(1)?), row.get(2)?);
+            if let Some(seen) = learned.last_mut() {
+                seen[at] = row.get(2)?;
             }
         }
     }
-    Ok(learned.into_values().collect())
+    Ok(learned)
+}
+
+/// Where the user always files the mail of a sender of `envelope`.
+fn always_from(conn: &Connection, envelope: &Envelope) -> Result<Option<Category>> {
+    for sender in &envelope.from {
+        if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
+            return Ok(Some(category));
+        }
+    }
+    Ok(None)
 }
 
 fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
@@ -562,7 +670,7 @@ fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
 
 /// Once the user opted in, leaves the Inbox copies of each message in `filed` with the keyword of
 /// its category and no other category's, whoever put those there.
-fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
+pub(crate) fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
     let opted_in = tx
         .prepare_cached("SELECT 1 FROM settings WHERE name = ?1 AND value = '1'")?
         .exists([CATEGORIES_ON_SERVER])?;
@@ -593,6 +701,8 @@ fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use engine::testing::FakeServer;
     use engine::{
         Account, Identities, Identity, ImapSession as _, Protocol, SmtpServer, TlsMode, file_lacking,
@@ -601,6 +711,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::tests::{median, migrations_before, old_profile};
     use crate::{KeySource, TestKey};
 
     const ACCOUNT: AccountId = AccountId(1);
@@ -795,5 +906,117 @@ mod tests {
             round(&store) > before,
             "a step of the Inbox filed again starts over"
         );
+    }
+
+    /// As [`learned`] was when each of the five had a column (#175).
+    fn learned_by_column(conn: &Connection, account: AccountId, tokens: &[String]) -> Vec<Vec<u32>> {
+        let some = ["?"; 100].join(", ");
+        let mut words = conn
+            .prepare_cached(&format!(
+                "SELECT token, in_primary, in_updates, in_promotions, in_social, in_forums FROM by_column
+                 WHERE account_id = ? AND token IN ({some})"
+            ))
+            .unwrap();
+        let mut learned: HashMap<String, Vec<u32>> = HashMap::new();
+        for tokens in tokens.chunks(100) {
+            let tokens = tokens.iter().map(|token| token as &dyn ToSql);
+            let filled = tokens.chain(repeat(&Null as &dyn ToSql)).take(100);
+            let asked = once(&account.0 as &dyn ToSql).chain(filled);
+            let mut rows = words.query(params_from_iter(asked)).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for at in 0..5 {
+                    let seen = learned.entry(row.get(0).unwrap()).or_insert_with(|| vec![0; 5]);
+                    seen[at] = row.get(at + 1).unwrap();
+                }
+            }
+        }
+        learned.into_values().collect()
+    }
+
+    /// Only the lookup of a message's words changed, so its cost is held against that of all of filing.
+    #[tokio::test]
+    async fn perf_filing_by_a_row_per_tab_takes_a_tenth_longer_than_by_a_column_at_most() {
+        let (_dir, mut store, _server) = upgraded().await;
+        let words: Vec<String> = (0..300).map(|n| format!("word{n}")).collect();
+        let raw = format!("From: <bob@example.com>\r\n\r\n{}", words.join(" "));
+        store.save_body(MessageId(1), raw.as_bytes()).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "UPDATE messages SET header_marks = 0;
+                 WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n LIMIT 5000)
+                 INSERT INTO category_words (account_id, token, tab, seen)
+                     SELECT 1, 'word' || n, id, 1 + (n + id) % 7 FROM n JOIN category_tabs
+                     UNION ALL SELECT 1, '', id, 20 FROM category_tabs;
+                 CREATE TABLE by_column (account_id, token, junk, good, in_primary, in_updates, in_promotions,
+                     in_social, in_forums, PRIMARY KEY (account_id, token)) WITHOUT ROWID;
+                 INSERT INTO by_column SELECT account_id, token, 0, 0, max(seen) FILTER (WHERE tab = 1),
+                     max(seen) FILTER (WHERE tab = 2), max(seen) FILTER (WHERE tab = 3),
+                     max(seen) FILTER (WHERE tab = 4), max(seen) FILTER (WHERE tab = 5)
+                     FROM category_words GROUP BY token;",
+            )
+            .unwrap();
+        let tabs = Tabs::of(&store.conn).unwrap();
+        let (conn, five) = (&store.conn, &Category::BUILT_IN);
+        let filing = median(51, || judge(conn, &tabs, MessageId(1), None).unwrap());
+        let by_tab = median(51, || learned(conn, ACCOUNT, five, &words).unwrap());
+        let by_column = median(51, || learned_by_column(conn, ACCOUNT, &words));
+        println!("filing {filing:?}, of that the words {by_tab:?}, by column {by_column:?}");
+        assert!(
+            by_tab < by_column + filing / 10,
+            "{by_tab:?}, {by_column:?} of {filing:?}"
+        );
+    }
+
+    #[test]
+    fn the_words_of_each_built_in_tab_are_counted_under_its_row() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        for category in Category::BUILT_IN {
+            let sql = "SELECT id FROM category_tabs WHERE built_in = ?1";
+            let id: u32 = store
+                .conn
+                .query_row(sql, [category.key()], |row| row.get(0))
+                .unwrap();
+            assert_eq!(tabs::id(category), id, "{category:?}");
+        }
+    }
+
+    #[test]
+    fn a_store_from_before_words_were_kept_per_tab_keeps_what_the_model_and_the_junk_filter_learned() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let old = old_profile(&path, migrations_before("own_tab_words"));
+        old.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO category_tabs (id, place, name) VALUES (6, 1, 'Choir');
+             INSERT INTO category_words (account_id, token, tab, seen) VALUES (1, '', 6, 4), (1, 'sale', 6, 1);
+             INSERT INTO junk_tokens
+                 (account_id, token, junk, good, in_primary, in_updates, in_promotions, in_social, in_forums)
+             VALUES (1, '', 9, 8, 1, 2, 3, 4, 5), (1, 'sale', 7, 0, 0, 0, 3, 0, 0), (1, 'patch', 0, 0, 0, 0, 0, 0, 5);",
+        )
+        .unwrap();
+        drop(old);
+        let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        let categories = [&Category::BUILT_IN[..], &[Category::Own(6)]].concat();
+        let words = [MESSAGES, "sale", "patch"];
+        let of_tabs = words.map(|word| {
+            learned(&store.conn, ACCOUNT, &categories, &[word.to_owned()])
+                .unwrap()
+                .concat()
+        });
+        let junk: Vec<(String, u32, u32)> = store
+            .conn
+            .prepare("SELECT token, junk, good FROM junk_tokens ORDER BY token")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            of_tabs,
+            [[1, 2, 3, 4, 5, 4], [0, 0, 3, 0, 0, 1], [0, 0, 0, 0, 5, 0]]
+        );
+        assert_eq!(junk, [(String::new(), 9, 8), ("sale".into(), 7, 0)]);
     }
 }
