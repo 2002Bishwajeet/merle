@@ -7,7 +7,6 @@ use std::time::SystemTime;
 
 use engine::Address;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{IndentInline, Input, InputState, OutdentInline, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -27,11 +26,11 @@ use super::SettingsScreen;
 use super::accounts::item;
 use super::contacts::CONTACT_KEYS;
 use super::controls::{
-    Choice, Group, Row, Standing, fingerprint_lines, form_buttons, labelled, on_screen, radios, rows, spaced,
+    Choice, Group, Row, Standing, form_buttons, key_fingerprint, labelled, on_screen, radios, rows,
 };
 use crate::assets::KEY_WAVES_PATH;
 use crate::attachments::download_dir;
-use crate::components::{Avatar, error_line, muted_line, small_button};
+use crate::components::{Avatar, error_line, first_button, muted_line, small_button};
 use crate::format;
 use crate::openpgp::{self, Certified, KeyState, KeyStep, OwnKeys};
 use crate::photo::Photo;
@@ -217,15 +216,17 @@ impl SettingsScreen {
             )
             .state(standing(own.state))
             .opens(own.id.clone(), body, move |open, _, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.opened = open.then(|| id.clone());
-                    this.key_opened = true;
-                    this.key_form = None;
-                    this.keys_note = None;
-                    cx.notify();
-                })
-                .ok();
+                this.update(cx, |this, cx| this.open_key(&id, open, cx)).ok();
             })
+    }
+
+    /// Opens or closes the row `id` of a key, and closes any other.
+    pub(super) fn open_key(&mut self, id: &SharedString, open: bool, cx: &mut Context<Self>) {
+        self.opened = open.then(|| id.clone());
+        self.key_opened = true;
+        self.key_form = None;
+        self.keys_note = None;
+        cx.notify();
     }
 
     /// The key itself: whose it is, its fingerprint, its dates, and whether it is in use.
@@ -328,22 +329,7 @@ impl SettingsScreen {
                                     .child(words),
                             ),
                     )
-                    .child(
-                        h_flex().child(
-                            div()
-                                .id("key-fingerprint")
-                                .role(Role::Group)
-                                .aria_label(text!("keys.fingerprint", fingerprint = spaced(&fingerprint.0)))
-                                .test_support()
-                                .cursor_text()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_role(TextRole::Fingerprint)
-                                .child(SelectableText::new(
-                                    "key-fingerprint-text",
-                                    fingerprint_lines(&fingerprint.0).join("\n"),
-                                )),
-                        ),
-                    )
+                    .child(key_fingerprint("key-fingerprint", None, &fingerprint.0, cx))
                     .child(
                         h_flex()
                             .w_full()
@@ -608,7 +594,7 @@ impl SettingsScreen {
     }
 
     /// Puts the focus in the open row `place`, where Tab goes on to its buttons, or else in the view.
-    fn focus_in(&self, place: Option<&SharedString>, window: &mut Window, cx: &mut App) {
+    pub(super) fn focus_in(&self, place: Option<&SharedString>, window: &mut Window, cx: &mut App) {
         let focus = match self.opened.as_ref() == place && place.is_some() {
             true => &self.key_focus,
             false => &self.focus,
@@ -946,16 +932,6 @@ fn ask_where(name: &str, cx: &App) -> impl Future<Output = Result<Option<PathBuf
             Err(_) => Ok(None),
         }
     }
-}
-
-/// The one filled button of a row, for what its key needs first.
-fn first_button(id: String, label: SharedString, cx: &App) -> Button {
-    Button::new(SharedString::from(id))
-        .primary()
-        .h(theme::control_height())
-        .px(cx.theme().spacing_tokens().md)
-        .rounded(theme::accounts::small_radius())
-        .label(label)
 }
 
 /// What a choice of [`LASTS`] is called.

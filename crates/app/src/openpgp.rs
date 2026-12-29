@@ -191,18 +191,23 @@ pub struct ContactKey {
     pub checked_at: Option<SystemTime>,
     /// The fingerprint of a different key Autocrypt offered since, until the user reviews it.
     pub pending: Option<Fingerprint>,
+    /// Whether mail to the address was encrypted to it when it was read.
+    pub encrypts: bool,
 }
 
 /// Every contact's key. Reads and checks each one, and Autocrypt adds one for every sender that
 /// offers a key: call it off the UI thread.
 pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
+    let now = SystemTime::now();
     let keys = store.public_keys().map_err(said)?;
     Ok(keys
         .into_iter()
         .filter_map(|(email, kept)| {
+            let key = PublicKey::from_bytes(&kept.key).ok()?;
             Some(ContactKey {
+                encrypts: kept.acceptance.encrypts(kept.origin) && key.encrypts_for(&email, now),
                 email,
-                fingerprint: PublicKey::from_bytes(&kept.key).ok()?.fingerprint(),
+                fingerprint: key.fingerprint(),
                 origin: kept.origin,
                 acceptance: kept.acceptance,
                 checked_at: kept.checked_at,
@@ -212,6 +217,44 @@ pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
             })
         })
         .collect())
+}
+
+/// Records what the user decided about the key kept for `email`, whose fingerprint is `shown`.
+pub fn set_acceptance(
+    store: &mut Store,
+    email: &str,
+    shown: &Fingerprint,
+    acceptance: Acceptance,
+) -> Result<(), String> {
+    let kept = store.public_key(email).map_err(said)?;
+    still_shown(kept.map(|kept| kept.key), shown)?;
+    store.set_acceptance(email, acceptance).map_err(said)
+}
+
+/// Uses the key pending for `email`, whose fingerprint is `shown`, in place of the one kept: the user
+/// compared it, so it is verified. Or drops it.
+pub fn decide_pending_key(
+    store: &mut Store,
+    email: &str,
+    shown: &Fingerprint,
+    use_it: bool,
+) -> Result<(), String> {
+    let kept = store.public_key(email).map_err(said)?;
+    still_shown(kept.and_then(|kept| kept.pending), shown)?;
+    if !use_it {
+        return store.dismiss_pending_key(email).map_err(said);
+    }
+    store.use_pending_key(email).map_err(said)?;
+    store.set_acceptance(email, Acceptance::Verified).map_err(said)
+}
+
+/// Refuses a decision on a key that isn't the one `shown`: mail read since it was may have offered
+/// another.
+fn still_shown(key: Option<Vec<u8>>, shown: &Fingerprint) -> Result<(), String> {
+    match key.map(|key| PublicKey::from_bytes(&key)) {
+        Some(Ok(key)) if key.fingerprint() == *shown => Ok(()),
+        _ => Err(text!("contacts.changed_since").into()),
+    }
 }
 
 /// The key kept for a contact's `email`, armored.
@@ -675,6 +718,7 @@ pub(crate) mod tests {
             acceptance: Acceptance::Verified,
             checked_at: None,
             pending: None,
+            encrypts: true,
         }
     }
 
@@ -1535,6 +1579,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_new_key_is_taken_only_as_the_one_the_user_compared_and_is_then_verified() {
+        let (_dir, mut store) = store();
+        let keys = [1, 2, 3].map(|_| with_key(&bob()).2);
+        let offer = |store: &mut Store, key: &PublicKey, secs: u64| {
+            let sent = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+            store
+                .collect_autocrypt_key("bob@example.org", &key.to_bytes().unwrap(), sent)
+                .unwrap();
+        };
+        offer(&mut store, &keys[0], 100);
+        let first = keys[0].fingerprint();
+        set_acceptance(&mut store, "bob@example.org", &first, Acceptance::Accepted).unwrap();
+        offer(&mut store, &keys[1], 200);
+        offer(&mut store, &keys[2], 300);
+        let kept = |store: &Store| {
+            let key = contact_keys(store).unwrap().remove(0);
+            (key.fingerprint, key.acceptance, key.pending)
+        };
+        let [_, second, third] = keys.each_ref().map(PublicKey::fingerprint);
+        let stale = decide_pending_key(&mut store, "bob@example.org", &second, true);
+        assert!(stale.is_err());
+        assert_eq!(kept(&store), (first, Acceptance::Accepted, Some(third.clone())));
+        decide_pending_key(&mut store, "bob@example.org", &third, true).unwrap();
+        assert_eq!(kept(&store), (third, Acceptance::Verified, None));
+        let gone = set_acceptance(&mut store, "bob@example.org", &second, Acceptance::Verified);
+        assert!(gone.is_err());
+    }
+
+    #[test]
     fn a_rejected_key_is_not_encrypted_to_nor_looked_up_again() {
         let (_dir, mut store, _) = with_key(&ann());
         let (_bob_dir, _, bob_key) = with_key(&bob());
@@ -1564,10 +1637,11 @@ pub(crate) mod tests {
         assert_eq!(
             (note.as_str(), kept),
             (
-                "Found a key for bob@example.org (Web Key Directory). Accept it to encrypt to them.",
+                "Found a key for bob@example.org (Web Key Directory). Compare it, or use it without checking.",
                 vec![ContactKey {
                     origin: KeyOrigin::Wkd,
                     acceptance: Acceptance::Undecided,
+                    encrypts: false,
                     ..contact("bob@example.org", &bob_key)
                 }]
             )

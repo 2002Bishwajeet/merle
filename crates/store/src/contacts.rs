@@ -1,4 +1,4 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, MailboxRole, holds_junk, is_automated};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -17,6 +17,15 @@ const SENT_WEIGHT: f64 = 2.0;
 const SUGGEST: &str = "SELECT name, address FROM contacts
      WHERE words GLOB ?1 AND (sent_count > 0 OR bulk IS NOT 1)
      ORDER BY sent_count > 0 DESC, rank DESC, address LIMIT ?2";
+
+/// Someone the user has mailed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contact {
+    /// The name on the last mail that gave one.
+    pub name: Option<String>,
+    /// When mail last went between them and the user; `None` for someone who never wrote.
+    pub wrote_at: Option<SystemTime>,
+}
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -61,6 +70,24 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Who `email` is, if it is a contact.
+    pub fn contact(&self, email: &str) -> Result<Option<Contact>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT name, IIF(received_count > 0, last_seen, NULL) FROM contacts WHERE address = ?1",
+            )?
+            .query_row([email.trim().to_lowercase()], |row| {
+                Ok(Contact {
+                    name: row.get(0)?,
+                    wrote_at: row
+                        .get::<_, Option<u64>>(1)?
+                        .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
+                })
+            })
+            .optional()?)
     }
 
     /// Stops suggesting `email`. Mail synced later doesn't bring it back; sending to it does.
@@ -136,7 +163,7 @@ pub(crate) fn backfill(tx: &Transaction) -> Result<()> {
             subject: row.get(3)?,
             date: row
                 .get::<_, Option<u64>>(4)?
-                .map(|secs| UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+                .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
             message_id: row.get(5)?,
             ..Envelope::default()
         };
@@ -337,8 +364,6 @@ fn rank(earlier: f64, sighting: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use engine::{
         Account, AccountId, Flags, Identities, Identity, Mailbox, MailboxId, MessageSummary, Protocol,
         TlsMode, Uid,
@@ -492,6 +517,33 @@ mod tests {
         for prefix in ["vela", "example.com", "", "*", "a?a", "a*", "[a-z]"] {
             assert!(store.suggest(prefix, 5).unwrap().is_empty(), "{prefix}");
         }
+    }
+
+    #[test]
+    fn a_contact_says_who_they_are_and_when_they_wrote() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let inbox = mailbox(&mut store, "INBOX", Some(MailboxRole::Inbox));
+        let me = person("", "me@example.com");
+        let mail = [
+            message(1, person("Sam", "Sam@example.com"), vec![me.clone()], 100),
+            message(2, person("Sam Old", "sam@example.com"), vec![me], 50),
+        ];
+        store.add_messages(inbox, &mail).unwrap();
+        store
+            .record_sent("1", &[person("Ada", "ada@example.com")], at(900))
+            .unwrap();
+        let contact = |name: &str, wrote_at| {
+            Some(Contact {
+                name: Some(name.to_owned()),
+                wrote_at,
+            })
+        };
+        assert_eq!(
+            ["SAM@example.com", "ada@example.com", "no@example.com"]
+                .map(|email| store.contact(email).unwrap()),
+            [contact("Sam", Some(at(100))), contact("Ada", None), None]
+        );
     }
 
     #[test]

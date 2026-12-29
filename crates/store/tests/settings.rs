@@ -639,6 +639,30 @@ fn a_pending_key_can_be_used_or_dismissed() {
 }
 
 #[test]
+fn a_removed_public_key_is_gone_until_mail_offers_it_again() {
+    let mut fixture = decided(Acceptance::Verified);
+    let store = &mut fixture.store;
+    store.import_public_key("ann@example.org", b"hers").unwrap();
+    store.remove_public_key("Bob@example.org").unwrap();
+    let left: Vec<_> = store
+        .public_keys()
+        .unwrap()
+        .into_iter()
+        .map(|(email, _)| email)
+        .collect();
+    store
+        .collect_autocrypt_key("bob@example.org", b"key", at(200))
+        .unwrap();
+    assert_eq!(
+        (left, store.public_key("bob@example.org").unwrap()),
+        (
+            vec!["ann@example.org".to_owned()],
+            Some(kept(b"key", KeyOrigin::Autocrypt, Acceptance::Undecided))
+        )
+    );
+}
+
+#[test]
 fn a_dismissed_key_stays_dismissed_until_newer_mail_offers_one() {
     let mut fixture = decided(Acceptance::Accepted);
     let store = &mut fixture.store;

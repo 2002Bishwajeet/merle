@@ -172,28 +172,17 @@ pub fn import_pkcs12(store: &mut Store, pkcs12: &[u8], password: &str) -> Result
     Ok(plural!("smime.imported", identities.len(), addresses = emails.join(", ")).into())
 }
 
-/// The certificates Settings lists.
-pub struct Certificates {
-    pub own: Vec<Certificate>,
-    /// Correspondents', with the addresses they are kept for.
-    pub contacts: Vec<(String, Certificate)>,
-}
-
-/// The user's certificates and their correspondents'. Reads each one, and one is kept for every
-/// sender whose signed mail checks out: call it off the UI thread.
-pub fn listed(store: &Store) -> Result<Certificates, String> {
-    Ok(Certificates {
-        own: identities(store)
-            .map_err(said)?
-            .iter()
-            .map(|identity| identity.certificate().clone())
-            .collect(),
-        contacts: certificates(store)?,
-    })
+/// The user's certificates. Reads each one: call it off the UI thread.
+pub fn own_certificates(store: &Store) -> Result<Vec<Certificate>, String> {
+    let identities = identities(store).map_err(said)?;
+    Ok(identities
+        .iter()
+        .map(|identity| identity.certificate().clone())
+        .collect())
 }
 
 /// Every correspondent's certificate, with the address it is kept for.
-fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
+pub fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
     let kept = store.smime_certificates().map_err(said)?;
     Ok(kept
         .into_iter()

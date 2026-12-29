@@ -190,7 +190,8 @@ icon_assets!(
         Server,
         Pencil,
         Camera,
-        Save
+        Save,
+        Ban
     ]
 );
 

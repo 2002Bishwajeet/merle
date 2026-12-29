@@ -955,10 +955,15 @@ pub fn settings_tile_height() -> Rems {
     rems(104. / REM_SIZE)
 }
 
-/// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
-/// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
-pub fn contact_keys_height() -> Rems {
-    rems(6. * settings_row_height().0)
+/// The field that finds a person among other people's keys.
+pub fn find_key_width() -> Rems {
+    rems(240. / REM_SIZE)
+}
+
+/// A closed row of other people's keys, with the rule over it: the list draws only those in view, so
+/// each is as high as the next.
+pub fn person_row_height(rem_size: Pixels) -> Pixels {
+    settings_row_height().to_pixels(rem_size) + px(1.)
 }
 
 /// The padding around the Save and Open buttons laid over an image preview.

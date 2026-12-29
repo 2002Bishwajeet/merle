@@ -573,6 +573,16 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the key kept for `address`, and the one pending; mail that offers one brings it back,
+    /// undecided.
+    pub fn remove_public_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM public_keys WHERE address = ?1",
+            [address.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
     /// Whether `address` may be looked up online `now`, recording that it is: not when it was in
     /// the day before, whether a key was found or not.
     pub fn claim_key_lookup(&mut self, address: &str, now: SystemTime) -> Result<bool> {

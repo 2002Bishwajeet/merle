@@ -35,10 +35,11 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
+use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
 use crate::memory;
-use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
+use crate::openpgp::{self, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
 use crate::profile::Profile;
 use crate::reasons::{self, Said, said};
@@ -736,14 +737,17 @@ impl Mail {
         openpgp::own_keys(&self.store)
     }
 
-    /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
-    /// sender that offered a key, each read and checked, so they load off the UI thread on a store
+    /// The user's S/MIME certificates, and everyone whose key or certificate is kept. There is one for
+    /// every sender that offered it, each read and checked, so they load off the UI thread on a store
     /// connection of their own.
-    pub fn contact_keys(&self, cx: &App) -> Task<Result<Vec<ContactKey>, String>> {
+    pub(crate) fn kept_keys(&self, cx: &App) -> Task<Result<KeptKeys, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let store = Store::open(&database, &key).map_err(said)?;
-            openpgp::contact_keys(&store)
+            Ok(KeptKeys {
+                own: smime::own_certificates(&store)?,
+                others: correspondents(&store)?,
+            })
         })
     }
 
@@ -821,19 +825,28 @@ impl Mail {
         })
     }
 
-    /// Records what the user decided about the key kept for `email`.
-    pub fn set_acceptance(&mut self, email: &str, acceptance: Acceptance) -> Result<(), String> {
-        self.store.set_acceptance(email, acceptance).map_err(said)
+    /// [`openpgp::set_acceptance`].
+    pub fn set_acceptance(
+        &mut self,
+        email: &str,
+        shown: &Fingerprint,
+        acceptance: Acceptance,
+    ) -> Result<(), String> {
+        openpgp::set_acceptance(&mut self.store, email, shown, acceptance)
     }
 
-    /// Uses the key pending for `email` in place of the one kept, or drops it, as the user chose.
-    pub fn decide_pending_key(&mut self, email: &str, use_it: bool) -> Result<(), String> {
-        let decided = if use_it {
-            self.store.use_pending_key(email)
-        } else {
-            self.store.dismiss_pending_key(email)
-        };
-        decided.map_err(said)
+    /// [`openpgp::decide_pending_key`].
+    pub fn decide_pending_key(
+        &mut self,
+        email: &str,
+        shown: &Fingerprint,
+        use_it: bool,
+    ) -> Result<(), String> {
+        openpgp::decide_pending_key(&mut self.store, email, shown, use_it)
+    }
+
+    pub fn remove_contact_key(&mut self, email: &str) -> Result<(), String> {
+        self.store.remove_public_key(email).map_err(said)
     }
 
     /// When the last backup of the secret key with `fingerprint` was written.
@@ -930,17 +943,6 @@ impl Mail {
             let mut store = Store::open(&database, &key).map_err(said)?;
             mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store))
                 .map_err(|_| text!("keys.secret_not_imported").into())
-        })
-    }
-
-    /// The user's S/MIME certificates and their correspondents'. One is kept for every sender
-    /// whose signed mail checks out, so they load off the UI thread on a store connection of
-    /// their own.
-    pub fn smime_certificates(&self, cx: &App) -> Task<Result<smime::Certificates, String>> {
-        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
-        cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(said)?;
-            smime::listed(&store)
         })
     }
 
