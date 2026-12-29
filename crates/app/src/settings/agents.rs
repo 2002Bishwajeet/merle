@@ -853,8 +853,14 @@ impl SettingsScreen {
                 .child(all)
                 .children(turns.into_iter().flatten())
         });
+        // Above a whole page, so that a turn shows the next one from its first line.
+        let (above, below) = match everything {
+            true => (controls, None),
+            false => (None, controls),
+        };
         Group::new("Lately")
             .note("The names are what agents call themselves.")
+            .children(above)
             .child(
                 v_flex()
                     .id("agent-activity")
@@ -873,7 +879,7 @@ impl SettingsScreen {
                     })
                     .children(rows),
             )
-            .children(controls)
+            .children(below)
     }
 
     /// The last switch, and how to connect an agent.
