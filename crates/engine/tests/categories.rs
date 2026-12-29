@@ -1,5 +1,6 @@
 //! How well the category model (#175) tells the mail the rules leave open, on a small labelled
-//! corpus (`categories.tsv`): it learns from the `learn` lines and judges the `judge` ones.
+//! corpus (`categories.tsv`): it learns from the `learn` lines and judges the `judge` ones. The
+//! `learn-own` and `judge-own` lines are of a tab of the user's own (#693).
 
 use std::collections::HashMap;
 
@@ -34,20 +35,35 @@ fn corpus(split: &str) -> Vec<Mail> {
         .collect()
 }
 
-#[derive(Default)]
+const OWN: Category = Category::Own(1);
+
 struct Model {
-    messages: [u32; 5],
-    tokens: HashMap<String, [u32; 5]>,
+    messages: Vec<(Category, u32)>,
+    tokens: HashMap<String, Vec<u32>>,
 }
 
 impl Model {
     fn of_the_corpus() -> Self {
-        let mut model = Self::default();
-        for mail in corpus("learn") {
-            let at = place(mail.category);
-            model.messages[at] += 1;
+        Self::learned(&Category::BUILT_IN, corpus("learn"))
+    }
+
+    fn with_an_own_tab() -> Self {
+        let mail = corpus("learn").into_iter().chain(corpus("learn-own"));
+        Self::learned(&[&Category::BUILT_IN[..], &[OWN]].concat(), mail)
+    }
+
+    fn learned(categories: &[Category], mail: impl IntoIterator<Item = Mail>) -> Self {
+        let mut model = Self {
+            messages: categories.iter().map(|&category| (category, 0)).collect(),
+            tokens: HashMap::new(),
+        };
+        for mail in mail {
+            let at = categories.iter().position(|&category| category == mail.category);
+            let at = at.unwrap();
+            model.messages[at].1 += 1;
             for token in category_tokens(&mail.envelope, mail.text) {
-                model.tokens.entry(token).or_default()[at] += 1;
+                let seen = model.tokens.entry(token);
+                seen.or_insert_with(|| vec![0; categories.len()])[at] += 1;
             }
         }
         model
@@ -56,10 +72,9 @@ impl Model {
     fn judge(&self, envelope: &Envelope, text: &str) -> Option<Category> {
         let tokens: Vec<Vec<u32>> = category_tokens(envelope, text)
             .iter()
-            .map(|token| self.tokens.get(token).copied().unwrap_or_default().into())
+            .filter_map(|token| self.tokens.get(token).cloned())
             .collect();
-        let messages = Category::BUILT_IN.map(|category| (category, self.messages[place(category)]));
-        category_by_model(&messages, &tokens)
+        category_by_model(&self.messages, &tokens)
     }
 
     /// As a store files it: by the rules, else the model, else what sent it.
@@ -70,11 +85,12 @@ impl Model {
     }
 }
 
-fn place(category: Category) -> usize {
-    Category::BUILT_IN
-        .iter()
-        .position(|&other| other == category)
-        .unwrap()
+/// Each message to judge in `split`: its category, and what the model says.
+fn answers(model: &Model, split: &str) -> Vec<(Category, Option<Category>)> {
+    let mails = corpus(split).into_iter();
+    mails
+        .map(|mail| (mail.category, model.judge(&mail.envelope, mail.text)))
+        .collect()
 }
 
 #[test]
@@ -86,10 +102,7 @@ fn model_precision_per_category_on_the_labelled_corpus() {
         .filter(|mail| category_by_rules(&mail.envelope, false, None).is_some())
         .count();
     assert_eq!(ruled, 0, "the rules leave the corpus to the model");
-    let answers: Vec<_> = judged
-        .iter()
-        .map(|mail| (mail.category, model.judge(&mail.envelope, mail.text)))
-        .collect();
+    let answers = answers(&model, "judge");
     for category in Category::BUILT_IN {
         let said = answers.iter().filter(|(_, said)| *said == Some(category));
         let (said, right) = said.fold((0_u32, 0_u32), |(said, right), (is, _)| {
@@ -137,4 +150,23 @@ fn text_that_names_a_category_never_selects_it() {
             );
         }
     }
+}
+
+/// The model told all of them right when it knew only the five, one column each (#175).
+#[test]
+fn the_five_get_the_answers_they_got_before_with_and_without_an_own_tab() {
+    for model in [Model::of_the_corpus(), Model::with_an_own_tab()] {
+        for (is, said) in answers(&model, "judge") {
+            assert_eq!(said, Some(is));
+        }
+    }
+}
+
+/// Held to what the five are: 3 of 4 found. The one missed is from someone new.
+#[test]
+fn ten_messages_teach_an_own_tab_to_take_the_mail_like_them() {
+    assert_eq!(corpus("learn-own").len(), 10);
+    let answers = answers(&Model::with_an_own_tab(), "judge-own");
+    let said: Vec<_> = answers.into_iter().map(|(_, said)| said).collect();
+    assert_eq!(said, [Some(OWN), Some(OWN), None, Some(OWN)]);
 }
