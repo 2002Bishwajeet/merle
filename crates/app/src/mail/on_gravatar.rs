@@ -11,6 +11,9 @@ use super::{AccountState, Mail, MailEvent};
 use crate::gravatar::Missing;
 use crate::photo::{Photo, Picture};
 
+/// The side of the picture asked for: the user may still move it in the circle.
+const ASKED_SIDE: u32 = 256;
+
 /// What gravatar.com last answered about `address`: the picture it has, or none.
 pub(crate) struct OnGravatar {
     address: String,
@@ -50,7 +53,7 @@ impl Mail {
         let address = saved.identities.default_identity().email;
         let (gravatar, store) = (self.profile.gravatar.clone(), self.bodies());
         let asking = cx.background_spawn(async move {
-            let found = gravatar.picture(&address).and_then(|bytes| {
+            let found = gravatar.picture(&address, ASKED_SIDE).and_then(|bytes| {
                 let picture = Picture::decode(Cursor::new(bytes)).map_err(|_| Missing::Unfit)?;
                 let png = picture.gravatar_png().map_err(|_| Missing::Unfit)?;
                 Ok((picture, png))

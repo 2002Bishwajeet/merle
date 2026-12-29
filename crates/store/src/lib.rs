@@ -27,6 +27,7 @@ mod remote;
 mod rules;
 mod sealed;
 mod search;
+mod sender_photos;
 mod sends;
 mod settings;
 mod snooze;
@@ -225,6 +226,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0062_imported.sql"),
     include_str!("../migrations/0063_wrote_at.sql"),
     include_str!("../migrations/0064_words_per_tab.sql"),
+    include_str!("../migrations/0065_sender_photos.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

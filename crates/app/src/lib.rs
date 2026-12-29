@@ -52,6 +52,7 @@ mod reasons;
 mod recipients;
 #[cfg(any(test, feature = "driver"))]
 pub mod reopen;
+mod sender_photos;
 pub mod settings;
 pub mod setup;
 pub mod smime;
