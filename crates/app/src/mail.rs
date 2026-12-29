@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,11 +31,13 @@ use mail_service::{
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
-use mail_store::{AgentSend, FormerCategory, Holder, Key, Meeting, PasswordError, Store, SyncLock};
+use mail_store::{
+    AgentSend, FormerCategory, FoundMail, Holder, ImportReport, Key, Meeting, PasswordError, Store, SyncLock,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use crate::agents::{ApprovalFile, approval_files, carries_files};
+use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
 use crate::format;
 use crate::inbox::role_name;
 use crate::memory;
@@ -160,6 +163,31 @@ impl SyncProgress {
             true => role_name(MailboxRole::Inbox),
             false => self.mailbox.as_str().into(),
         }
+    }
+}
+
+/// How far reading another app's mail is, and whether the user wants it to stop.
+#[derive(Debug, Default)]
+pub(crate) struct ImportProgress {
+    messages: AtomicUsize,
+    cancelled: AtomicBool,
+}
+
+impl ImportProgress {
+    pub(crate) fn messages(&self) -> usize {
+        self.messages.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn reached(&self, messages: usize) {
+        self.messages.store(messages, Ordering::Relaxed);
     }
 }
 
@@ -941,6 +969,46 @@ impl Mail {
         })
     }
 
+    /// Counts the mail another app keeps in `paths`. `None` once `progress` is cancelled.
+    pub(crate) fn find_mail(
+        &self,
+        paths: Vec<PathBuf>,
+        progress: Arc<ImportProgress>,
+        cx: &App,
+    ) -> Task<Option<FoundMail>> {
+        let importing = self.importing.clone();
+        cx.background_spawn(async move {
+            let _importing = importing;
+            mail_store::find_mail(&paths, &progress.cancelled, |count| progress.reached(count))
+        })
+    }
+
+    /// Imports `found` on a store connection of its own. Call [`Mail::imported`] once it is done.
+    pub(crate) fn import_mail(
+        &self,
+        found: Arc<FoundMail>,
+        progress: Arc<ImportProgress>,
+        cx: &App,
+    ) -> Task<Result<ImportReport, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let importing = self.importing.clone();
+        cx.background_spawn(async move {
+            let _importing = importing;
+            Store::open(&database, &key)
+                .and_then(|mut store| {
+                    store.import(&found, &progress.cancelled, |count| progress.reached(count))
+                })
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    /// Shows what [`Mail::import_mail`] brought.
+    pub(crate) fn imported(&mut self, cx: &mut Context<Self>) {
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        self.give_memory_back_soon(cx);
+    }
+
     /// The user's S/MIME certificates and their correspondents'. One is kept for every sender
     /// whose signed mail checks out, so they load off the UI thread on a store connection of
     /// their own.
@@ -983,13 +1051,6 @@ impl Mail {
             IconNumber::All => None,
             IconNumber::Primary => Some(self.settings.categories.listed_in(Category::Primary)),
         };
-        let filed_unread = |mailbox, categories: &[Category]| -> usize {
-            let categories = categories.iter();
-            categories
-                .filter_map(|&category| self.store.unread_uids_filed(mailbox, category).ok())
-                .map(|uids| uids.len())
-                .sum()
-        };
         let unread: usize = self
             .accounts
             .iter()
@@ -999,9 +1060,22 @@ impl Mail {
                     .unwrap_or_default()
             })
             .filter(|(_, mailbox, _)| mailbox.role == Some(MailboxRole::Inbox))
-            .map(|(id, _, unread)| filed.as_deref().map_or(unread, |filed| filed_unread(id, filed)))
+            .map(|(id, _, unread)| {
+                filed
+                    .as_deref()
+                    .map_or(unread, |filed| self.unread_filed(id, filed))
+            })
             .sum();
         Some(unread)
+    }
+
+    /// How many unread messages `mailbox` has under any of `categories`.
+    pub(crate) fn unread_filed(&self, mailbox: MailboxId, categories: &[Category]) -> usize {
+        categories
+            .iter()
+            .filter_map(|&category| self.store.unread_uids_filed(mailbox, category).ok())
+            .map(|uids| uids.len())
+            .sum()
     }
 
     /// Whether a sync, a body download, a send or an account's removal is under way, or something
@@ -1640,6 +1714,26 @@ impl Mail {
     /// Has the agent watcher check at once, rather than when it next would.
     pub(crate) fn look_for_agents(&self) {
         let _ = self.look_for_agents.try_send(());
+    }
+
+    /// What tells that the agents' activity log or the send that waits has changed.
+    pub(crate) fn agent_stamp(&self) -> (u64, Option<u64>) {
+        (
+            self.agent_log_end,
+            self.pending_send.as_ref().map(|(send, _)| send.id),
+        )
+    }
+
+    /// Reads [`activity`](crate::agents::activity) off the UI thread, on a store connection of its
+    /// own.
+    pub(crate) fn read_agent_activity(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+        cx: &App,
+    ) -> Task<mail_store::Result<ActivityPage>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move { activity(&Store::open(&database, &key)?, before, limit) })
     }
 
     /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.

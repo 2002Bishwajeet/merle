@@ -318,6 +318,11 @@ pub fn traffic_lights_inset() -> Rems {
     rems(80. / REM_SIZE)
 }
 
+/// The most of a list of folders, or of messages left out, "Import mail" shows without scrolling.
+pub fn import_list_height() -> Rems {
+    rems(240. / REM_SIZE)
+}
+
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
@@ -840,6 +845,31 @@ pub fn compose_label_width() -> Rems {
 /// forms and Compose in docs/DESIGN.md.
 pub fn compose_row_height() -> Rems {
     rems(40. / REM_SIZE)
+}
+
+/// The height of the strip of tabs over an Inbox's list.
+pub fn tab_strip_height() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The space on each side of a tab's name, which its click and its focus ring reach over.
+pub fn tab_padding() -> Pixels {
+    px(8.)
+}
+
+/// The thickness of the line under the tab shown.
+pub fn tab_underline() -> Pixels {
+    px(2.)
+}
+
+/// The height of the buttons after the tabs, and the width of the one that adds a tab.
+pub fn tab_button_size() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// The arrow of the button for the tabs without room.
+pub fn tab_arrow_size() -> Rems {
+    rems(14. / REM_SIZE)
 }
 
 /// The widest a category's name is over the list before it is cut short.

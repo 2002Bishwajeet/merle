@@ -75,7 +75,7 @@ pub use types::{
     Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, HeaderMarks, Mailbox, MailboxId,
     MailboxRole, MessageId, MessageStructure, MessageSummary, ModSeq, Protocol, Section, SmtpServer,
     StoreMode, SyncState, ThreadId, TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields,
-    is_format_char,
+    is_format_char, one_line,
 };
 
 pub const fn version() -> &'static str {

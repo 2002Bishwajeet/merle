@@ -484,6 +484,28 @@ async fn search_takes_operators_an_order_and_no_query_and_falls_back_to_any_word
 }
 
 #[tokio::test]
+async fn imported_mail_shows_to_no_agent_and_takes_no_place_among_what_is_found() {
+    let setup = setup();
+    let file = setup.path.with_file_name("newer.eml");
+    let raw = "From: bob@example.com\r\nSubject: Quarterly, imported\r\nDate: Tue, 29 Dec 2099 03:05:15 +0000\r\n\r\nHi\r\n";
+    std::fs::write(&file, raw).unwrap();
+    let going = AtomicBool::new(false);
+    let found = mail_store::find_mail(&[file], &going, |_| ()).unwrap();
+    let report = setup.store().import(&found, &going, |_| ()).unwrap();
+    assert_eq!(report.added, 1);
+    let client = connect(follow_settings(&setup, reading)).await;
+    let newest = call(
+        &client,
+        "search",
+        json!({"query": "quarterly", "order": "newest", "limit": 1}),
+    )
+    .await;
+    assert_eq!(found_ids(&newest), [2]);
+    let read = call(&client, "read_message", json!({"id": 4})).await;
+    assert!(failed(&read), "{}", text(&read));
+}
+
+#[tokio::test]
 async fn agents_reading_mail_load_no_pictures_even_when_the_app_always_does() {
     let setup = setup();
     let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

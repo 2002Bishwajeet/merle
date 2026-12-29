@@ -20,7 +20,7 @@ const LOCAL_MAILBOXES: [(&str, MailboxRole); 6] = [
     ("Trash", MailboxRole::Trash),
     ("Junk", MailboxRole::Junk),
 ];
-const LOCAL_UID_VALIDITY: UidValidity = UidValidity::new(1).unwrap();
+pub(crate) const LOCAL_UID_VALIDITY: UidValidity = UidValidity::new(1).unwrap();
 
 impl Store {
     /// The messages downloaded for the POP3 `account` that the server still listed at the last
@@ -161,10 +161,11 @@ pub(crate) fn create_local_mailboxes(tx: &Transaction, account: AccountId) -> Re
     Ok(())
 }
 
+/// Whether the mailboxes of `account` are on no server: those of a POP3 account, and imported mail.
 pub(crate) fn is_local(conn: &Connection, account: AccountId) -> Result<bool> {
     let local = conn
         .query_row(
-            "SELECT protocol = 'pop3' FROM accounts WHERE id = ?1",
+            "SELECT protocol != 'imap' FROM accounts WHERE id = ?1",
             [account.0],
             |row| row.get(0),
         )
@@ -222,7 +223,12 @@ pub(crate) fn save_draft_local(
     add_draft_versions(tx, account, draft, &[saved])
 }
 
-fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Result<(Uid, Envelope)> {
+pub(crate) fn append(
+    tx: &Transaction,
+    mailbox: MailboxId,
+    raw: &[u8],
+    flags: Flags,
+) -> Result<(Uid, Envelope)> {
     let uid = next_uid(tx, mailbox)?;
     let mut parsed = mail_mime::parse(raw);
     let text = parsed.agent_text().text;

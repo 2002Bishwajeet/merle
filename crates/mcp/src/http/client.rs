@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use hyper::Uri;
 use serde::Deserialize;
 
-use crate::fence::one_line;
 use crate::scope::{DEFAULT_SCOPE, offered};
+use engine::one_line;
 
 /// The longest name of a client that is shown, and the longest label of a grant.
 const NAME_MAX: usize = 64;
