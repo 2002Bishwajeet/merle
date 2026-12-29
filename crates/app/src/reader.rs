@@ -182,6 +182,8 @@ pub struct Parsed {
     pub invitation: Option<Arc<Invitation>>,
     /// Without previews.
     pub attachments: Attachments,
+    /// Whether the history at the body's end surely holds none of the sender's own text.
+    pub history_marked: bool,
     /// `None` when the body couldn't be read.
     pub trust: Option<Trust>,
 }
@@ -193,6 +195,7 @@ impl From<Body> for Parsed {
             unsubscribe: None,
             invitation: None,
             attachments: Attachments::default(),
+            history_marked: false,
             trust: None,
         }
     }
@@ -211,22 +214,31 @@ impl Body {
         let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
         let html = message.html.as_deref().map(|html| (sanitized(html), html));
         let attachments = Attachments::read(raw, &message, html.as_ref().map(|(sanitized, _)| &**sanitized));
-        let body = match (html, message.text) {
-            (Some((sanitized_html, html)), _) => Body::Html {
-                html: sanitized_html,
-                unquoted: mail_mime::html_quote_start(html).map(|start| sanitized(&html[..start])),
-            },
-            (None, Some(text)) if !text.trim().is_empty() => Body::Text {
-                quote_start: mail_mime::text_quote_start(&text),
-                text: text.into(),
-            },
-            _ => Body::Empty,
+        let (body, history) = match (html, message.text) {
+            (Some((sanitized_html, html)), _) => {
+                let history = mail_mime::html_history(html);
+                let body = Body::Html {
+                    html: sanitized_html,
+                    unquoted: history.map(|history| sanitized(&html[..history.start])),
+                };
+                (body, history)
+            }
+            (None, Some(text)) if !text.trim().is_empty() => {
+                let history = mail_mime::text_history(&text);
+                let body = Body::Text {
+                    quote_start: history.map(|history| history.start),
+                    text: text.into(),
+                };
+                (body, history)
+            }
+            _ => (Body::Empty, None),
         };
         Parsed {
             body,
             unsubscribe: message.unsubscribe,
             invitation: message.invitation.map(Arc::from),
             attachments,
+            history_marked: history.is_some_and(|history| history.marked),
             trust: None,
         }
     }
@@ -473,6 +485,15 @@ impl PlainText {
             rem: Cell::default(),
         }
     }
+}
+
+/// What printing takes from the reader.
+pub(crate) struct Printable {
+    pub(crate) message: MessageId,
+    /// Its inline images, as far as they are here.
+    pub(crate) images: Arc<[Option<Bytes>]>,
+    /// The messages of its thread in the open mailbox, oldest first, when there are several.
+    pub(crate) thread: Vec<MessageId>,
 }
 
 /// The selected message: its header, the remote content bar and its body.
@@ -877,6 +898,15 @@ impl Reader {
                 how,
             });
         }
+    }
+
+    pub(crate) fn printable(&self) -> Option<Printable> {
+        let message = self.message.as_ref()?;
+        Some(Printable {
+            message: message.message,
+            images: message.attachments.images.clone(),
+            thread: message.thread.iter().map(|entry| entry.message).collect(),
+        })
     }
 
     /// The invitation the shown message holds, with the message and whether it was encrypted.

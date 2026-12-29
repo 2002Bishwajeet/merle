@@ -76,6 +76,8 @@ unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The desktop portal's print dialog, with the features GPUI already builds it with and the dialog's own.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "raw_handle", "wayland"] }
 # Hunspell dictionaries for spell checking (src/spelling/linux.rs), and the encodings they are in.
 encoding_rs = "0.8"
 spellbook = "0.4"
@@ -86,6 +88,8 @@ gpui-pre-linux = { version = "0.3", default-features = false }
 # notify-rust too, which then panic on threads without a tokio runtime (Aviary, Cargo.toml).
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
+# The window the print dialog opens over.
+raw-window-handle = "0.6"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 # `malloc_trim`, which gives freed memory back to the system (src/memory.rs).
@@ -95,11 +99,24 @@ libc = "0.2"
 # The pipe a second launch opens to bring up the running instance's window.
 tokio = { version = "1", features = ["net"] }
 gpui-pre-d3d11 = "0.3"
+# The window the print dialog opens over.
+raw-window-handle = "0.6"
 # The notification-area icon and its menu (muda, re-exported).
 tray-icon = { version = "0.28", default-features = false }
-# Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds.
-# The system's spell checker, a COM object.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Globalization", "Win32_System_Com"] }
+# Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds. The
+# print dialog, the system's PDF renderer and GDI, which puts its pages on the paper. The
+# system's spell checker, a COM object.
+windows = { version = "0.62", features = [
+  "Data_Pdf",
+  "Data_Xml_Dom",
+  "Storage_Streams",
+  "UI_Notifications",
+  "Win32_Globalization",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_Xps",
+  "Win32_System_Com",
+  "Win32_UI_Controls_Dialogs",
+] }
 windows-registry = "0.6"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
@@ -108,14 +125,15 @@ windows-registry = "0.6"
 notify-rust = "4.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The system's About panel, the Dock badge and the permission to show it, and its spell checker, with the bindings GPUI
-# already builds.
+# The system's About panel, the Dock badge and the permission to show it, its spell checker, and the
+# print panel over PDFKit, with the bindings GPUI already builds.
 block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 gpui-pre-apple = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSpellChecker", "NSWindow", "block2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDateFormatter", "NSDictionary", "NSEnumerator", "NSError", "NSLocale", "NSOrthography", "NSRange", "NSString", "NSTextCheckingResult"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSSpellChecker", "NSWindow", "block2", "objc2-core-foundation"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDateFormatter", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSLocale", "NSOrthography", "NSRange", "NSString", "NSTextCheckingResult"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
