@@ -383,7 +383,16 @@ pub fn write_thunderbird(directory: &Path) -> io::Result<()> {
 /// Puts the raw message `raw` in the Inbox of the last demo account, stored whole, as its newest
 /// message. `None` when there is no demo account.
 pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
-    let Some(id) = announce(store, raw)? else {
+    deliver_in(store, MailboxRole::Inbox, raw)
+}
+
+/// As [`deliver`], in the account's mailbox for `role`.
+pub(crate) fn deliver_in(
+    store: &mut Store,
+    role: MailboxRole,
+    raw: &[u8],
+) -> mail_store::Result<Option<MessageId>> {
+    let Some(id) = announce_in(store, role, raw)? else {
         return Ok(None);
     };
     store.save_body(id, raw)?;
@@ -392,17 +401,21 @@ pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<Messa
 
 /// As [`deliver`], with only the envelope stored: a message whose body isn't downloaded yet.
 pub fn announce(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
+    announce_in(store, MailboxRole::Inbox, raw)
+}
+
+fn announce_in(store: &mut Store, role: MailboxRole, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
     let Some(account) = store.accounts()?.into_iter().map(|account| account.id).max() else {
         return Ok(None);
     };
-    let Some(inbox) = store
+    let Some(mailbox) = store
         .mailboxes(account)?
         .into_iter()
-        .find_map(|(id, mailbox)| (mailbox.role == Some(MailboxRole::Inbox)).then_some(id))
+        .find_map(|(id, mailbox)| (mailbox.role == Some(role)).then_some(id))
     else {
         return Ok(None);
     };
-    let last = store.uids(inbox)?.last().map_or(0, |uid| uid.get());
+    let last = store.uids(mailbox)?.last().map_or(0, |uid| uid.get());
     let message = MessageSummary {
         uid: uid(last as usize + 1),
         flags: Flags::default(),
@@ -412,7 +425,7 @@ pub fn announce(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<Mess
         },
         modseq: None,
     };
-    Ok(Some(store.add_messages(inbox, &[message])?[0]))
+    Ok(Some(store.add_messages(mailbox, &[message])?[0]))
 }
 
 /// Adds a promotion and a social network's mail to the last demo Inbox, then files all demo mail

@@ -563,7 +563,10 @@ impl Choice {
 
     /// What a screen reader says for it.
     fn spoken(&self) -> String {
-        format!("{}. {}", self.name, self.line)
+        match self.line.is_empty() {
+            true => self.name.to_string(),
+            false => format!("{}. {}", self.name, self.line),
+        }
     }
 
     fn words(&self, name: TextRole, chosen: bool, cx: &App) -> Div {
@@ -577,7 +580,7 @@ impl Choice {
                     .when(self.disabled, |name| name.text_color(theme.muted_foreground))
                     .child(self.name.clone()),
             )
-            .child(muted_line(self.line.clone(), cx))
+            .children((!self.line.is_empty()).then(|| muted_line(self.line.clone(), cx)))
     }
 }
 
@@ -613,6 +616,7 @@ struct Tile {
     chosen: bool,
     /// Its place among all of them, counted from 0.
     place: (usize, usize),
+    height: Rems,
     choose: Choose,
 }
 
@@ -621,6 +625,7 @@ pub(crate) fn tiles(
     id: &'static str,
     tiles: Vec<(Choice, AnyElement)>,
     chosen: Option<usize>,
+    height: Rems,
     choose: &Choose,
     cx: &App,
 ) -> base::RadioGroup {
@@ -635,6 +640,7 @@ pub(crate) fn tiles(
             picture,
             chosen: chosen == Some(at),
             place: (at, count),
+            height,
             choose: choose.clone(),
         }))
 }
@@ -646,6 +652,7 @@ impl RenderOnce for Tile {
             picture,
             chosen,
             place: (at, count),
+            height,
             choose,
         } = self;
         let focus = window
@@ -670,7 +677,7 @@ impl RenderOnce for Tile {
         let frame = div()
             .relative()
             .w_full()
-            .h(theme::settings_tile_height())
+            .h(height)
             .rounded(theme.radius_lg)
             .bg(theme.sidebar)
             .when(choice.disabled, |frame| frame.opacity(0.5))

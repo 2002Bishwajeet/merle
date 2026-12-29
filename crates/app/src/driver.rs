@@ -14,6 +14,7 @@
 //! deliver invitation-update  put the same meeting at another time atop it
 //! deliver invitation-cancel  put that it is cancelled atop it
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
+//! deliver encrypted    put a message encrypted with the key `own-key` gave atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
 //! tab Choir           add a tab of the user's own with that name
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
@@ -35,6 +36,7 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light, dark or dusk
+//! text-size largest   set the text size (smaller, default, larger, large or largest)
 //! language en-XA      show the app in that language (en-XA is the made-up one that finds untranslated texts)
 //! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
@@ -65,7 +67,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
-use engine::{Appearance, MailKey, MailboxRole, Settings, SyncEvent, Uid};
+use engine::{
+    AccountId, Address, Appearance, Identity, LocalDraft, MailKey, MailboxRole, Settings, SyncEvent,
+    TextSize, Uid,
+};
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::component::Theme;
@@ -75,6 +80,7 @@ use gpui_kit::{
     InputEvent as _, KeyUpEvent, Keystroke, Pixels, Point, ScrollDelta, SharedString, Size, Window, point,
     px, size,
 };
+use mail_mime::Draft;
 use mail_pgp::testing::{Subkey, TestKey, day};
 use mail_smime::testing::Ca;
 use mail_store::Store;
@@ -83,7 +89,7 @@ use tempfile::TempDir;
 use crate::assets::Print;
 use crate::gallery::Gallery;
 use crate::mail::{AccountState, Status};
-use crate::openpgp::Keys;
+use crate::openpgp::{Keys, outgoing};
 use crate::profile::{HOME_VARIABLE, Profile};
 use crate::texts::LANGUAGES;
 use crate::{Body, Inbox, Mail, demo, theme};
@@ -300,8 +306,10 @@ enum Command {
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(Appearance),
+    TextSize(TextSize),
     Language(&'static str),
     OwnKey(OwnKey),
+    DeliverEncrypted,
     Status(Status),
     FailingFor(Duration),
     Photo(&'static [u8]),
@@ -356,6 +364,33 @@ fn keep_own_key(own: OwnKey, email: &str, store: &mut Store) -> Result<(), Strin
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// A message `email` writes to itself, encrypted with its own key in `store`.
+fn encrypted(email: &str, store: &mut Store) -> Result<Vec<u8>, String> {
+    let ada = Identity {
+        name: Some("Ada Lovelace".into()),
+        email: email.into(),
+        reply_to: None,
+        signature: String::new(),
+    };
+    let from = Address {
+        name: ada.name.clone(),
+        email: ada.email.clone(),
+    };
+    let draft = Draft {
+        to: vec![from.clone()],
+        subject: "The spare key".into(),
+        text: "It is under the third flowerpot from the left.".into(),
+        ..Draft::new(&ada)
+    };
+    let local = LocalDraft {
+        to: draft.to.clone(),
+        encrypt: true,
+        sign: true,
+        ..LocalDraft::new(1, AccountId(1), from)
+    };
+    outgoing(store, &draft, &local).map_err(|error| format!("deliver: {error}"))
 }
 
 /// `None` for blank lines and `#` comments.
@@ -423,9 +458,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "invitation-update" => Command::Deliver(demo::INVITATION_UPDATE),
             "invitation-cancel" => Command::Deliver(demo::INVITATION_CANCELLED),
             "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
+            "encrypted" => Command::DeliverEncrypted,
             _ => {
                 return Err(format!(
-                    "deliver: expected photos, invitation, invitation-update, invitation-cancel or undownloaded, got {argument:?}"
+                    "deliver: expected photos, invitation, invitation-update, invitation-cancel, undownloaded or encrypted, got {argument:?}"
                 ));
             }
         },
@@ -493,6 +529,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         },
+        "text-size" => Command::TextSize(
+            TextSize::from_key(argument)
+                .ok_or_else(|| format!("text-size: expected a size's key, got {argument:?}"))?,
+        ),
         "language" => match LANGUAGES.iter().find(|language| language.tag == argument) {
             Some(language) => Command::Language(language.tag),
             None => return Err(format!("language: Merle has no texts in {argument:?}")),
@@ -1213,17 +1253,24 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
-            Command::Language(tag) => {
+            Command::DeliverEncrypted => {
                 let mail = self.mail.clone();
-                self.cx
-                    .update(|cx| {
-                        mail.update(cx, |mail, cx| {
-                            mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
-                        })
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let email = mail.accounts().last().map(AccountState::email);
+                        let email = email.ok_or("deliver: seed a demo account first")?;
+                        let raw = encrypted(&email, mail.store_mut())?;
+                        demo::deliver(mail.store_mut(), &raw).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        Ok::<_, String>(())
                     })
-                    .map_err(|error| error.to_string())?;
+                })?;
                 self.cx.run_until_parked();
                 Ok(String::new())
+            }
+            Command::TextSize(size) => self.change_settings(|settings| settings.text_size = size),
+            Command::Language(tag) => {
+                self.change_settings(|settings| settings.language = Some(tag.to_owned()))
             }
             Command::OwnKey(own) => {
                 let mail = self.mail.clone();
@@ -1267,6 +1314,15 @@ impl Driver {
                 ))
             }
         }
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<String, String> {
+        let mail = self.mail.clone();
+        self.cx
+            .update(|cx| mail.update(cx, |mail, cx| mail.change_settings(change, cx)))
+            .map_err(|error| error.to_string())?;
+        self.cx.run_until_parked();
+        Ok(String::new())
     }
 
     /// `spec`, with `row:N` as the message in that row of the list.
