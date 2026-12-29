@@ -2535,7 +2535,7 @@ mod tests {
         let scroll_to = |down: f32, cx: &mut TestAppContext| {
             opened.act(cx, |window, cx| {
                 opened.screen.update(cx, |screen, cx| {
-                    screen.scroll.set_offset(gpui_kit::point(Pixels::ZERO, px(-down)));
+                    screen.scroll.set_offset(gpui_kit::point(Pixels::ZERO, -px(down)));
                     cx.notify();
                 });
                 window.refresh();
