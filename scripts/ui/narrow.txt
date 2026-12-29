@@ -1,5 +1,6 @@
 # The inbox in narrow windows (#254): at 900x700 one pane shows at a time, the list and then the
-# reader over it with Enter, the sidebar an icon rail; the reader's Back returns to the list (#496);
+# reader over it with Enter, the sidebar an icon rail; a new message in its panel over the reader
+# (#683), which F6 goes back to; the reader's Back returns to the list (#496);
 # two rows checked, whose actions stand in the list's header; then the three panes at 1280x800.
 # Light and dark.
 seed 30
@@ -19,6 +20,20 @@ appearance light
 screenshot narrow-reader-900x700-light.png
 appearance dark
 screenshot narrow-reader-900x700-dark.png
+key c
+wait-idle
+expect compose-panel
+expect-label message-body Weekly Digest #42
+screenshot narrow-panel-900x700-dark.png
+appearance light
+screenshot narrow-panel-900x700-light.png
+key f6
+key space
+key f6
+type grace
+key escape
+wait-idle
+expect-gone compose-panel
 click back
 wait-idle
 expect-gone message-body
