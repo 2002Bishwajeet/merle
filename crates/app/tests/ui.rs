@@ -3523,7 +3523,6 @@ async fn a_choice_in_appearance_shows_in_the_mail_beside_it_in_the_same_frame(cx
     click_area(cx, *window, "Appearance");
     let colours = |cx: &mut TestAppContext| cx.update(|cx| (cx.theme().sidebar, cx.theme().primary));
     let near = |height: f32, usual: f32| (height - usual * 0.7).abs() < 1.;
-    // One click, and no more than the frame `mail_picture` draws after it.
     let mut choose = |choice: &'static str| {
         cx.update_window(*window, |_, window, cx| window.click(choice, cx))
             .unwrap();

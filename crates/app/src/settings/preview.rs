@@ -185,8 +185,11 @@ impl MailWindow {
     fn list(&self, gutter: Pixels, window: &Window, cx: &App) -> Div {
         let theme = cx.theme();
         let space = theme::spacing(window, cx);
-        let letters = || LETTERS.iter().flat_map(|(_, letters)| letters.iter());
-        let unread = letters().filter(|letter| letter.unread).count();
+        let unread = LETTERS
+            .iter()
+            .flat_map(|(_, letters)| *letters)
+            .filter(|letter| letter.unread)
+            .count();
         let header = h_flex()
             .flex_none()
             .items_start()
