@@ -106,10 +106,13 @@ pub(crate) fn show_keys(cx: &App) -> bool {
 pub enum SettingsEvent {
     Close,
     AddAccount,
+    ImportMail,
     EditAccount(AccountId),
     /// Do what ends the account's trouble.
     FixAccount(AccountId, Fix),
     AccountRemoved,
+    /// Show the approval card of the send an agent asks for.
+    ReadAgentSend,
 }
 
 /// A settings area: one view each, listed in the sidebar while Settings is open.
@@ -239,6 +242,10 @@ pub struct SettingsScreen {
     widening: Option<agents::Widening>,
     /// Whether the account open in Agents shows its folders, encrypted mail and changes.
     extras_open: bool,
+    /// The activity log in Agents, read off the UI thread.
+    log: agents::Log,
+    /// What `Show how…` shows in Agents, once pressed: the command, or none for this install.
+    connect: Option<Option<SharedString>>,
     category_names: Vec<(Category, Entity<InputState>)>,
     /// The language the names were last written in.
     language: Option<String>,
@@ -332,11 +339,15 @@ impl SettingsScreen {
             allow,
             widening: None,
             extras_open: false,
+            log: agents::Log::default(),
+            connect: None,
             category_names,
             text_size,
             text_size_shown: size,
             about: None,
         };
+        cx.observe(&screen.mail, |this, _, cx| this.follow_log(cx))
+            .detach();
         screen.reload_keys(cx);
         screen
     }
@@ -355,6 +366,9 @@ impl SettingsScreen {
         self.opened = None;
         self.widening = None;
         self.extras_open = false;
+        self.log = agents::Log::default();
+        self.connect = None;
+        self.follow_log(cx);
         self.identity = None;
         self.rule = None;
         self.key_opened = false;
@@ -1110,6 +1124,219 @@ mod tests {
 
     fn label(opened: &Opened, id: &str, cx: &mut TestAppContext) -> Option<String> {
         opened.find(id, cx)?.label().map(str::to_owned)
+    }
+
+    /// A call an agent made, as the log keeps it.
+    fn agent_call(client: &str, arguments: String) -> mail_store::AgentCall {
+        mail_store::AgentCall {
+            at: SystemTime::now(),
+            client: Some(client.into()),
+            grant: None,
+            tool: "search".into(),
+            arguments,
+            outcome: "ok".into(),
+            account: None,
+            draft: None,
+            message_id: None,
+            send: None,
+            uid: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_waiting_message_is_a_strip_that_says_who_asks_and_to_whom(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            crate::agents::ask_for_demo_send(store).unwrap();
+        })
+        .await;
+        opened.show(Area::Agents, cx);
+        assert_eq!(
+            label(&opened, "agents-waiting", cx).as_deref(),
+            Some("my-agent asks to send a message to grace@example.org and 1 other")
+        );
+        assert!(opened.find("agents-read-send", cx).is_some());
+        for id in ["approve-agent-send", "reject-agent-send"] {
+            assert!(opened.find(id, cx).is_none(), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn lately_has_three_lines_and_show_everything_reads_the_log_a_page_at_a_time(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            for n in 0..5000 {
+                let call = agent_call("my-agent", format!(r#"{{"n":{n}}}"#));
+                store.log_agent_call(&call).unwrap();
+            }
+        })
+        .await;
+        opened.show(Area::Agents, cx);
+        let call_number = |at: usize, cx: &mut TestAppContext| {
+            let said = label(&opened, &format!("agent-call-{at}"), cx)?;
+            let (_, number) = said.split_once(r#""n":"#)?;
+            number.split('}').next()?.parse::<usize>().ok()
+        };
+        let shown = |cx: &mut TestAppContext| {
+            let last = (0..=60).take_while(|&at| call_number(at, cx).is_some()).count();
+            (call_number(0, cx), last)
+        };
+        assert_eq!(shown(cx), (Some(4999), 3));
+
+        cx.update_window(opened.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("agents-log-all", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("agent-call-3").is_none(),
+                "read before the click returned, so on the UI thread"
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        opened.act(cx, |_, _| {});
+        let mut pages = vec![shown(cx)];
+        for turn in [
+            "agents-log-older",
+            "agents-log-older",
+            "agents-log-newer",
+            "agents-log-all",
+        ] {
+            opened.click(turn, cx);
+            pages.push(shown(cx));
+        }
+        assert_eq!(
+            pages,
+            [
+                (Some(4999), 50),
+                (Some(4949), 50),
+                (Some(4899), 50),
+                (Some(4949), 50),
+                (Some(4999), 3),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_empty_log_says_so_and_offers_nothing_more(cx: &mut TestAppContext) {
+        let (opened, _) = on_agents(cx, |agents, _| agents.enabled = true).await;
+        assert_eq!(
+            label(&opened, "agents-log-empty", cx).as_deref(),
+            Some("No agent has made a call yet.")
+        );
+        assert!(opened.find("agents-log-all", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn a_log_that_cant_be_read_says_so_and_is_read_again(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            store
+                .log_agent_call(&agent_call("my-agent", "{}".into()))
+                .unwrap();
+        })
+        .await;
+        opened.show(Area::Agents, cx);
+        // A folder where the database was: the next connection to it can't open.
+        let database = crate::Profile::scratch(opened._directory.path()).database;
+        let aside = database.with_extension("aside");
+        std::fs::rename(&database, &aside).unwrap();
+        std::fs::create_dir(&database).unwrap();
+        opened.click("agents-log-all", cx);
+        assert!(opened.find("agents-log-failed", cx).is_some());
+        for id in ["agents-log-empty", "agent-call-0"] {
+            assert!(opened.find(id, cx).is_none(), "{id}");
+        }
+
+        std::fs::remove_dir(&database).unwrap();
+        std::fs::rename(&aside, &database).unwrap();
+        opened.click("agents-log-retry", cx);
+        assert!(opened.find("agent-call-0", cx).is_some());
+        assert!(opened.find("agents-log-failed", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn an_agents_name_and_subjects_are_one_plain_line(cx: &mut TestAppContext) {
+        let name = format!("Evil\nApprove\u{202e} and send{}", "x".repeat(400));
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            store
+                .log_agent_call(&agent_call("my-agent", "{}".into()))
+                .unwrap();
+            let account = store.accounts().unwrap().remove(0);
+            let mut draft = engine::LocalDraft {
+                subject: "Hi\r\n\r\nApprove and send".into(),
+                to: vec![engine::Address {
+                    name: Some("Marek\nDvo\u{159}\u{e1}k".into()),
+                    email: "marek@example.org".into(),
+                }],
+                ..engine::LocalDraft::new(0, account.id, account.identities.default_identity().address())
+            };
+            let send = store
+                .ask_to_send(&mut draft, &name, SystemTime::now())
+                .unwrap()
+                .unwrap();
+            store
+                .log_agent_call(&mail_store::AgentCall {
+                    account: Some(account.id),
+                    draft: Some(draft.id),
+                    send: Some(send),
+                    ..agent_call(&name, "line\none".into())
+                })
+                .unwrap();
+        })
+        .await;
+        opened.show(Area::Agents, cx);
+        let strip = label(&opened, "agents-waiting", cx).unwrap();
+        let line = label(&opened, "agent-call-0", cx).unwrap();
+        for said in [&strip, &line] {
+            assert!(!said.contains(['\n', '\r', '\u{202e}']), "{said:?}");
+            assert!(said.contains("Evil Approve and send"), "{said:?}");
+            assert!(!said.contains(&"x".repeat(40)), "the name is cut: {said:?}");
+        }
+        assert!(line.contains("\u{201c}Hi Approve and send\u{201d}"), "{line:?}");
+        let height = |id: &str, cx: &mut TestAppContext| opened.find(id, cx).unwrap().bounds().size.height;
+        assert_eq!(height("agent-call-0", cx), height("agent-call-1", cx));
+    }
+
+    #[gpui_kit::test]
+    async fn off_the_page_offers_to_let_agents_in_over_an_example_card(cx: &mut TestAppContext) {
+        let (opened, _) = on_agents(cx, |_, _| {}).await;
+        assert_eq!(
+            (
+                label(&opened, "agents-now", cx).as_deref(),
+                label(&opened, "agents-enabled", cx).as_deref(),
+                label(&opened, "agents-sample", cx).as_deref(),
+            ),
+            (
+                Some("Agents can't see your mail."),
+                Some("Let agents in"),
+                Some("An example of the card you approve a message on. Nothing on it works."),
+            )
+        );
+        for id in ["agents-sample-approve", "agents-sample-reject"] {
+            assert_eq!(opened.find(id, cx).unwrap().disabled(), Some(true), "{id}");
+        }
+        assert!(opened.find("approve-agent-send", cx).is_none());
+        opened.click("agents-sample-approve", cx);
+        assert!(!opened.stored(cx).agents.enabled);
+
+        opened.click("agents-enabled", cx);
+        assert!(opened.stored(cx).agents.enabled);
+        assert!(opened.find("agents-sample", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn show_how_gives_the_command_and_copies_it(cx: &mut TestAppContext) {
+        let (opened, _) = on_agents(cx, |agents, _| agents.enabled = true).await;
+        assert!(opened.find("agents-command", cx).is_none());
+        opened.click("agents-connect", cx);
+        let said = label(&opened, "agents-command", cx).unwrap();
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(said.as_str()));
+        assert!(said.ends_with("merle-mcp"), "{said}");
     }
 
     #[gpui_kit::test]

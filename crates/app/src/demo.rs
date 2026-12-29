@@ -2,7 +2,9 @@
 //! newsletters (#12) on top of `count` generated messages, newest first. It has no password, so
 //! it never syncs.
 
+use std::path::Path;
 use std::time::{Duration, SystemTime};
+use std::{fs, io};
 
 use engine::{
     Account, AccountId, Address, CategoryStore as _, Envelope, Filed, Flags, Identities, Identity, Lacking,
@@ -251,6 +253,132 @@ pub const INVITATION_CANCELLED: &[u8] = rehearsal!(
 /// A message for [`announce`]: its header only, as sync lists one before downloading its body.
 pub const UNDOWNLOADED: &[u8] =
     b"From: Grace Hopper <grace@example.org>\r\nTo: demo@example.org\r\nSubject: Minutes from Thursday\r\n\r\n";
+
+/// What Thunderbird would keep: each folder, and for each message its marks (`X-Mozilla-Status`), day in March
+/// 2024, sender, subject and text.
+type Kept = (
+    &'static str,
+    &'static [(&'static str, u8, &'static str, &'static str, &'static str)],
+);
+
+const KEPT: [Kept; 5] = [
+    (
+        "Inbox",
+        &[
+            (
+                "0001",
+                4,
+                "Harbour Office <office@harbour.example>",
+                "Your berth for the season",
+                "Berth 14 is yours from the first of April until the end of September.",
+            ),
+            (
+                "0007",
+                11,
+                "Ada Lovelace <ada@example.org>",
+                "Charts for the crossing",
+                "The new charts arrived. Shall we go through them on Sunday?",
+            ),
+            (
+                "0000",
+                18,
+                "Katherine Johnson <katherine@example.org>",
+                "Tide tables",
+                "High water is at 6:12 and 18:37 all week.",
+            ),
+            (
+                "0009",
+                19,
+                "Prize Desk <winner@prizes.example>",
+                "You won a boat",
+                "Deleted long ago.",
+            ),
+        ],
+    ),
+    (
+        "Sent",
+        &[
+            (
+                "0001",
+                12,
+                "Demo <demo@example.org>",
+                "Re: Charts for the crossing",
+                "Sunday at ten works for me.",
+            ),
+            (
+                "0001",
+                20,
+                "Demo <demo@example.org>",
+                "Mooring lines",
+                "Could you order two more of the twelve metre ones?",
+            ),
+        ],
+    ),
+    (
+        "Sailing club",
+        &[
+            (
+                "0001",
+                6,
+                "Grace Hopper <grace@example.org>",
+                "Winter storage",
+                "The hall is free from November. Tell me by Friday if you want a place.",
+            ),
+            (
+                "0005",
+                21,
+                "Theo <theo@club.example>",
+                "Race on Saturday",
+                "The start is at ten, weather permitting.",
+            ),
+        ],
+    ),
+    (
+        "Sailing club.sbd/Invoices",
+        &[(
+            "0001",
+            27,
+            "Treasurer <treasurer@club.example>",
+            "Invoice for 2024",
+            "Membership for the year: 180 euros.",
+        )],
+    ),
+    ("Drafts", &[]),
+];
+
+/// The HTML newsletter among [`KEPT`], whose picture is on a server.
+const KEPT_NEWSLETTER: &str = "From - Fri Mar 22 08:00:00 2024\nX-Mozilla-Status: 0001\n\
+    From: The Lighthouse <news@lighthouse.example>\nSubject: Lights of the north coast\n\
+    Date: Fri, 22 Mar 2024 08:00:00 +0000\nMessage-ID: <lights@lighthouse.example>\n\
+    Content-Type: text/html; charset=utf-8\n\n\
+    <h1>Lights of the north coast</h1><p>Twelve lighthouses you can visit this summer.</p>\
+    <img src=\"https://lighthouse.example/coast.jpg\" width=\"480\" height=\"240\" alt=\"The coast\">\n\n";
+
+/// Writes the mail of another app to `directory`, as Thunderbird keeps it. One message of its Inbox is
+/// damaged.
+pub fn write_thunderbird(directory: &Path) -> io::Result<()> {
+    for (name, messages) in KEPT {
+        let mut mbox = String::new();
+        for (marks, day, from, subject, text) in messages {
+            let id = subject.replace(' ', "-");
+            mbox += &format!(
+                "From - Mon Mar {day:02} 09:30:00 2024\nX-Mozilla-Status: {marks}\nFrom: {from}\n\
+                 To: Demo <demo@example.org>\nSubject: {subject}\nDate: {day} Mar 2024 09:30:00 +0000\n\
+                 Message-ID: <{id}@kept.example>\n\n{text}\n\n"
+            );
+        }
+        if name == "Inbox" {
+            mbox += "From - Sat Mar 23 09:30:00 2024\nThe disk was full, so only this is left of it.\n\n";
+            mbox += KEPT_NEWSLETTER;
+        }
+        let path = directory.join(name);
+        if let Some(above) = path.parent() {
+            fs::create_dir_all(above)?;
+        }
+        fs::write(path, mbox)?;
+    }
+    Ok(())
+}
 
 /// Puts the raw message `raw` in the Inbox of the last demo account, stored whole, as its newest
 /// message. `None` when there is no demo account.

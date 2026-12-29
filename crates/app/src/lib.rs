@@ -25,7 +25,9 @@ mod format;
 pub mod gallery;
 mod google;
 mod gravatar;
+mod import_dialog;
 mod inbox;
+mod inbox_tabs;
 mod keys;
 mod labels;
 mod later;
@@ -88,11 +90,13 @@ pub fn init(cx: &mut App) {
     }
     theme::init(cx);
     inbox::init(cx);
+    inbox_tabs::init(cx);
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
     account_page::init(cx);
     photo_dialog::init(cx);
+    import_dialog::init(cx);
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
