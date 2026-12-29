@@ -640,6 +640,9 @@ async fn an_empty_inbox_says_so_beside_the_list(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn an_empty_view_says_what_it_is_and_offers_nothing_for_mail_it_does_not_hold(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_with(cx, |store| {
+        store
+            .change_settings(|settings| settings.list_width = 504)
+            .unwrap();
         let account = app::demo::seed(store, GENERATED).unwrap();
         let lists = engine::Mailbox {
             name: "Lists".into(),

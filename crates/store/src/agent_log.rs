@@ -133,10 +133,18 @@ impl Store {
 
     /// The newest `limit` logged calls, newest first.
     pub fn agent_log(&self, limit: usize) -> Result<Vec<AgentCall>> {
+        let calls = self.agent_log_before(None, limit)?;
+        Ok(calls.into_iter().map(|(_, call)| call).collect())
+    }
+
+    /// The newest `limit` calls logged before the one numbered `before`, or of all of them, newest
+    /// first, each with its number.
+    pub fn agent_log_before(&self, before: Option<u64>, limit: usize) -> Result<Vec<(u64, AgentCall)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {LOG_COLUMNS} FROM agent_log l ORDER BY l.id DESC LIMIT ?1"
+            "SELECT {LOG_COLUMNS}, l.id FROM agent_log l WHERE l.id < ?1 ORDER BY l.id DESC LIMIT ?2"
         ))?;
-        let rows = stmt.query_map([limit], logged)?;
+        let before = before.unwrap_or_else(|| i64::MAX.unsigned_abs());
+        let rows = stmt.query_map(params![before, limit], |row| Ok((row.get(12)?, logged(row)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -290,6 +298,25 @@ impl Store {
                 agent_send,
             )
             .optional()?)
+    }
+
+    /// How many sends wait for the user in the app.
+    pub fn agent_sends_waiting(&self) -> Result<usize> {
+        Ok(self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM agent_sends WHERE {WAITS_IN_APP}"),
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Keeps `draft` to wait beside any that already does, which [`Store::ask_to_send`] refuses:
+    /// for the tests of a store that holds several.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn keep_waiting_send(&mut self, draft: &mut LocalDraft, client: &str) -> Result<u64> {
+        let tx = self.write()?;
+        let id = keep_send(&tx, draft, client, SystemTime::now())?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// The id of the oldest send waiting for the user, without its message.
