@@ -668,7 +668,7 @@ impl Mail {
             Ok(sign_in) => sign_in,
             Err(error) => return Task::ready(Err(error.to_string())),
         };
-        crate::launch::url(sign_in.url(), cx);
+        cx.open_url(sign_in.url());
         let cancel = CancelOnDrop(sign_in.canceller());
         let (done, received) = async_channel::bounded(1);
         std::thread::spawn(move || drop(done.try_send(sign_in.finish(oauth::SIGN_IN_TIMEOUT))));
@@ -2327,27 +2327,36 @@ impl Mail {
             .as_ref()
             .is_some_and(|previous| !previous.same_login(&account));
         let checked = account.clone();
-        let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
-            logging_in.await?;
+        let editing = previous.is_some();
+        let keep = move || -> Result<Secret, PasswordError> {
             let secret = login.credential.secret();
-            let keep = move || -> Result<Secret, PasswordError> {
-                passwords.set(&login.account.host, &login.account.username, secret.expose())?;
-                match previous {
-                    Some(previous) if !previous.same_login(&checked) => {
-                        passwords.delete(&previous.host, &previous.username)?;
-                    }
-                    _ => {}
+            passwords.set(&login.account.host, &login.account.username, secret.expose())?;
+            match previous {
+                Some(previous) if !previous.same_login(&checked) => {
+                    passwords.delete(&previous.host, &previous.username)?;
                 }
-                Ok(secret)
-            };
-            tokio::task::spawn_blocking(keep)
+                _ => {}
+            }
+            Ok(secret)
+        };
+        let check = self.runtime.get_or_insert_with(runtime).spawn(logging_in);
+        let cancel = AbortOnDrop(check.abort_handle());
+        cx.spawn(async move |this, cx| {
+            let _cancel = cancel;
+            check.await.map_err(|error| error.to_string())??;
+            let closed = |_| "The window closed.".to_owned();
+            // Leaving through Settings detaches the check, and the account can be removed there.
+            let keeping = this
+                .update(cx, |mail, _| {
+                    (!editing || mail.account(account.id).is_some())
+                        .then(|| mail.runtime.get_or_insert_with(runtime).spawn_blocking(keep))
+                })
+                .map_err(closed)?
+                .ok_or_else(|| "The account was removed.".to_owned())?;
+            let password = keeping
                 .await
                 .map_err(|error| error.to_string())?
-                .map_err(|error| AccountError::from(error.to_string()))
-        });
-        cx.spawn(async move |this, cx| {
-            let password = check.await.map_err(|error| error.to_string())??;
-            let closed = |_| "The window closed.".to_owned();
+                .map_err(|error| error.to_string())?;
             if moved && let Some(worker) = this.update(cx, |mail, _| mail.stop(account.id)).map_err(closed)? {
                 worker.stop().await;
             }
@@ -3184,6 +3193,15 @@ struct CancelOnDrop(oauth::CancelSignIn);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
+    }
+}
+
+/// Ends an account check, before it writes to the keyring, when the task waiting on it is dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -4410,6 +4428,64 @@ pub(crate) mod tests {
                 true
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_cancelled_edit_ends_its_account_check_and_keeps_the_password(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let editing = mail.update(cx, |mail, cx| {
+            mail.profile
+                .passwords
+                .set(&account.host, &account.username, "secret")
+                .unwrap();
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            // Its worker goes, so the check's is the one connection to the server.
+            mail.stop(account.id);
+            mail.runtime = None;
+            server.set_nonblocking(true).unwrap();
+            while server.accept().is_ok() {}
+            server.set_nonblocking(false).unwrap();
+            mail.edit_account(account.id, edited(&account, "ada", "new"), cx)
+        });
+        let (mut checking, _) = server.accept().unwrap();
+        drop(editing);
+        cx.run_until_parked();
+        checking.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let ended = std::io::Read::read_to_end(&mut checking, &mut Vec::new()).map_err(|error| error.kind());
+        let kept = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            exposed(mail.profile.passwords.get(&account.host, "ada").unwrap())
+        });
+        drop(server);
+        assert!(ended.is_ok(), "the check still waits for the server: {ended:?}");
+        assert_eq!(kept, Some("secret".into()));
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_removed_while_its_edit_is_checked_stays_removed(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let (editing, removing) = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "new"));
+            let editing = mail.edit_account(account.id, edited(&account, "ada", "new"), cx);
+            (editing, mail.remove_account(account.id, cx))
+        });
+        removing.await;
+        let edited = editing.await.map_err(|error| error.message);
+        let (accounts, kept) = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            let kept = mail.profile.passwords.get(&account.host, "ada").unwrap();
+            (mail.accounts().len(), exposed(kept))
+        });
+        drop(server);
+        assert_eq!(edited, Err("The account was removed.".into()));
+        assert_eq!((accounts, kept), (0, None));
     }
 
     #[gpui_kit::test]

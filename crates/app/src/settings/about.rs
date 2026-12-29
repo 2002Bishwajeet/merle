@@ -226,7 +226,7 @@ impl SettingsScreen {
                     .child(div().underline().child("source code"))
                     .child(Icon::new(IconName::ExternalLink).size(TextRole::Meta.size())),
             )
-            .on_click(|_, _, cx| crate::launch::url(SOURCE, cx));
+            .on_click(|_, _, cx| cx.open_url(SOURCE));
         // Word by word, so that the text wraps around the link.
         let [before, after] = LICENCE.map(|part| part.split(' ').map(|word| muted_line(word, cx)));
         let copied = self.about.as_ref().is_some_and(|about| about.copied.is_some());

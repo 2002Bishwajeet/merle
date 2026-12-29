@@ -35,16 +35,19 @@ pub fn limit_kept_memory() {
 /// Turns transparent huge pages off for this process, on Linux. Where the system sets them to
 /// `always`, the kernel can make 2 MB resident around a few touched bytes, which added 40 to 50 MB to
 /// some runs (#787). Call beside [`limit_kept_memory`], before other threads start. Programs started
-/// later inherit it, unless [`give_huge_pages_back`] was asked for them.
+/// later inherit it, but not those GPUI starts to open a link or a file.
 pub fn turn_off_huge_pages() -> std::io::Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    set_huge_pages_off(true)?;
+    {
+        set_huge_pages_off(true)?;
+        gpui_linux::before_launch(give_huge_pages_back);
+    }
     Ok(())
 }
 
 /// Has the program `command` starts use huge pages as the system says, not as Merle does.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub(crate) fn give_huge_pages_back(command: &mut std::process::Command) {
+fn give_huge_pages_back(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt as _;
 
     #[allow(unsafe_code)]
@@ -312,15 +315,24 @@ mod tests {
     /// other test. Returns whether this is that process.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fn in_own_process(test: &str) -> bool {
+        in_own_process_with_path(test, None)
+    }
+
+    /// [`in_own_process`], with `path` as that process's `PATH`.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn in_own_process_with_path(test: &str, path: Option<&std::path::Path>) -> bool {
         const CHILD: &str = "MERLE_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
             return true;
         }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([&format!("memory::tests::{test}"), "--exact"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
+            .env(CHILD, "1");
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let output = command.output().unwrap();
         let said = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && said.contains("1 passed"), "{output:?}");
         false
@@ -339,23 +351,30 @@ mod tests {
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
-    fn a_started_program_has_huge_pages_again() {
-        if !in_own_process("a_started_program_has_huge_pages_again") {
+    fn gpui_starts_a_program_with_huge_pages_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("xdg-open");
+        let body = "#!/bin/sh\n/bin/cat /proc/self/status > \"$1.part\" && /bin/mv \"$1.part\" \"$1\"\n";
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !in_own_process_with_path(
+            "gpui_starts_a_program_with_huge_pages_again",
+            Some(directory.path()),
+        ) {
             return;
         }
         turn_off_huge_pages().unwrap();
-        let started = |give_back: bool| {
-            let mut command = std::process::Command::new("cat");
-            command.arg("/proc/self/status");
-            if give_back {
-                give_huge_pages_back(&mut command);
-            }
-            String::from_utf8(command.output().unwrap().stdout).unwrap()
-        };
-        assert_eq!(
-            [huge_pages_line(&started(false)), huge_pages_line(&started(true))],
-            [Some("THP_enabled:\t0"), Some("THP_enabled:\t1")]
-        );
+        let status = std::path::PathBuf::from(std::env::var_os("PATH").unwrap()).join("status");
+        let platform = gpui_linux::linux_platform(gpui_kit::WindowingModes::HEADLESS);
+        platform.open_with_system(&status);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !status.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let status = std::fs::read_to_string(&status).unwrap();
+        assert_eq!(huge_pages_line(&status), Some("THP_enabled:\t1"));
     }
 
     #[gpui_kit::test]
