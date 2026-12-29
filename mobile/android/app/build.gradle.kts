@@ -27,6 +27,9 @@ android {
         }
     }
 
+    // The etchings of the empty mailboxes are the desktop app's own files.
+    sourceSets["main"].assets.directories.add("../../../crates/app/assets/quiet")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

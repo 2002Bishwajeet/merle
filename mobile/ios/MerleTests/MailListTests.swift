@@ -1,0 +1,122 @@
+import Foundation
+import Testing
+
+@testable import Merle
+
+@MainActor
+struct MailListTests {
+    private func list() async -> MailList {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let list = MailList { try Mail(directory: directory, key: Data(repeating: 0x11, count: 32)) }
+        await list.load()
+        return list
+    }
+
+    private func thread(_ list: MailList, from name: String) async throws -> ThreadSummary {
+        await list.show(0)
+        return try #require(list.rows.values.first { $0.person.name.hasPrefix(name) })
+    }
+
+    private func reader(_ list: MailList, from name: String) async throws -> Reader {
+        let reader = Reader(
+            thread: try await thread(list, from: name).id,
+            folder: try #require(list.folder),
+            mail: try #require(list.mail)
+        )
+        await reader.load()
+        #expect(reader.failure == nil)
+        return reader
+    }
+
+    @Test func daysHeadTheirConversations() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let noon = Date(timeIntervalSince1970: 1_800_014_400 - 1_800_014_400.truncatingRemainder(dividingBy: 86_400) + 43_200)
+        let listed = [(1, 0.0), (2, 3_600), (3, 86_400)].map { Listed(id: $0.0, date: noon.addingTimeInterval(-$0.1)) }
+        let lines = MailList.Line.lines(of: listed + [Listed(id: 4, date: nil)], in: calendar)
+        let day = noon.addingTimeInterval(-43_200)
+        #expect(lines.map(\.id) == [.day(day), .thread(1), .thread(2), .day(day.addingTimeInterval(-86_400)), .thread(3), .thread(4)])
+        #expect(lines.map(\.position) == Array(0..<6))
+    }
+
+    @Test func rowsFarFromTheScreenAreLetGo() async throws {
+        let list = await list()
+        #expect(list.phase == .ready)
+        #expect(list.lines.count > 1_000)
+        let first = try await thread(list, from: "Inès")
+        #expect(first.unread && first.encrypted)
+        for position in stride(from: 0, to: 1_000, by: MailList.page) { await list.show(position) }
+        #expect(list.rows[first.id] == nil)
+        #expect(list.rows.count <= 2 * MailList.kept)
+    }
+
+    @Test func anEncryptedEmailOpensCheckedAndIsThenRead() async throws {
+        let list = await list()
+        let before = try #require(list.folder?.unread)
+        let reader = try await reader(list, from: "Inès")
+        let message = try #require(reader.newest)
+        guard case .text(let text) = message.body else {
+            Issue.record("not decrypted: \(message.body)")
+            return
+        }
+        #expect(text.contains("Madame Roy"))
+        #expect(message.protection?.line == "Encrypted · Signed by ines@example.org · Subject not signed")
+        #expect(message.protection?.tone == .unchecked)
+        #expect(message.protection?.key?.state == .checked)
+        await list.refresh(reader.thread)
+        #expect(list.folder?.unread == before - 1)
+        #expect(list.rows[reader.thread]?.unread == false)
+    }
+
+    @Test func aKeyMarkedAsCheckedChangesTheLine() async throws {
+        let list = await list()
+        let reader = try await reader(list, from: "Carol")
+        let protection = try #require(reader.newest?.protection)
+        #expect(protection.reviewKey)
+        await reader.decide(.checked, on: try #require(protection.key))
+        #expect(reader.failure == nil)
+        #expect(reader.newest?.protection?.reviewKey == false)
+        #expect(reader.newest?.protection?.key?.state == .checked)
+    }
+
+    @Test func earlierEmailsAreFoldedUntilAskedFor() async throws {
+        let list = await list()
+        let reader = try await reader(list, from: "Nora")
+        #expect(reader.conversation?.messages.count == 6)
+        #expect(reader.parts.count == 4)
+        #expect(reader.parts[1] == .more(3))
+        reader.showAll()
+        #expect(reader.parts.count == 6)
+    }
+
+    @Test func anArchivedConversationComesBackWithUndo() async throws {
+        let list = await list()
+        let marek = try await thread(list, from: "Marek").id
+        await list.archive(marek)
+        #expect(!list.lines.contains { $0.id == .thread(marek) })
+        await list.undo(try #require(list.toast))
+        #expect(list.toast == nil)
+        #expect(list.lines.contains { $0.id == .thread(marek) })
+    }
+
+    @Test func onlyAddressesOfTheWebAndMailBecomeLinks() {
+        let links = PlainText.linked("See https://example.org/a or file:///etc/passwd").runs.compactMap(\.link)
+        #expect(links == [URL(string: "https://example.org/a")!])
+    }
+
+    @Test func aStoreThatCannotOpenSaysWhy() async {
+        let list = MailList { try Mail(directory: .temporaryDirectory.appending(path: UUID().uuidString), key: Data(count: 5)) }
+        await list.load()
+        guard case .failed(let reason) = list.phase else {
+            Issue.record("the list opened with a short key")
+            return
+        }
+        #expect(!reason.isEmpty)
+    }
+
+    @Test func theKeychainGivesTheSameKeyAgain() throws {
+        let key = try StoreKey.load()
+        #expect(key.count == 32)
+        #expect(try StoreKey.load() == key)
+    }
+}

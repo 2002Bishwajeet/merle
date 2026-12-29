@@ -1,9 +1,89 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Merle</string>
-    <string name="inbox">Inbox</string>
-    <string name="inbox_empty">No mail waiting</string>
+    <string name="undo">Undo</string>
+    <string name="close">Close</string>
+    <string name="today">Today</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="not_built">%1$s isn\'t built yet</string>
+
+    <!-- The list -->
     <string name="cannot_open">Merle can\'t open your mail</string>
+    <string name="search_mail">Search mail</string>
+    <string name="search">Search</string>
+    <string name="compose">Compose</string>
+    <string name="mailboxes">Mailboxes</string>
+    <string name="choose_mailbox">Choose a mailbox</string>
+    <string name="inbox">Inbox</string>
+    <string name="sent">Sent</string>
+    <string name="drafts">Drafts</string>
+    <string name="trash">Trash</string>
+    <string name="archive_folder">Archive</string>
+    <string name="junk">Junk</string>
+    <string name="unread_count">%1$s unread</string>
+    <string name="all_read">All read</string>
+    <string name="updated">%1$s, updated %2$s</string>
     <string name="no_subject">No subject</string>
+    <string name="encrypted_message">Encrypted message</string>
     <string name="unread">Unread</string>
+    <string name="starred">Starred</string>
+    <plurals name="messages">
+        <item quantity="one">%1$d message</item>
+        <item quantity="other">%1$d messages</item>
+    </plurals>
+    <string name="archived">Archived</string>
+    <string name="moved_to_trash">Moved to Trash</string>
+
+    <!-- Empty mailboxes, in the desktop\'s words (crates/app/src/quiet.rs) -->
+    <string name="quiet_inbox">No mail waiting.</string>
+    <string name="quiet_inbox_kept">What you kept is in Archive.</string>
+    <string name="quiet_sent">Nothing in Sent.</string>
+    <string name="quiet_sent_line">A copy of every letter you send is kept here.</string>
+    <string name="quiet_drafts">Nothing half-written.</string>
+    <string name="quiet_drafts_line">Close a letter before sending it and it waits here.</string>
+    <string name="quiet_archive">Nothing filed away.</string>
+    <string name="quiet_archive_line">Archive a letter to keep it here.</string>
+    <string name="quiet_junk">Nothing caught.</string>
+    <string name="quiet_junk_line">Mail that looks like junk lands here for you to check.</string>
+    <string name="quiet_trash">Nothing thrown out.</string>
+    <string name="quiet_trash_line">Deleted mail lands here. You can still move it back.</string>
+    <string name="quiet_other">Nothing in %1$s.</string>
+
+    <!-- The reader -->
+    <string name="back_to">Back to %1$s</string>
+    <string name="star">Star</string>
+    <string name="remove_star">Remove star</string>
+    <string name="archive">Archive</string>
+    <string name="delete">Delete</string>
+    <string name="more">More</string>
+    <string name="mark_unread">Mark as unread</string>
+    <string name="reply">Reply</string>
+    <string name="reply_all">Reply all</string>
+    <plurals name="more_messages">
+        <item quantity="one">%1$d more message</item>
+        <item quantity="other">%1$d more messages</item>
+    </plurals>
+    <string name="date_and_time">%1$s, %2$s</string>
+    <string name="open_message">Open this message</string>
+    <string name="images_blocked">Images blocked</string>
+    <string name="load">Load</string>
+    <string name="load_images">Load images</string>
+    <string name="always_for_sender">Always for this sender</string>
+    <string name="always_load_images">Always load images from this sender</string>
+    <string name="images_encrypted">Images stay blocked in encrypted mail.</string>
+    <string name="images_junk">Images stay blocked in Junk.</string>
+    <string name="not_downloaded">The text isn\'t on this phone yet.</string>
+
+    <!-- How an email is protected -->
+    <string name="protection_title">How this email is protected</string>
+    <string name="show_protection">Show how this email is protected</string>
+    <string name="review_key">Review key</string>
+    <string name="whose_key">Is this %1$s\'s key?</string>
+    <string name="compare_key">Compare it with %1$s on the phone or in person. Never by mail.</string>
+    <string name="key_matches">It matches, mark as checked</string>
+    <string name="key_refused">Don\'t use this key</string>
+    <string name="key_checked">Key checked</string>
+    <string name="key_not_checked">Not checked</string>
+    <string name="key_not_used">Not used</string>
+    <string name="checked_on">Checked on %1$s.</string>
 </resources>
