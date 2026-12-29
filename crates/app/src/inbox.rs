@@ -5464,10 +5464,13 @@ impl Inbox {
                 WINDOW_KEY_CONTEXT,
             )
         });
-        let buttons = match on_threads {
+        let mut buttons = match on_threads {
             true => self.toolbar_buttons(narrow && !self.one_pane, cx),
             false => Vec::new(),
         };
+        if on_threads && !self.lists_marked(cx) {
+            buttons.push(self.render_message_options(cx).into_any_element());
+        }
         let space = cx.theme().spacing_tokens();
         h_flex()
             .id("reader-toolbar")
@@ -5521,7 +5524,7 @@ impl Inbox {
             true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
             false => button("read", IconName::Mail, "Mark unread", &ToggleRead),
         };
-        let mut buttons = vec![
+        vec![
             button("archive", IconName::Archive, "Archive", &Archive).into_any_element(),
             button("delete", IconName::Trash, delete, &Delete).into_any_element(),
             junk.icon_only(true).into_any_element(),
@@ -5530,11 +5533,7 @@ impl Inbox {
             button("move", IconName::FolderInput, "Move", &MoveTo).into_any_element(),
             toolbar_rule(space.xs),
             read.into_any_element(),
-        ];
-        if !self.lists_marked(cx) {
-            buttons.push(self.render_message_options(cx).into_any_element());
-        }
-        buttons
+        ]
     }
 
     /// What else can be done with the message in the reader.

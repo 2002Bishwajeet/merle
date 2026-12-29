@@ -456,7 +456,7 @@ mod tests {
         })
         .await;
         cx.update(|cx| cx.set_global(Printed::default()));
-        for (back, answer, expected) in [(1, "escape", 0), (1, "enter", 1), (0, "enter", 2)] {
+        for (back, answer, expected) in [(1, "cancel", 0), (1, "ok", 1), (0, "ok", 2)] {
             show(&demo, cx, back);
             let before = printed(cx).len();
             demo.press(cx, keys::PRINT);
@@ -464,7 +464,12 @@ mod tests {
                 .update_window(demo.window, |_, window, cx| window.has_active_dialog(cx))
                 .unwrap();
             assert!(asked && printed(cx).len() == before, "message {back} back");
-            demo.press(cx, answer);
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(answer, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
             assert_eq!(printed(cx).len(), expected, "{answer} for message {back} back");
         }
     }
