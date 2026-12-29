@@ -258,7 +258,9 @@ impl Source {
         match laid_out {
             Ok(Some((page, doc, _))) => {
                 let mut part = Part::new(doc, width, above, under);
-                part.flow.height = page.height;
+                if page.truncated {
+                    part.flow.height = page.height;
+                }
                 let note = page
                     .truncated
                     .then(|| Part::new(text_document(TRUNCATED_NOTE, width), width, 0., 0.));
@@ -446,6 +448,9 @@ impl Part {
             let rows = flow.lines[first..].iter().copied().reduce(Span::with);
             texts.extend(rows.map(|rows| (node.id, origin, rows)));
         }
+        // Letters may reach below their line box, and so below the document.
+        let last_lines = flow.lines.iter().filter(|line| line.top < extent.height);
+        flow.height = last_lines.map(|line| line.bottom).fold(extent.height, f32::max);
         let wide = extent.right.max(width);
         Part {
             markers: markers(&doc),
@@ -796,6 +801,16 @@ mod tests {
             pages.len() > 2 && wrong.is_empty(),
             "{} pages, {wrong:?}",
             pages.len()
+        );
+    }
+
+    #[test]
+    fn a_last_line_that_reaches_below_its_box_is_printed() {
+        let body = "<div style=\"font-size:14px;line-height:1\">First<br>Last</div>";
+        let pages = pages(&printed(vec![message("Tight", html(body, Vec::new()))]));
+        assert!(
+            pages.len() == 1 && in_order(&pages[0], &["First", "Last"]),
+            "{pages:?}"
         );
     }
 
