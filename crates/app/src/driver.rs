@@ -15,6 +15,7 @@
 //! deliver invitation-cancel  put that it is cancelled atop it
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
+//! tab Choir           add a tab of the user's own with that name
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! update-ready 0.4.0  show that version as downloaded and ready to install on restart
 //! update-checked      show a check for updates that just found none (or that `failed`)
@@ -258,6 +259,7 @@ enum Command {
     Deliver(&'static [u8]),
     Announce(&'static [u8]),
     Categorise,
+    Tab(String),
     AgentSend,
     UpdateReady(String),
     UpdateChecked {
@@ -391,6 +393,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
         "categorise" => Command::Categorise,
+        "tab" if !argument.is_empty() => Command::Tab(argument.into()),
+        "tab" => return Err("tab: missing name".into()),
         "agent-send" => Command::AgentSend,
         "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
         "update-ready" => return Err("update-ready: missing version".into()),
@@ -924,6 +928,19 @@ impl Driver {
                         Ok::<_, String>(())
                     })
                 })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::Tab(name) => {
+                let mail = self.mail.clone();
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, cx| {
+                            mail.store_mut().add_tab(&name)?;
+                            mail.change_settings(|_| {}, cx)
+                        })
+                    })
+                    .map_err(|error| error.to_string())?;
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
