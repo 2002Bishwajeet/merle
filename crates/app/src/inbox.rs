@@ -3829,7 +3829,7 @@ impl Inbox {
                 this.printing = None;
                 match made {
                     Ok(pages) => print::hand_over(pages, to, window, cx),
-                    Err(error) => print::not_printed(&error, window, cx),
+                    Err(error) => print::not_done(to, &error, window, cx),
                 }
             })
             .ok();
@@ -5667,12 +5667,16 @@ impl Inbox {
         let thread = printable
             .as_ref()
             .is_some_and(|printable| !printable.thread.is_empty());
+        let hint = match printable {
+            Some(_) => "More",
+            None => "More · Select a message first",
+        };
         Button::new("message-options")
             .ghost()
             .size(theme::control_height())
             .icon(Icon::new(IconName::Ellipsis))
             .accessibility_label("More")
-            .hint(Hint::new("More"), cx)
+            .hint(Hint::new(hint), cx)
             .tooltip_placement(Placement::Bottom)
             .disabled(printable.is_none())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

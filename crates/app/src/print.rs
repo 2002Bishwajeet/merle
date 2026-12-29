@@ -198,7 +198,8 @@ fn print(Pages { title, pdf, .. }: Pages, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             if let Err(error) = printing.await {
-                cx.update(|window, cx| not_printed(&error, window, cx)).ok();
+                cx.update(|window, cx| not_done(To::Printer, &error, window, cx))
+                    .ok();
             }
         })
         .detach();
@@ -227,8 +228,17 @@ fn save(Pages { title, pdf, .. }: Pages, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-pub(crate) fn not_printed(error: &str, window: &mut Window, cx: &mut App) {
-    window.push_notification(format!("The message wasn't printed: {error}."), cx);
+/// Says that the pages couldn't be made or handed over.
+pub(crate) fn not_done(to: To, error: &str, window: &mut Window, cx: &mut App) {
+    window.push_notification(failure(to, error), cx);
+}
+
+fn failure(to: To, error: &str) -> String {
+    let done = match to {
+        To::Printer => "printed",
+        To::File => "saved",
+    };
+    format!("The message wasn't {done}: {error}.")
 }
 
 /// The countries that print on Letter; the others print on A4 (CLDR, "paperSize").
@@ -474,6 +484,17 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(printed(cx).len(), expected, "{answer} for message {back} back");
         }
+    }
+
+    #[test]
+    fn a_failure_says_whether_it_was_to_be_printed_or_saved() {
+        assert_eq!(
+            [To::Printer, To::File].map(|to| failure(to, "it isn't downloaded yet")),
+            [
+                "The message wasn't printed: it isn't downloaded yet.",
+                "The message wasn't saved: it isn't downloaded yet."
+            ]
+        );
     }
 
     #[test]

@@ -94,7 +94,7 @@ enum Quote {
 }
 
 /// Each tag and comment in `html`, as the bytes it spans.
-fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(crate) fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
         let start = at + html.get(at..)?.find('<')?;
@@ -110,7 +110,7 @@ fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 }
 
 /// What is between a tag's angle brackets.
-fn inner<'a>(html: &'a str, tag: &Range<usize>) -> &'a str {
+pub(crate) fn inner<'a>(html: &'a str, tag: &Range<usize>) -> &'a str {
     html.get(tag.start + 1..tag.end.saturating_sub(1)).unwrap_or("")
 }
 
@@ -161,7 +161,7 @@ fn tag_end(tag: &str) -> Option<usize> {
     None
 }
 
-fn name_and_attributes(tag: &str) -> (&str, &str) {
+pub(crate) fn name_and_attributes(tag: &str) -> (&str, &str) {
     tag.split_once(|c: char| c.is_ascii_whitespace())
         .unwrap_or((tag, ""))
 }
@@ -191,7 +191,7 @@ fn quote_kind(tag: &str) -> Option<Quote> {
 }
 
 /// The `name=value` pairs of a start tag's attributes; bare names have an empty value.
-fn attributes_of(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+pub(crate) fn attributes_of(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
     std::iter::from_fn(move || {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         if rest.is_empty() {

@@ -9,6 +9,7 @@ mod files;
 mod invitation;
 mod mbox;
 mod parse;
+mod pieces;
 mod quote;
 mod rich;
 mod sanitize;
@@ -31,6 +32,7 @@ pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, cms_content_type, decode_text,
     has_attachment, parse, part_content, pgp_payload, smime_payload, with_part_contents,
 };
+pub use pieces::html_pieces;
 pub use quote::{html_quote_start, text_quote_start};
 pub use rich::{escape_html, markdown_to_html, markdown_to_text};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html, written_text};

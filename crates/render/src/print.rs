@@ -16,7 +16,7 @@ use krilla::metadata::Metadata;
 use krilla::page::PageSettings;
 use krilla::paint::FillRule;
 use krilla::surface::Surface;
-use mail_mime::{SanitizedHtml, escape_html};
+use mail_mime::{SanitizedHtml, escape_html, html_pieces};
 
 use crate::document::text_blocks;
 use crate::pdf::{Fonts, PdfPainter, Runs, line_span};
@@ -32,6 +32,8 @@ const POINTS_PER_PIXEL: f32 = 0.75;
 /// Plain text is laid out this many bytes at a time, so a long one takes no more memory than a
 /// short one.
 const TEXT_PIECE: usize = 32 << 10;
+/// HTML longer than this is laid out about as many bytes at a time, where its layout can be cut.
+const HTML_PIECE: usize = 64 << 10;
 /// White between two messages on a page, in logical pixels.
 const BETWEEN: f32 = 40.;
 /// What must fit under a message's header for it to start on a page with room left, in logical
@@ -44,7 +46,7 @@ const WHOLE_BOX: f32 = 200.;
 const NEAR: f32 = 0.05;
 /// Logical pixels left out at the foot of a page that ends within a message.
 const HAIRLINE: f32 = 0.5;
-const TRUNCATED_NOTE: &str = "This message is too long to print in full. It is cut off here.";
+const TRUNCATED_NOTE: &str = "Part of this message is too long to print and is left out here.";
 
 /// A sheet of paper, in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,7 +178,18 @@ fn sources(message: Printout) -> impl Iterator<Item = Source> {
     };
     let body: Box<dyn Iterator<Item = Source>> = match message.body {
         PrintedBody::Text(text) => Box::new(text_pieces(text).map(PrintedBody::Text).map(body)),
-        html @ PrintedBody::Html { .. } => Box::new(std::iter::once(body(html))),
+        PrintedBody::Html { html, images } => {
+            let mut html = Arc::unwrap_or_clone(html);
+            let whole = std::mem::take(&mut html.html);
+            let pieces = html_pieces(whole, HTML_PIECE).map(move |piece| PrintedBody::Html {
+                html: Arc::new(SanitizedHtml {
+                    html: piece,
+                    ..html.clone()
+                }),
+                images: images.clone(),
+            });
+            Box::new(pieces.map(body))
+        }
     };
     std::iter::once(header).chain(body).chain(attachments)
 }
@@ -368,22 +381,27 @@ impl Flow {
         if full >= self.height - NEAR {
             return Some((slice(self.height.max(start)), self.height));
         }
-        let mut end = full;
-        while let Some(cut) = self
-            .boxes
-            .iter()
-            .filter(|span| span.straddles(end) && span.height() <= page)
-            .min_by(|a, b| a.top.total_cmp(&b.top))
-        {
-            end = cut.top;
-        }
-        let next = |end| {
-            self.lines
+        let above_cut = |spans: &[Span], row| {
+            spans
                 .iter()
-                .filter(|line| line.straddles(end) && line.height() <= page)
-                .map(|line| line.top)
-                .fold(end, f32::min)
+                .filter(|span| span.straddles(row) && span.height() <= page)
+                .map(|span| span.top)
+                .fold(row, f32::min)
         };
+        let next = |end| above_cut(&self.lines, end);
+        let mut end = full;
+        loop {
+            // A line that moves on takes the box beside it along.
+            let moved = next(end);
+            let uncut = match above_cut(&self.boxes, moved) {
+                top if top < moved => top,
+                _ => above_cut(&self.boxes, end),
+            };
+            if uncut >= end {
+                break;
+            }
+            end = uncut;
+        }
         if next(end) <= start + NEAR {
             if !fresh {
                 return None;
@@ -856,6 +874,21 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_beside_a_line_that_moves_on_goes_with_it() {
+        let picture = Span {
+            top: 40.,
+            bottom: 96.,
+        };
+        let flow = Flow {
+            lines: vec![line(0.), line(20.), line(85.), line(180.)],
+            boxes: vec![picture],
+            height: 200.,
+        };
+        let (first, next) = flow.slice(0., f32::NEG_INFINITY, 100., 100.).unwrap();
+        assert_eq!((first.end, next), (picture.top, picture.top));
+    }
+
+    #[test]
     fn a_cut_off_document_ends_where_it_is_cut() {
         let flow = Flow {
             lines: vec![line(0.), line(500.)],
@@ -902,6 +935,27 @@ mod tests {
         };
         let pictures = pdf.objects.values().filter(|object| is_picture(object)).count();
         assert_eq!((requests.served.load(Ordering::SeqCst), pictures), (0, 1));
+    }
+
+    #[test]
+    fn long_html_is_laid_out_a_piece_at_a_time_and_printed_to_its_end() {
+        let paragraph = "It has no pretensions to originate anything. ".repeat(6);
+        let paragraphs: String = (0..3000)
+            .map(|at| format!("<p>part-{at}. {paragraph}</p>"))
+            .collect();
+        let long = message("Long", html(&format!("<div>{paragraphs}</div>"), Vec::new()));
+        let bodies = sources(long.clone()).skip(1);
+        let longest = bodies.map(|source| match source.body {
+            PrintedBody::Html { html, .. } => html.html.len(),
+            PrintedBody::Text(text) => text.len(),
+        });
+        let longest = longest.max().unwrap();
+        assert!(longest < HTML_PIECE + 1024, "a piece of {longest} bytes");
+        let text = pages(&printed(vec![long])).join(" ");
+        let wrong: Vec<usize> = (0..3000)
+            .filter(|at| text.matches(&format!("part-{at}.")).count() != 1)
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
