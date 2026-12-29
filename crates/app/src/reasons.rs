@@ -4,6 +4,7 @@
 use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
 use mail_pgp::Unusable;
+use mail_render::NotUnsubscribed;
 use mail_service::{Stopped, Unprotected};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
@@ -210,6 +211,16 @@ impl Said for mail_store::Error {
     }
 }
 
+impl Said for NotUnsubscribed {
+    fn said(&self) -> String {
+        match self {
+            Self::Refused(status) => text!("unsubscribe.refused", code = status).into(),
+            Self::HostNotFound => text!("unsubscribe.host_not_found").into(),
+            Self::Failed(detail) => detail.clone(),
+        }
+    }
+}
+
 impl Said for NotKept {
     fn said(&self) -> String {
         match self {
@@ -364,7 +375,7 @@ mod tests {
     #[test]
     fn errors_are_told_in_the_language_in_use() {
         let detail = || "refused".to_owned();
-        let errors: [(String, &dyn Said); 12] = [
+        let errors: [(String, &dyn Said); 14] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -374,6 +385,14 @@ mod tests {
             (
                 mail_store::Error::Irreversible.to_string(),
                 &mail_store::Error::Irreversible,
+            ),
+            (
+                NotUnsubscribed::Refused(500).to_string(),
+                &NotUnsubscribed::Refused(500),
+            ),
+            (
+                NotUnsubscribed::HostNotFound.to_string(),
+                &NotUnsubscribed::HostNotFound,
             ),
             (NotKept::Removed.to_string(), &NotKept::Removed),
             (NotKept::LastIdentity.to_string(), &NotKept::LastIdentity),

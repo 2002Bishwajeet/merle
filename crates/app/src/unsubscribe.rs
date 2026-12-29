@@ -76,7 +76,7 @@ fn unsubscribe(
                 .spawn(cx, async move |cx| {
                     let notice = match posting.await {
                         Ok(()) => text!("unsubscribe.done", target = target),
-                        Err(error) => text!("unsubscribe.failed", error = error),
+                        Err(error) => text!("unsubscribe.failed", error = said(error)),
                     };
                     cx.update(|window, cx| window.push_notification(notice, cx)).ok();
                 })

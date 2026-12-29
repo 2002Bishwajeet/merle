@@ -728,7 +728,6 @@ impl Onboarding {
                     .left(left)
                     .top(top)
                     .right(left)
-                    .max_w(theme::welcome_text_width())
                     .child(
                         h_flex()
                             .gap(space.md)
@@ -753,6 +752,7 @@ impl Onboarding {
                         div()
                             .id("welcome-note")
                             .test_support()
+                            .max_w(theme::welcome_text_width())
                             .mt(space.lg)
                             .text_role(TextRole::Lead)
                             .child(match cfg!(target_os = "macos") {

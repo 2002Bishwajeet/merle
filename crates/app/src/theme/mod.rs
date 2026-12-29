@@ -499,7 +499,7 @@ pub fn welcome_inset() -> (Rems, Rems) {
     (rems(96. / REM_SIZE), rems(112. / REM_SIZE))
 }
 
-/// The widest the welcome's text runs.
+/// The widest the welcome's note runs.
 pub fn welcome_text_width() -> Rems {
     rems(560. / REM_SIZE)
 }
@@ -869,8 +869,8 @@ pub fn remote_bar_height() -> Rems {
 /// window. 1280 px, and 808 px in `one_pane`, where the button back to the list is one of them.
 pub fn toolbar_labels_from(one_pane: bool) -> (Rems, Rems) {
     let (window, words) = match one_pane {
-        true => (808., 312.),
-        false => (1280., 272.),
+        true => (808., 345.),
+        false => (1280., 288.),
     };
     (rems(window / REM_SIZE), rems(words / REM_SIZE))
 }

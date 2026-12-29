@@ -26,7 +26,7 @@ pub use build::{
 };
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
-pub use invitation::{Invitation, Moment};
+pub use invitation::{Every, Invitation, Moment, Repeats, Until};
 pub use mbox::{Entry as MboxEntry, Mbox, is_mbox};
 pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, cms_content_type, decode_text,

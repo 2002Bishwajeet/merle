@@ -1170,9 +1170,10 @@ impl Reader {
             if self.markdown.is_none() && !self.markdown_in_flight {
                 self.markdown_in_flight = true;
                 let shown = (self.shown(), self.quoted);
+                let cut = text!("reader.cut");
                 let conversion = cx
                     .background_executor()
-                    .spawn(async move { mail_render::to_markdown(&html.html) });
+                    .spawn(async move { mail_render::to_markdown(&html.html, &cut) });
                 self._markdown = Some(cx.spawn(async move |this, cx| {
                     let markdown = conversion.await;
                     this.update(cx, |this, cx| this.converted(shown, markdown, cx))

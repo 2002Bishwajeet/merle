@@ -11,7 +11,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, SharedString, Window};
 use jiff::tz::TimeZone;
 use mail_mime::display_address;
-use mail_render::{Bytes, PrintedBody, Printout, Sheet};
+use mail_render::{Bytes, PrintedBody, Printout, Sheet, Words};
 use mail_store::StoredMessage;
 
 use crate::attachments::{File, download_dir, sanitize_filename};
@@ -63,7 +63,12 @@ impl Job {
             decrypted |= was_encrypted;
             printout
         });
-        let pdf = mail_render::print(&title, sheet, printouts).map_err(|error| error.to_string())?;
+        let (attachments, cut) = (text!("print.attachments"), text!("print.cut"));
+        let words = Words {
+            attachments: &attachments,
+            cut: &cut,
+        };
+        let pdf = mail_render::print(&title, sheet, words, printouts).map_err(|error| error.to_string())?;
         Ok(Pages {
             title,
             pdf: pdf.into(),

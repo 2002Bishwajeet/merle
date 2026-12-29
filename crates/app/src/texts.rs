@@ -182,6 +182,8 @@ pub(crate) fn speak(chosen: Option<&str>) -> bool {
     if another {
         switch_to(language);
     }
+    // Merle's own start in the system's language, GPUI Kit's in English.
+    gpui_kit::component::set_locale(language.tag);
     another
 }
 
@@ -191,7 +193,6 @@ fn switch_to(language: &Language) {
         lengthen_library();
     }
     *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
-    gpui_kit::component::set_locale(language.tag);
 }
 
 /// The system's language, or English when Merle has no texts in it.
@@ -564,5 +565,13 @@ pub(crate) mod tests {
         assert_eq!(held(), ("ru", own.len(), lacks));
         speak(Some("tlh"));
         assert_eq!(held(), ("en", english.len(), 0));
+    }
+
+    /// Merle's texts start in the system's language, so asking for it changes none of them.
+    #[test]
+    fn the_librarys_texts_are_in_the_systems_language_when_none_is_chosen() {
+        gpui_kit::component::set_locale("de");
+        assert!(!speak(None));
+        assert_eq!(&*gpui_kit::component::locale(), held().tag);
     }
 }

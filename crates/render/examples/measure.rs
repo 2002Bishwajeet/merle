@@ -51,7 +51,7 @@ fn main() {
         .collect();
     warm.sort();
     let started = Instant::now();
-    let markdown = to_markdown(&html.html);
+    let markdown = to_markdown(&html.html, "");
     let markdown_time = started.elapsed();
 
     println!(

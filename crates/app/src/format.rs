@@ -95,7 +95,7 @@ fn short_date(date: Date, this_year: bool) -> String {
 }
 
 /// "8 December", and with the year unless `this_year`.
-fn long_date(date: Date, this_year: bool) -> String {
+pub(crate) fn long_date(date: Date, this_year: bool) -> String {
     let (day, month) = (date.day(), numbered("date.month", date.month()));
     match this_year {
         true => text!("date.long", day = day, month = month),

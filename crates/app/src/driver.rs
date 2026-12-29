@@ -1628,15 +1628,30 @@ mod tests {
         assert!(driver.cx.update(|cx| cx.windows().is_empty()));
     }
 
-    /// A driver over a demo account, without a renderer, so it takes no screenshots.
-    fn demo_driver() -> (Driver, Option<TempDir>) {
+    /// A driver without an account or a renderer, so it takes no screenshots.
+    fn new_driver() -> (Driver, Option<TempDir>) {
         let cx = HeadlessAppContext::with_asset_source(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(crate::AppAssets),
         );
-        let (mut driver, scratch) = start(cx, crate::theme::window_size()).unwrap();
+        start(cx, crate::theme::window_size()).unwrap()
+    }
+
+    /// [`new_driver`] over a demo account.
+    fn demo_driver() -> (Driver, Option<TempDir>) {
+        let (mut driver, scratch) = new_driver();
         play(&mut driver, "seed 30\nwait-idle");
         (driver, scratch)
+    }
+
+    /// Plays `flow` but for its screenshots and its demo account.
+    fn play_flow(driver: &mut Driver, flow: &str) {
+        let steps = flow
+            .lines()
+            .filter(|line| !line.starts_with("screenshot") && !line.starts_with("seed"));
+        for line in steps {
+            play(driver, line);
+        }
     }
 
     fn play(driver: &mut Driver, script: &str) {
@@ -1668,14 +1683,59 @@ mod tests {
         let (mut driver, _scratch) = demo_driver();
         let [english] = play_refused(&mut driver, ["expect-translated"]);
         assert!(english.contains("\"Settings\""), "{english}");
-        let narrow = include_str!("../../../scripts/ui/language-narrow.txt");
-        let steps = narrow
-            .lines()
-            .filter(|line| !line.starts_with("screenshot") && !line.starts_with("seed"));
-        for line in steps {
-            driver
-                .play(line)
-                .unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        play_flow(
+            &mut driver,
+            include_str!("../../../scripts/ui/language-narrow.txt"),
+        );
+    }
+
+    #[test]
+    fn the_first_launch_shows_no_english_in_the_test_language() {
+        let (mut driver, _scratch) = new_driver();
+        play_flow(
+            &mut driver,
+            include_str!("../../../scripts/ui/language-onboarding.txt"),
+        );
+    }
+
+    /// Whether the reader's toolbar shows labels, and all of it is in the window but for the edge of `⋯`.
+    fn toolbar_labels(driver: &mut Driver) -> (bool, bool) {
+        let read = driver.on_window(|window, _| {
+            let options = window.find("message-options").bounds();
+            Ok((
+                window.find("read").bounds().size.width
+                    > theme::control_height().to_pixels(window.rem_size()),
+                options.center().x + options.size.width / 4. <= window.viewport_size().width,
+            ))
+        });
+        read.unwrap()
+    }
+
+    #[test]
+    fn the_toolbars_labels_show_wherever_their_words_fit() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "seed 1\nresize 1280x800\nkey b\nwait 300\ntype tomorrow\nkey enter\nwait 500\nkey #\nwait 500\n\
+             click local/Snoozed\nwait-idle\nkey enter\nwait-idle\nwait 3000\nexpect-label read Mark unread",
+        );
+        assert_eq!(toolbar_labels(&mut driver), (true, true), "Snoozed");
+        play(
+            &mut driver,
+            "click demo2@example.org/Trash\nwait-idle\nkey enter\nwait-idle\nwait 3000\n\
+             expect-label delete Delete forever\nexpect-label read Mark unread",
+        );
+        assert_eq!(toolbar_labels(&mut driver), (false, true), "Trash");
+        play(&mut driver, "resize 808x800\nwait-idle");
+        for place in ["all/Inbox", "local/Snoozed"] {
+            play(
+                &mut driver,
+                &format!(
+                    "click {place}\nwait-idle\nkey enter\nwait-idle\nwait 3000\nexpect-label read Mark unread"
+                ),
+            );
+            assert_eq!(toolbar_labels(&mut driver), (true, true), "{place}");
+            play(&mut driver, "click back\nwait-idle");
         }
     }
 

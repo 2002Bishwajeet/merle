@@ -5,14 +5,14 @@ use std::time::{Duration, SystemTime};
 
 use engine::{AccountId, Address, Attendance, Envelope, Identities, Identity, MessageId};
 use gpui_kit::{Context, SharedString};
-use jiff::civil::{Date, DateTime};
+use jiff::civil::{Date, DateTime, Weekday};
 use jiff::tz::TimeZone;
-use mail_mime::{Invitation, Moment, shown_address};
+use mail_mime::{Every, Invitation, Moment, Repeats, Until, shown_address};
 use mail_store::Meeting;
 
 use crate::mail::Mail;
 use crate::reasons::said;
-use crate::texts::{listed, paragraph};
+use crate::texts::{in_a_row, listed, numbered, paragraph};
 use crate::{compose, format};
 
 /// The answers offered, with what the ids of their buttons name them by.
@@ -131,7 +131,7 @@ impl Card {
             when: starts
                 .as_ref()
                 .map(|starts| when(starts, ends.as_ref(), now, zone).into()),
-            repeats: invitation.repeats.clone().filter(|_| current).map(Into::into),
+            repeats: invitation.repeats.as_ref().filter(|_| current).map(repeats),
             place: place.clone().map(Into::into),
             people: people(invitation),
             cancelled,
@@ -175,6 +175,47 @@ fn people(invitation: &Invitation) -> Option<SharedString> {
         count => Some(plural!("meeting.guests", count)),
     };
     listed(organizer.into_iter().chain(guests))
+}
+
+/// "Every 2 weeks on Monday and Wednesday, until 29 June 2027".
+fn repeats(repeats: &Repeats) -> SharedString {
+    let count = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
+    let name = |day: Weekday| numbered("date.weekday", day.to_monday_one_offset());
+    let every = match &repeats.every {
+        Every::Somehow => text!("repeat.somehow"),
+        &Every::Days(days) => plural!("repeat.days", count(days)),
+        Every::WorkingDay => text!("repeat.working_day"),
+        Every::Weeks(weeks, days) if days.is_empty() => plural!("repeat.weeks", count(*weeks)),
+        Every::Weeks(weeks, days) => {
+            let days: Vec<_> = days.iter().map(|&day| name(day)).collect();
+            plural!("repeat.weeks_on", count(*weeks), days = in_a_row(&days))
+        }
+        &Every::Months(months, None) => plural!("repeat.months", count(months)),
+        &Every::Months(months, Some((nth, day))) => {
+            let weekday = name(day);
+            let day = match nth {
+                1 => text!("repeat.first", weekday = weekday),
+                2 => text!("repeat.second", weekday = weekday),
+                3 => text!("repeat.third", weekday = weekday),
+                4 => text!("repeat.fourth", weekday = weekday),
+                5 => text!("repeat.fifth", weekday = weekday),
+                _ => text!("repeat.last", weekday = weekday),
+            };
+            plural!("repeat.months_on", count(months), day = day)
+        }
+        &Every::Years(years) => plural!("repeat.years", count(years)),
+    };
+    match repeats.until {
+        None => every,
+        Some(Until::Times(times)) => plural!("repeat.times", count(times), repeat = every),
+        Some(Until::Day(day)) => {
+            text!(
+                "repeat.until",
+                repeat = every,
+                date = format::long_date(day, false)
+            )
+        }
+    }
 }
 
 fn address_of(person: &Address) -> String {
@@ -275,6 +316,7 @@ mod tests {
     use mail_store::MeetingChange;
 
     use super::*;
+    use crate::texts::tests::in_the_test_language;
 
     const GOOGLE: &[u8] = include_bytes!("../../mime/tests/corpus/34-invitation-google.eml");
     const OUTLOOK: &[u8] = include_bytes!("../../mime/tests/corpus/35-invitation-outlook.eml");
@@ -337,6 +379,49 @@ mod tests {
                 Some("Every 2 weeks on Monday and Wednesday, until 29 June 2027")
             )
         );
+    }
+
+    #[test]
+    fn a_repeat_is_said_in_words() {
+        use Weekday::{Friday, Monday, Saturday, Tuesday, Wednesday};
+
+        let until = |year, month, day| Some(Until::Day(jiff::civil::date(year, month, day)));
+        let said = |every, until| repeats(&Repeats { every, until });
+        for (every, until, words) in [
+            (Every::Days(1), None, "Every day"),
+            (Every::Days(1), Some(Until::Times(5)), "Every day, 5 times"),
+            (Every::Days(2), Some(Until::Times(1)), "Every 2 days, once"),
+            (Every::Weeks(1, Vec::new()), None, "Every week"),
+            (Every::WorkingDay, None, "Every weekday"),
+            (
+                Every::Weeks(3, vec![Monday, Wednesday, Saturday]),
+                until(2027, 3, 3),
+                "Every 3 weeks on Monday, Wednesday and Saturday, until 3 March 2027",
+            ),
+            (
+                Every::Weeks(1, vec![Monday, Friday]),
+                None,
+                "Every week on Monday and Friday",
+            ),
+            (Every::Somehow, None, "Repeats"),
+            (
+                Every::Months(1, Some((2, Tuesday))),
+                None,
+                "Every month on the second Tuesday",
+            ),
+            (
+                Every::Months(1, Some((-1, Friday))),
+                None,
+                "Every month on the last Friday",
+            ),
+            (Every::Months(6, None), None, "Every 6 months"),
+            (Every::Years(1), None, "Every year"),
+        ] {
+            assert_eq!(said(every, until), words);
+        }
+        in_the_test_language();
+        let long = said(Every::Weeks(1, vec![Monday, Friday]), until(2027, 3, 3));
+        assert!(long.starts_with('[') && !long.contains("Monday"), "{long}");
     }
 
     #[test]
