@@ -2,7 +2,6 @@
 //! into folders of its own, off the UI thread.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,7 +77,7 @@ enum Step {
         found_nothing: bool,
     },
     Looking(Work),
-    Found(Rc<FoundMail>),
+    Found(Arc<FoundMail>),
     Importing {
         all: usize,
         work: Work,
@@ -144,7 +143,7 @@ impl ImportDialog {
             |mail, progress, cx| mail.find_mail(paths, progress, cx),
             |this, found, _| {
                 this.step = match found {
-                    Some(found) if found.messages() > 0 => Step::Found(Rc::new(found)),
+                    Some(found) if found.messages() > 0 => Step::Found(Arc::new(found)),
                     found => Step::Choosing {
                         found_nothing: found.is_some(),
                     },
@@ -161,7 +160,7 @@ impl ImportDialog {
         let Step::Found(found) = &self.step else {
             return;
         };
-        let (all, found) = (found.messages(), FoundMail::clone(found));
+        let (all, found) = (found.messages(), found.clone());
         let work = Self::run(
             |mail, progress, cx| mail.import_mail(found, progress, cx),
             |this, report, cx| {
@@ -230,7 +229,7 @@ impl ImportDialog {
             .child(h_flex().gap(space.sm).child(files).child(folder))
     }
 
-    fn render_found(&self, found: &Rc<FoundMail>, cx: &Context<Self>) -> Div {
+    fn render_found(&self, found: &Arc<FoundMail>, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let title = SharedString::from(format!(
@@ -320,10 +319,8 @@ impl ImportDialog {
             (false, added) => format!("Imported {}", messages(added)),
         };
         let there = (report.there > 0).then(|| {
-            let line = match report.there {
-                1 => "1 message was imported before".to_owned(),
-                there => format!("{} messages were imported before", grouped_digits(there)),
-            };
+            let were = if report.there == 1 { "was" } else { "were" };
+            let line = format!("{} {were} imported before", messages(report.there));
             status("import-there", line, cx)
         });
         let skipped = (report.skipped > 0).then(|| {

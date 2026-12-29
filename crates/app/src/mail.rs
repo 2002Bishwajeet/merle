@@ -955,7 +955,7 @@ impl Mail {
     /// Imports `found` on a store connection of its own. Call [`Mail::imported`] once it is done.
     pub(crate) fn import_mail(
         &self,
-        found: FoundMail,
+        found: Arc<FoundMail>,
         progress: Arc<ImportProgress>,
         cx: &App,
     ) -> Task<Result<ImportReport, String>> {

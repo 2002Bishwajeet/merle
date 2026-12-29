@@ -400,7 +400,7 @@ impl Source {
     /// Reads the messages one after another for `reach`, until it breaks off, those that were deleted left
     /// out.
     fn each(&self, mut reach: impl FnMut(Reached) -> ControlFlow<()>) {
-        let stopped = match self.kind {
+        let _ = match self.kind {
             Kind::Mbox => self.each_in_mbox(&mut reach),
             Kind::Maildir => ["cur", "new"]
                 .iter()
@@ -408,8 +408,6 @@ impl Source {
             Kind::Eml if self.path.is_dir() => each_file(&self.path, &mut reach, is_eml, |_| None),
             Kind::Eml => one_file(&self.path, None, &mut reach),
         };
-        // Whoever breaks off knows that it did.
-        let _ = stopped;
     }
 
     fn each_in_mbox(&self, reach: &mut impl FnMut(Reached) -> ControlFlow<()>) -> ControlFlow<()> {
