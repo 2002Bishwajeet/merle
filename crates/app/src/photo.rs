@@ -13,7 +13,10 @@ use crate::attachments::render_image;
 use crate::reasons::said;
 use crate::thumbnail::thumbnail_within;
 
-pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
+pub(crate) fn not_a_picture() -> String {
+    text!("photo.not_a_picture").into()
+}
+
 /// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::settings_photo`]) at 2x.
 pub(crate) const SIDE: u32 = 176;
 /// The side of what is kept of a Gravatar, which is only drawn as a [`crate::theme::accounts::settings_avatar`].
@@ -83,16 +86,13 @@ impl Picture {
     /// The picture at `path`, or why it can't be a photo. Reads and decodes it: call it off the UI
     /// thread.
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let unread = |error: std::io::Error| format!("That file can't be read: {error}");
+        let unread = |error: std::io::Error| text!("photo.unread", error = error);
         let file = fs::metadata(path).map_err(unread)?;
         if !file.is_file() {
-            return Err(NOT_A_PICTURE.into());
+            return Err(not_a_picture());
         }
         if file.len() > MAX_FILE {
-            return Err(format!(
-                "That file is over {} MB. Choose a smaller one.",
-                MAX_FILE >> 20
-            ));
+            return Err(text!("photo.file_too_large", megabytes = MAX_FILE >> 20).into());
         }
         Self::decode(BufReader::new(File::open(path).map_err(unread)?))
     }
@@ -106,19 +106,16 @@ impl Picture {
             reader.format(),
             Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
         ) {
-            return Err(NOT_A_PICTURE.into());
+            return Err(not_a_picture());
         }
-        let (width, height) = reader.into_dimensions().map_err(|_| NOT_A_PICTURE)?;
+        let (width, height) = reader.into_dimensions().map_err(|_| not_a_picture())?;
         let (short, long) = (width.min(height), width.max(height));
         if long > MAX_SIDE {
-            return Err(format!(
-                "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
-            ));
+            return Err(text!("photo.image_too_large", pixels = MAX_SIDE).into());
         }
         source.seek(SeekFrom::Start(0)).map_err(said)?;
         let fits = (PLACED_SIDE * long).div_ceil(short.max(1)).min(PLACED_MAX);
-        let image = thumbnail_within(DECODE_BUDGET, source, fits)
-            .ok_or("That image is damaged or too large to open. Choose another one.")?;
+        let image = thumbnail_within(DECODE_BUDGET, source, fits).ok_or_else(|| text!("photo.damaged"))?;
         Ok(Self {
             shown: Photo::of(image.clone()),
             image,
@@ -339,15 +336,16 @@ mod tests {
             Picture::open(huge.path()),
             Picture::open(folder.path()),
         ];
+        let not_a_picture = "That file isn't a picture Merle can open.";
         assert_eq!(
             refused.map(|refused| refused.err().unwrap()),
             [
-                NOT_A_PICTURE,
-                NOT_A_PICTURE,
+                not_a_picture,
+                not_a_picture,
                 "That image is damaged or too large to open. Choose another one.",
                 "That image is over 16384 pixels wide or tall. Choose a smaller one.",
                 "That file is over 20 MB. Choose a smaller one.",
-                NOT_A_PICTURE,
+                not_a_picture,
             ]
         );
     }

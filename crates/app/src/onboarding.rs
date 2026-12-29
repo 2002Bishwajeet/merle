@@ -94,11 +94,11 @@ enum SealChoice {
 impl SealChoice {
     const ALL: [Self; 3] = [Self::Create, Self::Import, Self::Skip];
 
-    fn button_label(self) -> &'static str {
+    fn button_label(self) -> SharedString {
         match self {
-            Self::Create => "Create my key",
-            Self::Import => "Choose key file…",
-            Self::Skip => "Skip for now",
+            Self::Create => text!("seal.create"),
+            Self::Import => text!("seal.choose_file"),
+            Self::Skip => text!("seal.skip"),
         }
     }
 
@@ -533,7 +533,7 @@ impl Onboarding {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(text!("dialog.choose")),
         });
         self.seal.choosing = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = picked
@@ -559,7 +559,7 @@ impl Onboarding {
                 let passphrase = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
-                        .placeholder("Empty if it has none")
+                        .placeholder(text!("keys.empty_if_none"))
                 });
                 passphrase.update(cx, |passphrase, cx| passphrase.focus(window, cx));
                 self._subscriptions.push(cx.subscribe_in(
@@ -579,12 +579,9 @@ impl Onboarding {
                 self.seal.error = None;
             }
             Ok(_) => {
-                self.seal.error = Some(
-                    "That file holds no secret key. Choose the .asc file you exported your secret key to."
-                        .into(),
-                );
+                self.seal.error = Some(text!("seal.no_secret_key"));
             }
-            Err(error) => self.seal.error = Some(format!("Couldn't read the file: {error}.").into()),
+            Err(error) => self.seal.error = Some(text!("smime.file_unread", error = error)),
         }
         cx.notify();
     }
@@ -629,13 +626,9 @@ impl Onboarding {
                 self.seal.import = None;
                 self.pick(SealChoice::Create, cx);
                 self.seal.error = Some(if usable(&key, PublicKey::signs_for) {
-                    "That key can sign your mail but can't encrypt, so replies can't come back sealed. Merle \
-                     keeps it. Create a new key, or import another."
-                        .into()
+                    text!("seal.cant_encrypt")
                 } else {
-                    "That key can't be used for new mail: it has expired, was revoked or can't sign or \
-                     encrypt. Merle keeps it to open your old mail. Create a new key, or import another."
-                        .into()
+                    text!("seal.cant_use")
                 });
                 self.seal.choices.focus(window, cx);
             }
@@ -688,15 +681,6 @@ fn has_room_for_art(window: &Window) -> bool {
     window.viewport_size().width >= theme::step_art_below().to_pixels(window.rem_size())
 }
 
-/// "this Mac" on macOS, "this computer" elsewhere.
-fn this_computer() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "this Mac"
-    } else {
-        "this computer"
-    }
-}
-
 impl Onboarding {
     fn render_welcome(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -706,9 +690,9 @@ impl Onboarding {
         let viewport = window.viewport_size();
         let ink = theme::welcome_art_opacity(window.rem_size());
         let return_key = if cfg!(target_os = "macos") {
-            "Return"
+            text!("welcome.return_key")
         } else {
-            "Enter"
+            text!("welcome.enter_key")
         };
         div()
             .id("welcome")
@@ -762,8 +746,8 @@ impl Onboarding {
                             .test_support()
                             .mt(space.xxl)
                             .text_role(TextRole::Display)
-                            .child(div().child("Open code."))
-                            .child(div().child("Sealed letters.")),
+                            .child(div().child(text!("welcome.open_code")))
+                            .child(div().child(text!("welcome.sealed_letters"))),
                     )
                     .child(
                         div()
@@ -771,18 +755,17 @@ impl Onboarding {
                             .test_support()
                             .mt(space.lg)
                             .text_role(TextRole::Lead)
-                            .child(format!(
-                                "All your mail in one fast inbox, encrypted on {}. Agents read it only where \
-                                 you let them.",
-                                this_computer()
-                            )),
+                            .child(match cfg!(target_os = "macos") {
+                                true => text!("welcome.note_mac"),
+                                false => text!("welcome.note"),
+                            }),
                     )
                     .child(
                         h_flex()
                             .mt(space.xxl)
                             .gap(space.lg)
                             .child(
-                                step_button("welcome-get-started", "Get started")
+                                step_button("welcome-get-started", text!("welcome.start"))
                                     .track_focus(&self.welcome)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.get_started(window, cx)),
@@ -793,7 +776,7 @@ impl Onboarding {
                                     .gap(space.sm)
                                     .text_role(TextRole::Chrome)
                                     .text_color(theme.muted_foreground)
-                                    .child("or press")
+                                    .child(text!("welcome.or_press"))
                                     .child(Kbd::label(return_key)),
                             ),
                     ),
@@ -805,7 +788,7 @@ impl Onboarding {
     fn progress(step: Step, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let segment = theme::step_segment_size();
-        let label = format!("Step {} of {STEPS}", step.number());
+        let label = text!("welcome.step", number = step.number(), total = STEPS);
         h_flex()
             .id("onboarding-progress")
             .test_support()
@@ -838,23 +821,18 @@ impl Onboarding {
                 .child(error)
         });
         if let Some(ready) = &self.seal.ready {
-            let kept = ready.already_kept.then(|| {
-                SharedString::from(format!(
-                    "Merle already had one for {email}, so mail from it uses that key."
-                ))
-            });
+            let kept = ready
+                .already_kept
+                .then(|| text!("seal.already_kept", email = email));
             let sent = match ready.for_owner {
-                true => "Mail you send now carries your public key, so replies can come back sealed.".into(),
-                false => format!(
-                    "This key isn't for {email}, so mail from there won't carry it. Settings \u{203a} \
-                     Encryption can make one that is."
-                ),
+                true => text!("seal.mail_carries_key"),
+                false => text!("seal.not_for_address", email = email),
             };
             return v_flex()
                 .id("seal-ready")
                 .test_support()
                 .gap(space.xl)
-                .child(step_heading("Your key is ready", kept, cx))
+                .child(step_heading(text!("seal.ready"), kept, cx))
                 .child(
                     v_flex()
                         .id("seal-fingerprint")
@@ -875,10 +853,10 @@ impl Onboarding {
                                 .aria_label(sent.clone())
                                 .child(muted_line(sent, cx)),
                         )
-                        .child(muted_line("Back it up any time from Settings › Encryption.", cx)),
+                        .child(muted_line(text!("seal.back_it_up"), cx)),
                 )
                 .child(
-                    step_button("seal-continue", "Continue")
+                    step_button("seal-continue", text!("setup.continue"))
                         .track_focus(&self.button)
                         .on_click(cx.listener(|this, _, window, cx| this.seal_go(window, cx))),
                 )
@@ -888,23 +866,19 @@ impl Onboarding {
         let cards = [
             (
                 SealChoice::Create,
-                "Create a key for me",
-                SharedString::from(format!("Recommended. Ready in a second, for {email}.")),
+                text!("seal.create_card"),
+                text!("seal.create_line", email = email),
             ),
             (
                 SealChoice::Import,
-                "Use a key I already have",
-                "Import an .asc file.".into(),
+                text!("seal.import_card"),
+                text!("seal.import_line"),
             ),
-            (
-                SealChoice::Skip,
-                "Not now",
-                "Mail stays readable as usual. Settings › Encryption has this later.".into(),
-            ),
+            (SealChoice::Skip, text!("seal.skip_card"), text!("seal.skip_line")),
         ];
         let keyboard_focus = self.seal.choices.is_focused(window) && window.last_input_was_keyboard();
         let label = match &self.seal.import {
-            Some(_) => "Import key",
+            Some(_) => text!("seal.import"),
             None => self.seal.choice.button_label(),
         };
         v_flex()
@@ -912,22 +886,18 @@ impl Onboarding {
             .test_support()
             .gap(space.xl)
             .child(step_heading(
-                "Seal your letters",
-                Some(
-                    format!(
-                        "With an OpenPGP key, people can send you mail only you can read, and your mail \
-                         carries a signature they can check. Its secret half never leaves {}.",
-                        this_computer()
-                    )
-                    .into(),
-                ),
+                text!("seal.title"),
+                Some(match cfg!(target_os = "macos") {
+                    true => text!("seal.note_mac"),
+                    false => text!("seal.note"),
+                }),
                 cx,
             ))
             .child(
                 v_flex()
                     .id("seal-choices")
                     .role(Role::RadioGroup)
-                    .aria_label("Seal your letters")
+                    .aria_label(text!("seal.title"))
                     .track_focus(&self.seal.choices)
                     .on_key_down(cx.listener(Self::on_choices_key))
                     .gap(space.sm)
@@ -937,7 +907,7 @@ impl Onboarding {
                             .id(choice.id())
                             .test_support()
                             .role(Role::RadioButton)
-                            .aria_label(title)
+                            .aria_label(title.clone())
                             .aria_toggled(if chosen { Toggled::True } else { Toggled::False })
                             .gap(space.xxs)
                             .p(space.lg)
@@ -963,7 +933,7 @@ impl Onboarding {
             .when_some(self.seal.import.as_ref(), |seal, import| {
                 seal.child(
                     v_form().child(
-                        field().label("Passphrase").child(
+                        field().label(text!("seal.passphrase")).child(
                             div()
                                 .id("seal-passphrase")
                                 .test_support()
@@ -1072,7 +1042,7 @@ impl Onboarding {
                                     .ghost()
                                     .ml(-space.md)
                                     .icon(IconName::ChevronLeft)
-                                    .label("Back")
+                                    .label(text!("welcome.back"))
                                     .when(!self.can_go_back(cx), |back| back.invisible().disabled(true))
                                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                             )
@@ -1171,7 +1141,7 @@ impl FirstSync {
         else {
             return (None, String::new());
         };
-        first_sync(state, SyncProgress::first_line, "Up to date")
+        first_sync(state, SyncProgress::first_line, &text!("accounts.up_to_date"))
     }
 
     fn save(&self, change: impl FnOnce(&mut engine::Settings), cx: &mut Context<Self>) {
@@ -1180,7 +1150,7 @@ impl FirstSync {
         }
     }
 
-    fn swatch(&self, appearance: Appearance, label: &'static str, cx: &Context<Self>) -> Button {
+    fn swatch(&self, appearance: Appearance, label: SharedString, cx: &Context<Self>) -> Button {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let settings = self.mail.read(cx).settings();
@@ -1234,7 +1204,7 @@ impl FirstSync {
         Button::new(format!("first-sync-appearance-{}", appearance.key()))
             .ghost()
             .selected(chosen)
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
             .flex_1()
             .h_auto()
             .p_0()
@@ -1265,26 +1235,26 @@ impl Render for FirstSync {
         let space = theme.spacing_tokens();
         let (bar, line) = self.progress(cx);
         let density = self.mail.read(cx).settings().density;
-        let section = |title: &'static str| {
+        let section = |title: SharedString| {
             v_flex()
                 .gap(space.sm)
                 .child(div().text_role(TextRole::Label).child(title))
         };
         let densities = [
-            (Density::Comfortable, "Comfortable"),
-            (Density::Compact, "Compact"),
+            (Density::Comfortable, text!("appearance.comfortable")),
+            (Density::Compact, text!("appearance.compact")),
         ];
         v_flex()
             .id("first-sync")
             .test_support()
             .w_full()
             .gap(space.xl)
-            .child(step_heading("Getting your mail", None, cx))
+            .child(step_heading(text!("first_sync.title"), None, cx))
             .child(
                 v_flex()
                     .gap(space.sm)
                     .child(div().h(theme::first_sync_bar_height()).children(bar.map(|bar| {
-                        bar.progress("first-sync-bar", "Getting your mail")
+                        bar.progress("first-sync-bar", text!("first_sync.title"))
                             .with_size(theme::first_sync_bar_height())
                     })))
                     .child(
@@ -1299,23 +1269,23 @@ impl Render for FirstSync {
                     ),
             )
             .child(
-                section("Appearance").child(
+                section(text!("appearance.title")).child(
                     h_flex()
                         .gap(space.sm)
-                        .child(self.swatch(Appearance::Light, "Light", cx))
-                        .child(self.swatch(Appearance::Dark, "Dark", cx))
-                        .child(self.swatch(Appearance::System, "System", cx)),
+                        .child(self.swatch(Appearance::Light, text!("appearance.light"), cx))
+                        .child(self.swatch(Appearance::Dark, text!("appearance.dark"), cx))
+                        .child(self.swatch(Appearance::System, text!("appearance.system"), cx)),
                 ),
             )
             .child(
-                section("Density").child(
+                section(text!("first_sync.density")).child(
                     ButtonGroup::new("first-sync-density")
                         .outline()
                         .w_full()
                         .children(densities.map(|(value, label)| {
                             segment(
                                 format!("first-sync-density-{}", value.key()),
-                                label.into(),
+                                label,
                                 value == density,
                                 cx,
                             )
@@ -1330,7 +1300,7 @@ impl Render for FirstSync {
             )
             .child(
                 h_flex().child(
-                    step_button("first-sync-continue", "Open inbox")
+                    step_button("first-sync-continue", text!("account_page.open_inbox"))
                         .track_focus(&self.button)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(FirstSyncEvent::Continue))),
                 ),

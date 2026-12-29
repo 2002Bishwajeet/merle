@@ -1,8 +1,10 @@
 use engine::Address;
 
+use crate::texts::listed;
+
 pub(crate) fn sender(from: Option<&Address>) -> String {
     from.map_or_else(
-        || "(no sender)".to_owned(),
+        || text!("message.no_sender").into(),
         |from| {
             from.name
                 .clone()
@@ -15,26 +17,22 @@ pub(crate) fn sender(from: Option<&Address>) -> String {
 /// Everyone a message goes to, by name where they have one: "Ada Lovelace, bob@example.org", or
 /// `none` when it goes to nobody.
 pub(crate) fn recipients<'a>(to: impl IntoIterator<Item = &'a Address>, none: &str) -> String {
-    let names: Vec<String> = to.into_iter().map(|address| sender(Some(address))).collect();
-    match names.is_empty() {
-        true => none.to_owned(),
-        false => names.join(", "),
-    }
+    let names = to.into_iter().map(|address| sender(Some(address)).into());
+    listed(names).map_or_else(|| none.to_owned(), Into::into)
 }
 
 /// Who a message went to, as the reader says under the sender: "to me", or "to Ada, me" with the
 /// user's own address, `own`, as "me".
 pub(crate) fn addressees<'a>(to: impl IntoIterator<Item = &'a Address>, own: &str) -> String {
-    let names: Vec<String> = to
+    let names = to
         .into_iter()
         .map(|address| match address.email.eq_ignore_ascii_case(own) {
-            true => "me".to_owned(),
-            false => sender(Some(address)),
-        })
-        .collect();
-    match names.is_empty() {
-        true => "to nobody".to_owned(),
-        false => format!("to {}", names.join(", ")),
+            true => text!("message.me"),
+            false => sender(Some(address)).into(),
+        });
+    match listed(names) {
+        None => text!("message.to_nobody").into(),
+        Some(names) => text!("message.to", names = names).into(),
     }
 }
 

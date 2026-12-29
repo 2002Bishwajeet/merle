@@ -83,7 +83,7 @@ impl RenderOnce for LoadingRows {
         v_flex()
             .id("loading-rows")
             .test_support()
-            .aria_label("Loading messages")
+            .aria_label(text!("list.loading"))
             .size_full()
             .px(theme::list_gutter())
             .overflow_hidden()

@@ -237,7 +237,7 @@ impl RecipientInput {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let label = address.name.clone().unwrap_or_else(|| address.email.clone());
-        let remove = format!("Remove {}", address.email);
+        let remove = text!("recipient.remove", address = address.email);
         h_flex()
             .flex_none()
             .gap(space.xs)
@@ -317,7 +317,7 @@ impl RecipientInput {
                     .px(space.sm)
                     .text_role(TextRole::Meta)
                     .text_color(theme.muted_foreground)
-                    .child("Shift+Delete stops suggesting the highlighted address."),
+                    .child(text!("recipient.forget")),
             )
     }
 }

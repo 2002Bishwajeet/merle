@@ -190,8 +190,10 @@ async fn serve(name: &str, requests: &Sender<Request>) {
 /// The tray icon and the menu items whose checkmarks follow the settings.
 pub(super) struct Tray {
     icon: TrayIcon,
+    open: MenuItem,
     quiet: CheckMenuItem,
     keep_running: CheckMenuItem,
+    quit: MenuItem,
     /// The settings as last shown, for the menu handler to negate: it can't reach [`Desktop`].
     switches: Arc<Switches>,
 }
@@ -204,15 +206,17 @@ struct Switches {
 
 impl Tray {
     fn new(switches: Arc<Switches>) -> Result<Tray, String> {
-        let quiet = CheckMenuItem::with_id(QUIET, "Do not disturb", true, false, None);
-        let keep_running = CheckMenuItem::with_id(KEEP_RUNNING, "Keep running when closed", true, true, None);
+        let open = MenuItem::with_id(OPEN, "", true, None);
+        let quiet = CheckMenuItem::with_id(QUIET, "", true, false, None);
+        let keep_running = CheckMenuItem::with_id(KEEP_RUNNING, "", true, true, None);
+        let quit = MenuItem::with_id(QUIT, "", true, None);
         let menu = Menu::with_items(&[
-            &MenuItem::with_id(OPEN, "Open Merle", true, None),
+            &open,
             &PredefinedMenuItem::separator(),
             &quiet,
             &keep_running,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(QUIT, "Quit", true, None),
+            &quit,
         ])
         .map_err(|error| error.to_string())?;
         let image = image::load_from_memory_with_format(TRAY_ICON, image::ImageFormat::Png)
@@ -229,8 +233,10 @@ impl Tray {
             .map_err(|error| error.to_string())?;
         Ok(Tray {
             icon,
+            open,
             quiet,
             keep_running,
+            quit,
             switches,
         })
     }
@@ -240,6 +246,10 @@ impl Tray {
         self.switches
             .keep_running
             .store(state.keep_running, Ordering::Relaxed);
+        self.open.set_text(text!("tray.open"));
+        self.quiet.set_text(text!("tray.do_not_disturb"));
+        self.keep_running.set_text(text!("tray.keep_running"));
+        self.quit.set_text(text!("tray.quit"));
         self.quiet.set_checked(state.quiet);
         self.keep_running.set_checked(state.keep_running);
         let tooltip = format!("{APP_NAME}\n{}", unread_label(state.unread));

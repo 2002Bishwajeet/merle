@@ -703,6 +703,13 @@ fn close(ids: Vec<u32>, cx: &mut App) {
     let _ = (ids, cx);
 }
 
+/// Shows the tray icon and its menu, if there is one, in the language in use.
+pub(crate) fn show_tray(cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        update_tray(cx);
+    }
+}
+
 fn update_tray(cx: &mut App) {
     #[cfg(test)]
     {
@@ -812,8 +819,12 @@ fn notice(alert: Alert, cx: &App) -> Notice {
     };
     let (title, body, opens) = match alert.kind {
         AlertKind::Message { key, .. } if !names_senders => {
-            let title = in_accounts("New mail", &accounts(&[key]));
-            (title, String::new(), Request::Open(Some(key)))
+            let title = match &accounts(&[key])[..] {
+                [] => text!("notify.new_mail"),
+                [account] => text!("notify.new_mail_in", account = account),
+                accounts => plural!("notify.new_mail_in_several", accounts.len()),
+            };
+            (title.into(), String::new(), Request::Open(Some(key)))
         }
         AlertKind::Message {
             key,
@@ -824,7 +835,7 @@ fn notice(alert: Alert, cx: &App) -> Notice {
             let body = if alert.shows == NotifyShows::SenderOnly {
                 String::new()
             } else if encrypted {
-                "Encrypted message".into()
+                text!("notify.encrypted").into()
             } else {
                 labels::subject(subject.as_deref())
             };
@@ -878,25 +889,21 @@ fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
 }
 
 fn summary_title(count: usize, accounts: &[String]) -> String {
-    let messages = match count {
-        1 => "1 new message".to_owned(),
-        count => format!("{count} new messages"),
-    };
-    in_accounts(&messages, accounts)
-}
-
-/// `what` came, and in which of the user's accounts.
-fn in_accounts(what: &str, accounts: &[String]) -> String {
     match accounts {
-        [] => what.to_owned(),
-        [account] => format!("{what} in {account}"),
-        accounts => format!("{what} in {} accounts", accounts.len()),
+        [] => plural!("notify.new", count),
+        [account] => plural!("notify.new_in", count, account = account),
+        accounts => text!(
+            "notify.new_in_several",
+            messages = plural!("notify.new", count),
+            accounts = plural!("notify.accounts", accounts.len())
+        ),
     }
+    .into()
 }
 
 fn summary_body(senders: &[String]) -> String {
     match senders {
-        [first, second, _, ..] => format!("{first}, {second} and others"),
+        [first, second, _, ..] => text!("notify.and_others", first = first, second = second).into(),
         senders => senders.join(", "),
     }
 }
@@ -918,9 +925,8 @@ fn newest_unread(mail: &[MailKey], cx: &App) -> Option<MailKey> {
 fn unread_label(unread: Option<usize>) -> String {
     match unread {
         None => String::new(),
-        Some(0) => "No unread mail".into(),
-        Some(1) => "1 unread message".into(),
-        Some(unread) => format!("{unread} unread messages"),
+        Some(0) => text!("tray.no_unread").into(),
+        Some(unread) => plural!("tray.unread", unread).into(),
     }
 }
 

@@ -8,15 +8,13 @@ use gpui_kit::{
 };
 
 use super::Avatar;
+use crate::texts::listed;
 use crate::theme::{self, StyledText as _, TextRole};
 
 pub use engine::Density;
 
 /// The hover group of a message row, whose meta gives way to buttons.
 pub(crate) const ROW_GROUP: &str = "message-row";
-
-/// Marks a draft the server doesn't have.
-const KEPT_HERE: &str = "On this computer";
 
 /// A message in a list (docs/DESIGN.md, "List row"). Unread is shown by weight, ink and the
 /// unread dot in its own lane. A check covers the avatar (comfortable) or the dot (compact) once
@@ -177,22 +175,17 @@ impl MessageRow {
     /// What assistive technology reads for the row: "Unread, Flagged, Ada Lovelace, 3 messages,
     /// Invoice 7, 18:00".
     pub fn accessibility_label(&self) -> SharedString {
-        let checked = if self.checked { "Selected, " } else { "" };
-        let unread = if self.unread { "Unread, " } else { "" };
-        let flagged = if self.flagged { "Flagged, " } else { "" };
-        let kept_here = match self.kept_here {
-            true => format!("{KEPT_HERE}, "),
-            false => String::new(),
-        };
-        let count = match self.count {
-            0 | 1 => String::new(),
-            count => format!("{count} messages, "),
-        };
-        format!(
-            "{checked}{unread}{flagged}{kept_here}{}, {count}{}, {}",
-            self.sender, self.subject, self.date
-        )
-        .into()
+        let said = [
+            self.checked.then(|| text!("row.selected")),
+            self.unread.then(|| text!("row.unread")),
+            self.flagged.then(|| text!("row.flagged")),
+            self.kept_here.then(|| text!("row.on_this_computer")),
+            Some(self.sender.clone()),
+            (self.count > 1).then(|| plural!("messages", self.count)),
+            Some(self.subject.clone()),
+            Some(self.date.clone()),
+        ];
+        listed(said.into_iter().flatten()).unwrap_or_default()
     }
 
     /// The row inside a list item under `id`, which draws hover.
@@ -418,7 +411,7 @@ impl RenderOnce for MessageRow {
                     h_flex().gap(space.sm).child(summary).when_some(
                         self.label
                             .clone()
-                            .or_else(|| self.kept_here.then(|| KEPT_HERE.into())),
+                            .or_else(|| self.kept_here.then(|| text!("row.on_this_computer"))),
                         |line, label| {
                             line.child(
                                 h_flex()

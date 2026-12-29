@@ -5,8 +5,9 @@ use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
 use mail_pgp::Unusable;
 use mail_service::{Stopped, Unprotected};
-use mail_store::PasswordError;
+use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
+use crate::format;
 use crate::mail::NotKept;
 
 /// An error the screens can show.
@@ -156,6 +157,31 @@ impl Said for PasswordError {
             Self::Remove(detail) => text!("keyring.remove", detail = detail),
             Self::Sealed => text!("keyring.sealed"),
         }
+        .into()
+    }
+}
+
+/// The line of a message that couldn't be imported: "Inbox, message 5: damaged, it has no mail header".
+impl Said for Skipped {
+    fn said(&self) -> String {
+        let place = match &self.place {
+            Place::File(name) => name.into(),
+            &Place::Numbered(number) => {
+                text!("import.place.numbered", number = format::number(number))
+            }
+            &Place::From(number) => text!("import.place.from", number = format::number(number)),
+        };
+        let reason = match self.reason {
+            Unimportable::NoMail => text!("import.reason.no_mail"),
+            Unimportable::TooLarge => text!("import.reason.too_large"),
+            Unimportable::Unreadable => text!("import.reason.unreadable"),
+        };
+        text!(
+            "import.skipped_line",
+            folder = self.folder,
+            place = place,
+            reason = reason
+        )
         .into()
     }
 }

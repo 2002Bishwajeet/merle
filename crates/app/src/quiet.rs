@@ -65,37 +65,35 @@ impl Quiet {
 
     pub(crate) fn headline(&self) -> SharedString {
         match self {
-            Self::Inbox { .. } => "No mail waiting.".into(),
-            Self::Snoozed => "Nothing set for later.".into(),
-            Self::Scheduled => "Nothing due to leave.".into(),
-            Self::Sent => "Nothing in Sent.".into(),
-            Self::Drafts => "Nothing half-written.".into(),
-            Self::Archive => "Nothing filed away.".into(),
-            Self::Junk => "Nothing caught.".into(),
-            Self::Trash => "Nothing thrown out.".into(),
-            Self::Own(name) | Self::Category(name) => format!("Nothing in {name}.").into(),
-            Self::Unfetched => "Not fetched yet.".into(),
-            Self::NoFolders => "No folders yet.".into(),
+            Self::Inbox { .. } => text!("quiet.inbox"),
+            Self::Snoozed => text!("quiet.snoozed"),
+            Self::Scheduled => text!("quiet.scheduled"),
+            Self::Sent => text!("quiet.sent"),
+            Self::Drafts => text!("quiet.drafts"),
+            Self::Archive => text!("quiet.archive"),
+            Self::Junk => text!("quiet.junk"),
+            Self::Trash => text!("quiet.trash"),
+            Self::Own(name) | Self::Category(name) => text!("quiet.own", name = name),
+            Self::Unfetched => text!("quiet.unfetched"),
+            Self::NoFolders => text!("quiet.no_folders"),
         }
     }
 
     /// What lands here, or how to put it here. GPUI doesn't balance wrapped lines, so they are
     /// broken by hand.
-    fn line(&self) -> Option<&'static str> {
+    fn line(&self) -> Option<SharedString> {
         match self {
-            Self::Inbox { kept } => kept.then_some("What you kept is in Archive."),
-            Self::Snoozed => Some("Snooze a letter and it waits here until its time."),
-            Self::Scheduled => {
-                Some("Mail sent later or while offline waits here.\nMerle has to be open to send it.")
-            }
-            Self::Sent => Some("A copy of every letter you send is kept here."),
-            Self::Drafts => Some("Close a letter before sending it and it waits here."),
-            Self::Archive => Some("Archive a letter to keep it here."),
-            Self::Junk => Some("Mail that looks like junk lands here\nfor you to check."),
-            Self::Trash => Some("Deleted mail lands here.\nYou can still move it back."),
+            Self::Inbox { kept } => kept.then(|| text!("quiet.inbox_line")),
+            Self::Snoozed => Some(text!("quiet.snoozed_line")),
+            Self::Scheduled => Some(text!("quiet.scheduled_line", line_break = "\n")),
+            Self::Sent => Some(text!("quiet.sent_line")),
+            Self::Drafts => Some(text!("quiet.drafts_line")),
+            Self::Archive => Some(text!("quiet.archive_line")),
+            Self::Junk => Some(text!("quiet.junk_line", line_break = "\n")),
+            Self::Trash => Some(text!("quiet.trash_line", line_break = "\n")),
             Self::Own(_) | Self::Category(_) => None,
-            Self::Unfetched => Some("Merle has to reach the server\nto show what is in here."),
-            Self::NoFolders => Some("They appear once Merle reaches the server."),
+            Self::Unfetched => Some(text!("quiet.unfetched_line", line_break = "\n")),
+            Self::NoFolders => Some(text!("quiet.no_folders_line")),
         }
     }
 
@@ -326,16 +324,16 @@ fn channel(value: f32) -> u8 {
 #[derive(IntoElement)]
 pub(crate) struct NoMatch {
     query: String,
-    line: &'static str,
-    asked: Option<&'static str>,
+    line: SharedString,
+    asked: Option<SharedString>,
     clear: Button,
 }
 
 impl NoMatch {
     pub(crate) fn new(
         query: &str,
-        line: &'static str,
-        asked: Option<&'static str>,
+        line: SharedString,
+        asked: Option<SharedString>,
         on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
@@ -344,7 +342,7 @@ impl NoMatch {
             asked,
             clear: Button::new("clear-search")
                 .ghost()
-                .label("Clear")
+                .label(text!("search.clear"))
                 .on_click(on_clear),
         }
     }
@@ -354,13 +352,13 @@ impl RenderOnce for NoMatch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let headline = SharedString::from(format!("Nothing for \u{201c}{}\u{201d}", self.query));
+        let headline = text!("search.nothing", query = self.query);
         let search = Button::new("search-on-server")
             .outline()
             .h(theme::control_height())
-            .label("Search on server")
+            .label(text!("search.on_server"))
             .hint(
-                Hint::new(self.asked.unwrap_or("Search on server"))
+                Hint::new(self.asked.clone().unwrap_or_else(|| text!("search.on_server")))
                     .key(&SearchOnServer, WINDOW_KEY_CONTEXT)
                     .beside_label(self.asked.is_none()),
                 cx,
@@ -380,7 +378,7 @@ impl RenderOnce for NoMatch {
                 div()
                     .id("server-search-status")
                     .test_support()
-                    .aria_label(self.line)
+                    .aria_label(self.line.clone())
                     .text_role(TextRole::Chrome)
                     .text_color(theme.muted_foreground)
                     .child(self.line),
@@ -413,8 +411,8 @@ mod tests {
         assert_eq!(
             [Quiet::Snoozed.line(), Quiet::Archive.line()],
             [
-                Some("Snooze a letter and it waits here until its time."),
-                Some("Archive a letter to keep it here.")
+                Some("Snooze a letter and it waits here until its time.".into()),
+                Some("Archive a letter to keep it here.".into())
             ]
         );
     }
@@ -429,7 +427,7 @@ mod tests {
         let line = |kept| Quiet::mailbox("INBOX", Some(MailboxRole::Inbox), kept).line();
         assert_eq!(
             (line(true), line(false)),
-            (Some("What you kept is in Archive."), None)
+            (Some("What you kept is in Archive.".into()), None)
         );
     }
 

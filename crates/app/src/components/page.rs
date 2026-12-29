@@ -58,7 +58,7 @@ pub(crate) fn page_cancel(id: &'static str, cx: &App) -> Button {
         .h(theme::form_control_height())
         .px(cx.theme().spacing_tokens().lg)
         .rounded(theme::accounts::control_radius())
-        .label("Cancel")
+        .label(text!("dialog.cancel"))
 }
 
 /// A small outline button, for the fix in a row and the second choices of a page.
@@ -201,8 +201,13 @@ pub(crate) fn choices(cx: &App) -> Div {
 }
 
 /// `field` under its label: a heading of its own, or `quiet` in a form of several.
-pub(crate) fn labelled_field(label: &'static str, quiet: bool, field: impl IntoElement, cx: &App) -> Div {
-    let space = cx.theme().spacing_tokens();
+pub(crate) fn labelled_field(
+    label: impl Into<SharedString>,
+    quiet: bool,
+    field: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let (space, label) = (cx.theme().spacing_tokens(), label.into());
     v_flex()
         .min_w_0()
         .gap(if quiet { space.xs } else { space.sm })

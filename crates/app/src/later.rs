@@ -16,7 +16,6 @@ use jiff::{RoundMode, ToSpan as _, Unit, ZonedDateTimeRound};
 use crate::format;
 use crate::theme::{StyledText as _, TextRole};
 
-const CUSTOM: &str = "Pick a date and time\u{2026}";
 /// The time "Tomorrow", "Next week" and a picked day start at.
 const MORNING: Time = Time::constant(8, 0, 0, 0);
 
@@ -25,7 +24,7 @@ type OnPick = Rc<dyn Fn(SystemTime, &mut Window, &mut App)>;
 /// The presets offered at `now` in `zone`, soonest first: later today, three hours on rounded up
 /// to the hour, while that is still today; tomorrow morning; and next week, the Monday after
 /// tomorrow, in the morning.
-pub(crate) fn presets(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, SystemTime)> {
+pub(crate) fn presets(now: SystemTime, zone: &TimeZone) -> Vec<(SharedString, SystemTime)> {
     let Some(now) = format::local(now, zone) else {
         return Vec::new();
     };
@@ -41,9 +40,9 @@ pub(crate) fn presets(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, Sy
     let next_week = tomorrow.and_then(|tomorrow| tomorrow.nth_weekday(1, Weekday::Monday).ok());
     let morning = |date: jiff::civil::Date| date.to_datetime(MORNING).to_zoned_datetime(zone.clone()).ok();
     [
-        ("Later today", later_today),
-        ("Tomorrow", tomorrow.and_then(morning)),
-        ("Next week", next_week.and_then(morning)),
+        (text!("later.today"), later_today),
+        (text!("later.tomorrow"), tomorrow.and_then(morning)),
+        (text!("later.next_week"), next_week.and_then(morning)),
     ]
     .into_iter()
     .filter_map(|(label, at)| Some((label, SystemTime::try_from(at?).ok()?)))
@@ -54,8 +53,8 @@ pub(crate) fn presets(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, Sy
 /// and time instead. `placeholder` asks the question ("Snooze until…"), and `ok` names the button
 /// that confirms a picked day ("Snooze"). `on_pick` runs with the time chosen.
 pub(crate) fn pick(
-    placeholder: &'static str,
-    ok: &'static str,
+    placeholder: SharedString,
+    ok: SharedString,
     on_pick: impl Fn(SystemTime, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -72,21 +71,22 @@ pub(crate) fn pick(
     window.open_dialog(cx, move |dialog, _, _| {
         let items: Vec<_> = presets
             .iter()
-            .map(|&(label, at)| item(label, format::when(at, now, &zone)))
-            .chain([item(CUSTOM, String::new())])
+            .map(|(label, at)| item(label.clone(), format::when(*at, now, &zone)))
+            .chain([item(text!("later.pick"), String::new())])
             .collect();
         let (presets, on_pick) = (presets.clone(), on_pick.clone());
+        let (question, ok) = (placeholder.clone(), ok.clone());
         dialog.close_button(false).child(
             Command::new(&command)
                 .items(items)
-                .placeholder(placeholder)
+                .placeholder(placeholder.clone())
                 .on_confirm(move |index, window, cx| {
                     window.close_dialog(cx);
-                    let on_pick = on_pick.clone();
+                    let (question, ok, on_pick) = (question.clone(), ok.clone(), on_pick.clone());
                     match presets.get(index.row) {
                         Some(&(_, at)) => window.defer(cx, move |window, cx| on_pick(at, window, cx)),
                         None => window.defer(cx, move |window, cx| {
-                            pick_day(placeholder, ok, on_pick, window, cx);
+                            pick_day(question, ok, on_pick, window, cx);
                         }),
                     }
                 }),
@@ -95,10 +95,10 @@ pub(crate) fn pick(
     state.update(cx, |state, cx| state.focus(window, cx));
 }
 
-fn item(label: &'static str, when: String) -> CommandItem {
+fn item(label: SharedString, when: String) -> CommandItem {
     let when = SharedString::from(when);
-    CommandItem::new().label(label).child(move |_, cx| {
-        h_flex().w_full().justify_between().child(label).child(
+    CommandItem::new().label(label.clone()).child(move |_, cx| {
+        h_flex().w_full().justify_between().child(label.clone()).child(
             div()
                 .text_role(TextRole::Chrome)
                 .text_color(cx.theme().muted_foreground)
@@ -108,7 +108,7 @@ fn item(label: &'static str, when: String) -> CommandItem {
 }
 
 /// A day on a calendar, from today on, and a time, tomorrow morning to start with.
-fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut Window, cx: &mut App) {
+fn pick_day(title: SharedString, ok: SharedString, on_pick: OnPick, window: &mut Window, cx: &mut App) {
     let zone = TimeZone::system();
     let Some(today) = format::local(SystemTime::now(), &zone).map(|now| now.date()) else {
         return;
@@ -131,17 +131,17 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
         let space = cx.theme().spacing_tokens();
         let (calendar, time, on_pick, zone) = (day.clone(), at.clone(), on_pick.clone(), zone.clone());
         alert
-            .title(title.trim_end_matches('\u{2026}'))
+            .title(title.replace('\u{2026}', ""))
             .description(
                 v_flex().gap(space.md).child(Calendar::new(&day)).child(
                     h_flex()
                         .gap(space.sm)
-                        .child(div().text_role(TextRole::Chrome).child("Time"))
+                        .child(div().text_role(TextRole::Chrome).child(text!("later.time")))
                         .child(TimeField::new(&at)),
                 ),
             )
-            .ok_text(ok)
-            .cancel_text("Cancel")
+            .ok_text(ok.clone())
+            .cancel_text(text!("dialog.cancel"))
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 let day = calendar.read(cx).date().start();
@@ -159,11 +159,11 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
                         true
                     }
                     Some(_) => {
-                        window.push_notification("Pick a time that hasn't passed yet.", cx);
+                        window.push_notification(text!("later.passed"), cx);
                         false
                     }
                     None => {
-                        window.push_notification("Pick a day.", cx);
+                        window.push_notification(text!("later.no_day"), cx);
                         false
                     }
                 }
@@ -184,7 +184,7 @@ mod tests {
         UNIX_EPOCH + Duration::from_secs(1_796_860_800 + hour * 3600 + minute * 60)
     }
 
-    fn shown(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, String)> {
+    fn shown(now: SystemTime, zone: &TimeZone) -> Vec<(SharedString, String)> {
         presets(now, zone)
             .into_iter()
             .filter_map(|(label, at)| {
@@ -199,9 +199,9 @@ mod tests {
         assert_eq!(
             shown(thursday(10, 20), &TimeZone::UTC),
             [
-                ("Later today", "2026-12-10T14:00:00".into()),
-                ("Tomorrow", "2026-12-11T08:00:00".into()),
-                ("Next week", "2026-12-14T08:00:00".into()),
+                ("Later today".into(), "2026-12-10T14:00:00".into()),
+                ("Tomorrow".into(), "2026-12-11T08:00:00".into()),
+                ("Next week".into(), "2026-12-14T08:00:00".into()),
             ]
         );
     }
@@ -220,7 +220,7 @@ mod tests {
         let sunday = thursday(10, 0) + Duration::from_secs(3 * 24 * 3600);
         assert_eq!(
             shown(sunday, &TimeZone::UTC)[2],
-            ("Next week", "2026-12-21T08:00:00".into())
+            ("Next week".into(), "2026-12-21T08:00:00".into())
         );
     }
 
@@ -229,7 +229,7 @@ mod tests {
         let india = TimeZone::fixed(Offset::from_seconds(5 * 3600 + 1800).unwrap());
         assert_eq!(
             shown(thursday(17, 0), &india)[0],
-            ("Tomorrow", "2026-12-11T08:00:00".into())
+            ("Tomorrow".into(), "2026-12-11T08:00:00".into())
         );
     }
 }

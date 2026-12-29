@@ -172,7 +172,7 @@ impl Inbox {
             mail.change_settings(|settings| settings.categories.turn_on(category, false), cx)
         });
         if let Err(error) = hidden {
-            window.push_notification(format!("That didn't work: {}", said(error)), cx);
+            window.push_notification(text!("error.did_not_work", error = said(error)), cx);
         } else if self.category == category {
             self.show_category(Category::Primary, window, cx);
         } else {

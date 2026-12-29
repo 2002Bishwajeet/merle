@@ -72,18 +72,18 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
             raw,
             trust: Trust {
                 encrypted: true,
-                undecryptable: Some(undecryptable(&error).into()),
+                undecryptable: Some(undecryptable(&error)),
                 ..Trust::default()
             },
         },
     }
 }
 
-fn undecryptable(error: &Error) -> &'static str {
+fn undecryptable(error: &Error) -> SharedString {
     match error {
-        Error::NoDecryptionKey => "none of your keys opens it",
-        Error::TooLarge => "it is too large",
-        _ => "it is damaged",
+        Error::NoDecryptionKey => text!("trust.reason.no_key"),
+        Error::TooLarge => text!("trust.reason.too_large"),
+        _ => text!("trust.reason.damaged"),
     }
 }
 
@@ -174,7 +174,7 @@ pub fn origin_label(origin: KeyOrigin) -> SharedString {
     match origin {
         KeyOrigin::Imported => text!("keys.origin.imported"),
         KeyOrigin::Autocrypt => "Autocrypt".into(),
-        KeyOrigin::Wkd => "Web Key Directory".into(),
+        KeyOrigin::Wkd => text!("keys.origin.wkd"),
         KeyOrigin::Keyserver => "keys.openpgp.org".into(),
     }
 }
@@ -588,9 +588,12 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
 
 /// How `draft`, which an agent asks to send, would be protected, and with which keys, for the
 /// approval card: one line for signing and one for encrypting, each naming fingerprints.
-pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
+pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(SharedString, String)> {
     if !draft.sign && !draft.encrypt {
-        return vec![("Protection", "Not signed, not encrypted".to_owned())];
+        return vec![(
+            text!("approve.protection"),
+            text!("approve.unprotected").to_string(),
+        )];
     }
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
@@ -600,7 +603,10 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
     let mut lines = Vec::new();
     if draft.sign {
         let key = usable.signing.map(|key| key.fingerprint().0);
-        lines.push(("Signed with", key.unwrap_or_else(|| "no key".to_owned())));
+        lines.push((
+            text!("approve.signed_with"),
+            key.unwrap_or_else(|| text!("approve.no_key").to_string()),
+        ));
     }
     if draft.encrypt {
         let to = usable
@@ -620,7 +626,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
                     name: None,
                     email: email.clone(),
                 });
-                lines.push(("Encrypted to", format!("{shown}: {}", key.0)));
+                lines.push((text!("approve.encrypted_to"), format!("{shown}: {}", key.0)));
                 seen.push(email);
             }
         }
@@ -749,17 +755,17 @@ pub(crate) mod tests {
             ),
             (
                 vec![
-                    ("Signed with", ann_key.fingerprint().0),
+                    ("Signed with".into(), ann_key.fingerprint().0),
                     (
-                        "Encrypted to",
+                        "Encrypted to".into(),
                         format!("ann@example.org: {}", ann_key.fingerprint().0)
                     ),
                     (
-                        "Encrypted to",
+                        "Encrypted to".into(),
                         format!("bob@example.org: {}", bob_key.fingerprint().0)
                     ),
                 ],
-                vec![("Protection", "Not signed, not encrypted".to_owned())]
+                vec![("Protection".into(), "Not signed, not encrypted".to_owned())]
             )
         );
     }
@@ -776,7 +782,7 @@ pub(crate) mod tests {
         assert_eq!(
             protection_lines(&ann_store, &local).last(),
             Some(&(
-                "Encrypted to",
+                "Encrypted to".into(),
                 format!("bob @ xn--exmple-4nf.org: {}", key.fingerprint().0)
             ))
         );
@@ -1690,9 +1696,9 @@ pub(crate) mod tests {
                     },
                     Err(format!("the key for bob@example.org {says}")),
                     vec![
-                        ("Signed with", own.fingerprint().0),
+                        ("Signed with".into(), own.fingerprint().0),
                         (
-                            "Encrypted to",
+                            "Encrypted to".into(),
                             format!("ann@example.org: {}", own.fingerprint().0)
                         ),
                     ]
@@ -1718,9 +1724,9 @@ pub(crate) mod tests {
                 (true, true, Vec::new()),
                 Some(new.fingerprint()),
                 vec![
-                    ("Signed with", new.fingerprint().0),
+                    ("Signed with".into(), new.fingerprint().0),
                     (
-                        "Encrypted to",
+                        "Encrypted to".into(),
                         format!("ann@example.org: {}", new.fingerprint().0)
                     ),
                 ]
@@ -1767,9 +1773,9 @@ pub(crate) mod tests {
         assert_eq!(
             protection_lines(&store, &local),
             vec![
-                ("Signed with", signs.fingerprint().0),
+                ("Signed with".into(), signs.fingerprint().0),
                 (
-                    "Encrypted to",
+                    "Encrypted to".into(),
                     format!("ann@example.org: {}", encrypts.fingerprint().0)
                 ),
             ]

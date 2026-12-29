@@ -408,7 +408,7 @@ impl Gallery {
         let frame = || div().border_1().border_color(theme.border).rounded(theme.radius);
         v_flex()
             .gap(space.sm)
-            .child(frame().child(EmptyState::quiet(crate::reader::NO_SELECTION)))
+            .child(frame().child(EmptyState::quiet(crate::reader::no_selection())))
             .child(frame().child(EmptyState::empty("No drafts")))
             .child(frame().child(EmptyState::error(
                 "Inbox didn't sync. Last synced at 09:41.",

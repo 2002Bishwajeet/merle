@@ -615,7 +615,7 @@ fn shown_with_hint(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str
     cx.update_window(window, |_, window, _| {
         (
             window.try_find_by_label(label).is_some(),
-            window.try_find_by_label(app::NO_SELECTION).is_some(),
+            window.try_find_by_label(&app::no_selection()).is_some(),
         )
     })
     .unwrap()
@@ -1387,7 +1387,7 @@ async fn a_search_offers_the_server_which_needs_a_connection_and_one_that_finds_
     press(cx, *window, SERVER_SEARCH_KEY);
     assert_eq!(
         (before, status(cx), row_count(cx, inbox)),
-        (None, Some(NEEDS_CONNECTION), 1),
+        (None, Some(NEEDS_CONNECTION.into()), 1),
         "asked with the key"
     );
     press(cx, *window, "escape");

@@ -12,14 +12,35 @@ use mail_store::Meeting;
 
 use crate::mail::Mail;
 use crate::reasons::said;
+use crate::texts::{listed, paragraph};
 use crate::{compose, format};
 
-/// The answers offered, with their buttons' labels and how one given reads.
-pub(crate) const ANSWERS: [(Attendance, &str, &str); 3] = [
-    (Attendance::Accepted, "Accept", "You accepted"),
-    (Attendance::Tentative, "Maybe", "You answered maybe"),
-    (Attendance::Declined, "Decline", "You declined"),
+/// The answers offered, with what the ids of their buttons name them by.
+pub(crate) const ANSWERS: [(Attendance, &str); 3] = [
+    (Attendance::Accepted, "accept"),
+    (Attendance::Tentative, "maybe"),
+    (Attendance::Declined, "decline"),
 ];
+
+pub(crate) fn answer_label(answer: Attendance) -> SharedString {
+    match answer {
+        Attendance::Accepted => text!("meeting.accept"),
+        Attendance::Tentative => text!("meeting.maybe"),
+        Attendance::Declined => text!("meeting.decline"),
+    }
+}
+
+/// How `answer` reads once it is given, and when the meeting `changed` since.
+fn given(answer: Attendance, changed: bool) -> SharedString {
+    match (answer, changed) {
+        (Attendance::Accepted, false) => text!("meeting.accepted"),
+        (Attendance::Accepted, true) => text!("meeting.accepted_before"),
+        (Attendance::Tentative, false) => text!("meeting.answered_maybe"),
+        (Attendance::Tentative, true) => text!("meeting.answered_maybe_before"),
+        (Attendance::Declined, false) => text!("meeting.declined"),
+        (Attendance::Declined, true) => text!("meeting.declined_before"),
+    }
+}
 
 /// What the card says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,50 +88,52 @@ impl Card {
 
         let mut notes = Vec::new();
         if cancelled {
-            notes.push("This meeting is cancelled.".into());
+            notes.push(text!("meeting.cancelled"));
         } else if changed.is_some() {
-            notes.push("The meeting changed after this message. Answer the newest invitation to it.".into());
+            notes.push(text!("meeting.changed"));
         }
         if let Some(Moment::Local { zone: Some(zone), .. }) = starts {
-            notes.push(
-                format!("The time is as it was written: Merle doesn't know the time zone “{zone}”.").into(),
-            );
+            notes.push(text!("meeting.unknown_zone", zone = zone));
         }
         if let Some((sender, organizer)) = other_sender {
             let (sender, organizer) = (address_of(sender), address_of(organizer));
-            notes.push(format!("Sent by {sender}, not by the organiser, {organizer}.").into());
+            notes.push(text!(
+                "meeting.not_by_organiser",
+                sender = sender,
+                organizer = organizer
+            ));
         }
         let current = changed.is_none();
         let open = !cancelled && current;
-        if let Some(refusal) = refusal.filter(|_| open) {
-            notes.push(refusal.into());
+        if let Some(refusal) = refusal.as_ref().filter(|_| open) {
+            notes.push(refusal.clone());
         }
         let answers = organizer.filter(|_| open && refusal.is_none()).map(|organizer| {
             let to = address_of(organizer);
-            let given = known.answer.and_then(|(given, sequence)| {
-                let (_, _, said) = ANSWERS.into_iter().find(|(answer, ..)| *answer == given)?;
-                Some((said, sequence < invitation.sequence))
-            });
+            let given = known
+                .answer
+                .map(|(answer, sequence)| (answer, sequence < invitation.sequence));
+            let goes = match given {
+                Some((_, false)) => text!("meeting.new_goes_to", address = to),
+                _ => text!("meeting.goes_to", address = to),
+            };
             match given {
-                Some((said, false)) => format!("{said}. A new answer goes to {to}"),
-                Some((said, true)) => format!("{said} before it changed. Your answer goes to {to}"),
-                None => format!("Your answer goes to {to}"),
+                Some((answer, changed)) => paragraph(&[self::given(answer, changed), goes]).into(),
+                None => goes,
             }
         });
         Card {
             title: invitation
                 .title
-                .as_deref()
-                .unwrap_or("Meeting without a title")
-                .to_owned()
-                .into(),
+                .clone()
+                .map_or_else(|| text!("meeting.no_title"), Into::into),
             leaf: starts.as_ref().map(|starts| leaf(starts, zone)),
             when: starts
                 .as_ref()
                 .map(|starts| when(starts, ends.as_ref(), now, zone).into()),
             repeats: invitation.repeats.clone().filter(|_| current).map(Into::into),
             place: place.clone().map(Into::into),
-            people: people(invitation).map(Into::into),
+            people: people(invitation),
             cancelled,
             current,
             notes,
@@ -118,7 +141,7 @@ impl Card {
                 .answer
                 .filter(|(_, sequence)| answers.is_some() && *sequence >= invitation.sequence)
                 .map(|(answer, _)| answer),
-            answers: answers.map(Into::into),
+            answers,
         }
     }
 }
@@ -130,32 +153,28 @@ fn guest<'i>(invitation: &Invitation, identities: &'i Identities) -> Option<&'i 
 }
 
 /// Why the user can't answer `invitation` as it stands.
-fn refusal(invitation: &Invitation, identities: &Identities) -> Option<&'static str> {
+fn refusal(invitation: &Invitation, identities: &Identities) -> Option<SharedString> {
     match &invitation.organizer {
-        None => Some("It names no organiser, so there's nobody to answer."),
+        None => Some(text!("meeting.no_organiser")),
         Some(organizer) if identities.with_email(&organizer.email).is_some() => {
-            Some("You organise this meeting.")
+            Some(text!("meeting.you_organise"))
         }
-        Some(_) if guest(invitation, identities).is_none() => {
-            Some("None of your addresses is among the guests, so you can't answer it.")
-        }
+        Some(_) if guest(invitation, identities).is_none() => Some(text!("meeting.not_a_guest")),
         Some(_) => None,
     }
 }
 
 /// "Organised by Marek Dvořák, 3 guests".
-fn people(invitation: &Invitation) -> Option<String> {
+fn people(invitation: &Invitation) -> Option<SharedString> {
     let organizer = invitation.organizer.as_ref().map(|organizer| {
         let name = organizer.name.clone().unwrap_or_else(|| address_of(organizer));
-        format!("Organised by {name}")
+        text!("meeting.organised_by", name = name)
     });
     let guests = match invitation.guests.len() {
         0 => None,
-        1 => Some("1 guest".to_owned()),
-        count => Some(format!("{count} guests")),
+        count => Some(plural!("meeting.guests", count)),
     };
-    let people: Vec<_> = organizer.into_iter().chain(guests).collect();
-    (!people.is_empty()).then(|| people.join(", "))
+    listed(organizer.into_iter().chain(guests))
 }
 
 fn address_of(person: &Address) -> String {
@@ -168,14 +187,19 @@ fn address_of(person: &Address) -> String {
 /// "Tuesday 12 January, 15:00 – 16:00", with the second day when it ends on another.
 fn when(starts: &Moment, ends: Option<&Moment>, now: SystemTime, zone: &TimeZone) -> String {
     let day = |date: Date| format::day(date, now, zone);
+    let span = |from: &str, to: &str| text!("date.span", from = from, to = to).to_string();
+    let day_time = |at: DateTime| {
+        let time = format::clock_time(at.time());
+        text!("date.day_time", day = day(at.date()), time = time).to_string()
+    };
     if let Moment::Day(first) = starts {
         let last = match ends {
             Some(Moment::Day(after)) => after.yesterday().ok().filter(|last| last > first),
             _ => None,
         };
         return match last {
-            Some(last) => format!("{} – {}", day(*first), day(last)),
-            None => format!("{}, all day", day(*first)),
+            Some(last) => span(&day(*first), &day(last)),
+            None => text!("date.all_day", day = day(*first)).into(),
         };
     }
     let from = clock(starts, zone);
@@ -183,12 +207,10 @@ fn when(starts: &Moment, ends: Option<&Moment>, now: SystemTime, zone: &TimeZone
         .filter(|ends| !matches!(ends, Moment::Day(_)))
         .map(|ends| clock(ends, zone))
         .filter(|to| *to > from);
-    let time = |at: DateTime| format::clock_time(at.time());
-    let start = format!("{}, {}", day(from.date()), time(from));
     match to {
-        Some(to) if to.date() == from.date() => format!("{start} – {}", time(to)),
-        Some(to) => format!("{start} – {}, {}", day(to.date()), time(to)),
-        None => start,
+        Some(to) if to.date() == from.date() => span(&day_time(from), &format::clock_time(to.time())),
+        Some(to) => span(&day_time(from), &day_time(to)),
+        None => day_time(from),
     }
 }
 
@@ -217,8 +239,10 @@ pub(crate) fn answer(
     answer: Attendance,
     cx: &mut Context<Mail>,
 ) -> Result<(u64, Duration), String> {
-    let identities = mail.identities(account).ok_or("the account is gone")?;
-    let guest = guest(invitation, identities).ok_or("you aren't among the guests")?;
+    let identities = mail
+        .identities(account)
+        .ok_or(text!("meeting.refused.account_gone"))?;
+    let guest = guest(invitation, identities).ok_or(text!("meeting.refused.not_a_guest"))?;
     let original = mail
         .store()
         .message(id)
@@ -226,15 +250,16 @@ pub(crate) fn answer(
         .map_or_default(|message| message.envelope);
     let now = SystemTime::now();
     let mut reply = mail_mime::Draft::attendance(invitation, &original, encrypted, guest, answer, now)
-        .ok_or("the invitation names no organiser")?;
-    let calendar = reply.attachments.pop().ok_or("there is no answer to send")?;
+        .ok_or(text!("meeting.refused.no_organiser"))?;
+    let calendar = reply
+        .attachments
+        .pop()
+        .ok_or(text!("meeting.refused.no_answer"))?;
     let mut draft = compose::local_draft(mail.new_draft_id(), account, None, reply);
     if encrypted {
         let keys = mail.key_status(&draft.from.email, &draft.to);
         if !keys.encrypts || !keys.missing.is_empty() {
-            return Err(
-                "the invitation was encrypted, and there's no key to encrypt the answer to it".into(),
-            );
+            return Err(text!("meeting.refused.no_key").into());
         }
         (draft.encrypt, draft.sign) = (true, keys.own);
     }

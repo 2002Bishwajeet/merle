@@ -72,7 +72,7 @@ pub struct AccountPage {
     setup: Entity<AccountSetup>,
     added: Option<Added>,
     /// What the way back from the first page is called.
-    from: &'static str,
+    from: SharedString,
     /// Open inbox.
     button: FocusHandle,
     _subscriptions: [Subscription; 2],
@@ -95,7 +95,7 @@ impl AccountPage {
     pub fn new(
         mail: Entity<Mail>,
         purpose: Purpose,
-        from: &'static str,
+        from: SharedString,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
@@ -192,7 +192,7 @@ impl AccountPage {
                 added.error = None;
                 self.button.focus(window, cx);
             }
-            Err(error) => added.error = Some(format!("The key wasn't made: {error}").into()),
+            Err(error) => added.error = Some(text!("account_page.key_not_made", error = error)),
         }
         cx.notify();
     }
@@ -221,8 +221,8 @@ impl AccountPage {
 
     fn back_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let label = match self.setup.read(cx).stage() {
-            Some(SetupStage::SignIn) => "Address",
-            _ => self.from,
+            Some(SetupStage::SignIn) => text!("account_page.back"),
+            _ => self.from.clone(),
         };
         let (left, top) = theme::accounts::page_back();
         let theme = cx.theme();
@@ -246,12 +246,13 @@ impl AccountPage {
         let state = accounts.iter().find(|state| state.account.id == added.account)?;
         let email = state.email();
         let (title, address) = match email.chars().count() > ADDRESS_IN_TITLE {
-            true => ("Your account is in Merle".to_owned(), Some(address_lines(&email))),
-            false => (format!("{email} is in Merle"), None),
+            true => (text!("account_page.added"), Some(address_lines(&email))),
+            false => (text!("account_page.added_address", email = email), None),
         };
-        let counted =
-            |progress: &SyncProgress| format!("{}. You can start reading.", progress.arrived_line());
-        let (bar, line) = first_sync(state, counted, "Your mail is here.");
+        let counted = |progress: &SyncProgress| {
+            text!("account_page.counted", progress = progress.arrived_line()).into()
+        };
+        let (bar, line) = first_sync(state, counted, &text!("sync.mail_here"));
         let (size, ring, out) = theme::accounts::tick();
         let tick = div()
             .absolute()
@@ -276,7 +277,7 @@ impl AccountPage {
                 div()
                     .h(theme::accounts::progress_height())
                     .children(bar.map(|bar| {
-                        bar.progress("added-progress", "Mail fetched")
+                        bar.progress("added-progress", text!("account_page.fetched"))
                             .h(theme::accounts::progress_height())
                     })),
             )
@@ -321,7 +322,7 @@ impl AccountPage {
                 )
                 .child(
                     h_flex().child(
-                        page_button("open-inbox", "Open inbox", false, cx)
+                        page_button("open-inbox", text!("account_page.open_inbox"), false, cx)
                             .track_focus(&self.button)
                             .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
                     ),
@@ -334,7 +335,7 @@ impl AccountPage {
     fn encryption(&self, added: &Added, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let heading = |text: &'static str| {
+        let heading = |text: SharedString| {
             div()
                 .text_role(TextRole::List)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -348,7 +349,7 @@ impl AccountPage {
             .gap(space.xs)
             .map(|section| match &added.key {
                 Some(key) => section
-                    .child(heading("The encryption key is ready"))
+                    .child(heading(text!("account_page.key_ready")))
                     .child(
                         div()
                             .id("added-key")
@@ -357,21 +358,17 @@ impl AccountPage {
                             .text_color(theme.muted_foreground)
                             .child(fingerprint(key, cx)),
                     )
-                    .child(muted_line("Back it up in Settings › Encryption.", cx)),
+                    .child(muted_line(text!("account_page.back_it_up"), cx)),
                 None => section
-                    .child(heading("Encrypted mail"))
-                    .child(muted_line(
-                        "People can only encrypt to this address once it has a key. You can add one later in \
-                         Settings.",
-                        cx,
-                    ))
+                    .child(heading(text!("account_page.encrypted_mail")))
+                    .child(muted_line(text!("account_page.key_note"), cx))
                     .children(added.error.clone().map(|error| error_line(error, cx)))
                     .child(
                         h_flex()
                             .pt(space.sm)
                             .gap(space.sm)
                             .child(
-                                small_button("create-key", "Create a key", cx)
+                                small_button("create-key", text!("account_page.create_key"), cx)
                                     .on_click(cx.listener(|this, _, window, cx| this.create_key(window, cx))),
                             )
                             .child(
@@ -379,7 +376,7 @@ impl AccountPage {
                                     .ghost()
                                     .h(theme::control_height())
                                     .rounded(theme::accounts::small_radius())
-                                    .label("Use my own…")
+                                    .label(text!("account_page.own_key"))
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(AccountPageEvent::ImportKey)),
                                     ),

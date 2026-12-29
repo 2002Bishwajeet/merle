@@ -48,15 +48,16 @@ pub fn undo_toast(
     status_toast(window, message, cx)
         .action(move |_, _, cx| {
             let on_undo = on_undo.clone();
+            let undo = text!("action.undo");
             Button::new("undo")
                 .ghost()
                 .child(
                     div()
                         .text_role(TextRole::Label)
                         .text_color(cx.theme().primary)
-                        .child("Undo"),
+                        .child(undo.clone()),
                 )
-                .accessibility_label("Undo")
+                .accessibility_label(undo)
                 .when(settings::show_keys(cx), |button| {
                     button.child(Kbd::label(UNDO_HINT))
                 })

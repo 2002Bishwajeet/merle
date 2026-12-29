@@ -22,10 +22,10 @@ use gpui_kit::{
 
 use super::controls::{Choice, Group, Row, done, labelled, radios, reveal, rows};
 use super::{Area, SettingsEvent, SettingsScreen};
-use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label, in_a_row};
+use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label};
 use crate::components::{Avatar, muted_line, small_button};
 use crate::mail::AccountState;
-use crate::texts::paragraph;
+use crate::texts::{in_a_row, paragraph};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::update::Install;
 

@@ -96,7 +96,7 @@ struct Held {
     locale: Locale,
 }
 
-static HELD: LazyLock<RwLock<Held>> = LazyLock::new(|| RwLock::new(Held::new(&ENGLISH)));
+static HELD: LazyLock<RwLock<Held>> = LazyLock::new(|| RwLock::new(Held::new(systems())));
 
 fn held() -> RwLockReadGuard<'static, Held> {
     HELD.read().unwrap_or_else(PoisonError::into_inner)
@@ -168,15 +168,16 @@ impl Backend for InUse {
 }
 
 /// Shows Merle and GPUI Kit's own texts in the language with the tag `chosen`, or, for `None` and a
-/// language Merle doesn't have, in the system's.
-pub(crate) fn speak(chosen: Option<&str>) {
+/// language Merle doesn't have, in the system's. Says whether that is another than before.
+pub(crate) fn speak(chosen: Option<&str>) -> bool {
     let language = chosen
         .and_then(|tag| LANGUAGES.iter().find(|language| language.tag == tag))
-        .or_else(|| first_of(sys_locale::get_locales(), LANGUAGES))
-        .unwrap_or(&ENGLISH);
-    if held().tag != language.tag {
+        .unwrap_or_else(systems);
+    let another = held().tag != language.tag;
+    if another {
         switch_to(language);
     }
+    another
 }
 
 fn switch_to(language: &Language) {
@@ -186,6 +187,11 @@ fn switch_to(language: &Language) {
     }
     *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
     gpui_kit::component::set_locale(language.tag);
+}
+
+/// The system's language, or English when Merle has no texts in it.
+fn systems() -> &'static Language {
+    first_of(sys_locale::get_locales(), LANGUAGES).unwrap_or(&ENGLISH)
 }
 
 /// The first of the `wanted` languages among `languages`, in whatever country it is spoken.
@@ -217,6 +223,28 @@ pub(crate) fn form(key: &str, count: usize) -> String {
 /// Whole sentences one after another, with what the language writes between two.
 pub(crate) fn paragraph(sentences: &[SharedString]) -> String {
     sentences.join(&*text!("sentence.gap"))
+}
+
+/// `items` as the language lists them: "a, b and c".
+pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
+    let Some((last, rest)) = items.split_last() else {
+        return String::new();
+    };
+    let last = last.as_ref();
+    let rest = rest
+        .iter()
+        .map(|item| SharedString::from(item.as_ref().to_owned()));
+    listed(rest).map_or_else(
+        || last.to_owned(),
+        |list| text!("list.last", list = list, item = last).into(),
+    )
+}
+
+/// `items` one after another: "a, b, c".
+pub(crate) fn listed(items: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
+    let mut items = items.into_iter();
+    let first = items.next()?;
+    Some(items.fold(first, |list, item| text!("list.next", list = list, item = item)))
 }
 
 /// One of the numbered texts under `key`, such as the name of a month.

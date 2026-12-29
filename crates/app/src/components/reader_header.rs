@@ -91,36 +91,36 @@ impl Trust {
     /// The plain-language trust line: "Encrypted · Signed by Alice".
     pub fn summary(&self) -> SharedString {
         if let Some(reason) = &self.undecryptable {
-            return format!("Encrypted · Can't decrypt: {reason}").into();
+            return text!("trust.cant_decrypt", reason = reason);
         }
         let signature = match &self.signature {
-            Signature::None if self.encrypted => Some("Not signed".to_owned()),
+            Signature::None if self.encrypted => Some(text!("trust.not_signed")),
             Signature::None => None,
-            Signature::Verified(signer) => Some(format!("Signed by {signer}")),
-            Signature::Accepted(signer) => Some(format!("Signed by {signer} · Key not verified")),
-            Signature::Undecided(signer, origin) => Some(format!(
-                "Signed by {signer} · Key not verified, offered by {origin}"
-            )),
-            Signature::Rejected(signer) => Some(format!("Signed by {signer} with a key you rejected")),
-            Signature::UnknownKey(address) => Some(format!("Signed · No key for {address} to check it")),
-            Signature::OtherSigner(address) => Some(format!("Signed by {address}, not the sender")),
-            Signature::Bad => Some("Signature failed: it doesn't match the message".to_owned()),
+            Signature::Verified(signer) => Some(text!("trust.signed_by", signer = signer)),
+            Signature::Accepted(signer) => Some(text!("trust.key_not_verified", signer = signer)),
+            Signature::Undecided(signer, origin) => {
+                Some(text!("trust.key_offered", signer = signer, origin = origin))
+            }
+            Signature::Rejected(signer) => Some(text!("trust.key_rejected", signer = signer)),
+            Signature::UnknownKey(address) => Some(text!("trust.no_key", address = address)),
+            Signature::OtherSigner(address) => Some(text!("trust.other_signer", address = address)),
+            Signature::Bad => Some(text!("trust.bad")),
             Signature::Unverified(signer, reason) => {
-                Some(format!("Signed by {signer} · Not verified: {reason}"))
+                Some(text!("trust.unverified", signer = signer, reason = reason))
             }
         };
         let subject = !self.subject_signed && !matches!(self.signature, Signature::None | Signature::Bad);
         let part = match self.protected_part {
             None => None,
-            Some(ProtectedPart::Signed) => Some("Contains a signed part, not checked"),
-            Some(ProtectedPart::Encrypted) => Some("Contains an encrypted part, not opened"),
+            Some(ProtectedPart::Signed) => Some(text!("trust.signed_part")),
+            Some(ProtectedPart::Encrypted) => Some(text!("trust.encrypted_part")),
         };
-        let pieces: Vec<&str> = [
-            self.encrypted.then_some("Encrypted"),
-            signature.as_deref(),
-            subject.then_some("Subject not signed"),
+        let pieces: Vec<SharedString> = [
+            self.encrypted.then(|| text!("trust.encrypted")),
+            signature,
+            subject.then(|| text!("trust.subject_not_signed")),
             self.unprotected_attachments
-                .then_some("Attachments not protected"),
+                .then(|| text!("trust.attachments_not_protected")),
             part,
         ]
         .into_iter()
@@ -327,7 +327,7 @@ impl RenderOnce for ReaderHeader {
                     Button::new("unsubscribe")
                         .text()
                         .text_color(theme.muted_foreground)
-                        .label("Unsubscribe")
+                        .label(text!("action.unsubscribe"))
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             });
@@ -356,7 +356,7 @@ impl RenderOnce for ReaderHeader {
                         Button::new("review-key")
                             .ghost()
                             .small()
-                            .label("Review key")
+                            .label(text!("trust.review_key"))
                             .on_click(move |event, window, cx| handler(event, window, cx)),
                     )
                 })

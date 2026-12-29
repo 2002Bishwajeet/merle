@@ -6,6 +6,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use engine::Address;
+use gpui_kit::SharedString;
 pub use mail_service::smime::{identities, outgoing, own};
 use mail_service::smime::{identity_for, recipient_certificate};
 use mail_smime::{Certificate, Distrust, Error, Identity, Opened, SignatureStatus};
@@ -37,18 +38,18 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Ce
             raw,
             trust: Trust {
                 encrypted: true,
-                undecryptable: Some(undecryptable(&error).into()),
+                undecryptable: Some(undecryptable(&error)),
                 ..Trust::default()
             },
         },
     }
 }
 
-fn undecryptable(error: &Error) -> &'static str {
+fn undecryptable(error: &Error) -> SharedString {
     match error {
-        Error::NoDecryptionKey => "none of your certificates opens it",
-        Error::Unsupported(_) => "it uses encryption Merle can't read",
-        _ => "it is damaged",
+        Error::NoDecryptionKey => text!("trust.reason.no_certificate"),
+        Error::Unsupported(_) => text!("trust.reason.unsupported"),
+        _ => text!("trust.reason.damaged"),
     }
 }
 
@@ -104,11 +105,11 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
                     .into(),
             ),
             (SignatureStatus::Uncheckable, Some(_)) => {
-                Signature::Unverified(sender.into(), "the signature can't be checked".into())
+                Signature::Unverified(sender.into(), text!("trust.reason.uncheckable"))
             }
             (SignatureStatus::Valid, Some(_)) => Signature::Verified(sender.into()),
             (SignatureStatus::Unverified(distrust), Some(_)) => {
-                Signature::Unverified(sender.into(), distrusted(distrust).into())
+                Signature::Unverified(sender.into(), distrusted(distrust))
             }
         },
     };
@@ -121,12 +122,12 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
     }
 }
 
-fn distrusted(distrust: Distrust) -> &'static str {
+fn distrusted(distrust: Distrust) -> SharedString {
     match distrust {
-        Distrust::Expired => "the certificate has expired",
-        Distrust::SelfSigned => "the certificate is self-signed",
-        Distrust::Untrusted => "no trusted authority issued the certificate",
-        Distrust::Revoked => "the certificate was revoked",
+        Distrust::Expired => text!("trust.reason.expired"),
+        Distrust::SelfSigned => text!("trust.reason.self_signed"),
+        Distrust::Untrusted => text!("trust.reason.untrusted"),
+        Distrust::Revoked => text!("trust.reason.revoked"),
     }
 }
 

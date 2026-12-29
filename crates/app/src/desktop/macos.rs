@@ -31,8 +31,7 @@ const DEFAULT_SOUND: &str = "NSUserNotificationDefaultSoundName";
 /// notification is shown under this one.
 const NO_ID: u32 = 0;
 
-const ABOUT: &str =
-    "Open code. Sealed letters. Agents by invitation.\n© 2026 Merle contributors · AGPL-3.0-or-later";
+const COPYRIGHT: &str = "© 2026 Merle contributors · AGPL-3.0-or-later";
 
 static APPLICATION: Once = Once::new();
 
@@ -146,14 +145,14 @@ pub(crate) fn panel_takes(command: WindowCommand) -> bool {
 }
 
 /// Shows the system's About panel, or brings it to the front: the icon, name and version, and
-/// [`ABOUT`]. Does nothing off the main thread.
+/// [`COPYRIGHT`] under the tagline. Does nothing off the main thread.
 #[allow(unsafe_code)]
 pub(crate) fn show_about_panel() {
     let Some(main_thread) = MainThreadMarker::new() else {
         return;
     };
     let version = NSString::from_str(env!("CARGO_PKG_VERSION"));
-    let about = NSString::from_str(ABOUT);
+    let about = NSString::from_str(&format!("{}\n{COPYRIGHT}", text!("about.tagline")));
     // SAFETY: AppKit's own constants, set before the app runs.
     let (name_key, version_key, build_key) = unsafe {
         (

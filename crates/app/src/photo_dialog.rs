@@ -52,7 +52,7 @@ pub(crate) fn open(
     let view = cx.new(|cx| PhotoDialog::new(mail, account, cx));
     window.open_dialog(cx, move |dialog, _, cx| {
         dialog
-            .title("Your photo")
+            .title(text!("photo.title"))
             .w(theme::accounts::photo_dialog_width())
             .p(cx.theme().spacing_tokens().xl)
             .centered()
@@ -145,7 +145,7 @@ impl PhotoDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(text!("dialog.choose")),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
@@ -166,7 +166,7 @@ impl PhotoDialog {
             }
             Err(paths) if paths.is_empty() => {}
             Err(_) => {
-                self.problem = Some(Problem::new("Drop one picture at a time."));
+                self.problem = Some(Problem::new(text!("photo.one_picture")));
                 cx.notify();
             }
         }
@@ -219,9 +219,9 @@ impl PhotoDialog {
         }
         let from_google = state.photo_from_google;
         let label = match (&self.google, from_google) {
-            (Some(_), _) => "Waiting for Google\u{2026}",
-            (None, true) => "Change it on Google",
-            (None, false) => "Use my Google photo",
+            (Some(_), _) => text!("photo.waiting_google"),
+            (None, true) => text!("photo.change_google"),
+            (None, false) => text!("photo.use_google"),
         };
         let button = small_button("photo-google", label, cx)
             .disabled(self.google.is_some())
@@ -373,7 +373,7 @@ impl PhotoDialog {
             let focused = self.circle.is_focused(window) && window.last_input_was_keyboard();
             return circle
                 .role(Role::Image)
-                .aria_label("The new photo. The arrow keys move it, plus and minus zoom it.")
+                .aria_label(text!("photo.new_photo"))
                 .track_focus(&self.circle)
                 .cursor_grab()
                 .on_key_down(cx.listener(Self::on_key))
@@ -392,8 +392,8 @@ impl PhotoDialog {
             return circle
                 .role(Role::Image)
                 .aria_label(match state.photo_from_google {
-                    true => "Your photo now, from Google",
-                    false => "Your photo now",
+                    true => text!("photo.now_from_google"),
+                    false => text!("photo.now"),
                 })
                 .child(
                     img(covering(photo, 1., window))
@@ -421,7 +421,7 @@ impl PhotoDialog {
                     .text_color(theme.primary)
                     .child(initial(&state.title())),
             )
-            .child(muted_line("Drop a picture here", cx))
+            .child(muted_line(text!("photo.drop"), cx))
             .into_any_element()
     }
 }
@@ -488,11 +488,11 @@ impl Render for PhotoDialog {
                 .id("photo-zoom")
                 .test_support()
                 .w(theme::accounts::photo_circle())
-                .child(Slider::new(&placed.zoom).accessibility_label("Zoom"))
+                .child(Slider::new(&placed.zoom).accessibility_label(text!("photo.zoom")))
         });
         let problem = self.problem.as_ref().map(|problem| {
             let again = problem.again.then(|| {
-                small_button("photo-again", "Try again", cx)
+                small_button("photo-again", text!("trouble.try_again"), cx)
                     .disabled(self.asking)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_gravatar(window, cx)))
             });
@@ -509,21 +509,18 @@ impl Render for PhotoDialog {
         let gravatar = small_button(
             "photo-gravatar",
             if self.asking {
-                "Looking\u{2026}"
+                text!("accounts.looking")
             } else {
-                "Use my Gravatar"
+                text!("photo.use_gravatar")
             },
             cx,
         )
         .disabled(self.asking)
         .on_click(cx.listener(|this, _, window, cx| this.ask_gravatar(window, cx)));
-        let file = small_button("photo-file", "Choose a file\u{2026}", cx)
+        let file = small_button("photo-file", text!("photo.choose_file"), cx)
             .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx)));
-        let note = format!(
-            "Looking for a Gravatar sends a code made from {} to gravatar.com.",
-            state.email()
-        );
-        let sized = |id: &'static str, label: &'static str| {
+        let note = text!("photo.gravatar_note", address = state.email());
+        let sized = |id: &'static str, label: SharedString| {
             Button::new(id)
                 .h(theme::control_height())
                 .px(space.md)
@@ -531,13 +528,13 @@ impl Render for PhotoDialog {
                 .label(label)
         };
         let remove = state.photo.is_some().then(|| {
-            sized("photo-remove", "Remove photo")
+            sized("photo-remove", text!("photo.remove"))
                 .ghost()
                 .ml(-space.md)
                 .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))
         });
         let nothing = self.placed.is_none();
-        let save = sized("photo-save", "Use this photo")
+        let save = sized("photo-save", text!("photo.use"))
             .primary()
             .disabled(nothing)
             .when(nothing, |save| {
@@ -575,7 +572,7 @@ impl Render for PhotoDialog {
                     .children(remove)
                     .child(div().flex_1())
                     .child(
-                        sized("photo-cancel", "Cancel")
+                        sized("photo-cancel", text!("dialog.cancel"))
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
@@ -945,13 +942,10 @@ mod tests {
             assert_eq!(demo.placed(cx), before);
             demo.problem(cx).unwrap()
         });
+        let not_a_picture = "That file isn't a picture Merle can open.";
         assert_eq!(
             said,
-            [
-                "Drop one picture at a time.",
-                crate::photo::NOT_A_PICTURE,
-                crate::photo::NOT_A_PICTURE
-            ]
+            ["Drop one picture at a time.", not_a_picture, not_a_picture]
         );
     }
 

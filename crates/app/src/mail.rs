@@ -551,7 +551,7 @@ pub struct Mail {
     /// The files the waiting send carries, once all are read.
     pending_files: Option<Vec<ApprovalFile>>,
     /// How the waiting send would be signed and encrypted, read along with its files.
-    pending_protection: Vec<(&'static str, String)>,
+    pending_protection: Vec<(SharedString, String)>,
     loading_files: Option<Task<()>>,
     /// Makes the agent watcher check now.
     look_for_agents: async_channel::Sender<()>,
@@ -713,10 +713,11 @@ impl Mail {
         cx: &App,
     ) -> Task<Result<String, String>> {
         let Some(client) = (self.profile.oauth)(provider) else {
-            return Task::ready(Err(format!(
-                "This build of Merle can't sign in with {}.",
-                provider.name()
-            )));
+            return Task::ready(Err(text!(
+                "sign_in.not_in_this_build",
+                provider = provider.name()
+            )
+            .into()));
         };
         let sign_in = match SignIn::start(client, email) {
             Ok(sign_in) => sign_in,
@@ -732,9 +733,14 @@ impl Mail {
             match grant {
                 Ok(grant) => Ok(grant.refresh_token().expose().to_owned()),
                 Err(Error::Auth(detail)) => {
-                    Err(format!("The sign-in with {} stopped: {detail}.", provider.name()))
+                    Err(text!("sign_in.stopped", provider = provider.name(), detail = detail).into())
                 }
-                Err(error) => Err(format!("The sign-in with {} stopped: {error}.", provider.name())),
+                Err(error) => Err(text!(
+                    "sign_in.stopped",
+                    provider = provider.name(),
+                    detail = said(error)
+                )
+                .into()),
             }
         })
     }
@@ -990,7 +996,7 @@ impl Mail {
                 .and_then(|mut store| {
                     store.import(&found, &progress.cancelled, |count| progress.reached(count))
                 })
-                .map_err(|error| error.to_string())
+                .map_err(said)
         })
     }
 
@@ -1771,7 +1777,7 @@ impl Mail {
     }
 
     /// The approval card's lines on signing and encrypting, empty while they are still being read.
-    pub(crate) fn pending_agent_protection(&self) -> &[(&'static str, String)] {
+    pub(crate) fn pending_agent_protection(&self) -> &[(SharedString, String)] {
         &self.pending_protection
     }
 
@@ -1816,7 +1822,7 @@ impl Mail {
     fn show_pending_files(
         &mut self,
         files: Option<Vec<ApprovalFile>>,
-        protection: Vec<(&'static str, String)>,
+        protection: Vec<(SharedString, String)>,
         cx: &mut Context<Self>,
     ) {
         self.pending_protection = protection;
@@ -1838,28 +1844,28 @@ impl Mail {
             .store
             .agent_send(send)
             .map_err(said)?
-            .ok_or("the agent's send is gone")?;
+            .ok_or(text!("approve.send_gone"))?;
         let draft = self
             .store
             .draft(asked.draft)
             .map_err(said)?
-            .ok_or("the agent's message is gone")?;
+            .ok_or(text!("approve.message_gone"))?;
         let listed = self
             .pending_send
             .as_ref()
             .is_some_and(|(shown, _)| shown.id == send)
             && self.pending_files.is_some();
         if !listed {
-            return Err("it is still being read".into());
+            return Err(text!("approve.being_read").into());
         }
         let protection = crate::openpgp::protection_lines(&self.store, &draft);
         if protection != self.pending_protection {
             self.pending_protection = protection;
             cx.notify();
-            return Err("its keys changed, check them again".into());
+            return Err(text!("approve.keys_changed").into());
         }
         if !self.store.decide_agent_send(send, true).map_err(said)? {
-            return Err("it was decided already".into());
+            return Err(text!("approve.decided").into());
         }
         self.pending_send = self.store.pending_agent_send().ok().flatten();
         self.load_pending_files(cx);
@@ -2050,10 +2056,10 @@ impl Mail {
             if download.attachment.stored {
                 let raw = bodies
                     .open(download.message)?
-                    .ok_or("the downloaded copy is missing")?
+                    .ok_or(text!("reader.copy_missing"))?
                     .raw;
                 let content = mail_mime::part_content(&raw, &download.attachment.part)
-                    .ok_or("the downloaded copy doesn't hold it")?;
+                    .ok_or(text!("attachment.not_in_copy"))?;
                 let mut file = staged(&download.to).map_err(said)?;
                 file.write_all(&content).map_err(said)?;
                 put_in_place(file, &download.to).map_err(said)?;
@@ -2066,10 +2072,10 @@ impl Mail {
             }
             drop(own);
             downloads
-                .ok_or("you're offline")?
+                .ok_or(text!("attachment.offline"))?
                 .file(download)
                 .await
-                .ok_or("the connection closed")?
+                .ok_or(text!("attachment.connection_closed"))?
                 .map_err(said)
         })
     }
@@ -2238,7 +2244,7 @@ impl Mail {
             .filter(|_| self.online(account))
             .map(|worker| worker.login().clone());
         let Some(login) = login else {
-            let offline = Error::Network("the account is offline".into());
+            let offline = Error::Network(text!("search.offline").into());
             return Task::ready(Some((search, Err(offline))));
         };
         let page = self
@@ -2313,7 +2319,7 @@ impl Mail {
             && (there.protocol == Protocol::Imap) != (account.protocol == Protocol::Imap)
         {
             let (there, new) = (protocol_name(there), protocol_name(&account));
-            let message = format!("This account is already here over {there}. Remove it first to use {new}.");
+            let message = text!("setup.other_protocol", there = there, new = new).to_string();
             return Task::ready(Err(message.into()));
         }
         self.check_and_save(account, new.password.into(), smtp_anyway, None, true, cx)
@@ -2353,7 +2359,7 @@ impl Mail {
             Ok(None) => {
                 return Task::ready(Err(AccountError::new(
                     AccountField::Password,
-                    "Enter the app password.",
+                    text!("setup.error.password"),
                 )));
             }
             Err(error) => return Task::ready(Err(said(error).into())),
@@ -2419,7 +2425,7 @@ impl Mail {
         cx.spawn(async move |this, cx| {
             let _cancel = cancel;
             check.await.map_err(said)??;
-            let closed = |_| "The window closed.".to_owned();
+            let closed = |_| text!("setup.window_closed").to_string();
             // Leaving through Settings detaches the check, and the account can be removed there.
             let keeping = this
                 .update(cx, |mail, _| {
@@ -2666,9 +2672,9 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
                 if let Err(error) = removed {
-                    cx.emit(MailEvent::Problem(format!(
-                        "Couldn't delete the mail of {email}: {error}"
-                    )));
+                    cx.emit(MailEvent::Problem(
+                        text!("accounts.not_deleted", email = email, error = error).into(),
+                    ));
                 }
                 cx.emit(MailEvent::Changed);
                 cx.notify();
@@ -3844,7 +3850,7 @@ pub(crate) mod tests {
         assert_eq!((lines(cx), early), (Vec::new(), false));
 
         cx.run_until_parked();
-        let read = vec![("Signed with", "no key".to_owned())];
+        let read = vec![("Signed with".into(), "no key".to_owned())];
         assert_eq!(lines(cx), read);
 
         mail.update(cx, |mail, _| {

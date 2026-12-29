@@ -38,7 +38,7 @@ fn the_card_shows_an_idn_domain_as_punycode_apart_from_the_local_part() {
     };
     assert_eq!(
         approval_fields(&draft)[1],
-        ("To", "jos\u{e9} @ xn--bcher-kva.example".to_owned())
+        ("To".into(), "jos\u{e9} @ xn--bcher-kva.example".to_owned())
     );
 }
 

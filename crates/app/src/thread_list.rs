@@ -150,15 +150,15 @@ pub(crate) enum RowButton {
 }
 
 impl RowButton {
-    fn parts(self) -> (&'static str, IconName, &'static str) {
+    fn parts(self) -> (&'static str, IconName, SharedString) {
         match self {
-            Self::Archive => ("row-archive", IconName::Archive, "Archive"),
-            Self::Delete => ("row-delete", IconName::Trash, "Delete"),
-            Self::DeleteForever => ("row-delete", IconName::Trash, "Delete forever"),
-            Self::MoveToInbox => ("row-inbox", IconName::Inbox, "Move to Inbox"),
-            Self::NotJunk => ("row-inbox", IconName::Inbox, "Not junk"),
-            Self::Snooze => ("row-snooze", IconName::AlarmClock, "Snooze"),
-            Self::Unsnooze => ("row-snooze", IconName::AlarmClockOff, "Unsnooze"),
+            Self::Archive => ("row-archive", IconName::Archive, text!("action.archive")),
+            Self::Delete => ("row-delete", IconName::Trash, text!("action.delete")),
+            Self::DeleteForever => ("row-delete", IconName::Trash, text!("action.delete_forever")),
+            Self::MoveToInbox => ("row-inbox", IconName::Inbox, text!("action.move_to_inbox")),
+            Self::NotJunk => ("row-inbox", IconName::Inbox, text!("action.not_junk")),
+            Self::Snooze => ("row-snooze", IconName::AlarmClock, text!("action.snooze")),
+            Self::Unsnooze => ("row-snooze", IconName::AlarmClockOff, text!("action.unsnooze")),
         }
     }
 }
@@ -545,7 +545,11 @@ impl ThreadList {
         let check = h_flex()
             .id("row-check")
             .test_support()
-            .aria_label(if checked { "Unselect" } else { "Select" })
+            .aria_label(if checked {
+                text!("row.unselect")
+            } else {
+                text!("row.select")
+            })
             .group("row-check")
             .absolute()
             .left(from)
@@ -584,7 +588,7 @@ impl ThreadList {
                 .icon(icon)
                 .size(theme::row_button_size())
                 .tab_stop(false)
-                .accessibility_label(label)
+                .accessibility_label(label.clone())
                 .hint(Hint::new(label), cx)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -841,7 +845,10 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
 /// who it went to.
 pub(crate) fn listed_under(row: &ThreadRow, outgoing: bool) -> (String, Option<&Address>) {
     match outgoing {
-        true => (labels::recipients(&row.to, "(no recipients)"), row.to.first()),
+        true => (
+            labels::recipients(&row.to, &text!("message.no_recipients")),
+            row.to.first(),
+        ),
         false => (labels::sender(row.from.first()), row.from.first()),
     }
 }
@@ -887,7 +894,7 @@ impl ListDelegate for ThreadList {
     ) -> Option<impl IntoElement> {
         let day = self.days.get(section)?;
         let label = day.date.map_or_else(
-            || "No date".to_owned(),
+            || text!("message.no_date").into(),
             |date| format::day(date, self.now, &self.zone),
         );
         let moved = self
@@ -964,14 +971,14 @@ impl ListDelegate for ThreadList {
                 DraftState::Goes(departure) => {
                     let goes = match departure {
                         Departure::At(at) => format::when(at, now, &zone),
-                        Departure::WhenOnline => "When online".to_owned(),
-                        Departure::OnItsWay => "Sending".to_owned(),
+                        Departure::WhenOnline => text!("row.when_online").into(),
+                        Departure::OnItsWay => text!("row.sending").into(),
                     };
                     ("scheduled", goes)
                 }
             };
             let message = MessageRow::new(
-                labels::recipients(to(), "(no recipients)"),
+                labels::recipients(to(), &text!("message.no_recipients")),
                 labels::subject(Some(draft.subject.as_str())),
                 date,
             )
@@ -991,7 +998,7 @@ impl ListDelegate for ThreadList {
         let checked = self.is_checked(&row);
         let marked = checked && self.checked.len() > 1;
         let preview = match marked {
-            true => format!("{} messages", self.checked.len()),
+            true => plural!("row.dragged", self.checked.len()).into(),
             false => labels::subject(row.subject.as_deref()),
         };
         let dragged = Dragged {
