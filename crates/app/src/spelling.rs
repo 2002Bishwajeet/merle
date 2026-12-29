@@ -46,8 +46,34 @@ pub(crate) const PAUSE: Duration = Duration::from_millis(150);
 /// answer.
 const ANSWER: Duration = Duration::from_secs(5);
 
-/// Whether each word of the texts is misspelt.
-type Verdicts = HashMap<Box<str>, bool>;
+/// Whether each word of the texts is misspelt. Where the system chooses a language for each line, a word can
+/// be right in one and wrong in another, so each line's words are kept apart.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Verdicts {
+    by_line: bool,
+    words: HashMap<Box<str>, HashMap<Box<str>, bool>>,
+}
+
+impl Verdicts {
+    /// For the words a dictionary in `script` checks: `None` when the system chooses the language.
+    fn new(script: Option<Script>) -> Self {
+        Self {
+            by_line: script.is_none(),
+            words: HashMap::new(),
+        }
+    }
+
+    fn of(&self, line: &str, word: &str) -> Option<bool> {
+        let line = if self.by_line { line } else { "" };
+        self.words.get(line)?.get(word).copied()
+    }
+
+    fn insert(&mut self, line: &str, word: &str, wrong: bool) {
+        let line = if self.by_line { line } else { "" };
+        let words = self.words.entry(line.into()).or_default();
+        words.insert(word.into(), wrong);
+    }
+}
 
 /// The languages the system can check, by its codes for them, and the one it is set to. That is `None`
 /// where the system chooses one for each text.
@@ -207,21 +233,30 @@ struct Marked {
 
 impl Marked {
     /// Puts `text` in place of the one there is, and looks for words `is_wrong` only in the lines that
-    /// differ.
-    fn update(&mut self, text: SharedString, script: Option<Script>, is_wrong: impl Fn(&str) -> bool) {
+    /// differ. It takes a line and a word of it; where it can't tell yet, a word keeps the mark it had there.
+    fn update(
+        &mut self,
+        text: SharedString,
+        script: Option<Script>,
+        is_wrong: impl Fn(&str, &str) -> Option<bool>,
+    ) {
         if text == self.text {
             return;
         }
         let (old, new) = changed_lines(written(&self.text), written(&text));
         let first = self.misspelt.partition_point(|word| word.start < old.start);
         let after = self.misspelt.partition_point(|word| word.start < old.end);
+        let marked: HashSet<_> = self.misspelt[first..after]
+            .iter()
+            .map(|word| &self.text[word.clone()])
+            .collect();
         for word in &mut self.misspelt[after..] {
             *word = word.start - old.end + new.end..word.end - old.end + new.end;
         }
         let found = lines(&text[new.clone()]).flat_map(|(line_start, line)| {
             let start = new.start + line_start;
             words(line, script)
-                .filter(|word| is_wrong(word.text))
+                .filter(|word| is_wrong(line, word.text).unwrap_or_else(|| marked.contains(word.text)))
                 .map(move |word| start + word.range.start..start + word.range.end)
         });
         self.misspelt.splice(first..after, found);
@@ -347,7 +382,7 @@ impl Spelling {
         for (marked, text) in self.marked.iter_mut().zip(texts) {
             changed |= marked.text != text;
             if let Some((_, script)) = self.open {
-                let is_wrong = |word: &str| is_wrong(word, &self.verdicts, &self.right);
+                let is_wrong = |line: &str, word: &str| is_wrong(line, word, &self.verdicts, &self.right);
                 marked.update(text, script, is_wrong);
             } else {
                 marked.text = text;
@@ -405,12 +440,12 @@ impl Spelling {
                     let wrong = misspelt
                         .iter()
                         .any(|wrong| wrong.start < word.range.end && word.range.start < wrong.end);
-                    verdicts.insert(word.text.into(), wrong);
+                    verdicts.insert(line, word.text, wrong);
                 }
             }
             let marked = texts.map(|text| {
                 let mut marked = Marked::default();
-                marked.update(text, script, |word| verdicts.get(word) == Some(&true));
+                marked.update(text, script, |line, word| verdicts.of(line, word));
                 marked
             });
             Checked {
@@ -432,7 +467,7 @@ impl Spelling {
             marked
                 .misspelt
                 .retain(|word| !is_right(&text[word.clone()], &self.right));
-            let is_wrong = |word: &str| is_wrong(word, &self.verdicts, &self.right);
+            let is_wrong = |line: &str, word: &str| is_wrong(line, word, &self.verdicts, &self.right);
             marked.update(shown.text.clone(), *script, is_wrong);
             if *shown != marked {
                 *shown = marked;
@@ -508,8 +543,8 @@ fn is_right(word: &str, right: &HashSet<String>) -> bool {
     right.contains(word) || right.contains(&word.to_lowercase())
 }
 
-fn is_wrong(word: &str, verdicts: &Verdicts, right: &HashSet<String>) -> bool {
-    verdicts.get(word) == Some(&true) && !is_right(word, right)
+fn is_wrong(line: &str, word: &str, verdicts: &Verdicts, right: &HashSet<String>) -> Option<bool> {
+    Some(verdicts.of(line, word)? && !is_right(word, right))
 }
 
 /// What `before` says of the words of `texts`, and the lines that hold a word it says nothing of.
@@ -518,15 +553,13 @@ fn judged<'a>(
     before: &Verdicts,
     script: Option<Script>,
 ) -> (Verdicts, Vec<&'a str>) {
-    let mut verdicts = Verdicts::default();
+    let mut verdicts = Verdicts::new(script);
     let mut unjudged = Vec::new();
     for (_, line) in texts.iter().flat_map(|text| lines(text)) {
         let mut new = false;
         for word in words(line, script) {
-            match before.get(word.text) {
-                Some(&wrong) => {
-                    verdicts.insert(word.text.into(), wrong);
-                }
+            match before.of(line, word.text) {
+                Some(wrong) => verdicts.insert(line, word.text, wrong),
                 None => new = true,
             }
         }
@@ -618,21 +651,66 @@ mod tests {
         );
     }
 
+    fn verdicts(script: Option<Script>, words: &[(&str, &str, bool)]) -> Verdicts {
+        let mut verdicts = Verdicts::new(script);
+        for (line, word, wrong) in words {
+            verdicts.insert(line, word, *wrong);
+        }
+        verdicts
+    }
+
     #[test]
     fn only_lines_with_a_new_word_are_checked() {
         let script = Some(Script::Latin);
-        let before = Verdicts::from([
-            ("one".into(), false),
-            ("tow".into(), true),
-            ("gone".into(), false),
-        ]);
+        let before = verdicts(
+            script,
+            &[
+                ("one", "one", false),
+                ("tow", "tow", true),
+                ("gone", "gone", false),
+            ],
+        );
         let texts = ["one".into(), "tow one\none three\n> four\none".into()];
-        let (verdicts, unjudged) = judged(&texts, &before, script);
+        let (kept, unjudged) = judged(&texts, &before, script);
         assert_eq!(unjudged, ["one three"]);
         assert_eq!(
-            verdicts,
-            Verdicts::from([("one".into(), false), ("tow".into(), true)])
+            kept,
+            verdicts(script, &[("one", "one", false), ("tow", "tow", true)])
         );
+    }
+
+    #[test]
+    fn a_word_is_judged_in_each_line_where_the_system_chooses_the_language() {
+        let (english, german) = ("The gift", "Ein gift");
+        let judged_words = [
+            (english, "The", false),
+            (english, "gift", false),
+            (german, "Ein", false),
+            (german, "gift", true),
+        ];
+        let before = verdicts(None, &judged_words);
+        let mut marked = Marked::default();
+        marked.update("Ein gift\nThe gift".into(), None, |line, word| {
+            before.of(line, word)
+        });
+        assert_eq!(marked.misspelt, [Range { start: 4, end: 8 }]);
+
+        let texts = [english.into(), "The gift\nEin gift\nThe gift box".into()];
+        let (kept, unjudged) = judged(&texts, &before, None);
+        assert_eq!(unjudged, ["The gift box"]);
+        assert_eq!(kept, before);
+    }
+
+    #[test]
+    fn a_word_keeps_its_mark_while_the_line_around_it_is_not_checked_again() {
+        let mut marked = Marked {
+            text: "Ein gift\nA gift".into(),
+            misspelt: std::iter::once(4..8).collect(),
+        };
+        marked.update("Ein gift hier\nA gift".into(), None, |_, _| None);
+        assert_eq!(marked.misspelt, [Range { start: 4, end: 8 }]);
+        marked.update("Ein gift hier\nA gift box".into(), None, |_, _| None);
+        assert_eq!(marked.misspelt, [Range { start: 4, end: 8 }]);
     }
 
     #[test]
@@ -640,9 +718,9 @@ mod tests {
         let script = Some(Script::Latin);
         let marked = |mut marked: Marked, text: &str| {
             let looked_at = std::cell::RefCell::new(Vec::new());
-            marked.update(text.to_owned().into(), script, |word| {
+            marked.update(text.to_owned().into(), script, |_, word| {
                 looked_at.borrow_mut().push(word.to_owned());
-                word.starts_with("wr")
+                Some(word.starts_with("wr"))
             });
             (marked, looked_at.into_inner().join(" "))
         };
