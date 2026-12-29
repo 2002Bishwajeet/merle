@@ -109,6 +109,12 @@ impl Dictionary {
         let word = word.to_owned();
         ask(move |checker| checker.learnWord(&NSString::from_str(&word))).await;
     }
+
+    #[cfg(debug_assertions)]
+    pub(super) async fn forget(&self, word: &str) {
+        let word = word.to_owned();
+        ask(move |checker| checker.unlearnWord(&NSString::from_str(&word))).await;
+    }
 }
 
 /// `language`, else the one the user set the checker to, unless that is to tell each text's by itself.

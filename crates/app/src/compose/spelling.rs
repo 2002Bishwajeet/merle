@@ -342,15 +342,15 @@ impl Compose {
         self.spelling.update(cx, |spelling, cx| spelling.ignore(word, cx));
     }
 
-    /// What this message is checked in, with a menu to change it. Without a dictionary there is nothing
-    /// to choose: Settings says which is missing.
+    /// What this message is checked in, with a menu to change it. With no dictionary installed there is
+    /// nothing to choose: Settings says which is missing.
     pub(super) fn render_spelling(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let spelling = self.spelling.read(cx);
-        let choices = spelling.languages().choices();
-        let choice = spelling.choice().clone();
-        if spelling.languages().missing(&choice).is_some() && choices.len() <= 2 {
+        let choices = spelling.languages().usable();
+        if choices.is_empty() {
             return None;
         }
+        let choice = spelling.languages().in_effect(spelling.choice());
         let shown = spelling.languages().short_name_of(&choice);
         let label = SharedString::from(format!("Spelling: {shown}"));
         let this = self.spelling.downgrade();

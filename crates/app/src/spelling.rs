@@ -2,6 +2,8 @@
 //! dictionaries. It takes texts and gives back where their misspelt words are, so it doesn't depend on the
 //! fields they are written in. Nothing leaves the computer.
 
+#[cfg(debug_assertions)]
+mod check;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -16,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engine::SpellCheck;
-use gpui_kit::{AppContext as _, Context, Entity, SharedString, Task};
+use gpui_kit::{AppContext as _, Context, Entity, FutureExt as _, SharedString, Task};
 use unicode_script::Script;
 
 #[cfg(target_os = "linux")]
@@ -31,6 +33,8 @@ use crate::{memory, texts};
 use system::Dictionary;
 use words::{changed_lines, line_of, lines, script_of, words, written};
 
+#[cfg(debug_assertions)]
+pub use check::check_system_spelling;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::tests::DICTIONARIES;
 
@@ -38,6 +42,9 @@ pub(crate) use linux::tests::DICTIONARIES;
 const SUGGESTIONS: usize = 5;
 /// A change is checked this long after it, together with those that follow it meanwhile.
 pub(crate) const PAUSE: Duration = Duration::from_millis(150);
+/// How long the system may take to check a line. It does so in a process of its own on macOS, which can fail to
+/// answer.
+const ANSWER: Duration = Duration::from_secs(5);
 
 /// Whether each word of the texts is misspelt.
 type Verdicts = HashMap<Box<str>, bool>;
@@ -93,7 +100,7 @@ impl Languages {
             .map(String::as_str)
     }
 
-    /// What spelling can be checked in, each with its name.
+    /// What Settings offers, each with its name: the system's language too when its dictionary is missing.
     pub(crate) fn choices(&self) -> Vec<(SpellCheck, SharedString)> {
         let installed = self.installed.iter().cloned().map(SpellCheck::Language);
         [SpellCheck::System]
@@ -105,6 +112,25 @@ impl Languages {
                 (choice, name)
             })
             .collect()
+    }
+
+    /// What a message can be checked in now: nothing when no dictionary is installed.
+    pub(crate) fn usable(&self) -> Vec<(SpellCheck, SharedString)> {
+        let mut choices = self.choices();
+        choices.retain(|(choice, _)| self.missing(choice).is_none());
+        if choices.iter().all(|(choice, _)| *choice == SpellCheck::Off) {
+            choices.clear();
+        }
+        choices
+    }
+
+    /// What a message set to `choice` is checked in: nothing when that dictionary is missing.
+    pub(crate) fn in_effect(&self, choice: &SpellCheck) -> SpellCheck {
+        if self.missing(choice).is_some() {
+            SpellCheck::Off
+        } else {
+            choice.clone()
+        }
     }
 
     pub(crate) fn name_of(&self, choice: &SpellCheck) -> SharedString {
@@ -366,10 +392,15 @@ impl Spelling {
             self.marked.each_ref().map(|marked| marked.text.clone()),
             self.verdicts.clone(),
         );
+        let timers = cx.background_executor().clone();
         Some(cx.background_spawn(async move {
             let (mut verdicts, unjudged) = judged(&texts, &before, script);
             for line in unjudged {
-                let misspelt = dictionary.misspelt(line).await;
+                let answer = dictionary.misspelt(line).with_timeout(ANSWER, &timers).await;
+                let Ok(misspelt) = answer else {
+                    log::warn!("the system's spell checker doesn't answer");
+                    break;
+                };
                 for word in words(line, script) {
                     let wrong = misspelt
                         .iter()
@@ -550,6 +581,28 @@ mod tests {
         }
         let unloaded = Languages::default();
         assert_eq!(unloaded.missing(&SpellCheck::Language("pt_BR".into())), None);
+    }
+
+    #[test]
+    fn a_message_is_offered_only_the_dictionaries_that_are_installed() {
+        let offered = |installed: &[&str], system: &str| {
+            let languages = languages(installed, system);
+            let usable = languages.usable().into_iter().map(|(choice, _)| choice);
+            (usable.collect::<Vec<_>>(), languages.in_effect(&SpellCheck::System))
+        };
+        let english = SpellCheck::Language("en_US".into());
+        assert_eq!(
+            offered(&["en_US"], "en_GB"),
+            (
+                vec![SpellCheck::System, english.clone(), SpellCheck::Off],
+                SpellCheck::System
+            )
+        );
+        assert_eq!(
+            offered(&["en_US"], "fr_CA"),
+            (vec![english, SpellCheck::Off], SpellCheck::Off)
+        );
+        assert_eq!(offered(&[], "fr_CA"), (Vec::new(), SpellCheck::Off));
     }
 
     #[test]

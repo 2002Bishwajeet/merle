@@ -11,6 +11,8 @@ use ::windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree, IEnumString,
 };
 use ::windows::core::{AgileReference, HSTRING, PWSTR, Result};
+#[cfg(debug_assertions)]
+use ::windows::{Win32::Globalization::ISpellChecker2, core::Interface as _};
 
 use gpui_kit::SharedString;
 
@@ -153,6 +155,20 @@ impl Dictionary {
             .and_then(|checker| unsafe { checker.Add(&HSTRING::from(word)) });
         if let Err(error) = added {
             log::warn!("can't add a word to the system's dictionary: {error}");
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) async fn forget(&self, word: &str) {
+        #[allow(unsafe_code)]
+        // SAFETY: a call on a live object with a string that outlives it.
+        let removed = self
+            .checker
+            .resolve()
+            .and_then(|checker| checker.cast::<ISpellChecker2>())
+            .and_then(|checker| unsafe { checker.Remove(&HSTRING::from(word)) });
+        if let Err(error) = removed {
+            log::warn!("can't remove a word from the system's dictionary: {error}");
         }
     }
 }

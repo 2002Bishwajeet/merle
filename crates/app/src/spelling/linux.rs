@@ -205,6 +205,9 @@ impl Dictionary {
 
     /// The store has it already.
     pub(super) async fn learn(&self, _: &str) {}
+
+    #[cfg(debug_assertions)]
+    pub(super) async fn forget(&self, _: &str) {}
 }
 
 /// `word` with the apostrophes dictionaries have.
