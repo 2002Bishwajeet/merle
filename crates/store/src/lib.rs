@@ -516,6 +516,20 @@ mod tests {
             .unwrap()
     }
 
+    /// The median of `runs` timed runs of `f`, after one run to warm the page cache.
+    pub(crate) fn median<T>(runs: usize, mut f: impl FnMut() -> T) -> Duration {
+        std::hint::black_box(f());
+        let mut times: Vec<Duration> = (0..runs)
+            .map(|_| {
+                let started = Instant::now();
+                std::hint::black_box(f());
+                started.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    }
+
     fn create(dir: &TempDir) -> std::path::PathBuf {
         let path = dir.path().join("mail.db");
         Store::open_new(&path, &test_key()).unwrap();

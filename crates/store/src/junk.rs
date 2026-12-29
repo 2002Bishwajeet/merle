@@ -330,10 +330,9 @@ impl Lessons {
                 *as_many += 1;
                 self.newest.is_none_or(|newest| *as_many <= newest)
             });
-            let words = match teaches {
-                true => Some(self.words_of(&store.conn, MessageId(message))?),
-                false => None,
-            };
+            let words = teaches
+                .then(|| self.words_of(&store.conn, MessageId(message)))
+                .transpose()?;
             let tx = store.write()?;
             self.learn_from(&tx, account, message, words.as_deref())?;
             if teaches {
@@ -347,9 +346,10 @@ impl Lessons {
 
     /// Makes `message` the last lesson of its mark, and takes back those before the `newest`.
     fn forget_older(&self, tx: &Transaction, account: AccountId, message: u64) -> Result<()> {
-        let (marks, Some(newest)) = (self.marks, self.newest) else {
+        let Some(newest) = self.newest else {
             return Ok(());
         };
+        let marks = self.marks;
         let learned: Option<String> = tx
             .prepare_cached(&format!(
                 "UPDATE {marks} SET lesson = 1 + coalesce(

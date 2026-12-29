@@ -152,7 +152,6 @@ fn text_that_names_a_category_never_selects_it() {
     }
 }
 
-/// The model told all of them right when it knew only the five, one column each (#175).
 #[test]
 fn the_five_get_the_answers_they_got_before_with_and_without_an_own_tab() {
     for model in [Model::of_the_corpus(), Model::with_an_own_tab()] {
@@ -162,7 +161,7 @@ fn the_five_get_the_answers_they_got_before_with_and_without_an_own_tab() {
     }
 }
 
-/// Held to what the five are: 3 of 4 found. The one missed is from someone new.
+/// The one missed is from someone new.
 #[test]
 fn ten_messages_teach_an_own_tab_to_take_the_mail_like_them() {
     assert_eq!(corpus("learn-own").len(), 10);

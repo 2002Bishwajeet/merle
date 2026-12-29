@@ -575,7 +575,6 @@ fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::time::{Duration, Instant};
 
     use engine::testing::FakeServer;
     use engine::{
@@ -585,7 +584,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::tests::{migrations_before, old_profile};
+    use crate::tests::{median, migrations_before, old_profile};
     use crate::{KeySource, TestKey};
 
     const ACCOUNT: AccountId = AccountId(1);
@@ -832,26 +831,14 @@ mod tests {
             .unwrap();
         let tabs = Tabs::of(&store.conn).unwrap();
         let (conn, five) = (&store.conn, &Category::BUILT_IN);
-        let filing = median(|| judge(conn, &tabs, MessageId(1), None).unwrap());
-        let by_tab = median(|| learned(conn, ACCOUNT, five, &words).unwrap());
-        let by_column = median(|| learned_by_column(conn, ACCOUNT, &words));
+        let filing = median(51, || judge(conn, &tabs, MessageId(1), None).unwrap());
+        let by_tab = median(51, || learned(conn, ACCOUNT, five, &words).unwrap());
+        let by_column = median(51, || learned_by_column(conn, ACCOUNT, &words));
         println!("filing {filing:?}, of that the words {by_tab:?}, by column {by_column:?}");
         assert!(
             by_tab < by_column + filing / 10,
             "{by_tab:?}, {by_column:?} of {filing:?}"
         );
-    }
-
-    fn median<T>(mut run: impl FnMut() -> T) -> Duration {
-        let mut times: Vec<Duration> = (0..51)
-            .map(|_| {
-                let start = Instant::now();
-                std::hint::black_box(run());
-                start.elapsed()
-            })
-            .collect();
-        times.sort_unstable();
-        times[times.len() / 2]
     }
 
     #[test]
