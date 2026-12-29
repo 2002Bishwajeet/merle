@@ -436,6 +436,12 @@ impl SettingsScreen {
             .child(buttons.children(menu))
     }
 
+    /// Whether the kept keys are being read again, so a row may still show a key as it was before the
+    /// last decision on it.
+    fn rereading(&self) -> bool {
+        self.loading_contacts.is_some()
+    }
+
     fn new_key_buttons(
         &self,
         email: &str,
@@ -446,6 +452,9 @@ impl SettingsScreen {
         let decide = |use_it: bool| {
             let (email, pending, id) = (email.to_owned(), pending.clone(), id.clone());
             cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.rereading() {
+                    return;
+                }
                 let decided = this
                     .mail
                     .update(cx, |mail, _| mail.decide_pending_key(&email, &pending, use_it));
@@ -457,6 +466,7 @@ impl SettingsScreen {
             .gap(cx.theme().spacing_tokens().sm)
             .child(
                 first_button(format!("use-pending-key-{email}"), text!("contacts.use_new"), cx)
+                    .disabled(self.rereading())
                     .on_click(decide(true)),
             )
             .child(
@@ -465,18 +475,20 @@ impl SettingsScreen {
                     text!("contacts.keep_old"),
                     cx,
                 )
+                .disabled(self.rereading())
                 .on_click(decide(false)),
             )
     }
 
     fn kept_key_buttons(&self, key: &ContactKey, id: &SharedString, cx: &Context<Self>) -> Div {
-        let decide =
-            |acceptance: Acceptance, label: SharedString| {
-                let (key, id) = (key.clone(), id.clone());
-                small_button(format!("{}-{}", acceptance.key(), key.email), label, cx).on_click(cx.listener(
-                    move |this, _, window, cx| this.set_acceptance(&key, acceptance, &id, window, cx),
-                ))
-            };
+        let decide = |acceptance: Acceptance, label: SharedString| {
+            let (key, id) = (key.clone(), id.clone());
+            small_button(format!("{}-{}", acceptance.key(), key.email), label, cx)
+                .disabled(self.rereading())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_acceptance(&key, acceptance, &id, window, cx);
+                }))
+        };
         let checked = key.acceptance == Acceptance::Verified;
         let used = key.acceptance.encrypts(key.origin);
         let (email, place) = (key.email.clone(), id.clone());
@@ -516,6 +528,7 @@ impl SettingsScreen {
             .icon(Icon::new(IconName::Ellipsis))
             .accessibility_label(text!("keys.more"))
             .tooltip(text!("keys.more"))
+            .disabled(self.rereading())
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                 let decide = |acceptance: Acceptance, icon, label| {
                     let (key, id) = (key.clone(), id.clone());

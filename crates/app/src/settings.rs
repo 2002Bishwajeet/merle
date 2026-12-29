@@ -2936,6 +2936,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_decision_on_a_new_key_pressed_twice_is_saved_once(cx: &mut TestAppContext) {
+        for decision in ["use-pending-key", "dismiss-pending-key"] {
+            let opened = on_keys(cx, |store| {
+                a_new_key(store);
+            })
+            .await;
+            let button = SharedString::from(format!("{decision}-{HUGO}"));
+            opened.click(&format!("person-{HUGO}"), cx);
+            opened.act(cx, |window, cx| {
+                window.click(button.clone(), cx);
+                let pressed = window.find(button.clone());
+                assert_eq!(
+                    pressed.disabled(),
+                    Some(true),
+                    "{decision}: the keys are read again"
+                );
+                window.click(button, cx);
+            });
+            assert_eq!(kept(&opened, HUGO, cx).unwrap().pending, None);
+            assert_eq!(opened.says(&format!("failed/person-{HUGO}"), cx), None);
+            assert!(opened.find("settings-saved", cx).is_some());
+            let checks = opened.find(&format!("verified-{HUGO}"), cx);
+            assert_ne!(checks.and_then(|button| button.disabled()), Some(true));
+        }
+    }
+
+    #[gpui_kit::test]
     async fn a_key_offered_while_the_row_was_open_is_not_taken_for_the_one_compared(cx: &mut TestAppContext) {
         let opened = on_keys(cx, |store| {
             a_new_key(store);

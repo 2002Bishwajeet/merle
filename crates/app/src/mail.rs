@@ -823,7 +823,7 @@ impl Mail {
         cx.background_spawn(async move { finding.await.is_ok() })
     }
 
-    /// Looks up `email`'s key online now, as Settings' Find key asks: whatever the setting and
+    /// Looks up `email`'s key online now, as Settings' `Look for a key` asks: whatever the setting and
     /// however recently it was looked up. Says what came of it.
     pub fn find_key(&self, email: String, cx: &App) -> Task<Result<String, String>> {
         self.on_key_thread(cx, move |store, client| openpgp::find_key(store, client, &email))

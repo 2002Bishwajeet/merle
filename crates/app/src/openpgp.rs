@@ -1664,7 +1664,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// What Find key says of bob's key on WKD when `kept` already holds another key for him.
+    /// What `Look for a key` says of bob's key on WKD when `kept` already holds another key for him.
     fn found_beside(kept: impl FnOnce(&mut Store)) -> String {
         let (_dir, mut store) = store();
         kept(&mut store);
