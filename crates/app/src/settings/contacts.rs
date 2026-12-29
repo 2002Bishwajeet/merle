@@ -118,9 +118,9 @@ impl SettingsScreen {
             )
         });
         let group = Group::new(text!("contacts.title")).aside(self.find_field(cx));
-        let group = match listed.is_empty() {
-            true => group,
-            false => group.note(summary(listed)),
+        let group = match summary(listed) {
+            Some(summary) => group.note(summary),
+            None => group,
         };
         group
             .children((!shown.is_empty()).then_some(list))
@@ -660,15 +660,14 @@ fn row_id(email: &str) -> SharedString {
     format!("{ROW}{email}").into()
 }
 
-/// How many people mail can be encrypted to, and how many of them sent a new key.
-fn summary(listed: &[Correspondent]) -> String {
+/// How many people mail can be encrypted to, and how many sent a new key. `None` when nobody is either.
+fn summary(listed: &[Correspondent]) -> Option<String> {
     let encrypts = listed.iter().filter(|person| person.encrypts).count();
     let new = listed.iter().filter(|person| person.sent_new_key()).count();
-    let encrypts = plural!("contacts.can_encrypt", encrypts);
-    match new {
-        0 => encrypts.into(),
-        _ => paragraph(&[encrypts, plural!("contacts.sent_new", new)]),
-    }
+    let encrypts = (encrypts > 0).then(|| plural!("contacts.can_encrypt", encrypts));
+    let new = (new > 0).then(|| plural!("contacts.sent_new", new));
+    let said: Vec<_> = encrypts.into_iter().chain(new).collect();
+    (!said.is_empty()).then(|| paragraph(&said))
 }
 
 /// Which of `count` rows, each `row` high but the `taller` one by so much more, lie in `view`, a stretch

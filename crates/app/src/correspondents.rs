@@ -19,7 +19,8 @@ pub struct Correspondent {
     pub wrote_at: Option<SystemTime>,
     pub key: Option<ContactKey>,
     pub certificate: Option<Certificate>,
-    /// Whether mail to them could be encrypted when they were read from the store.
+    /// Whether mail to them could be encrypted, from an address of the user's, when they were read from
+    /// the store.
     pub encrypts: bool,
 }
 
@@ -62,17 +63,18 @@ pub struct KeptKeys {
 /// Everyone with a key or a certificate: those who sent a new key first, then who wrote last. Reads and
 /// checks each key and certificate, and one is kept for every sender that offers it: call it off the UI
 /// thread.
-pub fn correspondents(store: &Store) -> Result<Vec<Correspondent>, String> {
+pub fn correspondents(store: &mut Store) -> Result<Vec<Correspondent>, String> {
     let now = SystemTime::now();
+    let (openpgp, smime) = encrypts_with(store)?;
     let mut kept: BTreeMap<String, Correspondent> = BTreeMap::new();
     for key in openpgp::contact_keys(store)? {
         let person = entry(&mut kept, &key.email);
-        person.encrypts = key.encrypts;
+        person.encrypts = openpgp && key.encrypts;
         person.key = Some(key);
     }
     for (email, certificate) in smime::certificates(store)? {
         let person = entry(&mut kept, &email);
-        person.encrypts |= certificate.encrypts() && certificate.valid_at(now);
+        person.encrypts |= smime && certificate.encrypts() && certificate.valid_at(now);
         person.certificate = Some(certificate);
     }
     let mut listed: Vec<_> = kept.into_values().collect();
@@ -86,6 +88,19 @@ pub fn correspondents(store: &Store) -> Result<Vec<Correspondent>, String> {
     Ok(listed)
 }
 
+/// Whether an address of the user's encrypts its mail with OpenPGP, and whether one does with S/MIME.
+fn encrypts_with(store: &mut Store) -> Result<(bool, bool), String> {
+    let (mut openpgp, mut smime) = (false, false);
+    for account in store.accounts().map_err(said)? {
+        for identity in account.identities.all() {
+            let status = openpgp::key_status(store, &identity.email, &[]);
+            openpgp |= status.encrypts && !status.smime;
+            smime |= status.encrypts && status.smime;
+        }
+    }
+    Ok((openpgp, smime))
+}
+
 fn entry<'k>(kept: &'k mut BTreeMap<String, Correspondent>, email: &str) -> &'k mut Correspondent {
     kept.entry(email.to_owned())
         .or_insert_with(|| Correspondent::new(email.to_owned()))
@@ -96,11 +111,13 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use engine::{Acceptance, Envelope, Flags, MailboxRole, MessageSummary, Uid};
+    use mail_pgp::generate_key;
     use mail_pgp::testing::TestKey;
-    use mail_smime::testing::Ca;
+    use mail_smime::testing::{Ca, pkcs12};
     use mail_store::Key;
 
     use super::*;
+    use crate::openpgp::Keys;
 
     #[test]
     fn new_keys_come_first_then_who_wrote_last() {
@@ -152,7 +169,7 @@ mod tests {
             smime::keep(&mut store, &email, ca.issue(&email).certificate()).unwrap();
         }
 
-        let listed: Vec<_> = correspondents(&store)
+        let listed: Vec<_> = correspondents(&mut store)
             .unwrap()
             .into_iter()
             .map(|person| {
@@ -161,11 +178,10 @@ mod tests {
                     person.sent_new_key(),
                     person.key.is_some(),
                     person.certificate.is_some(),
-                    person.encrypts,
                 )
             })
             .collect();
-        let person = |called: &str, new, key, certificate| (called.to_owned(), new, key, certificate, true);
+        let person = |called: &str, new, key, certificate| (called.to_owned(), new, key, certificate);
         assert_eq!(
             listed,
             [
@@ -176,5 +192,40 @@ mod tests {
                 person("silent@example.org", false, true, false),
             ]
         );
+    }
+
+    #[test]
+    fn mail_encrypts_only_to_those_with_what_the_users_own_addresses_encrypt_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db"), &Key::generate().unwrap()).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        let mine = store.accounts().unwrap()[0]
+            .identities
+            .default_identity()
+            .address();
+        let ca = Ca::new("Test CA");
+        for who in ["both", "certified"] {
+            let email = format!("{who}@example.org");
+            smime::keep(&mut store, &email, ca.issue(&email).certificate()).unwrap();
+        }
+        for who in ["both", "keyed"] {
+            let email = format!("{who}@example.org");
+            let key = TestKey::new(&[&email]).public_key().to_bytes().unwrap();
+            store.collect_autocrypt_key(&email, &key, UNIX_EPOCH).unwrap();
+        }
+        let encrypts_to = |store: &mut Store| -> Vec<String> {
+            let mut listed = correspondents(store).unwrap();
+            listed.retain(|person| person.encrypts);
+            listed.into_iter().map(|person| person.email).collect()
+        };
+
+        assert!(encrypts_to(&mut store).is_empty());
+        smime::import_pkcs12(&mut store, &pkcs12(&ca.issue(&mine.email), "pw"), "pw").unwrap();
+        assert_eq!(
+            encrypts_to(&mut store),
+            ["both@example.org", "certified@example.org"]
+        );
+        generate_key(&mine, &mut Keys(&mut store)).unwrap();
+        assert_eq!(encrypts_to(&mut store), ["both@example.org", "keyed@example.org"]);
     }
 }

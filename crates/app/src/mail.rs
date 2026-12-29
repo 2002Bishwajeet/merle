@@ -771,10 +771,10 @@ impl Mail {
     pub(crate) fn kept_keys(&self, cx: &App) -> Task<Result<KeptKeys, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(said)?;
+            let mut store = Store::open(&database, &key).map_err(said)?;
             Ok(KeptKeys {
                 own: smime::own_certificates(&store)?,
-                others: correspondents(&store)?,
+                others: correspondents(&mut store)?,
             })
         })
     }
