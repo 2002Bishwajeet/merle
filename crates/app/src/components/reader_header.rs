@@ -253,9 +253,9 @@ impl ReaderHeader {
 }
 
 impl RenderOnce for ReaderHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let space = theme.spacing_tokens();
+        let space = theme::spacing(window, cx);
         let line = self.trust.as_ref().and_then(Trust::line);
         let tint = if self.address.is_empty() {
             self.sender.clone()

@@ -15,6 +15,7 @@ mod identities;
 mod inbox;
 mod notifications;
 mod own_keys;
+mod preview;
 mod rules;
 
 use std::collections::HashMap;
@@ -568,28 +569,37 @@ impl Render for SettingsScreen {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let title = self.area.label();
-        let (side, top) = theme::settings_inset(theme::one_pane(window));
-        view.px(side)
-            .pt(top)
-            .pb(side)
-            .child(
-                v_flex()
-                    .id("settings-column")
-                    .test_support()
-                    .w_full()
-                    // The mail window beside Appearance's choices is #673.
-                    .max_w(match self.area {
-                        Area::Appearance if !theme::one_pane(window) => theme::appearance_width(),
-                        _ => theme::settings_width(),
-                    })
-                    .child(
-                        div()
-                            .pb(space.xl)
-                            .child(view_title(title, self.saved.is_some(), cx)),
-                    )
-                    .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
-            )
-            .into_any_element()
+        let narrow = theme::one_pane(window);
+        let picture = (self.area == Area::Appearance)
+            .then(|| preview::mail_picture(self.mail.read(cx).settings(), narrow, cx));
+        let (over, beside) = if narrow { (picture, None) } else { (None, picture) };
+        let (side, top) = theme::settings_inset(narrow);
+        let view = view.px(side).pt(top).pb(side).child(
+            v_flex()
+                .id("settings-column")
+                .test_support()
+                .w_full()
+                .max_w(match self.area {
+                    Area::Appearance if !narrow => theme::appearance_width(),
+                    _ => theme::settings_width(),
+                })
+                .child(
+                    div()
+                        .pb(space.xl)
+                        .child(view_title(title, self.saved.is_some(), cx)),
+                )
+                .children(over.map(|picture| div().pb(space.xl).child(picture)))
+                .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
+        );
+        match beside {
+            Some(picture) => div()
+                .relative()
+                .size_full()
+                .child(view)
+                .child(picture)
+                .into_any_element(),
+            None => view.into_any_element(),
+        }
     }
 }
 
