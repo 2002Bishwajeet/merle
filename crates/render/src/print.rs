@@ -16,7 +16,7 @@ use krilla::metadata::Metadata;
 use krilla::page::PageSettings;
 use krilla::paint::FillRule;
 use krilla::surface::Surface;
-use mail_mime::SanitizedHtml;
+use mail_mime::{SanitizedHtml, escape_html};
 
 use crate::document::text_blocks;
 use crate::pdf::{Fonts, PdfPainter, Runs, line_span};
@@ -189,7 +189,7 @@ fn header_html(message: &Printout) -> String {
             format!(
                 "<tr><td style=\"color:#555;padding:0 14px 3px 0;vertical-align:top;width:48px\">{name}</td>\
                  <td style=\"padding:0 0 3px\">{}</td></tr>",
-                escaped(value)
+                escape_html(value)
             )
         })
         .collect();
@@ -198,25 +198,19 @@ fn header_html(message: &Printout) -> String {
          <div style=\"font-size:21px;font-weight:700;line-height:1.3;padding-bottom:10px\">{subject}</div>\
          <table style=\"border-collapse:collapse;font-size:13px;line-height:1.45;width:100%\">{lines}</table>\
          <div style=\"border-top:1px solid #999;margin-top:10px\"></div></div>",
-        subject = escaped(&message.subject),
+        subject = escape_html(&message.subject),
     )
 }
 
 fn attachments_html(names: &[String]) -> String {
     let names: String = names
         .iter()
-        .map(|name| format!("<div>{}</div>", escaped(name)))
+        .map(|name| format!("<div>{}</div>", escape_html(name)))
         .collect();
     format!(
         "<div style=\"color:#000;font-size:13px;line-height:1.5\">\
          <div style=\"border-top:1px solid #999;padding-top:8px;color:#555\">Attachments</div>{names}</div>"
     )
-}
-
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// `text` in pieces of about [`TEXT_PIECE`] bytes that end where a line does, if it has lines.
@@ -281,7 +275,7 @@ impl Source {
 fn text_document(text: &str, width: f32) -> HtmlDocument {
     let html = format!(
         "<div style=\"color:#000;white-space:pre-wrap;font-size:14px;line-height:1.45\">{}</div>",
-        escaped(text)
+        escape_html(text)
     );
     document(&html, pixels(width), 1., Paper::Sheet, None).0
 }
@@ -562,10 +556,16 @@ fn text_layout(doc: &BaseDocument, node: NodeId) -> Option<&TextLayout> {
 
 /// Where `node` starts `text`, in logical pixels on the page.
 fn text_origin(node: &Node, text: &TextLayout) -> (f32, f32) {
+    let offset = text.content_box_subpixel_offset;
+    content_origin(node, offset.x, offset.y + text.block_offset)
+}
+
+/// The point `x` and `y` into the content box of `node`, in logical pixels on the page.
+fn content_origin(node: &Node, x: f32, y: f32) -> (f32, f32) {
     let content = node.final_layout();
     let origin = node.absolute_position(
-        content.border.left + content.padding.left + text.content_box_subpixel_offset.x,
-        content.border.top + content.padding.top + text.content_box_subpixel_offset.y + text.block_offset,
+        content.border.left + content.padding.left + x,
+        content.border.top + content.padding.top + y,
     );
     (origin.x, origin.y)
 }
@@ -588,14 +588,7 @@ fn markers(doc: &HtmlDocument) -> Vec<(NodeId, (f32, f32))> {
                     let first = baseline(&text.layout).zip(baseline(marker));
                     (x, y + first.map_or(0., |(text, marker)| text - marker))
                 }
-                None => {
-                    let content = node.final_layout();
-                    let origin = node.absolute_position(
-                        content.border.left + content.padding.left,
-                        content.border.top + content.padding.top,
-                    );
-                    (origin.x, origin.y)
-                }
+                None => content_origin(node, 0., 0.),
             };
             Some((id, origin))
         })
