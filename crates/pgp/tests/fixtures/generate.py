@@ -29,11 +29,11 @@ def gpg(home, *args, data=None, passphrase=""):
     return subprocess.run(cmd, input=data, check=True, capture_output=True).stdout
 
 
-def make_key(home, uid, passphrase):
-    gpg(home, "--quick-gen-key", uid, "ed25519", "cert,sign", "never", passphrase=passphrase)
+def make_key(home, uid, passphrase, signs="ed25519", encrypts="cv25519"):
+    gpg(home, "--quick-gen-key", uid, signs, "cert,sign", "never", passphrase=passphrase)
     fpr = next(line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys", uid)
                .decode().splitlines() if line.startswith("fpr:"))
-    gpg(home, "--quick-add-key", fpr, "cv25519", "encr", "never", passphrase=passphrase)
+    gpg(home, "--quick-add-key", fpr, encrypts, "encr", "never", passphrase=passphrase)
     return fpr
 
 
@@ -43,6 +43,30 @@ def headers(subject, slug):
 
 def write(name, content):
     (OUT / name).write_bytes(content if isinstance(content, bytes) else content.encode())
+
+
+def encrypted_at_rest():
+    """Plain mail that Ann's mail server encrypted to her P-384 key as it arrived, as Homebase does: the headers
+    stay outside, and the body with its attachment goes in as it came. Her key has no passphrase."""
+    ann = "Ann <ann@example.org>"
+    entity = ('Content-Type: multipart/mixed; boundary="mix"\r\n\r\n'
+              "--mix\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+              "Hello Ann,\r\n\r\nthe budget is attached.\r\n\r\nBob\r\n"
+              '--mix\r\nContent-Type: text/csv; name="budget.csv"\r\n'
+              'Content-Disposition: attachment; filename="budget.csv"\r\n'
+              "Content-Transfer-Encoding: base64\r\n\r\naXRlbSxjb3N0DQp0ZWEsMw0K\r\n--mix--\r\n")
+    with tempfile.TemporaryDirectory() as home:
+        os.chmod(home, 0o700)
+        fpr = make_key(home, ann, "", "nistp384", "nistp384")
+        write("p384.sec.asc", gpg(home, "--armor", "--export-secret-keys", fpr))
+        armored = gpg(home, "--armor", "--encrypt", "--recipient", fpr, data=entity.encode())
+        write("encrypted-at-rest.eml",
+              HEADERS.format(BOB=BOB, ALICE=ann, subject="Quarterly budget", slug="at-rest")
+              + 'Content-Type: multipart/encrypted;\r\n'
+              ' protocol="application/pgp-encrypted"; boundary="enc"\r\n\r\n'
+              "--enc\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n"
+              '--enc\r\nContent-Type: application/octet-stream; name="encrypted.asc"\r\n\r\n'
+              + armored.decode().replace("\n", "\r\n") + "\r\n--enc--\r\n")
 
 
 def main():
@@ -103,6 +127,8 @@ def main():
         os.chmod(home, 0o700)
         gpg(home, "--quick-gen-key", BOB, "ed25519", "cert,sign", "never")
         write("bob-signing-only.pub.asc", gpg(home, "--armor", "--export", BOB))
+
+    encrypted_at_rest()
 
 
 if __name__ == "__main__":
