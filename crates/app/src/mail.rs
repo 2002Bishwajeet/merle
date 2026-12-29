@@ -954,13 +954,6 @@ impl Mail {
             IconNumber::All => None,
             IconNumber::Primary => Some(self.settings.categories.listed_in(Category::Primary)),
         };
-        let filed_unread = |mailbox, categories: &[Category]| -> usize {
-            let categories = categories.iter();
-            categories
-                .filter_map(|&category| self.store.unread_uids_filed(mailbox, category).ok())
-                .map(|uids| uids.len())
-                .sum()
-        };
         let unread: usize = self
             .accounts
             .iter()
@@ -970,9 +963,22 @@ impl Mail {
                     .unwrap_or_default()
             })
             .filter(|(_, mailbox, _)| mailbox.role == Some(MailboxRole::Inbox))
-            .map(|(id, _, unread)| filed.as_deref().map_or(unread, |filed| filed_unread(id, filed)))
+            .map(|(id, _, unread)| {
+                filed
+                    .as_deref()
+                    .map_or(unread, |filed| self.unread_filed(id, filed))
+            })
             .sum();
         Some(unread)
+    }
+
+    /// How many unread messages `mailbox` has under any of `categories`.
+    pub(crate) fn unread_filed(&self, mailbox: MailboxId, categories: &[Category]) -> usize {
+        categories
+            .iter()
+            .filter_map(|&category| self.store.unread_uids_filed(mailbox, category).ok())
+            .map(|uids| uids.len())
+            .sum()
     }
 
     /// Whether a sync, a body download, a send or an account's removal is under way, or something

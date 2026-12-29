@@ -17,21 +17,27 @@ expect-label row:0 Weekly Digest #42
 screenshot categories-02-updates-dark.png
 appearance light
 screenshot categories-02-updates-light.png
-click category-social
+click more-tabs
+wait 300
+click more-social
 wait-idle
 wait 400
 expect-label row:0 Grace Hopper wants to connect
 screenshot categories-03-social-light.png
 appearance dark
 screenshot categories-03-social-dark.png
-click category-forums
+click more-tabs
+wait 300
+click more-forums
 wait-idle
 wait 400
 expect-label row:0 Release v0.4.0
 screenshot categories-04-forums-dark.png
 appearance light
 screenshot categories-04-forums-light.png
-click category-promotions
+click more-tabs
+wait 300
+click more-promotions
 wait-idle
 wait 400
 expect-label row:0 20% off every teapot
@@ -88,3 +94,22 @@ expect category-forums
 screenshot categories-10-renamed-dark.png
 appearance light
 screenshot categories-10-renamed-light.png
+# The user's own tabs come right under Primary (#694), and those without room go into "n more".
+tab Choir
+tab Allotment
+tab Friends of the library on rue Lepic
+wait-idle
+click more-tabs
+wait 300
+expect more-forums
+screenshot tabs-01-more-light.png
+appearance dark
+screenshot tabs-01-more-dark.png
+key up 2
+key enter
+wait 300
+expect category-forums
+expect-gone more-forums
+screenshot tabs-03-picked-dark.png
+appearance light
+screenshot tabs-03-picked-light.png
