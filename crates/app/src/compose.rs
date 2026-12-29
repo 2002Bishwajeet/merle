@@ -1298,7 +1298,7 @@ impl Compose {
     fn encrypt_tooltip(&self) -> String {
         let said = self.encryption_said();
         if self.keys.own && !self.draft.encrypt && !self.draft.sign {
-            format!("{said}. Right-click to sign.").replace("..", ".")
+            format!("{}. Right-click to sign.", said.trim_end_matches('.'))
         } else {
             said
         }
