@@ -25,9 +25,13 @@ pub use sign_in::SignIn;
 pub enum Error {
     #[error("not a Homebase identity, which is a domain such as frodo.example.com")]
     NotAnIdentity,
-    /// The browser didn't come back from the sign-in, or came back without the owner's consent.
+    /// The browser didn't come back from the sign-in, or the app cancelled it.
     #[error(transparent)]
     SignIn(#[from] engine::Error),
+    /// The browser came back without the owner's consent. An identity without the email drive can't register
+    /// Merle, and all that its page then lets the owner do is cancel, so the two look the same from here.
+    #[error("the sign-in was declined in the browser, or email isn't set up on this identity")]
+    Declined,
     #[error("the identity can't be reached: {0}")]
     Network(String),
     #[error("the identity answered {status} when asked to {what}")]

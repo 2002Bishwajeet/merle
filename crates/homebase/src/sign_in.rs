@@ -102,9 +102,15 @@ impl SignIn {
         self.loopback.canceller()
     }
 
-    /// Waits up to `timeout` for the browser to come back, then fetches the login.
+    /// Waits up to `timeout` for the browser to come back, then fetches the login. [`Error::Declined`] when
+    /// the owner declined, or could only cancel because email isn't set up.
     pub fn finish(self, timeout: Duration) -> Result<Login> {
-        let answer = self.loopback.finish(&["public_key", "salt"], timeout)?;
+        let canceller = self.loopback.canceller();
+        let answer = self.loopback.finish(&["public_key", "salt"], timeout);
+        let answer = answer.map_err(|error| match error {
+            engine::Error::Auth(_) if !canceller.is_cancelled() => Error::Declined,
+            error => Error::SignIn(error),
+        })?;
         let key = self
             .exchange
             .derive(answer[0].expose(), &decode(answer[1].expose())?)?;

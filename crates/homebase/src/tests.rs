@@ -110,8 +110,26 @@ fn a_refusal_in_the_browser_ends_the_sign_in() {
     let identity = Identity::with(Drive::Private);
     let (shown, login) = sign_in(&identity, &Owner::Declines);
     assert_eq!(shown, "HTTP/1.1 303 See Other");
-    assert!(matches!(login, Err(Error::SignIn(engine::Error::Auth(_)))));
+    assert_eq!(login.err(), Some(Error::Declined));
     assert!(identity.lines().is_empty(), "nothing is asked of the identity");
+}
+
+#[test]
+fn a_first_sign_in_without_an_email_drive_says_that_email_may_not_be_set_up() {
+    let identity = Identity::with(Drive::Missing);
+    let error = sign_in(&identity, &Owner::Agrees).1.err().unwrap();
+    assert_eq!(error, Error::Declined);
+    assert!(error.to_string().contains("email isn't set up on this identity"));
+    assert!(identity.lines().is_empty(), "nothing is asked of the identity");
+}
+
+#[test]
+fn a_sign_in_that_the_app_cancels_is_not_a_declined_one() {
+    let identity = Identity::with(Drive::Private);
+    let sign_in = SignIn::with(identity.agent(), DOMAIN, DEVICE).unwrap();
+    sign_in.canceller().cancel();
+    let cancelled = sign_in.finish(WAIT).err();
+    assert!(matches!(cancelled, Some(Error::SignIn(engine::Error::Auth(_)))));
 }
 
 #[test]
@@ -128,7 +146,7 @@ fn an_answer_with_another_state_is_turned_away() {
 }
 
 #[test]
-fn without_an_email_drive_email_is_not_set_up() {
+fn a_login_from_before_the_email_drive_went_says_that_email_is_not_set_up() {
     let identity = Identity::with(Drive::Missing);
     let login = identity.login();
     assert_eq!(login.mailbox(), Err(Error::EmailNotSetUp));

@@ -178,8 +178,11 @@ impl Identity {
     pub(super) fn browse(&self, url: &str, owner: &Owner) -> String {
         let asked = query(url);
         let answer = match owner {
-            Owner::Agrees => self.consent(asked["public_key"].as_str().unwrap()),
-            Owner::Declines => "error=cancelled-by-user".to_owned(),
+            // Without the drive the app can't be registered, and the page only lets the owner cancel.
+            Owner::Agrees if self.drive != Drive::Missing => {
+                self.consent(asked["public_key"].as_str().unwrap())
+            }
+            _ => "error=cancelled-by-user".to_owned(),
         };
         let state = asked["state"].as_str().unwrap();
         come_back(url, &format!("{answer}&state={}", url_encode(state)))
