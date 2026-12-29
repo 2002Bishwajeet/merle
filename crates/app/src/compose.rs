@@ -517,7 +517,9 @@ impl Compose {
                     window,
                     |this, _, event: &RecipientEvent, _, cx| match event {
                         RecipientEvent::Changed => {
-                            this.problem = None;
+                            if this.problem.is_some() {
+                                this.problem = before_sending(&this.headers(cx)).err();
+                            }
                             this.check_keys(cx);
                             this.changed(cx);
                         }
@@ -3605,6 +3607,24 @@ mod tests {
         let (_, note) = shown(cx, window, "compose-key-note").expect("the line");
         let (_, bar) = shown(cx, window, "compose-bar").expect("the bar");
         assert!(problem.is_some_and(|problem| problem.contains("isn't an email address")));
+        assert!(note.bottom() <= bar.top(), "{note:?} {bar:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn a_refusal_stays_when_sending_turns_the_typed_address_into_a_chip(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) =
+            opened(cx, |_, account, _| LocalDraft { account, ..draft() }).await;
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| compose.show_copy_row(false, window, cx));
+            window.render_frame(cx);
+            window.input("carol", cx);
+        })
+        .unwrap();
+        press(window, &[keys::SEND], cx);
+        let chips = cx.update(|cx| compose.read(cx).cc.read(cx).finished().len());
+        assert_eq!(chips, 1);
+        let (_, note) = shown(cx, window, "compose-key-note").expect("the line");
+        let (_, bar) = shown(cx, window, "compose-bar").expect("the bar");
         assert!(note.bottom() <= bar.top(), "{note:?} {bar:?}");
     }
 

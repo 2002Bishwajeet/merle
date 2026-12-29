@@ -1421,7 +1421,6 @@ mod tests {
             "gravatar ada@gmail.com",
             "hover",
             "import outlook",
-            "text-size huge",
             "label:Save",
             "notification-click latest",
             "open settings",
@@ -1438,6 +1437,14 @@ mod tests {
         ] {
             assert!(parse(line).is_err(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_text_size_is_largest_or_default() {
+        assert!(parse("text-size largest").is_ok());
+        assert!(parse("text-size default").is_ok());
+        let refused = parse("text-size huge").err().unwrap_or_default();
+        assert!(refused.contains("expected largest or default"), "{refused}");
     }
 
     #[test]
