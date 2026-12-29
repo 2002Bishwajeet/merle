@@ -43,7 +43,7 @@ pub struct FormerCategory {
 
 /// What the header of a message says that filing it asks for.
 #[derive(Debug, Clone, Default)]
-struct Header {
+pub(crate) struct Header {
     marks: HeaderMarks,
     list_id: Option<String>,
 }
@@ -68,18 +68,20 @@ impl From<Envelope> for Header {
 }
 
 /// What a message is to be filed under, or what it lacks for that.
-enum Judged {
+pub(crate) enum Judged {
     Is(Verdict),
     Lacks(Lacking),
 }
 
-struct Verdict {
+pub(crate) struct Verdict {
     message: MessageId,
-    category: Category,
+    pub(crate) category: Category,
+    /// Whether the user moved it there, or always files its sender's mail there.
+    pub(crate) by_user: bool,
     /// What its header says, when the store had yet to keep that.
     header: Option<Header>,
     /// The rule of a tab of the user's own that took it.
-    rule: Option<TabRule>,
+    pub(crate) rule: Option<TabRule>,
 }
 
 impl CategoryStore for Store {
@@ -397,7 +399,12 @@ fn next_to_file_again(
 
 /// The category of `message` by what is stored of it. `last` is what a fetch of its header found:
 /// with it the message is filed whatever it still lacks.
-fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header>) -> Result<Option<Judged>> {
+pub(crate) fn judge(
+    conn: &Connection,
+    tabs: &Tabs,
+    message: MessageId,
+    last: Option<Header>,
+) -> Result<Option<Judged>> {
     let Some(mut stored) = load(conn, message)? else {
         return Ok(None);
     };
@@ -405,17 +412,27 @@ fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header
         Ok(Some(Judged::Is(Verdict {
             message,
             category,
+            by_user: false,
             header,
             rule,
         })))
     };
+    let by_user = |category| {
+        Ok(Some(Judged::Is(Verdict {
+            message,
+            category,
+            by_user: true,
+            header: None,
+            rule: None,
+        })))
+    };
     if let Some(category) = moved_to(conn, message)? {
-        return is(category, None, None);
+        return by_user(category);
     }
     let envelope = &mut stored.envelope;
     for sender in &envelope.from {
         if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
-            return is(category, None, None);
+            return by_user(category);
         }
     }
     let (account, unmarked, unlisted, is_new): (AccountId, bool, bool, bool) = conn
@@ -543,7 +560,7 @@ fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
 
 /// Once the user opted in, leaves the Inbox copies of each message in `filed` with the keyword of
 /// its category and no other category's, whoever put those there.
-fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
+pub(crate) fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
     let opted_in = tx
         .prepare_cached("SELECT 1 FROM settings WHERE name = ?1 AND value = '1'")?
         .exists([CATEGORIES_ON_SERVER])?;
