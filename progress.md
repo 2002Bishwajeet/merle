@@ -31,3 +31,5 @@ Sixth fix stage: origin/main merged (quiet hours, #879), clippy passes. The driv
 Seventh fix stage: no code change. CI is green on 62f4e6a (run 52552187965) and origin/main merges cleanly. The throttle still refuses scripts/bench/rss.sh for this wave, so that head has no reading. Harness stop: the command needs a wave with a higher cap, or a person running it outside a lane (docs/HARNESS.md).
 
 Next attempt: origin/main merged; the open docs finding is fixed in docs/HARNESS.md (docs only). scripts/bench/rss.sh was not run here, so no head after 3ac6a136 has a full default reading. Only the CI gate is left.
+
+Eighth fix stage: no code change. The CI gate passes on ea5b88da. scripts/bench/rss.sh has no reading on it: not allowed in a lane, and .github/workflows is protected, so no more one-off CI runs. A person has to run it outside a lane, or the check has to be waived.
