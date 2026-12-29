@@ -72,6 +72,7 @@ const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; overflow-wrap
 const PRINT_CSS: &str = "* { text-shadow: none !important; box-shadow: none !important; \
     filter: none !important; backdrop-filter: none !important; mask-image: none !important; }";
 static MAIL_SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(MAIL_CSS));
+static PRINT_SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(PRINT_CSS));
 /// Blitz scans the system fonts for every document unless given fonts; clones of one
 /// collection share the scan. Unshared, so web fonts a message loads stay in its own clone.
 /// Registers Blitz's bullet font as its own default does.
@@ -395,7 +396,7 @@ fn document(
             Color::from_rgb8(r, g, b)
         }
         Paper::Sheet => {
-            doc.add_user_agent_stylesheet(UserAgentStylesheet::parse(PRINT_CSS));
+            doc.add_user_agent_stylesheet(PRINT_SHEET.clone());
             PAPER
         }
         Paper::White | Paper::Dark { .. } => PAPER,

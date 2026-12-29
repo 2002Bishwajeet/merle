@@ -44,7 +44,8 @@ const UNDER_HEADER: f32 = 96.;
 const WHOLE_BOX: f32 = 200.;
 /// How far apart two edges may be and still count as one, in logical pixels.
 const NEAR: f32 = 0.05;
-/// Logical pixels left out at the foot of a page that ends within a message.
+/// Logical pixels left out at the foot of a page that ends within a message: a box moved to the next
+/// page starts on that row, which would show as a hairline.
 const HAIRLINE: f32 = 0.5;
 const TRUNCATED_NOTE: &str = "Part of this message is too long to print and is left out here.";
 
@@ -254,7 +255,7 @@ impl Source {
                 remote: Remote::Blocked,
             },
             PrintedBody::Text(text) => {
-                return VecDeque::from([Part::new(text_document(&text, width), width, above, under)]);
+                return VecDeque::from([Part::text(&text, width, above, under)]);
             }
         };
         let laid_out = catch_unwind(AssertUnwindSafe(|| {
@@ -274,25 +275,15 @@ impl Source {
                 if page.truncated {
                     part.flow.height = page.height;
                 }
-                let note = page
-                    .truncated
-                    .then(|| Part::new(text_document(TRUNCATED_NOTE, width), width, 0., 0.));
+                let note = page.truncated.then(|| Part::text(TRUNCATED_NOTE, width, 0., 0.));
                 std::iter::once(part).chain(note).collect()
             }
             Ok(None) => VecDeque::new(),
             Err(_) => text_pieces(to_markdown(&content.html.html))
-                .map(|text| Part::new(text_document(&text, width), width, above, under))
+                .map(|text| Part::text(&text, width, above, under))
                 .collect(),
         }
     }
-}
-
-fn text_document(text: &str, width: f32) -> HtmlDocument {
-    let html = format!(
-        "<div style=\"color:#000;white-space:pre-wrap;font-size:14px;line-height:1.45\">{}</div>",
-        escape_html(text)
-    );
-    document(&html, pixels(width), 1., Paper::Sheet, None).0
 }
 
 /// Rows of a document that no page break may go through, in logical pixels from its top.
@@ -391,7 +382,6 @@ impl Flow {
         let next = |end| above_cut(&self.lines, end);
         let mut end = full;
         loop {
-            // A line that moves on takes the box beside it along.
             let moved = next(end);
             let uncut = match above_cut(&self.boxes, moved) {
                 top if top < moved => top,
@@ -449,6 +439,16 @@ enum Painted {
 }
 
 impl Part {
+    /// Plain `text`, laid out `width` logical pixels wide.
+    fn text(text: &str, width: f32, above: f32, under: f32) -> Part {
+        let html = format!(
+            "<div style=\"color:#000;white-space:pre-wrap;font-size:14px;line-height:1.45\">{}</div>",
+            escape_html(text)
+        );
+        let (doc, _) = document(&html, pixels(width), 1., Paper::Sheet, None);
+        Part::new(doc, width, above, under)
+    }
+
     fn new(doc: HtmlDocument, width: f32, above: f32, under: f32) -> Part {
         let extent = extent(&doc, 1.);
         let mut flow = Flow {
@@ -507,7 +507,6 @@ impl Part {
         };
         let height = slice.end - slice.start;
         let whole = next >= self.flow.ink_end() - NEAR;
-        // A box moved to the next page starts on the row this one ends at, which would show as a hairline.
         let clip = height - if whole { 0. } else { HAIRLINE };
         if let Some(rows) = rectangle(self.width, clip) {
             surface.push_transform(&Transform::from_row(
