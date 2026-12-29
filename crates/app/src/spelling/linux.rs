@@ -157,22 +157,25 @@ impl Dictionary {
     /// Where the misspelt words of `line` are, in bytes.
     pub(super) async fn misspelt(&self, line: &str) -> Vec<Range<usize>> {
         words(line, Some(script_of(&self.language)))
-            .filter(|word| {
-                !self.words.check(word.text) && !self.words.check(&word.text.replace('\u{2019}', "'"))
-            })
+            .filter(|word| !self.words.check(word.text) && !self.words.check(&straight(word.text)))
             .map(|word| word.range)
             .collect()
     }
 
     pub(super) async fn suggestions(&self, word: &str) -> Vec<String> {
         let mut found = Vec::new();
-        self.words.suggest(word, &mut found);
+        self.words.suggest(&straight(word), &mut found);
         found.truncate(SUGGESTIONS);
         found
     }
 
     /// The store has it already.
     pub(super) async fn learn(&self, _: &str) {}
+}
+
+/// `word` with the apostrophes dictionaries have.
+fn straight(word: &str) -> String {
+    word.replace('\u{2019}', "'")
 }
 
 fn read(dic: &Path) -> Result<spellbook::Dictionary, String> {
@@ -235,6 +238,16 @@ pub(crate) mod tests {
             let read = read(&directory.path().join(name).with_extension("dic")).unwrap();
             assert!(read.check(right), "{name}");
         }
+    }
+
+    #[gpui_kit::test]
+    async fn a_curly_apostrophe_is_an_apostrophe(_: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        dictionary(directory.path(), "en_US", b"SET UTF-8\n", b"1\ndoesn't\n");
+        DICTIONARIES.set(directory.path().to_owned()).unwrap();
+        let english = Dictionary::open(Some("en_US")).await.unwrap();
+        assert_eq!(english.misspelt("doesn\u{2019}t dosen\u{2019}t").await, [10..19]);
+        assert_eq!(english.suggestions("dosen\u{2019}t").await, ["doesn't"]);
     }
 
     #[test]

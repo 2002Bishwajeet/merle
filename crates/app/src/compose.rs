@@ -537,9 +537,11 @@ impl Compose {
         let spelling = cx.new(|cx| Spelling::new(mail.clone(), cx));
         subscriptions.push(cx.observe(&spelling, |this, _, cx| this.underline_misspelt(cx)));
         subscriptions.push(cx.observe_in(&subject, window, |this, _, window, cx| {
-            this.caret_moved(window, cx)
+            this.caret_moved(window, cx);
         }));
-        subscriptions.push(cx.observe_in(&body, window, |this, _, window, cx| this.caret_moved(window, cx)));
+        subscriptions.push(cx.observe_in(&body, window, |this, _, window, cx| {
+            this.caret_moved(window, cx);
+        }));
         subscriptions.push(cx.observe_global::<gpui_kit::component::Theme>(Self::underline_misspelt));
         subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
         subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
