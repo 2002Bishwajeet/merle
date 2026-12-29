@@ -19,3 +19,5 @@ one-off workflow run for this issue: nothing is left to measure.
 
 Second attempt: scripts/bench/rss.sh starts from any directory now, with a test (`scripts/rss-test.sh bench`). Nothing else is open;
 only the CI result of the gate is left to read.
+
+Third attempt, fix stage: the docs name the memory the benchmark build needs and the thin-LTO way, which was built here (exit 0). Only the checker's CI gate is left.
