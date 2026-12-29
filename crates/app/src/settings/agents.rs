@@ -760,7 +760,6 @@ impl SettingsScreen {
                 this.log.reading = None;
                 match read {
                     Ok((lines, older)) => (this.log.lines, this.log.older) = (Some(lines), older),
-                    // With no lines kept, the next change in mail reads it again.
                     Err(error) => {
                         log::warn!("the agents' log wasn't read: {error}");
                         (this.log.lines, this.log.older) = (None, None);

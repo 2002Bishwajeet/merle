@@ -1649,12 +1649,9 @@ impl Mail {
         before: Option<u64>,
         limit: usize,
         cx: &App,
-    ) -> Task<Result<ActivityPage, String>> {
+    ) -> Task<mail_store::Result<ActivityPage>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
-        cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            activity(&store, before, limit)
-        })
+        cx.background_spawn(async move { activity(&Store::open(&database, &key)?, before, limit) })
     }
 
     /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.

@@ -436,10 +436,8 @@ pub(crate) type ActivityPage = (Vec<Activity>, Option<u64>);
 
 /// The newest `limit` calls agents made before the one numbered `before`, or of all, each with
 /// the draft or send it wrote.
-pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> Result<ActivityPage, String> {
-    let mut calls = store
-        .agent_log_before(before, limit + 1)
-        .map_err(|error| error.to_string())?;
+pub(crate) fn activity(store: &Store, before: Option<u64>, limit: usize) -> mail_store::Result<ActivityPage> {
+    let mut calls = store.agent_log_before(before, limit + 1)?;
     let more = calls.len() > limit;
     calls.truncate(limit);
     let older = calls.last().filter(|_| more).map(|&(id, _)| id);
