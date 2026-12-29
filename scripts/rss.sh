@@ -15,6 +15,8 @@
 #   scripts/rss.sh --gpu <pid>    on a computer with a GPU: no budget, and after the split the GPU memory, the driver
 #                                 files, whether the software renderer draws, and the reading of --idle
 #   scripts/rss.sh growth <file with the reading after a first sync> <the same after a restart> <allowed MB>
+#   scripts/rss.sh row <client> <file with a reading of --gpu>...    a row for docs/BENCHMARKS.md: the median of the
+#                                 readings, with the lowest and the highest. Fails when one of them was swapped out
 #
 # With --idle it watches the process, without its children, for 60 seconds instead: the CPU time it used, how often its
 # threads woke (a thread wakes once for each time it waited) and the bytes it read and wrote outside sockets. It fails
@@ -66,6 +68,28 @@ if [ "$1" = growth ]; then
   grown=$((synced - restarted))
   echo "memory: a first sync left $grown MB of private memory more than a restart holds (at most $4 MB allowed)"
   [ "$grown" -le "$4" ]
+  exit
+fi
+if [ "$1" = row ]; then
+  client=$2 pss=() private=() rss=() gpu=()
+  shift 2
+  for reading; do
+    read -r p v r < <(awk '$1 == "total" { print $2, $3, $5 }' "$reading")
+    [ -n "$r" ] || { echo "memory: a reading of $client is missing"; exit 2; }
+    pss+=("$p") private+=("$v") rss+=("$r")
+    gpu+=("$(awk '$1 == "all" { mb = $2 } END { print mb + 0 }' "$reading")")
+    drawn=$(sed -nE 's/^software renderer: (not in use|in use).*/\1/p' "$reading")
+  done
+  median() {
+    printf '%s\n' "$@" | sort -n | awk '
+      { n[NR] = $1 }
+      END {
+        printf "%s", NR % 2 ? n[(NR + 1) / 2] : (n[NR / 2] + n[NR / 2 + 1]) / 2
+        if (n[1] != n[NR]) printf " (%s-%s)", n[1], n[NR]
+      }'
+  }
+  echo "| $client | $# | $(median "${pss[@]}") | $(median "${private[@]}") | $(median "${rss[@]}") | $(median "${gpu[@]}") | $drawn |"
+  ! grep -q '^warning: .* swapped out' "$@"
   exit
 fi
 if [ "$1" = --gpu ]; then

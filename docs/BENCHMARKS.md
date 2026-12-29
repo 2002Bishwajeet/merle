@@ -72,7 +72,7 @@ Both keep their default settings, except that Thunderbird's start page, a web pa
 Before a number counts:
 
 - It has to come from a real desktop. Without one the script uses Xvfb and Mesa's software renderer, and the last column says so. Such numbers compare two builds of Merle, not Merle with anything else.
-- Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. `scripts/rss.sh` warns when a program is swapped out.
+- Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. The script fails when a program was swapped out in any run, and its table doesn't count.
 - Nothing else may be running, and nobody may use the computer meanwhile. The whole script takes about an hour and a half.
 - Numbers from different systems, graphics cards or settings go in tables of their own.
 

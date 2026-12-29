@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
-#   scripts/rss-test.sh [split|processes|budget|growth|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused]
+#   scripts/rss-test.sh [split|processes|budget|growth|row|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused]
 # The mac-* tests run rss-mac.sh against made-up macOS tools.
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
@@ -90,6 +90,22 @@ check growth "fails when a first sync leaves more, though less of it is written"
   -- growth "$tmp/synced-more" "$tmp/restarted" 25
 check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
   -- growth "$tmp/synced" /dev/null 25
+# run <file> <MB PSS, private, written and RSS> <MB of GPU memory>: a reading of --gpu.
+run() {
+  reading "$1" "${@:2:4}"
+  printf '  %-40s %5d\n' all "$6" >>"$tmp/$1"
+  echo "software renderer: not in use" >>"$tmp/$1"
+}
+run run1 131 129 60 136 30
+run run2 129 128 60 135 30
+run run3 130 128 60 135 30
+check row "gives the median of the runs, the lowest and the highest" 0 \
+  "| merle 1 | 3 | 130 (129-131) | 128 (128-129) | 135 (135-136) | 30 | not in use |" \
+  -- row "merle 1" "$tmp/run1" "$tmp/run2" "$tmp/run3"
+echo "warning: 61 MB of the process is swapped out, so the other numbers are too low" >>"$tmp/run2"
+check row "fails when a run was swapped out" 1 -- row "merle 1" "$tmp/run1" "$tmp/run2" "$tmp/run3"
+check row "fails when a run has no reading" 2 "memory: a reading of merle 1 is missing" \
+  -- row "merle 1" "$tmp/run1" /dev/null
 # --gpu: the same process, with its open files, threads, bytes and CPU clock. Waiting the minute runs $RSS_SLEEP, which
 # moves the last three on.
 export RSS_SLEEP=$tmp/minute

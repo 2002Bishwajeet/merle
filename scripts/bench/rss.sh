@@ -3,7 +3,7 @@
 # 10,000 generated messages in his Inbox. Each starts from an empty profile and syncs. Then it is started again, left
 # alone for five minutes with its window open, and read with scripts/rss.sh --gpu, its child processes included: five
 # times over. Ends with a table of the medians, each with the lowest and the highest run, for docs/BENCHMARKS.md, which
-# says how to read it.
+# says how to read it. Fails when the computer was so short of memory that a client was swapped out.
 #   scripts/bench/rss.sh [merle] [thunderbird]   both when none is named
 #   RUNS=5 REST=300                              how often each is read, and after how many seconds
 #   MERLE=<path>                                 a driver build of Merle to measure instead of building one
@@ -81,37 +81,23 @@ first_sync() {
   stop "$1 didn't sync the mail"
 }
 
-# median <numbers...>: with the lowest and the highest when they differ.
-median() {
-  printf '%s\n' "$@" | sort -n | awk '
-    { n[NR] = $1 }
-    END {
-      printf "%s", NR % 2 ? n[(NR + 1) / 2] : (n[NR / 2] + n[NR / 2 + 1]) / 2
-      if (n[1] != n[NR]) printf " (%s-%s)", n[1], n[NR]
-    }'
-}
-
-table=
+table= swapped=
 for client in "${clients[@]}"; do
   first_sync "$client"
-  pss=() private=() rss=() gpu=()
   for run in $(seq "$runs"); do
     start "$client"
     sleep "$rest"
     settle "$client, run $run" $busy
-    scripts/rss.sh --gpu "$pid" >"$work/reading" || stop "no reading of $client"
-    cat "$work/reading"
-    read -r p v r < <(awk '$1 == "total" { print $2, $3, $5 }' "$work/reading")
-    pss+=("$p") private+=("$v") rss+=("$r")
-    gpu+=("$(awk '$1 == "all" { mb = $2 } END { print mb + 0 }' "$work/reading")")
-    drawn=$(sed -nE 's/^software renderer: (not in use|in use).*/\1/p' "$work/reading")
+    scripts/rss.sh --gpu "$pid" >"$work/$client.$run" || stop "no reading of $client"
+    cat "$work/$client.$run"
     end
   done
   if [ "$client" = merle ]; then version=$("$bin" --version); else version=$(thunderbird --version); fi
-  table+="| $version | $runs | $(median "${pss[@]}") | $(median "${private[@]}") | $(median "${rss[@]}")"
-  table+=" | $(median "${gpu[@]}") | $drawn |"$'\n'
+  row=$(scripts/rss.sh row "$version" "$work/$client".*) || swapped+=" $client"
+  table+=$row$'\n'
 done
 echo
 echo "| Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |"
 echo "|---|---|---|---|---|---|---|"
 echo -n "$table"
+[ -z "$swapped" ] || { echo "FAIL memory: swapped out in part, so the numbers are too low:$swapped. Free memory, then run this again"; exit 1; }
