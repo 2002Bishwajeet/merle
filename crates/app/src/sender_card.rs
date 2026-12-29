@@ -123,7 +123,9 @@ mod tests {
 
     use gpui_kit::base::test_support::{snapshots, texts};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, Pixels, TestAppContext};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Bounds, Entity, Focusable as _, Pixels, TestAppContext,
+    };
     use image::{Rgba, RgbaImage};
 
     use super::*;
@@ -131,6 +133,13 @@ mod tests {
     use crate::photo::{Photo, encode};
     use crate::reader::tests::{message, open_reader, settle};
     use crate::reader::{Body, Reader};
+
+    fn start(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+    }
 
     fn text(text: &'static str) -> Body {
         Body::Text {
@@ -145,10 +154,6 @@ mod tests {
         source: Option<PhotoSource>,
         signature: Signature,
     ) -> (AnyWindowHandle, Entity<Reader>) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::init(cx);
-        });
         let mut shown = message(1, text("Noon works."));
         shown.trust = Some(Trust {
             signature,
@@ -191,7 +196,10 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_click_and_return_open_the_card_and_escape_closes_it(cx: &mut TestAppContext) {
+        start(cx);
         let (window, reader) = open(cx, Some(PhotoSource::Key), Signature::None).await;
+        cx.update_window(window, |_, window, cx| reader.focus_handle(cx).focus(window, cx))
+            .unwrap();
         assert!(!state(cx, window).0);
         click_avatar(cx, window);
         assert!(state(cx, window).0, "a click");
@@ -219,6 +227,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn the_card_says_where_a_photo_came_from_and_nothing_without_one(cx: &mut TestAppContext) {
+        start(cx);
         let sources = [
             (Some(PhotoSource::Gravatar), Some("Photo from gravatar.com")),
             (Some(PhotoSource::Key), Some("Photo from their key")),
@@ -258,6 +267,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_failed_signature_looks_the_same_with_and_without_a_photo(cx: &mut TestAppContext) {
+        start(cx);
         type Drawn = (Vec<(String, Option<String>, Bounds<Pixels>)>, Vec<String>);
         let mut drawn: Vec<Drawn> = Vec::new();
         for source in [None, Some(PhotoSource::Key), Some(PhotoSource::Gravatar)] {
@@ -266,17 +276,18 @@ mod tests {
                 cx.update_window(window, |_, window, _| {
                     window.find("trust-line");
                     let elements = snapshots(window).into_iter().map(|found| {
-                        let path: Vec<_> = found.path().iter().map(ToString::to_string).collect();
+                        // Each window has views of its own.
+                        let path = found.path().iter().map(ToString::to_string);
+                        let path: Vec<_> = path.filter(|id| !id.starts_with("view-")).collect();
                         (
                             path.join("/").replace("avatar-photo", "avatar-letter"),
                             found.label().map(str::to_owned),
                             found.bounds(),
                         )
                     });
-                    let elements = elements.filter(|(path, ..)| !path.contains("view-")).collect();
                     let words = texts(window).into_iter().map(|text| text.text().to_owned());
                     // The letter itself.
-                    (elements, words.filter(|word| word != "E").collect())
+                    (elements.collect(), words.filter(|word| word != "E").collect())
                 })
                 .unwrap(),
             );

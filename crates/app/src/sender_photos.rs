@@ -941,20 +941,20 @@ mod tests {
             .unwrap()
     }
 
-    /// How many letters and photos are drawn in the elements with the id `within`, with a number after it
-    /// or without.
+    /// Whether `found` is drawn in an element with the id `within`, with a number after it or without.
+    fn is_in(found: &ElementSnapshot, within: &str) -> bool {
+        found.path().iter().any(|id| {
+            let id = id.to_string();
+            id.trim_end_matches(|c: char| c.is_ascii_digit())
+                .trim_end_matches('-')
+                == within
+        })
+    }
+
+    /// How many letters and photos are drawn in the elements with the id `within`.
     fn avatars(drawn: &[ElementSnapshot], within: &str) -> (usize, usize) {
-        let inside = |found: &&ElementSnapshot| {
-            let mut path = found.path().iter();
-            path.any(|id| {
-                let id = id.to_string();
-                id.trim_end_matches(|c: char| c.is_ascii_digit())
-                    .trim_end_matches('-')
-                    == within
-            })
-        };
         let count = |avatar: &str| {
-            let found = drawn.iter().filter(inside);
+            let found = drawn.iter().filter(|found| is_in(found, within));
             found
                 .filter(|found| found.path().last() == Some(&ElementId::from(avatar.to_owned())))
                 .count()
@@ -984,15 +984,15 @@ mod tests {
         })
         .await;
         let placed = |drawn: Vec<ElementSnapshot>| {
-            let listed = drawn.into_iter().map(|found| {
+            let in_rows = drawn.into_iter().filter(|found| is_in(found, "message"));
+            let placed = in_rows.map(|found| {
                 let path: Vec<_> = found.path().iter().map(ToString::to_string).collect();
                 (
                     path.join("/").replace("avatar-photo", "avatar-letter"),
                     found.bounds(),
                 )
             });
-            let in_a_row = |(path, _): &(String, _)| path.contains("/message-");
-            listed.filter(in_a_row).collect::<Vec<_>>()
+            placed.collect::<Vec<_>>()
         };
         pass(cx, LOOK_AGAIN.as_secs());
         let letters = drawn(&demo, cx);

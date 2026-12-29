@@ -1906,19 +1906,19 @@ impl Reader {
         .detach();
     }
 
-    /// The photo of who wrote the shown message, never in junk.
-    fn photo(&self, message: &OpenMessage, cx: &mut App) -> Option<SenderPhoto> {
-        let address = message.sender_email.as_ref().filter(|_| !message.junk)?;
-        self.photos.as_ref()?((message.key.mailbox, message.message), address, cx)
+    fn photo_of(&self, message: Listed, address: &str, cx: &mut App) -> Option<SenderPhoto> {
+        self.photos.as_ref()?(message, address, cx)
     }
 
     /// The sender's avatar, which opens the card about them.
     fn render_avatar(&self, message: &OpenMessage, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let reader = cx.weak_entity();
+        let listed = (message.key.mailbox, message.message);
+        let address = message.sender_email.clone().unwrap_or_default();
         SenderCard {
             name: message.sender.clone(),
-            address: message.sender_email.clone().unwrap_or_default(),
-            photo: self.photo(message, cx),
+            photo: self.photo_of(listed, &address, cx).filter(|_| !message.junk),
+            address,
         }
         .avatar(
             self.about_sender,
@@ -2181,57 +2181,6 @@ impl Reader {
         )
     }
 
-    /// A folded message of the thread: who wrote it, how it starts and when. A click opens it.
-    fn render_fold(&self, entry: &ThreadEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let listed = (entry.mailbox, entry.message);
-        let photos = self.photos.as_ref();
-        let photo = photos.and_then(|photos| photos(listed, &entry.address, cx));
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let id = entry.message;
-        Button::new(("thread-message", id.0))
-            .ghost()
-            .w_full()
-            .h(theme::fold_height())
-            .px(space.md)
-            .rounded(theme.radius_lg)
-            .accessibility_label(format!("{}, {}", entry.sender, entry.date))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(space.lg)
-                    .child(Avatar::new(&entry.sender, &entry.address).photo(photo.map(|found| found.photo)))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(relative(0.5))
-                            .truncate()
-                            .font_weight(match entry.unread {
-                                true => FontWeight::SEMIBOLD,
-                                false => FontWeight::MEDIUM,
-                            })
-                            .child(entry.sender.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_role(TextRole::Chrome)
-                            .text_color(theme.muted_foreground)
-                            .child(entry.snippet.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_role(TextRole::Meta)
-                            .text_color(theme.muted_foreground)
-                            .child(entry.date.clone()),
-                    ),
-            )
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
-    }
-
     /// The thread's other messages before the shown one (`older`) or after it, folded to a line
     /// each that opens it; the middle of a long thread is one line that lists it.
     fn render_collapsed(
@@ -2263,7 +2212,11 @@ impl Reader {
             .map(|at| {
                 let row = match hidden.contains(&at) {
                     true => self.render_more(hidden.len(), cx).into_any_element(),
-                    false => self.render_fold(&message.thread[at], cx).into_any_element(),
+                    false => {
+                        let entry = &message.thread[at];
+                        let photo = self.photo_of((entry.mailbox, entry.message), &entry.address, cx);
+                        render_fold(entry, photo, cx).into_any_element()
+                    }
                 };
                 v_flex()
                     .flex_shrink_0()
@@ -3038,6 +2991,54 @@ fn folded_away(len: usize, side: &Range<usize>) -> Range<usize> {
         true => middle,
         false => 0..0,
     }
+}
+
+/// A folded message of the thread: who wrote it, how it starts and when. A click opens it.
+fn render_fold(entry: &ThreadEntry, photo: Option<SenderPhoto>, cx: &Context<Reader>) -> impl IntoElement {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let id = entry.message;
+    Button::new(("thread-message", id.0))
+        .ghost()
+        .w_full()
+        .h(theme::fold_height())
+        .px(space.md)
+        .rounded(theme.radius_lg)
+        .accessibility_label(format!("{}, {}", entry.sender, entry.date))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(space.lg)
+                .child(Avatar::new(&entry.sender, &entry.address).photo(photo.map(|found| found.photo)))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.5))
+                        .truncate()
+                        .font_weight(match entry.unread {
+                            true => FontWeight::SEMIBOLD,
+                            false => FontWeight::MEDIUM,
+                        })
+                        .child(entry.sender.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(entry.snippet.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_role(TextRole::Meta)
+                        .text_color(theme.muted_foreground)
+                        .child(entry.date.clone()),
+                ),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
 }
 
 fn render_plain_text(plain_text: &PlainText, id: u64, window: &Window, cx: &App) -> impl IntoElement {
