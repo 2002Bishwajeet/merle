@@ -1,8 +1,9 @@
 //! Notifications over the XDG notification service with notify-rust, the tray icon over
 //! StatusNotifierItem with ksni, and the print dialog of the desktop portal with ashpd.
 
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io::{Seek as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 
 use ashpd::WindowIdentifier;
 use ashpd::desktop::ResponseError;
@@ -126,6 +127,7 @@ pub(super) fn print(title: String, pdf: Bytes, window: &Window, cx: &mut App) ->
 /// last program that reads it closes it.
 fn unnamed_file(content: &[u8]) -> std::io::Result<File> {
     let mut file = tempfile::tempfile()?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
     file.write_all(content)?;
     file.rewind()?;
     Ok(file)

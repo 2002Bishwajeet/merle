@@ -365,7 +365,9 @@ mod tests {
     #[gpui_kit::test]
     async fn a_printed_message_carries_its_header_and_attachments(cx: &mut TestAppContext) {
         let demo = open(cx, &[demo::PHOTOS], 0).await;
-        let job = job(&demo, cx, false);
+        let mut job = job(&demo, cx, false);
+        // The demo mailbox gives a message the time it is delivered at.
+        job.messages[0].envelope.date = mail_mime::parse(demo::PHOTOS).envelope.date;
         let (printout, decrypted) = job.printout(&job.messages[0]);
         assert!(!decrypted);
         assert_eq!(printout.subject, "Photos from Lisbon");
