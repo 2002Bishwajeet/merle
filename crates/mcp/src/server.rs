@@ -95,7 +95,8 @@ const LOG_FAILED_ON_READ: &str = "The agent activity log could not be written, s
 const LOG_FAILED_AFTER_SUCCESS: &str = "The agent activity log could not be written. The call itself \
     completed; do not repeat it.";
 const KEY_NOT_FOR_NETWORK: &str = "[This message is encrypted with OpenPGP. This server decrypts mail for \
-    agents only with Curve25519 keys, and the user has another kind; the user reads it in the app.]";
+    agents only with Curve25519, P-256, P-384 and P-521 keys, and the user has another kind; the user reads it \
+    in the app.]";
 const SMIME_PLACEHOLDER: &str = "[This message is encrypted with S/MIME. Agents can't read S/MIME \
     encrypted mail; the user reads it in the app.]";
 const UNDECRYPTABLE: &str = "[This message is encrypted with OpenPGP and could not be decrypted.]";
@@ -846,7 +847,7 @@ impl<C: Connect> MailServer<C> {
         if !self.needs_grant {
             return Ok(mail_pgp::open(raw, &keyring, &keys).map_err(|_| UNDECRYPTABLE));
         }
-        let usable = mail_pgp::curve25519_only(&keys).map_err(|error| error.to_string())?;
+        let usable = mail_pgp::timing_safe_keys(&keys).map_err(|error| error.to_string())?;
         let why = if usable.0.len() < keys.0.len() {
             KEY_NOT_FOR_NETWORK
         } else {

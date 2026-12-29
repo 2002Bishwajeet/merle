@@ -1,0 +1,33 @@
+From: Bob <bob@example.org>
+To: Ann <ann@example.org>
+Subject: Quarterly budget
+Date: Mon, 07 Dec 2026 10:00:00 +0000
+Message-ID: <at-rest@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted;
+ protocol="application/pgp-encrypted"; boundary="enc"
+
+--enc
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--enc
+Content-Type: application/octet-stream; name="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+hJ4Ds3aSgrKchCgSAwMEHqWhzPcOasaoflrFnDLiae9c00u1oD5zNayDpayN9kEo
+pmtNDQ7C/2tfHgGnG+CTprvaoGzQolvRFj4RwleRyPdN9NKZkZSnfugh39ujTQt3
+dvgHr/ui/M0Jn25hk6jSMM/sCM35S9NJknOvIBMCrzXIR+TDmLlEMtEKmqsjpuT8
+lUhStKqPJC86ZogkoIo4eNLAVQELvJbrc72TFbNE/VQaMn+MhFUmbke5l82L4Hhp
+YODOziPOrApZH1r1FfOFnjBfE0H1vIqGCS+Ktti3XvdGBsODOs1tYYFojiUgETJS
+X5teGnnkumt+UBIrKr+uSm0rny/pZu7omVSS3BI4kw7uJkFpWRjT+W3MV0wA/ANq
+gIC9aCUCkeaTm/gpXPNeWyJ3xNVGmTbWsUezVKKB4q6eHL4Caeg4rlZ4FicsGjv4
+YDoIp1dJM96vxI0He13OR1lwxLhD9RDIxQn2SRfv25o6DXh8ydiHJrOZVYb9prPA
+kNuGn4OqpVJQY1/cAiFOp0xKGBzbiQVWHOOv/CHP7ado3xXRqiLbpkQpAhmV0olZ
+tQdHIuLAzXw=
+=jMDf
+-----END PGP MESSAGE-----
+
+--enc--

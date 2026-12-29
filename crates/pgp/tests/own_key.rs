@@ -492,7 +492,7 @@ fn a_key_that_cannot_sign_for_itself_is_refused_and_stays_as_it_was() {
     let mut locked = SignedSecretKey::from_bytes(store.0[0].1.as_slice()).unwrap();
     locked
         .primary_key
-        .set_password(rand::thread_rng(), &Password::from("kept elsewhere"))
+        .set_password(&mut rand::rng(), &Password::from("kept elsewhere"))
         .unwrap();
     store.0[0].1 = locked.to_bytes().unwrap();
     let before = store.0.clone();

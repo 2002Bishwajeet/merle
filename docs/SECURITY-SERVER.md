@@ -261,7 +261,13 @@ jobs:
 
 The last line covers `fuzz/Cargo.lock`, which is outside the workspace and so outside the gate.
 
-**The ignored advisories in `deny.toml` were checked again for #379**, the first to let a caller cause an OpenPGP decryption. RUSTSEC-2023-0071 (timing of RSA decryption) and RUSTSEC-2026-0387 were ignored because decryption is local, and a client of the server can time it. So for a caller over HTTP Merle decrypts only with keys that are Curve25519 in every part (`curve25519_only` in `crates/pgp`), and neither code path can be reached. rPGP 0.23 depends on fixed releases of both crates. Once Merle uses it, both entries and that rule can go.
+**The ignored advisories in `deny.toml` were checked again for #883**, which moved Merle to rPGP 0.23.1. An agent over HTTP can cause an OpenPGP decryption and time it, so what decrypts for it must take the same time whatever the key is. `timing_safe_keys` in `crates/pgp` picks the keys that may:
+
+- **Curve25519, P-256, P-384 and P-521: allowed.** [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387) (branches on secrets in `crypto-bigint`) is fixed from 0.7.6 on, and its advice is 0.7.9 or later. rPGP does this arithmetic with `crypto-bigint` 0.7.12, under `p256` 0.14.0, `p384` 0.14.0 and `p521` 0.14.1.
+- **RSA: refused.** [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071) (timing of RSA private-key operations) is fixed in `rsa` 0.10.0, which rPGP uses. The S/MIME crates are still on `rsa` 0.9.10, and the server signs outgoing S/MIME mail with it. RSA can be allowed once no code the server reaches uses 0.9.
+- **Any other kind of key** (the brainpool curves, secp256k1, Curve448, DSA and ElGamal): refused, as before. Nobody has checked them for this.
+
+Both advisories stay in `deny.toml` for S/MIME alone. Its `crypto-bigint` 0.5.5 only verifies signatures, so no secret goes through it.
 
 ## Fuzzing
 

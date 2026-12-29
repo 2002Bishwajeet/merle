@@ -12,10 +12,7 @@ use pgp::packet::{
     SubpacketData,
 };
 use pgp::ser::Serialize;
-use pgp::types::{
-    EcdhPublicParams, EddsaLegacyPublicParams, ExpirationDuration, KeyDetails, Password, PublicParams,
-    SigningKey, Timestamp,
-};
+use pgp::types::{ExpirationDuration, KeyDetails, Password, PublicParams, SigningKey, Timestamp};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{Error, Result, leading_zeros};
@@ -217,7 +214,7 @@ pub fn generate_key(owner: &Address, store: &mut dyn SecretKeyStore) -> Result<P
         .subkeys(vec![encryption])
         .build()
         .map_err(|e| Error::Pgp(e.to_string()))?
-        .generate(rand::thread_rng())?;
+        .generate(&mut rand::rng())?;
     save(&key, store)
 }
 
@@ -297,7 +294,7 @@ pub fn export_secret_key(
 ) -> Result<String> {
     let mut key = secret_key(fingerprint, store)?;
     let passphrase = Password::from(passphrase);
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     key.primary_key.set_password(&mut rng, &passphrase)?;
     for subkey in &mut key.secret_subkeys {
         subkey.key.set_password(&mut rng, &passphrase)?;
@@ -405,7 +402,7 @@ fn renew(
         SubpacketData::SignatureCreationTime(made),
         SubpacketData::IssuerFingerprint(primary.fingerprint()),
     ];
-    let mut config = SignatureConfig::from_key(rand::thread_rng(), primary, old.typ)?;
+    let mut config = SignatureConfig::from_key(&mut rand::rng(), primary, old.typ)?;
     config.hashed_subpackets = says
         .into_iter()
         .chain(lifetime.map(SubpacketData::KeyExpirationTime))
@@ -454,17 +451,25 @@ impl SecretKeyStore for ReadOnlyKeys {
     }
 }
 
-/// The secret keys in `store` that are Curve25519 in every part, to decrypt for someone who can time it. rPGP
-/// 0.22 decrypts with RSA, and with its other curves, in a time that can tell about the key (RUSTSEC-2023-0071,
-/// RUSTSEC-2026-0387).
-pub fn curve25519_only(store: &dyn SecretKeyStore) -> Result<ReadOnlyKeys> {
-    let on_curve25519 = |params: &PublicParams| {
+/// The secret keys in `store` that decrypt for someone who can time it: those that are Curve25519, P-256, P-384
+/// or P-521 in every part, whose arithmetic takes the same time for any secret. RSA stays out while the server
+/// also signs S/MIME with `rsa` 0.9 (RUSTSEC-2023-0071); nothing vouches for the other curves.
+pub fn timing_safe_keys(store: &dyn SecretKeyStore) -> Result<ReadOnlyKeys> {
+    let safe = |params: &PublicParams| {
+        let curve = match params {
+            PublicParams::Ed25519(_) | PublicParams::X25519(_) => return true,
+            PublicParams::EdDSALegacy(eddsa) => eddsa.curve(),
+            PublicParams::ECDSA(ecdsa) => ecdsa.curve(),
+            PublicParams::ECDH(ecdh) => ecdh.curve_params.curve(),
+            _ => return false,
+        };
         matches!(
-            params,
-            PublicParams::Ed25519(_)
-                | PublicParams::X25519(_)
-                | PublicParams::EdDSALegacy(EddsaLegacyPublicParams::Ed25519 { .. })
-                | PublicParams::ECDH(EcdhPublicParams::Curve25519Legacy { .. })
+            curve,
+            ECCCurve::Ed25519Legacy
+                | ECCCurve::Curve25519Legacy
+                | ECCCurve::P256
+                | ECCCurve::P384
+                | ECCCurve::P521
         )
     };
     let all = ReadOnlyKeys(store.secret_keys()?);
@@ -472,9 +477,7 @@ pub fn curve25519_only(store: &dyn SecretKeyStore) -> Result<ReadOnlyKeys> {
     for bytes in &all.0 {
         let key = SignedSecretKey::from_bytes(bytes.as_slice())?;
         let mut subkeys = key.secret_subkeys.iter();
-        if on_curve25519(key.primary_key.public_params())
-            && subkeys.all(|subkey| on_curve25519(subkey.key.public_params()))
-        {
+        if safe(key.primary_key.public_params()) && subkeys.all(|subkey| safe(subkey.key.public_params())) {
             kept.0.push(bytes.clone());
         }
     }

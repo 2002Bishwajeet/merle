@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::{WRITING_TOOLS, call, connect, connect_as, connect_both_ways, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
@@ -17,7 +19,9 @@ use engine::{
 use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
 use mail_pgp::testing::TestKey;
-use mail_pgp::{Fingerprint, Protection, SecretKeyStore, SignatureStatus, generate_key, protect};
+use mail_pgp::{
+    Fingerprint, Protection, SecretKeyStore, SignatureStatus, generate_key, import_secret_key, protect,
+};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Key, Store};
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
 use serde_json::{Value, json};
@@ -1370,7 +1374,8 @@ async fn decryption_follows_the_settings_while_the_server_runs() {
     }
 }
 
-/// rPGP's RSA takes a time that tells about the key (RUSTSEC-2023-0071), which an agent on a server could measure.
+/// The server also signs S/MIME with `rsa` 0.9, whose private-key operations take a time that tells about the key
+/// (RUSTSEC-2023-0071), which an agent on a server could measure.
 #[tokio::test]
 async fn a_message_to_an_rsa_key_is_not_decrypted_over_http() {
     let setup = setup();
@@ -1390,11 +1395,112 @@ async fn a_message_to_an_rsa_key_is_not_decrypted_over_http() {
     for ((way, client), is_read) in clients.iter().zip([true, false]) {
         let read = call(client, "read_message", json!({"id": 3})).await;
         assert_eq!(
-            (text(&read).contains(SECRET), text(&read).contains("Curve25519")),
+            (text(&read).contains(SECRET), text(&read).contains("another kind")),
             (is_read, !is_read),
             "{way}: {}",
             text(&read)
         );
+    }
+}
+
+/// Mail that the user's mail server encrypted to their P-384 key as it arrived, and that key.
+const P384_MAIL: &str = include_str!("../../pgp/tests/fixtures/encrypted-at-rest.eml");
+const P384_KEY: &str = include_str!("../../pgp/tests/fixtures/p384.sec.asc");
+
+/// Keeps the P-384 key, and its mail as message 3, in the store, and lets agents read it.
+fn with_p384_mail(setup: &Setup) {
+    let mut keys = Keys::default();
+    import_secret_key(P384_KEY, "", &mut keys).unwrap();
+    let mut store = setup.store();
+    store.save_secret_key("P384", &keys.0[0]).unwrap();
+    store.save_body(MessageId(3), P384_MAIL.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn a_message_to_a_p384_key_is_decrypted_over_http() {
+    let setup = setup();
+    with_p384_mail(&setup);
+    let clients = connect_both_ways(follow_settings(&setup, reading)).await;
+    allow_decryption(&setup, true);
+    for (way, client) in &clients {
+        let read = call(client, "read_message", json!({"id": 3})).await;
+        let attached = call(client, "read_attachment", json!({"id": 3, "attachments": [0]})).await;
+        assert!(
+            body(&read).contains("the budget is attached") && text(&attached).contains("item,cost"),
+            "{way}: {} {}",
+            text(&read),
+            text(&attached)
+        );
+    }
+}
+
+/// An agent that can send the user mail could learn about the key from which step failed.
+#[tokio::test]
+async fn a_failed_decryption_says_the_same_whatever_failed() {
+    // Where the first packet, 160 bytes for the P-384 subkey, holds the point after its 0x04, and the wrapped key.
+    const POINT: usize = 15;
+    const WRAPPED_KEY: usize = 112;
+    let setup = setup();
+    with_p384_mail(&setup);
+    let start = P384_MAIL.find("MESSAGE-----\r\n\r\n").unwrap() + "MESSAGE-----\r\n\r\n".len();
+    let end = P384_MAIL.find("\r\n=").unwrap();
+    let packets = STANDARD
+        .decode(P384_MAIL[start..end].replace("\r\n", ""))
+        .unwrap();
+    // The armor's checksum would give the damage away before any key is used, so it goes.
+    let with = |change: fn(&mut Vec<u8>)| {
+        let mut packets = packets.clone();
+        change(&mut packets);
+        let after = end + "\r\n=AAAA".len();
+        [
+            &P384_MAIL[..start],
+            &STANDARD.encode(packets),
+            &P384_MAIL[after..],
+        ]
+        .concat()
+    };
+    let to_another_key = {
+        let mut keys = Keys::default();
+        TestKey::new(&["ada@example.com"]).save(&mut keys);
+        let draft = Draft {
+            to: vec![address("ada@example.com")],
+            ..Draft::new(&identity())
+        };
+        String::from_utf8(protect(&draft, Protection::Encrypt, &[], &keys).unwrap()).unwrap()
+    };
+    let failures = [
+        ("no key opens it", to_another_key),
+        (
+            "the point is not on the curve",
+            with(|packets| packets[POINT] ^= 1),
+        ),
+        (
+            "the session key does not unwrap",
+            with(|packets| packets[WRAPPED_KEY] ^= 1),
+        ),
+        ("the content was changed", with(|packets| packets[200] ^= 1)),
+        ("the content was cut short", with(|packets| packets.truncate(400))),
+    ];
+    let clients = connect_both_ways(follow_settings(&setup, reading)).await;
+    allow_decryption(&setup, true);
+    for (way, client) in &clients {
+        let answer = async |raw: &str| {
+            setup.store().save_body(MessageId(3), raw.as_bytes()).unwrap();
+            let read = unfenced(&call(client, "read_message", json!({"id": 3})).await);
+            ["body", "encryption", "signature"].map(|field| read[field].as_str().unwrap().to_owned())
+        };
+        assert_eq!(answer(&with(|_| ())).await[1], "decrypted", "{way}");
+        for (step, raw) in &failures {
+            assert_eq!(
+                answer(raw).await,
+                [
+                    "[This message is encrypted with OpenPGP and could not be decrypted.]",
+                    "not_decrypted",
+                    "unchecked"
+                ],
+                "{way}: {step}"
+            );
+        }
     }
 }
 

@@ -164,7 +164,7 @@ gpg --armor --export-secret-keys you@example.org > key.asc
 
 A running server follows each of these on the next call. `merle-ctl agents show` prints the switch of each account, and `merle-ctl pgp list` prints each key's fingerprint, addresses, and when it was made and expires. `merle-ctl pgp remove <fingerprint>` asks, and then removes a key.
 
-Only mail to a Curve25519 key is decrypted for agents that come over HTTP, as [MCP.md](MCP.md#on-a-server-over-http) says.
+Only mail to a Curve25519, P-256, P-384 or P-521 key is decrypted for agents that come over HTTP, as [MCP.md](MCP.md#on-a-server-over-http) says.
 
 On a server that [a passphrase unlocks](#a-passphrase-instead-of-the-tpm), import from a file that `merle` can read, so that both passphrases can be typed:
 

@@ -14,9 +14,8 @@ testing = []
 base64 = "0.22"
 engine = { path = "../engine" }
 mail-mime = { path = "../mime" }
-pgp = "0.22"
-# rPGP 0.22 takes its RNG from rand 0.8.
-rand = "0.8"
+pgp = "0.23"
+rand = "0.10"
 thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zeroize = "1"

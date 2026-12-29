@@ -1,0 +1,5 @@
+[bindings.swift]
+module_name = "MerleCore"
+
+[bindings.kotlin]
+package_name = "email.merle.core"
