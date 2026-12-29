@@ -262,6 +262,11 @@ impl Marked {
         self.misspelt.splice(first..after, found);
         self.text = text;
     }
+
+    fn unmark(&mut self, right: &HashSet<String>) {
+        self.misspelt
+            .retain(|word| !is_right(&self.text[word.clone()], right));
+    }
 }
 
 /// The spelling of one message. The dictionary is held from when it is made until it goes.
@@ -463,10 +468,7 @@ impl Spelling {
         };
         self.verdicts = Arc::new(checked.verdicts);
         for (shown, mut marked) in self.marked.iter_mut().zip(checked.marked) {
-            let text = &marked.text;
-            marked
-                .misspelt
-                .retain(|word| !is_right(&text[word.clone()], &self.right));
+            marked.unmark(&self.right);
             let is_wrong = |line: &str, word: &str| is_wrong(line, word, &self.verdicts, &self.right);
             marked.update(shown.text.clone(), *script, is_wrong);
             if *shown != marked {
@@ -511,8 +513,8 @@ impl Spelling {
     /// Takes `word` for right in this message.
     pub(crate) fn ignore(&mut self, word: &str, cx: &mut Context<Self>) {
         self.right.insert(word.to_owned());
-        for Marked { text, misspelt } in &mut self.marked {
-            misspelt.retain(|word| !is_right(&text[word.clone()], &self.right));
+        for marked in &mut self.marked {
+            marked.unmark(&self.right);
         }
         cx.notify();
     }
