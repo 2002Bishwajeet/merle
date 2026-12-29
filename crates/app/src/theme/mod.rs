@@ -1101,6 +1101,47 @@ pub fn appearance_width() -> Rems {
     rems(360. / REM_SIZE)
 }
 
+/// The desktop with a sample notification in Settings › Notifications.
+pub fn sample_desktop() -> Size<Rems> {
+    size(rems(372. / REM_SIZE), rems(200. / REM_SIZE))
+}
+
+/// The bar along the top of that desktop.
+pub fn sample_bar_height() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// Merle's icon in that bar: its side and its corner radius.
+pub fn sample_icon() -> (Rems, Pixels) {
+    (rems(16. / REM_SIZE), px(4.))
+}
+
+/// The notification on that desktop.
+pub fn sample_notification_width() -> Rems {
+    rems(316. / REM_SIZE)
+}
+
+/// The avatar on that notification.
+pub fn sample_avatar() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The least width of the choices beside that desktop; without it they stand over it.
+pub fn notification_choices_min_width() -> Rems {
+    rems(190. / REM_SIZE)
+}
+
+/// The track quiet hours are set on.
+pub fn quiet_track_height() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// An end of the band on that track: how wide it can be taken, and the bar that shows it.
+pub fn quiet_handle() -> (Rems, Size<Rems>) {
+    let bar = size(rems(3. / REM_SIZE), rems(14. / REM_SIZE));
+    (rems(24. / REM_SIZE), bar)
+}
+
 /// How large the mail window beside Appearance's choices is drawn.
 pub(crate) fn mail_picture_scale() -> f32 {
     0.7

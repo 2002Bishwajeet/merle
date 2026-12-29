@@ -49,6 +49,8 @@ NOT_SHOWN = {
         ", software", "Merle {}\nSystem: {OS} {ARCH}\nChannel: {}\nRenderer: {renderer}",
     },
     "recipients.rs": {"RecipientInput > Input"},
+    # Who the picture of a notification is from.
+    "settings/notifications.rs": {"Marek Dvořák"},
     "settings.rs": {
         "About", "Accounts", "Agents", "Appearance", "Compose", "Encryption", "Inbox", "Notifications", "Rules",
     },
