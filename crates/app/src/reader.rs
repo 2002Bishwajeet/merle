@@ -386,6 +386,9 @@ pub type Downloader = Rc<dyn Fn(Download, &mut App) -> Task<Result<(), String>>>
 struct Viewport {
     width: f32,
     scale: f32,
+    /// How much larger than usual the text size draws: an HTML page is laid out that much
+    /// narrower and painted that much larger.
+    zoom: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -417,6 +420,13 @@ struct Page {
 }
 
 /// What changes the selection, done in order on the page's document.
+impl Page {
+    /// Screen pixels per pixel of the layout.
+    fn zoom(&self) -> f32 {
+        self.target.viewport.zoom
+    }
+}
+
 enum Gesture {
     Press(f32, f32),
     Drag(f32, f32),
@@ -443,13 +453,20 @@ struct PlainText {
     text: SharedString,
     pieces: Rc<[Range<usize>]>,
     list: ListState,
+    /// The rem the lines were last measured at; the list keeps their heights while its width stays.
+    rem: Cell<Pixels>,
 }
 
 impl PlainText {
     fn new(text: SharedString) -> PlainText {
         let pieces: Rc<[Range<usize>]> = pieces(&text).into();
         let list = ListState::new(pieces.len(), ListAlignment::Top, theme::plain_text_overdraw());
-        PlainText { text, pieces, list }
+        PlainText {
+            text,
+            pieces,
+            list,
+            rem: Cell::default(),
+        }
     }
 }
 
@@ -1012,7 +1029,7 @@ impl Reader {
         let drawn = match &self.page {
             Some(page) if self.shows_page() => {
                 let last = page.layout.tiles().saturating_sub(1);
-                self.scroll_covers(page.layout.height)
+                self.scroll_covers(page.layout.height * page.zoom())
                     && self.target() == Some(page.target)
                     && page
                         .visible
@@ -1140,7 +1157,8 @@ impl Reader {
             .as_ref()
             .map_or_default(|message| message.attachments.images.clone());
         let render = cx.background_executor().spawn(async move {
-            let Viewport { width, scale } = target.viewport;
+            let Viewport { width, scale, zoom } = target.viewport;
+            let (width, scale) = (width / zoom, scale * zoom);
             mail_render::open_on(&html, &images, width, scale, target.remote, paper, &session)
         });
         self._render = Some(cx.spawn(async move |this, cx| {
@@ -1225,7 +1243,7 @@ impl Reader {
                 .is_some_and(|item| f32::from(item.bottom() - bottom) <= 0.5);
         }
         let drawn = match &self.page {
-            Some(page) if self.shows_page() => self.scroll_covers(page.layout.height),
+            Some(page) if self.shows_page() => self.scroll_covers(page.layout.height * page.zoom()),
             _ => !matches!(message.body, Body::Html { .. }) || self.simplified_drawn(),
         };
         let range = self.scroll.max_offset().y;
@@ -1337,12 +1355,13 @@ impl Reader {
 
     /// Scrolls `rect` of the page into view with `room` around it.
     fn reveal(&self, rect: mail_render::Rect, room: Pixels) {
+        let zoom = self.page.as_ref().map_or(1., Page::zoom);
         let offset = self.scroll.offset();
         let top = revealed_scroll_top(
             -offset.y,
             self.scroll.bounds().size.height,
-            px(rect.y) - room,
-            px(rect.y + rect.height) + room,
+            px(rect.y * zoom) - room,
+            px((rect.y + rect.height) * zoom) + room,
         );
         self.scroll.set_offset(point(offset.x, -top));
     }
@@ -1556,7 +1575,8 @@ impl Reader {
                     if let (Some(found), Some(find)) = (found, &mut self.find) {
                         find.found = Some(found);
                         if let Some(found) = found {
-                            self.reveal(found.rect, px(found.rect.height));
+                            let height = found.rect.height * self.page.as_ref().map_or(1., Page::zoom);
+                            self.reveal(found.rect, px(height));
                         }
                     }
                 }
@@ -1569,7 +1589,8 @@ impl Reader {
 
     fn on_page(&self, position: Point<Pixels>) -> (f32, f32) {
         let at = position - self.page_origin.get();
-        (f32::from(at.x), f32::from(at.y))
+        let zoom = self.page.as_ref().map_or(1., Page::zoom);
+        (f32::from(at.x) / zoom, f32::from(at.y) / zoom)
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2158,7 +2179,9 @@ impl Reader {
             self.scroll.clone(),
             cx.entity().downgrade(),
         );
-        let (shown, scale, tiles) = (page.visible.clone(), page.layout.scale, page.layout.tiles());
+        // Physical pixels per logical one of the window, which the scroll is in.
+        let scale = page.layout.scale / page.zoom();
+        let (shown, tiles) = (page.visible.clone(), page.layout.tiles());
         canvas(
             move |bounds, _, cx| {
                 origin.set(bounds.origin);
@@ -2752,6 +2775,7 @@ impl Render for Reader {
                 let measured = Viewport {
                     width: f32::from(bounds.size.width).floor(),
                     scale: window.scale_factor(),
+                    zoom: theme::zoom(window),
                 };
                 if viewport != Some(measured) {
                     cx.defer(move |cx| {
@@ -2793,7 +2817,7 @@ impl Render for Reader {
         let body = self.reading(body, cx);
         let body = match (&message.body, &self.plain_text) {
             (Body::Failed(_), _) => body.child(self.render_failed(&message, cx)),
-            (_, Some(plain_text)) => body.child(render_plain_text(plain_text, id, cx)),
+            (_, Some(plain_text)) => body.child(render_plain_text(plain_text, id, window, cx)),
             (_, None) => body.overflow_y_scroll().track_scroll(&self.scroll).child(
                 column().pb(cx.theme().spacing_tokens().xl).child(
                     div()
@@ -2906,7 +2930,10 @@ fn render_fold(entry: &ThreadEntry, cx: &Context<Reader>) -> impl IntoElement {
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
 }
 
-fn render_plain_text(plain_text: &PlainText, id: u64, cx: &App) -> impl IntoElement {
+fn render_plain_text(plain_text: &PlainText, id: u64, window: &Window, cx: &App) -> impl IntoElement {
+    if plain_text.rem.replace(window.rem_size()) != window.rem_size() {
+        plain_text.list.remeasure();
+    }
     let space = cx.theme().spacing_tokens();
     let (text, pieces) = (plain_text.text.clone(), plain_text.pieces.clone());
     let lines = list(plain_text.list.clone(), move |index, _, _| {
@@ -2975,7 +3002,7 @@ fn render_page_element(
     window: &Window,
     cx: &App,
 ) -> gpui_kit::Div {
-    let layout = &page.layout;
+    let (layout, zoom) = (&page.layout, page.zoom());
     let hotspots = layout
         .links
         .iter()
@@ -2999,10 +3026,10 @@ fn render_page_element(
                 .test_support()
                 .when_some(focus, gpui_kit::InteractiveElement::track_focus)
                 .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.width))
-                .h(px(rect.height))
+                .left(px(rect.x * zoom))
+                .top(px(rect.y * zoom))
+                .w(px(rect.width * zoom))
+                .h(px(rect.height * zoom))
                 .cursor_pointer()
                 .role(Role::Link)
                 .aria_label(label)
@@ -3015,12 +3042,13 @@ fn render_page_element(
                     }
                 })
         });
-    let scale = layout.scale;
+    let scale = layout.scale / zoom;
+    let width = px(layout.width * zoom);
     let theme = cx.theme();
     div()
         .relative()
-        .w(px(layout.width))
-        .h(px(layout.height))
+        .w(width)
+        .h(px(layout.height * zoom))
         .when(layout.own_colours, |page| {
             let around = theme.spacing_tokens().md;
             page.mt(around).child(
@@ -3044,7 +3072,7 @@ fn render_page_element(
                         .absolute()
                         .left_0()
                         .top(px((index * TILE_ROWS) as f32 / scale))
-                        .w(px(layout.width))
+                        .w(width)
                         .h(px(image.size(0).height.0 as f32 / scale))
                         .object_fit(ObjectFit::Fill)
                 }))
@@ -3281,6 +3309,7 @@ pub(crate) mod tests {
     const VIEWPORT: Viewport = Viewport {
         width: 600.,
         scale: 1.,
+        zoom: 1.,
     };
 
     fn key(uid: u32) -> MailKey {
@@ -5004,6 +5033,7 @@ pub(crate) mod tests {
                 Viewport {
                     width: 400.,
                     scale: 1.,
+                    zoom: 1.,
                 },
                 cx,
             );
@@ -5091,6 +5121,41 @@ pub(crate) mod tests {
                 bytes,
             )
         })
+    }
+
+    #[gpui_kit::test]
+    async fn an_html_page_follows_the_text_size(cx: &mut TestAppContext) {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Default::default(),
+                theme::window_size(),
+            ))),
+            ..Default::default()
+        };
+        let (_directory, window, reader) = open_inbox(cx, options).await;
+        let body = r#"<div style="height:400px;background:#eef">Hello</div>"#;
+        reader.update(cx, |reader, cx| reader.show(html(1, body, Vec::new()), cx));
+        let measured = |cx: &mut TestAppContext| {
+            settle_tiles(cx, window, &reader);
+            let height = cx
+                .update_window(window, |_, window, _| {
+                    f32::from(window.find(("page", 1u64)).bounds().size.height)
+                })
+                .unwrap();
+            (height, held_tiles(cx, &reader).0)
+        };
+        let (height, scale) = measured(cx);
+        cx.update(|cx| {
+            let settings = engine::Settings {
+                text_size: engine::TextSize::Largest,
+                ..engine::Settings::default()
+            };
+            theme::apply(&settings, cx);
+            cx.refresh_windows();
+        });
+        let (larger, painted_at) = measured(cx);
+        assert_eq!((scale, painted_at), (2., 2.5));
+        assert!((larger / height - 1.25).abs() < 0.01, "{height} to {larger}");
     }
 
     #[gpui_kit::test]

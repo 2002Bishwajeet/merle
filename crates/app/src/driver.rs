@@ -34,6 +34,7 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light, dark or dusk
+//! text-size largest   set the text size (smaller, default, larger, large or largest)
 //! language en-XA      show the app in that language (en-XA is the made-up one that finds untranslated texts)
 //! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
@@ -63,7 +64,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
-use engine::{Appearance, MailKey, MailboxRole, Settings, SyncEvent, Uid};
+use engine::{Appearance, MailKey, MailboxRole, Settings, SyncEvent, TextSize, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::component::Theme;
@@ -291,6 +292,7 @@ enum Command {
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(Appearance),
+    TextSize(TextSize),
     Language(&'static str),
     OwnKey(OwnKey),
     Status(Status),
@@ -481,6 +483,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         },
+        "text-size" => Command::TextSize(
+            TextSize::from_key(argument)
+                .ok_or_else(|| format!("text-size: expected a size's key, got {argument:?}"))?,
+        ),
         "language" => match LANGUAGES.iter().find(|language| language.tag == argument) {
             Some(language) => Command::Language(language.tag),
             None => return Err(format!("language: Merle has no texts in {argument:?}")),
@@ -1168,6 +1174,18 @@ impl Driver {
                     };
                     theme::apply(&settings, cx);
                 });
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::TextSize(size) => {
+                let mail = self.mail.clone();
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, cx| {
+                            mail.change_settings(|settings| settings.text_size = size, cx)
+                        })
+                    })
+                    .map_err(|error| error.to_string())?;
                 self.cx.run_until_parked();
                 Ok(String::new())
             }

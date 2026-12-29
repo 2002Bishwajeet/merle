@@ -4233,8 +4233,10 @@ impl Inbox {
             .collapsed(compact)
             .render("settings-menu", window, cx)
             .into_any_element();
+        // The list keeps its groups' heights while its width stays, so each rem has its own.
+        let key = SharedString::from(format!("folders/{compact}/{}", window.rem_size()));
         let folders = window
-            .use_keyed_state(("folders", usize::from(compact)), cx, |window, _| {
+            .use_keyed_state(key, cx, |window, _| {
                 let overdraw = window.viewport_size().height;
                 gpui_kit::ListState::new(groups.len(), ListAlignment::Top, overdraw).measure_all()
             })
