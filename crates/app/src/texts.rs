@@ -545,7 +545,7 @@ pub(crate) mod tests {
         ];
         assert_eq!(
             english_among(shown.map(str::to_owned)),
-            ["Archive", "Import 1,204 messages"]
+            ["Archive", "Import 1,204 messages", "Move to Receipts"]
         );
     }
 
