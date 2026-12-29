@@ -1,8 +1,9 @@
 //! A message being written, in the pane under its original or in the panel of [`compose_panel`]
 //! (docs/DESIGN.md, "Compose"; SPEC §3.6): To, Cc, Bcc and Subject, which an answer collapses into
 //! one line until focused, the user's text above the quoted original, the attached files, the bar
-//! that says in words whether it goes encrypted, and the checks before sending. The draft is kept in the store every few seconds and saved to the server's Drafts once
-//! typing pauses and when the pane closes.
+//! that says in words whether it goes encrypted, and the checks before sending. The draft is kept in
+//! the store every few seconds and saved to the server's Drafts once typing pauses and when the pane
+//! closes.
 
 use std::collections::HashSet;
 use std::ops::Range;

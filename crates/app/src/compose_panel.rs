@@ -324,9 +324,10 @@ mod tests {
             .update(|cx| cx.read_from_clipboard())
             .and_then(|item| item.text());
         opened.act(cx, |window, cx| {
-            window.scroll("message-body", ScrollDelta::Pixels(point(px(0.), px(-200.))), cx);
+            let down = ScrollDelta::Pixels(point(px(0.), px(-200.)));
+            window.scroll(("message-body", message.0), down, cx);
         });
-        let scrolled = before.top() - page(cx).top();
+        let scrolled = (before.top() - page(cx).top()).round();
         opened.press(cx, &["f6", "f6", "j"]);
         assert_eq!(
             (copied.as_deref(), scrolled),
@@ -549,14 +550,15 @@ mod tests {
             window.dispatch_action(Box::new(crate::inbox::AddAccount), cx);
         });
         write_on(cx, "account-page", "two ");
-        opened.act(cx, |window, cx| {
+        let send = opened.act(cx, |window, cx| {
             opened.inbox.update(cx, |inbox, cx| {
-                inbox.mail().clone().update(cx, |mail, cx| {
-                    crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
-                    mail.reload(cx);
-                });
                 inbox.focus_main(window, cx);
-            });
+                inbox.mail().clone().update(cx, |mail, cx| {
+                    let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+                    mail.reload(cx);
+                    send
+                })
+            })
         });
         opened.press(cx, &["escape", "escape"]);
         write_on(cx, "approve-agent-send", "three");
@@ -566,7 +568,8 @@ mod tests {
         let approvable = |cx: &mut TestAppContext| {
             opened.settle(cx);
             opened.act(cx, |window, cx| {
-                window.scroll("message-body", ScrollDelta::Pixels(point(px(0.), px(-9999.))), cx);
+                let to_the_end = ScrollDelta::Pixels(point(px(0.), px(-9999.)));
+                window.scroll(("message-body", send), to_the_end, cx);
             });
             opened.settle(cx);
             opened.act(cx, |window, _| {
