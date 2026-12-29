@@ -258,7 +258,7 @@ fn lacking(keys: &KeyStatus) -> String {
     }
     if !keys.unaccepted.is_empty() {
         lacking.push(format!(
-            "The key found for {} isn't accepted yet.",
+            "The key found for {} isn't in use yet.",
             keys.unaccepted.join(", ")
         ));
     }
@@ -349,7 +349,7 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
         } else if keys.unaccepted.is_empty() {
             "Import it in Settings or turn off Encrypt."
         } else {
-            "Accept it in Settings or turn off Encrypt."
+            "Check it in Settings or turn off Encrypt."
         };
         notes.push((format!("{lacking} {fix}"), true));
     }
@@ -2216,7 +2216,7 @@ mod tests {
                 encrypted(grace_and_alan()),
                 unaccepted(&[ALAN], &[ALAN]),
                 Some((
-                    "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off \
+                    "The key found for alan@example.org isn't in use yet. Check it in Settings or turn off \
                      Encrypt.",
                     true,
                 )),
@@ -2225,7 +2225,7 @@ mod tests {
                 grace_and_alan(),
                 unaccepted(&[ALAN], &[ALAN]),
                 Some((
-                    "Won't be encrypted. The key found for alan@example.org isn't accepted yet.",
+                    "Won't be encrypted. The key found for alan@example.org isn't in use yet.",
                     false,
                 )),
             ),

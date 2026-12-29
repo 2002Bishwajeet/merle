@@ -178,10 +178,9 @@ mod tests {
         let ann = generate_key(&address("ann@example.org"), &mut Keys(&mut store)).unwrap();
         let keep = |store: &mut Store, email: &str, acceptance| {
             let key = TestKey::new(&[email]).public_key();
-            store
-                .keep_found_key(email, &key.to_bytes().unwrap(), KeyOrigin::Wkd)
-                .unwrap();
-            store.set_acceptance(email, acceptance).unwrap();
+            let bytes = key.to_bytes().unwrap();
+            store.keep_found_key(email, &bytes, KeyOrigin::Wkd).unwrap();
+            store.set_acceptance(email, &bytes, acceptance).unwrap();
             key
         };
         let bob = keep(&mut store, "bob@example.org", Acceptance::Accepted);

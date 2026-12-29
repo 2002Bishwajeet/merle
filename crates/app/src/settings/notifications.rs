@@ -450,7 +450,12 @@ impl SettingsScreen {
                 "notifications.quiet_hours_note",
                 until = band.time(End::Until)
             ))
-            .control(switch)
+            .aside(
+                h_flex()
+                    .self_start()
+                    .h(TextRole::SectionTitle.line_height())
+                    .child(switch),
+            )
             .children(self.failed(HOURS, cx))
             .child(self.track(band, on && settings.quiet_hours, window, cx))
             .children(self.failed(QUIET_BAND, cx))
