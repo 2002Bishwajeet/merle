@@ -105,8 +105,16 @@ pub(super) fn missing(language: &str, name: &str) -> SharedString {
     }
 }
 
+/// The languages Debian has a `hunspell-<language>` package for, besides those `package` names itself.
+const DEBIAN: [&str; 55] = [
+    "af", "an", "ar", "be", "bg", "bn", "bo", "br", "bs", "ca", "cs", "da", "dz", "el", "eo", "es", "eu",
+    "fr", "gd", "gl", "gu", "gug", "he", "hi", "hr", "hu", "id", "is", "it", "kk", "kmr", "ko", "lo", "lt",
+    "lv", "ml", "mn", "ne", "nl", "oc", "pl", "ro", "ru", "si", "sk", "sl", "sr", "sv", "sw", "te", "th",
+    "tr", "uk", "uz", "vi",
+];
+
 /// The package with the dictionary for `language`, on the distribution `release` (`/etc/os-release`)
-/// describes; `None` on one we don't know the names of, and for a language Arch has no package for.
+/// describes; `None` on one we don't know the names of, and for a language it has no package for.
 fn package(language: &str, release: &str) -> Option<String> {
     let like = |names: &[&str]| {
         release
@@ -122,10 +130,18 @@ fn package(language: &str, release: &str) -> Option<String> {
         (_, Some(region)) => region.to_owned(),
         (_, None) => primary.to_uppercase(),
     };
+    if matches!(primary, "fi" | "ja" | "zh") {
+        return None;
+    }
     Some(if like(&["debian", "ubuntu"]) {
-        match primary {
-            "de" | "en" | "pt" => format!("hunspell-{primary}-{}", region.to_lowercase()),
-            _ => format!("hunspell-{primary}"),
+        match (primary, region.as_str()) {
+            ("en", _) | ("de", "AT" | "CH") | ("pt", "BR") => {
+                format!("hunspell-{primary}-{}", region.to_lowercase())
+            }
+            ("de" | "pt", _) => format!("hunspell-{primary}-{primary}"),
+            ("nb" | "nn" | "no", _) => "hunspell-no".to_owned(),
+            _ if DEBIAN.contains(&primary) => format!("hunspell-{primary}"),
+            _ => return None,
         }
     } else if like(&["arch"]) {
         match (primary, region.as_str()) {
@@ -137,8 +153,9 @@ fn package(language: &str, release: &str) -> Option<String> {
             _ => return None,
         }
     } else if like(&["fedora", "rhel"]) {
-        match primary {
-            "en" => format!("hunspell-en-{region}"),
+        match (primary, region.as_str()) {
+            ("bs", _) | ("en", "ZA") => return None,
+            ("en", _) => format!("hunspell-en-{region}"),
             _ => format!("hunspell-{primary}"),
         }
     } else if like(&["suse", "opensuse"]) {
@@ -327,7 +344,13 @@ pub(crate) mod tests {
         for (release, language, name) in [
             ("ID=ubuntu\nID_LIKE=debian\n", "en_IN", Some("hunspell-en-us")),
             ("ID=debian\n", "de_AT", Some("hunspell-de-at")),
+            ("ID=debian\n", "de_LU", Some("hunspell-de-de")),
+            ("ID=debian\n", "pt_AO", Some("hunspell-pt-pt")),
             ("ID=debian\n", "fr_FR", Some("hunspell-fr")),
+            ("ID=debian\n", "nb_NO", Some("hunspell-no")),
+            ("ID=debian\n", "nn_NO", Some("hunspell-no")),
+            ("ID=debian\n", "ga_IE", None),
+            ("ID=debian\n", "ja_JP", None),
             ("ID=cachyos\nID_LIKE=arch\n", "en_GB", Some("hunspell-en_gb")),
             ("ID=arch\n", "de_DE", Some("hunspell-de")),
             ("ID=arch\n", "es_MX", Some("hunspell-es_mx")),
@@ -335,6 +358,9 @@ pub(crate) mod tests {
             ("ID=arch\n", "en_ZA", None),
             ("ID=arch\n", "pt_BR", None),
             ("ID=fedora\n", "en_US", Some("hunspell-en-US")),
+            ("ID=fedora\n", "en_ZA", None),
+            ("ID=fedora\n", "nb_NO", Some("hunspell-nb")),
+            ("ID=fedora\n", "fi_FI", None),
             (
                 "ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n",
                 "fr",

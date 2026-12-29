@@ -13,6 +13,7 @@ use gpui_kit::{
     Action, App, Context, Entity, Focusable as _, HighlightStyle, IntoElement, Pixels, Point, SharedString,
     Window,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::Compose;
 use crate::components::{Hint, Hinted as _};
@@ -23,6 +24,36 @@ use crate::theme;
 pub(super) enum TextField {
     Subject,
     Body,
+}
+
+/// Where the user is typing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Typing {
+    field: TextField,
+    at: usize,
+    /// The word last edited, until the caret leaves it.
+    edited: Option<Range<usize>>,
+}
+
+impl Typing {
+    /// Whether `word` of `field` isn't finished: it ends at the caret, or was edited around it.
+    fn is_in(&self, field: TextField, word: &Range<usize>) -> bool {
+        self.field == field && (word.end == self.at || self.edited.is_some() && holds(word, self.at))
+    }
+}
+
+/// Whether the caret at `at` is in `word` or at its end.
+fn holds(word: &Range<usize>, at: usize) -> bool {
+    word.start < at && at <= word.end
+}
+
+/// The word of `text` the caret at `at` is in.
+fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
+    let start = text[..at].rfind('\n').map_or(0, |line_end| line_end + 1);
+    let line = text[start..].split('\n').next()?;
+    line.split_word_bound_indices()
+        .map(|(offset, word)| start + offset..start + offset + word.len())
+        .find(|word| holds(word, at))
 }
 
 /// Puts `with` in place of the misspelt `word` at `range` of `field`.
@@ -119,7 +150,7 @@ impl Compose {
         let [subject, body] = [TextField::Subject, TextField::Body].map(|field| {
             let words = misspelt[field as usize].iter();
             words
-                .filter(|word| self.typing != Some((field, word.end)))
+                .filter(|word| !self.is_typed(field, word))
                 .cloned()
                 .collect()
         });
@@ -128,17 +159,50 @@ impl Compose {
         cx.notify();
     }
 
+    fn is_typed(&self, field: TextField, word: &Range<usize>) -> bool {
+        self.typing
+            .as_ref()
+            .is_some_and(|typing| typing.is_in(field, word))
+    }
+
+    fn typing_at(&self, window: &Window, cx: &App) -> Option<(TextField, usize)> {
+        let subject = typed_to(&self.subject, window, cx).map(|at| (TextField::Subject, at));
+        subject.or_else(|| typed_to(&self.body, window, cx).map(|at| (TextField::Body, at)))
+    }
+
+    /// Takes in an edit of the subject or the text.
+    pub(super) fn typed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.typing = self.typing_at(window, cx).map(|(field, at)| Typing {
+            field,
+            at,
+            edited: word_at(&self.text_of(field, cx), at),
+        });
+        self.changed(cx);
+    }
+
     /// Underlines a word once the caret has left it.
     pub(super) fn caret_moved(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let subject = typed_to(&self.subject, window, cx).map(|at| (TextField::Subject, at));
-        let typing = subject.or_else(|| typed_to(&self.body, window, cx).map(|at| (TextField::Body, at)));
-        let before = std::mem::replace(&mut self.typing, typing);
+        let at = self.typing_at(window, cx);
+        let before = self.typing.take();
+        self.typing = at.map(|(field, at)| {
+            let edited = before.as_ref().filter(|before| before.field == field);
+            let edited = edited.and_then(|before| before.edited.clone());
+            Typing {
+                field,
+                at,
+                edited: edited.filter(|word| holds(word, at)),
+            }
+        });
+        if before == self.typing {
+            return;
+        }
         let misspelt = self.spelling.read(cx).misspelt();
-        let ends_a_word = |(field, at): (TextField, usize)| {
-            let words = misspelt[field as usize];
-            words.binary_search_by_key(&at, |word| word.end).is_ok()
+        let in_a_word = |typing: &Typing| {
+            let words = misspelt[typing.field as usize];
+            let word = words.get(words.partition_point(|word| word.end < typing.at));
+            word.is_some_and(|word| typing.is_in(typing.field, word))
         };
-        if before != typing && (before.is_some_and(ends_a_word) || typing.is_some_and(ends_a_word)) {
+        if before.as_ref().is_some_and(in_a_word) || self.typing.as_ref().is_some_and(in_a_word) {
             self.underline_misspelt(cx);
         }
     }
@@ -439,6 +503,26 @@ mod tests {
         check(cx);
         marked.push(underlined(&compose, cx)[1].clone());
         assert_eq!(marked, [vec![], vec!["teh"], vec!["teh"], vec!["teh", "tomorow"]]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_word_edited_before_its_end_is_marked_once_the_caret_leaves_it(cx: &mut TestAppContext) {
+        install_dictionary();
+        let (_directory, _mail, _account, window, compose) = written("teh slides", cx).await;
+        check(cx);
+        press(window, &["home", "right", "right", "right", "right"], cx);
+        type_in(window, "the", cx);
+        let mut marked = vec![underlined(&compose, cx)[1].clone()];
+        for keys in [&["right"][..], &["home"], &["right"], &["end", "left"]] {
+            press(window, keys, cx);
+            check(cx);
+            marked.push(underlined(&compose, cx)[1].clone());
+        }
+        let left = vec!["teh", "theslides"];
+        assert_eq!(
+            marked,
+            [vec!["teh"], vec!["teh"], left.clone(), left.clone(), left]
+        );
     }
 
     #[gpui_kit::test]

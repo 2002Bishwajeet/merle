@@ -41,7 +41,7 @@ use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
 use crate::spelling::Spelling;
 use crate::theme::{self, StyledText as _, TextRole};
-use spelling::TextField;
+use spelling::{TextField, Typing};
 
 actions!(
     compose,
@@ -410,8 +410,8 @@ pub struct Compose {
     subject: Entity<InputState>,
     body: Entity<TextareaState>,
     spelling: Entity<Spelling>,
-    /// Where the user is typing: a word that ends there isn't finished.
-    typing: Option<(TextField, usize)>,
+    /// Where the user is typing: the word there isn't finished.
+    typing: Option<Typing>,
     /// To, Cc, Bcc and Subject are open for editing rather than summed up in one line.
     expanded: bool,
     /// Cc and Bcc have their rows, once asked for or holding addresses.
@@ -503,27 +503,31 @@ impl Compose {
                 ),
             );
         }
-        subscriptions.push(cx.subscribe_in(
-            &subject,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => this.changed(cx),
-                InputEvent::Focus => this.expand(cx),
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {}
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &body,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => this.changed(cx),
-                InputEvent::Focus => {
-                    this.expanded = false;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {}
-            },
-        ));
+        subscriptions.push(
+            cx.subscribe_in(
+                &subject,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.typed(window, cx),
+                    InputEvent::Focus => this.expand(cx),
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {}
+                },
+            ),
+        );
+        subscriptions.push(
+            cx.subscribe_in(
+                &body,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.typed(window, cx),
+                    InputEvent::Focus => {
+                        this.expanded = false;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {}
+                },
+            ),
+        );
         let spelling = cx.new(|cx| Spelling::new(mail.clone(), cx));
         subscriptions.push(cx.observe(&spelling, |this, _, cx| this.underline_misspelt(cx)));
         subscriptions.push(cx.observe_in(&subject, window, |this, _, window, cx| {
