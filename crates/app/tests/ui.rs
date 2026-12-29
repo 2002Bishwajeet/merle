@@ -2318,6 +2318,13 @@ async fn settings_lists_keys_and_certificates_and_removes_your_own_only_once_you
     assert_eq!((asked, before, kept(cx)), (true, 1, 0));
 }
 
+/// Whether `element` is in the mail window beside Appearance's choices, whose frame cuts it off. The
+/// frame itself is not.
+fn cut_off_by_the_picture(element: &ElementSnapshot) -> bool {
+    let path = element.path().split_last();
+    path.is_some_and(|(_, within)| within.contains(&"mail-picture".into()))
+}
+
 #[gpui_kit::test]
 async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_with(cx, |store| {
@@ -2348,10 +2355,13 @@ async fn no_settings_area_reaches_past_the_sheet_of_a_narrow_window(cx: &mut Tes
         let sheet = bounds_of(cx, *window, "sheet");
         let column = bounds_of(cx, *window, "settings-column");
         assert!(sheet.right() - column.right() >= px(28.), "{area}: {column:?}");
+        let pictured = is_shown(cx, *window, "mail-picture");
+        assert_eq!(pictured, area == "Appearance", "{area}");
         let past: Vec<_> = cx
             .update_window(*window, |_, window, _| {
                 gpui_kit::base::test_support::snapshots(window)
                     .into_iter()
+                    .filter(|element| !cut_off_by_the_picture(element))
                     .map(|element| element.bounds())
                     .filter(|bounds| sheet.contains(&bounds.origin) && bounds.right() > sheet.right())
                     .collect()
@@ -3695,19 +3705,15 @@ async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAp
     })
     .await;
     resize(cx, *window, 900., 700.);
-    // Appearance's picture cuts off the mail window in it, so only its frame counts.
-    let cut_off = |path: &[ElementId]| {
-        let within = path.split_last().map_or(path, |(_, within)| within);
-        within.contains(&"mail-picture".into())
-    };
     // Each with its path, so that a failure says what reaches past.
     let past = |cx: &mut TestAppContext| -> Vec<(Vec<ElementId>, Bounds<gpui_kit::Pixels>)> {
         settle(cx, *window);
         cx.update_window(*window, |_, window, _| {
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
+                .filter(|element| !cut_off_by_the_picture(element))
                 .map(|element| (element.path().to_vec(), element.bounds()))
-                .filter(|(path, bounds)| bounds.right() > px(900.5) && !cut_off(path))
+                .filter(|(_, bounds)| bounds.right() > px(900.5))
                 .collect()
         })
         .unwrap()
@@ -3722,5 +3728,7 @@ async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAp
     for area in app::settings::Area::ALL.map(app::settings::Area::key) {
         click_area(cx, *window, area);
         assert_eq!(past(cx), [], "{area}");
+        let pictured = is_shown(cx, *window, "mail-picture");
+        assert_eq!(pictured, area == "Appearance", "{area}");
     }
 }
