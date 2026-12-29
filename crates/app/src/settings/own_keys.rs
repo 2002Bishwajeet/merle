@@ -555,14 +555,10 @@ impl SettingsScreen {
                 },
             ))
         });
-        let buttons = h_flex().flex_wrap().gap(space.sm).children(more).children(import);
-        match form {
-            Some(form) => v_flex()
-                .gap(space.md)
-                .child(buttons)
-                .child(self.key_form(form, cx)),
-            None => buttons,
-        }
+        v_flex()
+            .gap(space.md)
+            .child(h_flex().flex_wrap().gap(space.sm).children(more).children(import))
+            .children(form.map(|form| self.key_form(form, cx)))
     }
 
     /// The last [`KeysNote`], when it belongs in `place`.
