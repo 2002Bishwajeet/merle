@@ -111,7 +111,7 @@ pub fn find_mail(
     let mut sources = BTreeMap::<String, Vec<(PathBuf, Kind)>>::new();
     for path in paths {
         if path.is_dir() {
-            look_in(path, "", &own_name(path), &mut sources);
+            let _ = look_in(path, "", &own_name(path), &mut sources, cancelled);
         } else if path.is_file()
             && let Some(kind) = kind_of(path)
         {
@@ -121,6 +121,9 @@ pub fn find_mail(
             };
             sources.entry(folder).or_default().push((path.clone(), kind));
         }
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
     }
     let mut all = 0;
     let mut found = FoundMail::default();
@@ -277,8 +280,14 @@ fn stop_if(cancelled: &AtomicBool) -> ControlFlow<()> {
 
 /// Adds the mail in the folder at `directory` to `sources`, as `path`, and that in the folders below it.
 /// The folder picked has no `path`, and what is right in it goes under `own`, its name. Symbolic links are
-/// not followed: they may lead round in a circle.
-fn look_in(directory: &Path, path: &str, own: &str, sources: &mut BTreeMap<String, Vec<(PathBuf, Kind)>>) {
+/// not followed: they may lead round in a circle. Breaks off once `cancelled`.
+fn look_in(
+    directory: &Path,
+    path: &str,
+    own: &str,
+    sources: &mut BTreeMap<String, Vec<(PathBuf, Kind)>>,
+    cancelled: &AtomicBool,
+) -> ControlFlow<()> {
     let mut entries: Vec<_> = fs::read_dir(directory)
         .into_iter()
         .flatten()
@@ -289,7 +298,8 @@ fn look_in(directory: &Path, path: &str, own: &str, sources: &mut BTreeMap<Strin
         .collect();
     entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let here = if path.is_empty() { own } else { path };
-    let is_maildir = ["cur", "new"].iter().all(|name| directory.join(name).is_dir());
+    // Thunderbird makes no `new`, and a copy may have lost an empty one.
+    let is_maildir = directory.join("cur").is_dir();
     let mut add = |folder: &str, path: &Path, kind| {
         let folder = sources.entry(folder.to_owned()).or_default();
         folder.push((path.to_owned(), kind));
@@ -300,6 +310,7 @@ fn look_in(directory: &Path, path: &str, own: &str, sources: &mut BTreeMap<Strin
     let mut holds_eml = false;
     let mut below = Vec::new();
     for (entry, kind) in entries {
+        stop_if(cancelled)?;
         let name = own_name(&entry);
         if kind.is_dir() {
             match entry.file_name().and_then(|name| name.to_str()) {
@@ -325,8 +336,9 @@ fn look_in(directory: &Path, path: &str, own: &str, sources: &mut BTreeMap<Strin
         add(here, directory, Kind::Eml);
     }
     for (directory, name) in below {
-        look_in(&directory, &joined(path, &name), own, sources);
+        look_in(&directory, &joined(path, &name), own, sources, cancelled)?;
     }
+    ControlFlow::Continue(())
 }
 
 fn joined(path: &str, name: &str) -> String {
@@ -404,7 +416,9 @@ impl Source {
             Kind::Mbox => self.each_in_mbox(&mut reach),
             Kind::Maildir => ["cur", "new"]
                 .iter()
-                .try_for_each(|name| each_file(&self.path.join(name), &mut reach, |_| true, maildir_marks)),
+                .map(|name| self.path.join(name))
+                .filter(|directory| directory.ends_with("cur") || directory.exists())
+                .try_for_each(|directory| each_file(&directory, &mut reach, |_| true, maildir_marks)),
             Kind::Eml if self.path.is_dir() => each_file(&self.path, &mut reach, is_eml, |_| None),
             Kind::Eml => one_file(&self.path, None, &mut reach),
         };
@@ -519,4 +533,29 @@ fn maildir_marks(name: &str) -> Option<FileMarks> {
         },
         deleted: letters.contains('T'),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looking_through_folders_stops_once_cancelled() {
+        let picked = tempfile::tempdir().unwrap();
+        fs::create_dir(picked.path().join("Boats")).unwrap();
+        for file in ["anchor.eml", "Boats/buoy.eml"] {
+            fs::write(picked.path().join(file), "Subject: Hi\n\nHello\n").unwrap();
+        }
+        for (cancelled, folders) in [(false, 2), (true, 0)] {
+            let mut sources = BTreeMap::new();
+            let looked = look_in(
+                picked.path(),
+                "",
+                "Saved",
+                &mut sources,
+                &AtomicBool::new(cancelled),
+            );
+            assert_eq!((looked.is_break(), sources.len()), (cancelled, folders));
+        }
+    }
 }

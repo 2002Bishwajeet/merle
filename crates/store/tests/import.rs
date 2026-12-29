@@ -116,7 +116,14 @@ fn looking_lists_each_folder_with_its_messages_and_stores_nothing() {
     assert_eq!(counts(&found.unwrap()), [("Inbox", 2), ("Inbox/Harbour", 1)]);
     assert_eq!(told, [1, 2, 3]);
     assert!(fixture.store.mailboxes(IMPORTED).unwrap().is_empty());
-    assert!(find_mail(&[source.path().to_owned()], &AtomicBool::new(true), |_| ()).is_none());
+}
+
+#[test]
+fn looking_that_was_cancelled_finds_nothing_even_where_there_is_no_mail() {
+    let empty = TempDir::new().unwrap();
+    for source in [source().0, empty] {
+        assert!(find_mail(&[source.path().to_owned()], &AtomicBool::new(true), |_| ()).is_none());
+    }
 }
 
 #[test]
@@ -193,6 +200,9 @@ fn a_maildir_keeps_its_folders_and_marks() {
         ".Work.Boats/new",
         ".Caf&AOk-/cur",
         ".Caf&AOk-/new",
+        // Thunderbird makes no `new`.
+        "Harbour/cur",
+        "Harbour/tmp",
     ] {
         fs::create_dir_all(root.join(directory)).unwrap();
     }
@@ -205,13 +215,17 @@ fn a_maildir_keeps_its_folders_and_marks() {
     write(root.join("tmp/5.host"), "half a mess");
     write(root.join(".Work.Boats/cur/6.host;2,"), mail("dinghy"));
     write(root.join(".Caf&AOk-/new/7.host"), mail("espresso"));
+    write(root.join("Harbour/cur/8.eml"), mail("ferry"));
+    write(root.join("Harbour/cur/9.host"), mail("gull"));
+    write(root.join("Harbour/tmp/10.eml"), mail("half"));
 
     let mut fixture = open();
     assert_eq!(
         counts(&found(&root)),
-        [("Caf\u{e9}", 1), ("Mail", 3), ("Work/Boats", 1)]
+        [("Caf\u{e9}", 1), ("Harbour", 2), ("Mail", 3), ("Work/Boats", 1)]
     );
-    import(&mut fixture.store, &root);
+    let report = import(&mut fixture.store, &root);
+    assert_eq!((report.added, report.skipped), (7, 0));
     assert_eq!(
         marks(&fixture.store, "Mail"),
         [
