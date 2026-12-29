@@ -13,7 +13,8 @@ mod wkd;
 pub use autocrypt::{autocrypt_header, autocrypt_key};
 pub use keys::{
     Fingerprint, PublicKey, ReadOnlyKeys, SecretKeyStore, Unusable, curve25519_only, export_secret_key,
-    generate_key, import_secret_key, own_encryption_key, own_signing_key, public_keys, set_expiry,
+    generate_key, has_passphrase, import_secret_key, own_encryption_key, own_signing_key, public_keys,
+    set_expiry,
 };
 pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
 pub use protect::{Protection, protect};

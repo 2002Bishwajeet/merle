@@ -1,5 +1,6 @@
 //! `merle-server key` and the passphrase that unlocks a server (docs/SERVER.md): at a terminal, through
-//! `systemd-ask-password` and inside the unit's sandbox. None of these needs the mail fixture.
+//! `systemd-ask-password` and inside the unit's sandbox. And `merle-server pgp`, for the owner's OpenPGP
+//! keys. None of these needs the mail fixture.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -13,8 +14,11 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use common::{Home, Running, alice, allowed_core_files, random_secret, wait_until};
+use common::{
+    Home, Running, alice, allowed_core_files, asked, has_part_of, locked_key, random_secret, run, wait_until,
+};
 use engine::Secret;
+use mail_pgp::testing::TestKey;
 use mail_store::{Backend, Passwords, give_root_key, open_profile_asking, open_server_profile};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
@@ -67,12 +71,15 @@ impl Typed {
     }
 }
 
-/// How each question for a passphrase ends.
-const PROMPTS: [&str; 4] = [
+/// How each question ends.
+const PROMPTS: [&str; 7] = [
     "unlocks Merle: ",
     "unlock Merle with: ",
     "the export: ",
     "The same again: ",
+    "which stays hidden: ",
+    "Passphrase of the key: ",
+    "Type yes to remove it: ",
 ];
 
 /// Runs `command` at a terminal, where one of `lines` is typed at each question. Its standard output is a pipe,
@@ -562,4 +569,227 @@ fn an_unlock_reaches_the_journal_when_stderr_is_not_it() {
     command.stdout(Stdio::null()).stderr(stderr);
     assert!(command.status().unwrap().success());
     assert_eq!(sent(), None);
+}
+
+/// Writes `text` to the file `name` of `home` and returns its path.
+fn file_with(home: &Home, name: &str, text: &str) -> String {
+    let file = home.directory().join(name);
+    fs::write(&file, text).unwrap();
+    file.to_str().unwrap().to_owned()
+}
+
+/// The fingerprints `pgp list` prints.
+fn listed(home: &Home) -> Vec<String> {
+    let printed = asked(home, "pgp list").printed();
+    let first = |line: &str| line.split('\t').next().unwrap().to_owned();
+    printed.lines().map(first).collect()
+}
+
+#[test]
+fn a_key_with_a_passphrase_is_asked_for_it_and_kept_sealed() {
+    let home = home_with("secret");
+    let key = locked_key(alice().username.as_str(), "correct horse");
+    let file = file_with(&home, "key.asc", &key.armored);
+    let from_file = home.asked(&["pgp", "import", &file]);
+    let imported = typed(from_file, &["correct horse"], false).worked();
+    assert_eq!(imported.screen, "\r\n");
+    let printed = String::from_utf8(imported.out).unwrap();
+    assert!(
+        printed.starts_with(&format!("{}\t{}\t", key.fingerprint, alice().username)),
+        "{printed}"
+    );
+    assert_eq!(
+        home.store().secret_keys().unwrap(),
+        std::slice::from_ref(&key.secret)
+    );
+    for entry in fs::read_dir(&home.profile).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            assert!(!has_part_of(&fs::read(&path).unwrap(), &key.secret), "{path:?}");
+        }
+    }
+
+    let other = home_with("secret");
+    let pasted = [&*key.armored, "correct horse"];
+    let pasted = typed(other.asked(&["pgp", "import", "-"]), &pasted, false).worked();
+    assert!(!pasted.screen.contains("BEGIN PGP"), "{}", pasted.screen);
+    assert_eq!(listed(&other), [&*key.fingerprint]);
+}
+
+#[test]
+fn a_key_is_read_from_standard_input_with_its_passphrase_after_it() {
+    let home = home_with("secret");
+    let importing = |input: &str| run(&mut home.asked(&["pgp", "import", "-"]), input);
+    let (locked, open) = (
+        locked_key("alice@rust-mail.test", "correct horse"),
+        TestKey::new(&["bob@rust-mail.test"]),
+    );
+    let none = importing(&locked.armored).failed(1);
+    assert!(
+        none.contains("the key has a passphrase, and none was given"),
+        "{none}"
+    );
+    importing(&format!("{}correct horse", locked.armored)).printed();
+    importing(&open.to_armored()).printed();
+    assert_eq!(
+        listed(&home),
+        [locked.fingerprint, open.public_key().fingerprint().0]
+    );
+}
+
+#[test]
+fn a_file_that_is_no_secret_key_or_a_wrong_passphrase_saves_nothing() {
+    let home = home_with("secret");
+    let key = locked_key("alice@rust-mail.test", "correct horse");
+    let importing = |text: &str, passphrase: &str| {
+        let file = file_with(&home, "key.asc", text);
+        run(&mut home.asked(&["pgp", "import", &file]), passphrase).failed(1)
+    };
+    let public = TestKey::new(&["bob@rust-mail.test"]).public_key();
+    for (text, passphrase, why) in [
+        (&*key.armored, "incorrect horse", "the passphrase is wrong"),
+        (
+            &public.to_armored().unwrap(),
+            "",
+            "that is no armored OpenPGP secret key",
+        ),
+        ("", "", "that is no armored OpenPGP secret key"),
+    ] {
+        let log = importing(text, passphrase);
+        assert!(log.contains(why), "no {why:?} in {log}");
+    }
+    let missing = asked(&home, "pgp import missing.asc").failed(1);
+    assert!(missing.contains("the key can't be read"), "{missing}");
+    assert_eq!(listed(&home), Vec::<String>::new());
+}
+
+#[test]
+fn keys_are_listed_and_one_is_removed_only_after_a_yes() {
+    let home = home_with("secret");
+    let key = TestKey::new(&["alice@rust-mail.test", "ada@example.org"]).certify(1, Some(3650));
+    let other = TestKey::new(&["bob@rust-mail.test"]);
+    for key in [&key, &other] {
+        run(&mut home.asked(&["pgp", "import", "-"]), &key.to_armored()).printed();
+    }
+    let (first, second) = (
+        key.public_key().fingerprint().0,
+        other.public_key().fingerprint().0,
+    );
+    assert_eq!(
+        asked(&home, "pgp list").printed(),
+        format!(
+            "{first}\talice@rust-mail.test,ada@example.org\t2020-01-01T00:00:00Z\t2029-12-29T00:00:00Z\n\
+             {second}\tbob@rust-mail.test\t2020-01-01T00:00:00Z\t-\n"
+        )
+    );
+
+    let removing =
+        |fingerprint: &str, answer: &str| run(&mut home.asked(&["pgp", "remove", fingerprint]), answer);
+    for answer in ["", "no", "y"] {
+        let kept = removing(&first, answer).failed(1);
+        assert!(kept.contains("alice@rust-mail.test"), "{kept}");
+        assert!(kept.contains("nothing was removed"), "{kept}");
+    }
+    assert_eq!(listed(&home), [&*first, &*second]);
+    let at_terminal = home.asked(&["pgp", "remove", &first.to_lowercase()]);
+    typed(at_terminal, &["yes"], false).worked();
+    assert_eq!(listed(&home), [&*second]);
+    let gone = removing(&first, "yes").failed(1);
+    assert!(gone.contains(&format!("there is no key {first}")), "{gone}");
+}
+
+#[test]
+fn each_pgp_command_and_the_decryption_switch_are_in_the_client_log() {
+    let home = home_with("secret");
+    let key = TestKey::new(&["alice@rust-mail.test"]);
+    let fingerprint = key.public_key().fingerprint();
+    run(&mut home.asked(&["pgp", "import", "-"]), &key.to_armored()).printed();
+    for line in [
+        "pgp list",
+        "agents show 1",
+        "agents decrypt 1 on",
+        "agents decrypt 1 off",
+    ] {
+        asked(&home, line).printed();
+    }
+    let removing = ["pgp", "remove", &fingerprint.0];
+    run(&mut home.asked(&removing), "yes").printed();
+    let mut log = home.store().client_log(9).unwrap();
+    log.reverse();
+    let lines: Vec<_> = log
+        .iter()
+        .map(|line| {
+            let account = line.account.map(|account| account.0);
+            (&*line.action, account, &*line.outcome, &*line.source)
+        })
+        .collect();
+    let with_key = format!("ok, key {fingerprint}");
+    assert_eq!(
+        lines,
+        [
+            ("pgp.import", None, &*with_key, "cli"),
+            ("pgp.list", None, "ok", "cli"),
+            ("agents.show", Some(1), "ok", "cli"),
+            ("agents.decrypt", Some(1), "ok, on", "cli"),
+            ("agents.decrypt", Some(1), "ok, off", "cli"),
+            ("pgp.remove", None, &*with_key, "cli"),
+        ]
+    );
+}
+
+/// The steps of docs/SECURITY-SERVER.md, "The test for "no secret in logs"".
+#[test]
+fn no_part_of_a_key_or_its_passphrase_is_shown_by_a_pgp_command() {
+    let [passphrase, wrong] = [random_secret(), random_secret()];
+    let home = home_with("secret");
+    let key = locked_key(alice().username.as_str(), &passphrase);
+    let file = file_with(&home, "key.asc", &key.armored);
+    let traced = |words: &[&str]| {
+        let mut command = home.asked(words);
+        command.env("RUST_LOG", "trace").env("RUST_BACKTRACE", "full");
+        command
+    };
+    let importing = || traced(&["pgp", "import", &file]);
+    let half = file_with(&home, "half.asc", &key.armored[..key.armored.len() / 2]);
+    let mut crash = allowed_core_files(&importing(), home.directory());
+    crash.env("MERLE_TEST_CRASH", "1");
+    let pasted = [&*key.armored, &*passphrase];
+    let captures = [
+        typed(importing(), &[&wrong], false).refused("the passphrase is wrong"),
+        typed(importing(), &[""], false).refused("none was given"),
+        ran(traced(&["pgp", "import", &half])).refused("that is no armored OpenPGP secret key"),
+        typed(crash, &[&passphrase], false).crashed(),
+        typed(importing(), &[&passphrase], false).worked(),
+        typed(traced(&["pgp", "import", "-"]), &pasted, false).worked(),
+        ran(traced(&["pgp", "list"])).worked(),
+        ran(traced(&["agents", "show", "1"])).worked(),
+        ran(traced(&["agents", "decrypt", "1", "on"])).worked(),
+        ran(traced(&["agents", "show"])).worked(),
+        typed(traced(&["pgp", "remove", &key.fingerprint]), &["no"], false).refused("nothing was removed"),
+        typed(traced(&["pgp", "remove", &key.fingerprint]), &["yes"], false).worked(),
+    ];
+    let logged = format!("{:?}", home.store().client_log(20).unwrap());
+    let shown = captures.iter().flat_map(|capture| {
+        [
+            capture.log.as_bytes(),
+            capture.screen.as_bytes(),
+            &capture.out[..],
+        ]
+    });
+    for output in shown.chain([logged.as_bytes()]) {
+        let text = String::from_utf8_lossy(output);
+        assert!(!has_part_of(output, &key.secret), "the key is shown: {text}");
+        for line in key.armored.lines().filter(|line| line.len() == 64) {
+            assert!(!text.contains(line), "a line of the armored key is shown: {text}");
+        }
+        for (name, secret) in [
+            ("passphrase", passphrase.as_bytes()),
+            ("wrong passphrase", wrong.as_bytes()),
+            ("root key", &home.root),
+        ] {
+            assert!(!fixture::shows(output, secret), "the {name} is shown: {text}");
+        }
+    }
+    let marker = format!("INFO mail_server::admin: the OpenPGP key {} was", key.fingerprint);
+    assert!(captures.iter().any(|capture| capture.log.contains(&marker)));
 }
