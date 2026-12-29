@@ -162,6 +162,8 @@ pub fn with_remote_sources(html: &str, urls: &[String]) -> String {
             let url = number[..digits].parse::<usize>().ok().and_then(|n| urls.get(n));
             out.push_str(before);
             match url.filter(|url| points && is_web(url)) {
+                // Written without a scheme it takes the page's, and a message has none.
+                Some(url) if url.starts_with("//") => out.extend(["https:", &quoted(url)]),
                 Some(url) => out.push_str(&quoted(url)),
                 None => out.push_str(&found[..found.len() - number.len() + digits]),
             }
@@ -173,7 +175,47 @@ pub fn with_remote_sources(html: &str, urls: &[String]) -> String {
     out
 }
 
+/// `html` as [`sanitize_html`](crate::sanitize_html) writes it, without the declarations measured by the height of the
+/// window: for a web view as tall as its page, which would grow with every one of them, without end.
+pub fn without_window_heights(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        rest = after;
+        match attribute(tag, "style").filter(|style| by_window_height(style)) {
+            Some(style) => {
+                let kept: Vec<&str> = style
+                    .split(';')
+                    .filter(|declaration| !by_window_height(declaration))
+                    .collect();
+                let written = |style: &str| format!(" style=\"{style}\"");
+                out.push_str(&tag.replacen(&written(style), &written(&kept.join(";")), 1));
+            }
+            None => out.push_str(tag),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether `css` has a length like `100vh`, `50.5dvh` or `1vmin`.
+fn by_window_height(css: &str) -> bool {
+    let css = css.to_ascii_lowercase();
+    let is_length = |at: usize| {
+        let number = css[..at].trim_end_matches(['s', 'l', 'd']);
+        number.ends_with(|c: char| c.is_ascii_digit() || c == '.')
+    };
+    ["vh", "vb", "vmin", "vmax"]
+        .iter()
+        .any(|unit| css.match_indices(unit).any(|(at, _)| is_length(at)))
+}
+
 fn is_web(url: &str) -> bool {
+    if url.starts_with("//") {
+        return true;
+    }
     let scheme = url.split_once("://").map(|(scheme, _)| scheme);
     scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
 }
@@ -280,6 +322,24 @@ mod tests {
             with_remote_sources(html, &urls),
             "<img src=\"https://a.example/x?a=1&amp;b=2\"><img src=\"remote:1\"><img src=\"remote:9\">\
              <p style=\"background:url(https://c.example/z%27%29%3Bcolor:red%22x)\">see \"remote:0\"</p>"
+        );
+    }
+
+    #[test]
+    fn an_image_address_without_a_scheme_gets_the_secure_one() {
+        let safe = sanitize_html("<p style=\"background:url(//cdn.example/a.png)\">a</p>", &[]);
+        let loaded = with_remote_sources(&safe.html, &safe.remote_resources);
+        assert!(loaded.contains("url(https://cdn.example/a.png)"), "{loaded}");
+    }
+
+    #[test]
+    fn nothing_is_measured_by_the_height_of_the_window() {
+        let html = "<div title=\"height:100vh style=\" style=\"color:red;min-height:100VH;height:calc(50.5dvh - 2px)\">\
+                    100vh</div><p style=\"height:9px;width:50vw\">vh</p>";
+        assert_eq!(
+            without_window_heights(html),
+            "<div title=\"height:100vh style=\" style=\"color:red\">100vh</div>\
+             <p style=\"height:9px;width:50vw\">vh</p>"
         );
     }
 

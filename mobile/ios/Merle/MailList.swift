@@ -63,7 +63,7 @@ final class MailList {
             await refresh()
             if phase == .opening { phase = .ready }
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(error.words)
         }
     }
 
@@ -100,7 +100,7 @@ final class MailList {
                 rows = rows.filter { near.contains($0.key) }
             }
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(error.words)
         }
     }
 
@@ -124,7 +124,7 @@ final class MailList {
             self.lines = lines
             if let thread { rows[thread] = changed.first }
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(error.words)
         }
     }
 
@@ -141,7 +141,7 @@ final class MailList {
         do {
             toast = Toast(text: done, change: try await move(mail, folder))
         } catch {
-            toast = Toast(text: error.localizedDescription)
+            toast = Toast(text: error.words)
         }
         await refresh(thread)
     }
@@ -152,7 +152,7 @@ final class MailList {
         do {
             try await mail.undo(change)
         } catch {
-            self.toast = Toast(text: error.localizedDescription)
+            self.toast = Toast(text: error.words)
         }
         await refresh()
     }

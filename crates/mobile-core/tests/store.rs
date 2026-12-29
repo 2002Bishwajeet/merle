@@ -289,7 +289,7 @@ fn archiving_and_deleting_can_be_undone_and_marks_stay() {
     store.set_starred(inbox, thread, true).unwrap();
     let newest = store.conversation(inbox, thread).unwrap().messages.pop().unwrap();
     assert!(newest.unread);
-    store.mark_read(newest.id, true).unwrap();
+    store.mark_read(newest.folder, newest.id, true).unwrap();
     let row = row_from(&store, FolderRole::Inbox, "Nora");
     assert_eq!((row.starred, row.unread), (true, false));
     store.set_starred(inbox, thread, false).unwrap();

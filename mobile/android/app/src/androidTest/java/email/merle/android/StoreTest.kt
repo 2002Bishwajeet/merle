@@ -10,6 +10,7 @@ import email.merle.core.KeyState
 import email.merle.core.Listed
 import email.merle.core.MailException
 import email.merle.core.MailStore
+import email.merle.core.MessageSummary
 import email.merle.core.Person
 import email.merle.core.ThreadSummary
 import email.merle.core.TrustTone
@@ -65,6 +66,14 @@ class StoreTest {
     }
 
     @Test
+    fun aLongConversationOpensOnlyItsNewestUnreadEmails() {
+        val someone = Person("Ada", "ada@example.org", "A", 0u)
+        val messages = List(100) { MessageSummary(it.toULong(), 1uL, someone, null, "", false, it != 98) }
+        assertEquals(listOf(94uL, 95uL, 96uL, 97uL, 99uL), opensWith(messages).map(MessageSummary::id))
+        assertEquals(emptyList<MessageSummary>(), opensWith(emptyList()))
+    }
+
+    @Test
     fun daysHeadTheirConversations() {
         val noon = Instant.parse("2026-12-08T12:00:00Z")
         val listed = listOf(noon, noon.minusSeconds(3_600), noon.minusSeconds(86_400), null).mapIndexed { n, date -> Listed(n.toULong(), date) }
@@ -112,6 +121,7 @@ class StoreTest {
     @Test
     fun anotherKeyDoesNotOpenTheStore() {
         MailStore.open(database, ByteArray(32) { 0x11 }).close()
-        assertThrows(MailException.WrongKey::class.java) { MailStore.open(database, ByteArray(32) { 0x22 }) }
+        val refused = assertThrows(MailException.WrongKey::class.java) { MailStore.open(database, ByteArray(32) { 0x22 }) }
+        assertEquals("The key on this phone doesn't open this mail store.", refused.words)
     }
 }

@@ -49,7 +49,9 @@ actor Mail {
         try store.decideKey(email: key.email, fingerprint: key.fingerprint, decision: decision)
     }
 
-    func mark(_ message: UInt64, read: Bool) throws { try store.markRead(message: message, read: read) }
+    func mark(_ message: MessageSummary, read: Bool) throws {
+        try store.markRead(folder: message.folder, message: message.id, read: read)
+    }
 
     func star(_ thread: UInt64, in folder: Folder, _ starred: Bool) throws {
         try store.setStarred(folder: folder.id, thread: thread, starred: starred)
@@ -64,4 +66,14 @@ actor Mail {
     }
 
     func undo(_ change: Undoable) throws { try store.undo(change: change) }
+}
+
+extension Error {
+    /// What went wrong, as a sentence to show.
+    var words: String {
+        switch self as? MailError {
+        case .WrongKey(let words), .KeyLength(let words), .Store(let words), .Gone(let words), .KeyChanged(let words): words
+        case nil: localizedDescription
+        }
+    }
 }

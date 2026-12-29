@@ -79,6 +79,35 @@ struct MailListTests {
         #expect(reader.newest?.protection?.key?.state == .checked)
     }
 
+    @Test func aKeyThatChangedIsNotCheckedAndTheReaderSaysWhy() async throws {
+        let list = await list()
+        let reader = try await reader(list, from: "Carol")
+        var key = try #require(reader.newest?.protection?.key)
+        key.fingerprint = String(key.fingerprint.reversed())
+        await reader.decide(.checked, on: key)
+        #expect(reader.failure == "They sent a different key since. Compare the new one.")
+        #expect(reader.newest?.protection?.reviewKey == true)
+    }
+
+    @Test func aLongConversationOpensOnlyItsNewestUnreadEmails() {
+        let someone = Person(name: "Ada", email: "ada@example.org", initial: "A", tint: 0)
+        let messages = (0..<100).map {
+            MessageSummary(id: $0, folder: 1, sender: someone, date: nil, snippet: "", encrypted: false, unread: $0 != 98)
+        }
+        #expect(Reader.first(of: messages).map(\.id) == [94, 95, 96, 97, 99])
+        #expect(Reader.first(of: []).isEmpty)
+    }
+
+    @Test func markingUnreadLeavesTheConversationUnreadInItsFolder() async throws {
+        let list = await list()
+        let reader = try await reader(list, from: "Nora")
+        await list.refresh(reader.thread)
+        #expect(list.rows[reader.thread]?.unread == false)
+        await reader.markUnread()
+        await list.refresh(reader.thread)
+        #expect(list.rows[reader.thread]?.unread == true)
+    }
+
     @Test func earlierEmailsAreFoldedUntilAskedFor() async throws {
         let list = await list()
         let reader = try await reader(list, from: "Nora")
@@ -111,7 +140,7 @@ struct MailListTests {
             Issue.record("the list opened with a short key")
             return
         }
-        #expect(!reason.isEmpty)
+        #expect(reason == "The key on this phone has 5 bytes instead of 32.")
     }
 
     @Test func theKeychainGivesTheSameKeyAgain() throws {

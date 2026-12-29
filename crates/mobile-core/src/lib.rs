@@ -28,19 +28,21 @@ uniffi::setup_scaffolding!("merle");
 /// The most threads one page holds.
 const LARGEST_PAGE: u32 = 200;
 
+/// What went wrong. The apps get its words, as a sentence to show.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum MailError {
     /// The key doesn't open this store.
-    #[error("the key doesn't open this mail store")]
+    #[error("The key on this phone doesn't open this mail store.")]
     WrongKey,
-    #[error("the key has {length} bytes instead of 32")]
+    #[error("The key on this phone has {length} bytes instead of 32.")]
     KeyLength { length: u64 },
-    #[error("the mail store failed: {reason}")]
+    #[error("The mail store failed: {reason}.")]
     Store { reason: String },
     /// The email or conversation is no longer where the app last saw it.
-    #[error("this email isn't here anymore")]
+    #[error("This email isn't here anymore.")]
     Gone,
-    #[error("a different key was offered since, so nothing was decided: compare the new one")]
+    #[error("They sent a different key since. Compare the new one.")]
     KeyChanged,
 }
 
@@ -302,6 +304,12 @@ fn place_of(store: &Store, mailbox: MailboxId) -> Result<Option<(AccountId, Mail
         }
     }
     Ok(None)
+}
+
+/// Whether `mailbox` is where junk goes, also on a server that doesn't say so.
+fn holds_junk(store: &Store, mailbox: MailboxId) -> Result<bool, MailError> {
+    Ok(place_of(store, mailbox)?
+        .is_some_and(|(_, mailbox)| engine::holds_junk(&mailbox.name, mailbox.purpose())))
 }
 
 fn role_of(store: &Store, mailbox: MailboxId) -> Result<Option<MailboxRole>, MailError> {

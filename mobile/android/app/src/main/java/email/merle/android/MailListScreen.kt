@@ -29,13 +29,15 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxDefaults
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +74,7 @@ import email.merle.core.InboxTab
 import email.merle.core.ThreadSummary
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 /** A mailbox: its name, the Inbox's tabs, and its conversations by day. */
 @Composable
@@ -216,8 +219,17 @@ fun TabStrip(tabs: List<InboxTab>, selected: InboxTab?, choose: (InboxTab) -> Un
 /** A row that archives when it is swiped away. */
 @Composable
 private fun Swipeable(isOn: Boolean, archive: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
-    val swipe = rememberSwipeToDismissBoxState()
-    LaunchedEffect(swipe.settledValue) { if (swipe.settledValue == SwipeToDismissBoxValue.EndToStart) archive() }
+    // Not rememberSwipeToDismissBoxState, which is saved: a row brought back by Undo would be swiped away still, and
+    // archived again.
+    val threshold = SwipeToDismissBoxDefaults.positionalThreshold
+    val swipe = remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
+    LaunchedEffect(swipe.settledValue) {
+        if (swipe.settledValue != SwipeToDismissBoxValue.EndToStart) return@LaunchedEffect
+        archive()
+        // The row is gone by then, unless it couldn't be archived.
+        delay(1_000)
+        swipe.reset()
+    }
     SwipeToDismissBox(
         swipe,
         backgroundContent = {

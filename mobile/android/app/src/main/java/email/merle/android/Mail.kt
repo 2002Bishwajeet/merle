@@ -9,6 +9,7 @@ import email.merle.core.InboxTab
 import email.merle.core.KeyDecision
 import email.merle.core.Listed
 import email.merle.core.MailAccount
+import email.merle.core.MailException
 import email.merle.core.MailStore
 import email.merle.core.OpenedMessage
 import email.merle.core.SenderKey
@@ -20,7 +21,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +57,9 @@ fun linesOf(listed: List<Listed>, zone: ZoneId): List<Line> = buildList(listed.s
         add(Line.Thread(conversation.id))
     }
 }
+
+/** What went wrong, as a sentence to show. */
+val Exception.words: String get() = message?.takeIf(String::isNotEmpty) ?: toString()
 
 /** What the app just did, and the change to take back where there is one. */
 class Notice(val text: String, val change: Undoable? = null)
@@ -199,19 +202,18 @@ class Mail(application: Application) : AndroidViewModel(application) {
 
     // The reader
 
-    private var opening: Job? = null
-
-    /** Opens a conversation: its newest email and every unread one, which are then read. */
+    /**
+     * Opens a conversation: its newest email and the newest unread ones, which are then read. Going back meanwhile
+     * doesn't stop it, so that the list shows what was read.
+     */
     fun open(thread: ULong) {
         val folder = states.value.folder ?: return
-        opening?.cancel()
         readers.value = ReaderState(thread, folder)
-        opening = inReader(thread) { store ->
+        inReader(thread) { store ->
             val conversation = store.conversation(folder.id, thread)
-            val newest = conversation.messages.lastOrNull()?.id
-            val opened = conversation.messages.filter { it.unread || it.id == newest }.associate { message ->
+            val opened = opensWith(conversation.messages).associate { message ->
                 val shown = store.openMessage(message.id, false)
-                if (message.unread) store.markRead(message.id, true)
+                if (message.unread) store.markRead(message.folder, message.id, true)
                 message.id to shown
             }
             val change: (ReaderState) -> ReaderState = { it.copy(conversation = conversation, opened = opened) }
@@ -220,7 +222,6 @@ class Mail(application: Application) : AndroidViewModel(application) {
     }
 
     fun close() {
-        opening?.cancel()
         readers.value = null
     }
 
@@ -245,8 +246,15 @@ class Mail(application: Application) : AndroidViewModel(application) {
 
     /** Records the decision and reads every open email again, as it changes what their signatures are worth. */
     fun decide(reader: ReaderState, key: SenderKey, decision: KeyDecision) = inReader(reader.thread) { store ->
-        store.decideKey(key.email, key.fingerprint, decision)
-        reopened(store, reader)
+        val refused = try {
+            store.decideKey(key.email, key.fingerprint, decision)
+            null
+        } catch (error: MailException) {
+            error.words
+        }
+        val reopened = reopened(store, reader)
+        val change: (ReaderState) -> ReaderState = { reopened(it).copy(failure = refused) }
+        change
     }
 
     private fun reopened(store: MailStore, reader: ReaderState): (ReaderState) -> ReaderState {
@@ -262,21 +270,21 @@ class Mail(application: Application) : AndroidViewModel(application) {
     }
 
     fun markUnread(reader: ReaderState) {
-        val newest = reader.conversation?.messages?.lastOrNull() ?: return
+        val newest = reader.conversation?.messages?.lastOrNull { it.folder == reader.folder.id } ?: return
         close()
         withStore { store ->
-            withContext(Dispatchers.IO) { store.markRead(newest.id, false) }
+            withContext(Dispatchers.IO) { store.markRead(newest.folder, newest.id, false) }
             read(store, reader.thread)
         }
     }
 
     /** Does [work] off the main thread and changes the reader with its result, if it still shows [thread]. */
-    private fun inReader(thread: ULong, work: (MailStore) -> (ReaderState) -> ReaderState): Job {
+    private fun inReader(thread: ULong, work: (MailStore) -> (ReaderState) -> ReaderState) {
         val fail = { failure: String -> readers.update { if (it?.thread == thread) it.copy(failure = failure) else it } }
-        return attempt(fail) {
+        attempt(fail) {
             val store = store ?: return@attempt
             val change = withContext(Dispatchers.IO) { work(store) }
-            readers.update { if (it?.thread == thread) change(it).copy(failure = null) else it }
+            readers.update { if (it?.thread == thread) change(it.copy(failure = null)) else it }
             read(store, thread)
         }
     }
@@ -289,7 +297,7 @@ class Mail(application: Application) : AndroidViewModel(application) {
         } catch (stopped: CancellationException) {
             throw stopped
         } catch (error: Exception) {
-            fail(error.message ?: error.toString())
+            fail(error.words)
         }
     }
 

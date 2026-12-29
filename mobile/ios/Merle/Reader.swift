@@ -4,6 +4,8 @@ import Observation
 /// A conversation being read: which of its emails are open, and what they say.
 @MainActor @Observable
 final class Reader {
+    nonisolated static let opensAtOnce = 5
+
     let thread: UInt64
     let folder: Folder
     private(set) var conversation: Conversation?
@@ -44,14 +46,17 @@ final class Reader {
 
     var newest: OpenedMessage? { conversation?.messages.last.flatMap { opened[$0.id] } }
 
-    /// Opens the newest email and every unread one, which are then read.
+    /// The emails a conversation opens with: the newest, and of the unread ones as many as fit in memory.
+    nonisolated static func first(of messages: [MessageSummary]) -> [MessageSummary] {
+        messages.dropLast().filter(\.unread).suffix(opensAtOnce - 1) + messages.suffix(1)
+    }
+
+    /// Opens the newest email and the newest unread ones, which are then read.
     func load() async {
         guard conversation == nil else { return }
         await attempt {
             let conversation = try await mail.conversation(thread, in: folder)
-            for message in conversation.messages where message.unread || message.id == conversation.messages.last?.id {
-                try await show(message)
-            }
+            for message in Self.first(of: conversation.messages) { try await show(message) }
             self.conversation = conversation
         }
     }
@@ -62,10 +67,8 @@ final class Reader {
 
     private func show(_ message: MessageSummary) async throws {
         opened[message.id] = try await mail.open(message.id)
-        if message.unread { try await mail.mark(message.id, read: true) }
+        if message.unread { try await mail.mark(message, read: true) }
     }
-
-    func fold(_ message: UInt64) { opened[message] = nil }
 
     func showAll() { showsAll = true }
 
@@ -100,12 +103,12 @@ final class Reader {
     }
 
     func markUnread() async {
-        guard let newest = conversation?.messages.last else { return }
-        await attempt { try await mail.mark(newest.id, read: false) }
+        guard let newest = conversation?.messages.last(where: { $0.folder == folder.id }) else { return }
+        await attempt { try await mail.mark(newest, read: false) }
     }
 
     private func attempt(_ work: () async throws -> Void) async {
         failure = nil
-        do { try await work() } catch { failure = error.localizedDescription }
+        do { try await work() } catch { failure = error.words }
     }
 }

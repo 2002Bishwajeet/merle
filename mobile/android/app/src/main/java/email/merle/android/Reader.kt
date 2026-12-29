@@ -40,4 +40,10 @@ data class ReaderState(
         get() = conversation?.messages?.lastOrNull()?.let { opened[it.id] }
 }
 
+private const val OPENS_AT_ONCE = 5
+
+/** The emails a conversation opens with: the newest, and of the unread ones as many as fit in memory. */
+fun opensWith(messages: List<MessageSummary>): List<MessageSummary> =
+    messages.dropLast(1).filter(MessageSummary::unread).takeLast(OPENS_AT_ONCE - 1) + messages.takeLast(1)
+
 val RemoteImages.areLoaded get() = this == RemoteImages.LOADED

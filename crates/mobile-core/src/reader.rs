@@ -4,14 +4,14 @@ use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use base64::Engine as _;
-use engine::{Acceptance, Address, INLINE_TYPES, MailboxRole, MessageId, ThreadId};
+use engine::{Acceptance, Address, INLINE_TYPES, MailboxId, MailboxRole, MessageId, ThreadId};
 use mail_mime::{Attachment, ParsedMessage};
 use mail_pgp::Fingerprint;
 use mail_service::openpgp;
 use mail_store::{Store, StoredMessage};
 
 use crate::protection::{Protection, protection};
-use crate::{MailError, MailStore, Person, count, role_of, shown};
+use crate::{MailError, MailStore, Person, count, holds_junk, role_of, shown};
 
 /// The most an email's inline images come to in one page, in bytes: more stay out, so that one email can't
 /// fill the phone's memory.
@@ -30,6 +30,8 @@ pub struct Conversation {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MessageSummary {
     pub id: u64,
+    /// The folder whose copy this is: the one the conversation was opened from, where it is in several.
+    pub folder: u64,
     pub sender: Person,
     pub date: Option<SystemTime>,
     pub snippet: String,
@@ -99,26 +101,33 @@ impl MailStore {
     /// and what is only in Trash or Junk.
     pub fn conversation(&self, folder: u64, thread: u64) -> Result<Conversation, MailError> {
         let store = self.lock();
-        let folder = engine::MailboxId(folder);
+        let folder = MailboxId(folder);
         let mut messages = Vec::new();
         for message in store.thread(ThreadId(thread))? {
-            let held = store.mailboxes_holding(message.id)?;
-            let mut elsewhere = false;
-            for &mailbox in &held {
-                elsewhere |= !matches!(
-                    role_of(&store, mailbox)?,
-                    Some(MailboxRole::Drafts | MailboxRole::Trash | MailboxRole::Junk)
-                );
+            if let Some(here) = copy_in(&store, folder, message.clone())? {
+                messages.push(here);
+                continue;
             }
-            if held.contains(&folder) || elsewhere && !message.flags.draft {
-                messages.push(message);
+            for mailbox in store.mailboxes_holding(message.id)? {
+                let aside = matches!(
+                    role_of(&store, mailbox)?,
+                    Some(MailboxRole::Drafts | MailboxRole::Trash)
+                );
+                if aside || holds_junk(&store, mailbox)? {
+                    continue;
+                }
+                let elsewhere = copy_in(&store, mailbox, message)?;
+                messages.extend(elsewhere.filter(|copy| !copy.flags.draft));
+                break;
             }
         }
         Ok(Conversation {
             subject: messages
                 .iter()
                 .find_map(|message| message.envelope.subject.clone()),
-            starred: messages.iter().any(|message| message.flags.flagged),
+            starred: messages
+                .iter()
+                .any(|message| message.mailbox == folder && message.flags.flagged),
             messages: messages.into_iter().map(summary).collect(),
         })
     }
@@ -229,6 +238,7 @@ fn recipients(to: &[&Address], is_own: impl Fn(&Address) -> bool) -> String {
 fn summary(message: StoredMessage) -> MessageSummary {
     MessageSummary {
         id: message.id.0,
+        folder: message.mailbox.0,
         sender: Person::of(message.envelope.from.first()),
         date: message.envelope.date,
         encrypted: message.envelope.marks.encrypted,
@@ -242,15 +252,35 @@ pub(crate) fn preview(snippet: String, encrypted: bool) -> String {
     if encrypted { String::new() } else { snippet }
 }
 
-fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
-    if role_of(store, stored.mailbox)? == Some(MailboxRole::Junk) {
-        return Ok(true);
+/// `message` with the marks of its copy in `folder`; `None` when it isn't there.
+pub(crate) fn copy_in(
+    store: &Store,
+    folder: MailboxId,
+    message: StoredMessage,
+) -> Result<Option<StoredMessage>, MailError> {
+    if message.mailbox == folder {
+        return Ok(Some(message));
     }
-    let marked = |mark: &str| {
-        let mut keywords = stored.flags.keywords.iter();
-        keywords.any(|keyword| keyword.eq_ignore_ascii_case(mark))
-    };
-    Ok(marked(engine::JUNK) && !marked(engine::NOT_JUNK))
+    let mut copies = store.thread_messages(folder, message.thread)?.into_iter();
+    Ok(copies.find(|copy| copy.id == message.id))
+}
+
+/// Whether any copy of `stored` is in a Junk folder, or marked as junk where it is.
+fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
+    for mailbox in store.mailboxes_holding(stored.id)? {
+        if holds_junk(store, mailbox)? {
+            return Ok(true);
+        }
+        let copy = copy_in(store, mailbox, stored.clone())?;
+        let marked = |mark: &str| {
+            let mut keywords = copy.iter().flat_map(|copy| &copy.flags.keywords);
+            keywords.any(|keyword| keyword.eq_ignore_ascii_case(mark))
+        };
+        if marked(engine::JUNK) && !marked(engine::NOT_JUNK) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn attached(file: &Attachment) -> AttachedFile {
@@ -268,7 +298,8 @@ fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, Rem
     };
     let safe = mail_mime::sanitize_html(html, &message.attachments);
     let sources = inline_images(&safe.inline, &message.attachments, raw);
-    let html = mail_mime::with_image_sources(&safe.html, |index| {
+    let html = mail_mime::without_window_heights(&safe.html);
+    let html = mail_mime::with_image_sources(&html, |index| {
         let source = sources.iter().find(|(inline, _)| *inline == index);
         source.map(|(_, source)| source.as_str())
     });
@@ -333,4 +364,108 @@ fn page(html: &str, loads_images: bool) -> String {
          </head><body>{html}</body></html>"
     );
     page
+}
+
+#[cfg(all(test, feature = "sample"))]
+mod tests {
+    use engine::{Flags, Mailbox, MessageSummary as Header, Uid};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::Folder;
+
+    /// Sample mail, with a copy of `sender`'s newest email of `folder` in `other` as well, marked with `flags`. A new
+    /// `other` has no role. Gives the email and the ids of both folders.
+    fn copied(
+        folder: &str,
+        sender: &str,
+        other: &str,
+        flags: Flags,
+    ) -> (TempDir, MailStore, StoredMessage, [u64; 2]) {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("mail.db");
+        let mail = MailStore::open(&path.to_string_lossy(), vec![0x11; 32]).unwrap();
+        mail.add_sample_mail(9).unwrap();
+        let find = |name: &str| -> Option<Folder> {
+            mail.folders()
+                .unwrap()
+                .into_iter()
+                .find(|folder| folder.name == name)
+        };
+        let from = find(folder).unwrap().id;
+        let listed = mail.conversations(from, None).unwrap();
+        let rows = mail.threads(from, listed.into_iter().map(|listed| listed.id).collect());
+        let row = rows
+            .unwrap()
+            .into_iter()
+            .find(|row| row.person.name.starts_with(sender))
+            .unwrap();
+        let to = find(other).map(|folder| folder.id);
+
+        let mut store = mail.lock();
+        let message = store
+            .thread_messages(MailboxId(from), ThreadId(row.id))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let (account, place) = crate::place_of(&store, message.mailbox).unwrap().unwrap();
+        let to = to.unwrap_or_else(|| {
+            let unmarked = Mailbox {
+                name: other.to_owned(),
+                role: None,
+                ..place
+            };
+            store.save_mailbox(account, &unmarked).unwrap().0
+        });
+        let copy = Header {
+            uid: Uid::new(4_000).unwrap(),
+            flags,
+            envelope: message.envelope.clone(),
+            modseq: None,
+        };
+        assert_eq!(store.add_messages(MailboxId(to), &[copy]).unwrap(), [message.id]);
+        drop(store);
+        (directory, mail, message, [from, to])
+    }
+
+    #[test]
+    fn an_email_that_is_also_in_a_junk_folder_without_a_role_loads_no_images() {
+        let (_directory, mail, message, _) = copied("INBOX", "Atelier", "JUNK", Flags::default());
+        let opened = mail.open_message(message.id.0, true).unwrap();
+        assert_eq!(opened.images, RemoteImages::NeverInJunk);
+    }
+
+    #[test]
+    fn an_email_marked_junk_in_one_of_its_folders_loads_no_images() {
+        let junk = Flags {
+            keywords: vec![engine::JUNK.to_owned()],
+            ..Flags::default()
+        };
+        let (_directory, mail, message, _) = copied("INBOX", "Atelier", "Archive", junk);
+        let opened = mail.open_message(message.id.0, true).unwrap();
+        assert_eq!(opened.images, RemoteImages::NeverInJunk);
+    }
+
+    #[test]
+    fn marks_are_those_of_the_folder_the_email_was_opened_from() {
+        let (_directory, mail, message, [sent, inbox]) = copied("Sent", "Nora", "INBOX", Flags::default());
+        let shown = |folder: u64| {
+            let conversation = mail.conversation(folder, message.thread.0).unwrap();
+            conversation
+                .messages
+                .into_iter()
+                .find(|shown| shown.id == message.id.0)
+                .unwrap()
+        };
+        assert!(message.flags.seen && !shown(sent).unread);
+        assert_eq!((shown(inbox).folder, shown(inbox).unread), (inbox, true));
+        mail.mark_read(inbox, message.id.0, true).unwrap();
+        assert!(!shown(inbox).unread);
+        mail.mark_read(inbox, message.id.0, false).unwrap();
+        assert!(shown(inbox).unread && !shown(sent).unread);
+
+        let starred = |folder| mail.conversation(folder, message.thread.0).unwrap().starred;
+        mail.set_starred(sent, message.thread.0, true).unwrap();
+        assert!(starred(sent) && !starred(inbox));
+    }
 }
