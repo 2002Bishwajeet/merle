@@ -1175,9 +1175,9 @@ mod tests {
     }
 
     /// What the circles of the first account show, and what each says.
-    fn circles(demo: &Demo, cx: &mut TestAppContext) -> [(bool, String); 3] {
+    fn circles(demo: &Demo, cx: &mut TestAppContext) -> [(bool, String); 2] {
         demo.run(cx, |window, _| {
-            ["seen-by-gravatar", "seen-by-key", "seen-by-others"].map(|id| {
+            ["seen-by-gravatar", "seen-by-others"].map(|id| {
                 let circle = window.find(id);
                 let photo = window
                     .find_all("avatar-photo")
@@ -1192,7 +1192,6 @@ mod tests {
     async fn the_circles_have_a_photo_only_where_gravatar_answered_with_one(cx: &mut TestAppContext) {
         let letters = [
             (false, "Apps that ask Gravatar: See \u{201c}A\u{201d}".to_owned()),
-            (false, "People with your key: See \u{201c}A\u{201d}".to_owned()),
             (false, "Everyone else: See \u{201c}A\u{201d}".to_owned()),
         ];
         let found = {
@@ -1207,8 +1206,18 @@ mod tests {
             demo.click(cx, "photo-save");
             assert!(demo.photos(cx)[0].1);
             assert_eq!(circles(&demo, cx), letters, "{status}: before it was asked");
+            assert!(!demo.shows(cx, "seen-by-key"));
             demo.click(cx, "look-now-1");
             assert_eq!(&circles(&demo, cx), after, "{status}");
+            cx.simulate_window_resize(demo.window, crate::theme::narrow_window_size());
+            let [gravatar, others] = demo.run(cx, |window, _| {
+                ["seen-by-gravatar", "seen-by-others"].map(|id| window.find(id).bounds())
+            });
+            assert_eq!(gravatar.size.width, others.size.width, "{status}");
+            assert!(
+                others.right() <= crate::theme::narrow_window_size().width,
+                "{others:?}"
+            );
         }
     }
 

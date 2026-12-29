@@ -1,19 +1,22 @@
 //! Notifications through the macOS notification centre with notify-rust, the user's permission for
-//! them, the Dock badge, and the About panel.
+//! them, the Dock badge, the About panel, and the print panel with PDFKit.
 
 use std::ptr::NonNull;
 use std::sync::Once;
 
 use async_channel::Sender;
 use block2::RcBlock;
+use gpui_kit::{App, Task, Window};
+use mail_render::{Bytes, Sheet};
 use notify_rust::Notification;
-use objc2::MainThreadMarker;
 use objc2::runtime::{AnyObject, Bool};
+use objc2::{AnyThread as _, MainThreadMarker};
 use objc2_app_kit::{
     NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionVersion,
-    NSApplication,
+    NSApplication, NSPrintInfo,
 };
-use objc2_foundation::{NSDictionary, NSError, NSString, ns_string};
+use objc2_foundation::{NSCopying as _, NSData, NSDictionary, NSError, NSString, ns_string};
+use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNNotificationSetting, UNNotificationSettings, UNUserNotificationCenter,
 };
@@ -142,6 +145,63 @@ pub(crate) fn panel_takes(command: WindowCommand) -> bool {
         WindowCommand::Zoom => panel.performZoom(None),
     }
     true
+}
+
+/// The paper of the user's default printer.
+pub(super) fn paper() -> Sheet {
+    let paper = NSPrintInfo::sharedPrintInfo().paperSize();
+    // The nearest of the two, as printers say a point more or less.
+    match (paper.height - 792.).abs() < (paper.height - 842.).abs() {
+        true => Sheet::LETTER,
+        false => Sheet::A4,
+    }
+}
+
+/// Shows the system's print panel for `pdf` over the main window. The pages reach the printer from
+/// memory.
+pub(super) fn print(title: String, pdf: Bytes, _: &Window, cx: &mut App) -> Task<Result<(), String>> {
+    // From a task, as the panel draws the window again, which GPUI can't while it runs this.
+    cx.spawn(async move |_| show_print_panel(&title, &pdf))
+}
+
+#[allow(unsafe_code)]
+fn show_print_panel(title: &str, pdf: &[u8]) -> Result<(), String> {
+    let not_ready = || String::from(text!("print.macos_cant"));
+    let main_thread = MainThreadMarker::new().ok_or_else(not_ready)?;
+    let info = NSPrintInfo::sharedPrintInfo().copy();
+    info.setTopMargin(0.);
+    info.setBottomMargin(0.);
+    info.setLeftMargin(0.);
+    info.setRightMargin(0.);
+    // SAFETY: the data is a whole PDF that PDFKit copies.
+    let document = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &NSData::with_bytes(pdf)) }
+        .ok_or_else(not_ready)?;
+    // SAFETY: on the main thread, with a print info of its own.
+    let operation = unsafe {
+        document.printOperationForPrintInfo_scalingMode_autoRotate(
+            Some(&info),
+            PDFPrintScalingMode::PageScaleDownToFit,
+            true,
+            main_thread,
+        )
+    }
+    .ok_or_else(not_ready)?;
+    operation.setJobTitle(Some(&NSString::from_str(title)));
+    match NSApplication::sharedApplication(main_thread).mainWindow() {
+        // SAFETY: without a delegate there is no selector to call and no context to keep alive.
+        Some(window) => unsafe {
+            operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
+                &window,
+                None,
+                None,
+                std::ptr::null_mut(),
+            );
+        },
+        None => {
+            operation.runOperation();
+        }
+    }
+    Ok(())
 }
 
 /// Shows the system's About panel, or brings it to the front: the icon, name and version, and

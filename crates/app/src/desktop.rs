@@ -14,9 +14,12 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{any_window_miniaturized, panel_takes, show_about_panel};
+#[cfg(windows)]
+use windows as platform;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Alert, AlertId, AlertKind, Category, FILING_WAIT, IconNumber, InboxChange, MailKey, MailboxId,
@@ -24,17 +27,23 @@ use engine::{
 };
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
-    App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Window,
+    App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, SharedString,
+    Stateful, Task, Window,
 };
+use jiff::tz::TimeZone;
+use mail_render::{Bytes, Sheet};
 
 use crate::mail::AccountState;
-use crate::{Mail, labels};
+use crate::{Mail, format, labels};
 
 /// More notifications than this on screen close the oldest: on Linux each one holds a D-Bus
 /// connection.
 const MAX_SHOWN: usize = 5;
 /// How many of a summary's messages, from the newest, are looked up for the senders it names.
 const SENDERS_AMONG: usize = 50;
+/// How often a quiet time looks whether it is over. A timer stands still while the computer sleeps, so
+/// one set for the end would come late.
+const CLOCK_CHECK: Duration = Duration::from_secs(60);
 const STATE_FILE: &str = "rust-mail/notifications";
 /// The line the state file carries when closing the window quits the app.
 const QUIT_ON_CLOSE: &str = "keep-running 0";
@@ -48,6 +57,8 @@ enum Request {
     OpenNewest(Vec<MailKey>),
     Quit,
     SetQuiet(bool),
+    PauseUntilTomorrow,
+    Resume,
     SetKeepRunning(bool),
     /// The system has the user's answer to [`ask_permission`].
     Answered,
@@ -78,6 +89,8 @@ struct Desktop {
     unread: Option<usize>,
     /// Whether [`ask_permission`] has asked in this run.
     asked: bool,
+    /// Looks at the clock again while a quiet time that ends by itself lasts.
+    watching_clock: Option<Task<()>>,
     saves: Option<async_channel::Sender<String>>,
     /// Hears how the user's last change of a switch was written, until its write starts.
     changed: Option<async_channel::Sender<Kept>>,
@@ -89,6 +102,9 @@ struct Desktop {
     /// Each badge the Dock icon would have been given.
     #[cfg(test)]
     badges: Vec<Option<String>>,
+    /// What the computer's clock says, when a test sets it.
+    #[cfg(test)]
+    clock: Option<SystemTime>,
     #[cfg(target_os = "linux")]
     tray: Option<ksni::Handle<linux::Tray>>,
     #[cfg(windows)]
@@ -175,6 +191,7 @@ pub fn start(cx: &mut App) {
         viewing: Vec::new(),
         unread: None,
         asked: false,
+        watching_clock: None,
         saves: state_file.map(|path| spawn_writer(path, cx)),
         changed: None,
         shown: BTreeMap::new(),
@@ -183,6 +200,8 @@ pub fn start(cx: &mut App) {
         told: Vec::new(),
         #[cfg(test)]
         badges: Vec::new(),
+        #[cfg(test)]
+        clock: None,
         #[cfg(any(target_os = "linux", windows))]
         tray: None,
     });
@@ -221,6 +240,30 @@ pub fn start(cx: &mut App) {
     windows::start(requests, cx);
 }
 
+/// What the print dialog would have been given, each with its title, for the tests that set it.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Printed(pub(crate) Vec<(String, Bytes)>);
+
+#[cfg(test)]
+impl Global for Printed {}
+
+/// Opens the system's print dialog over `window` and prints `pdf`, named `title`, as the user says
+/// there. Fails with why it couldn't, never because the user called it off.
+pub(crate) fn print(title: String, pdf: Bytes, window: &Window, cx: &mut App) -> Task<Result<(), String>> {
+    #[cfg(test)]
+    if cx.has_global::<Printed>() {
+        cx.global_mut::<Printed>().0.push((title, pdf));
+        return Task::ready(Ok(()));
+    }
+    platform::print(title, pdf, window, cx)
+}
+
+/// The paper the system prints on.
+pub(crate) fn paper() -> Sheet {
+    platform::paper()
+}
+
 /// Reports what sync changed in an Inbox, as [`engine::InboxChanges`] tells it: new mail
 /// notifies, and mail read, moved or deleted anywhere withdraws its notification.
 pub fn mail_changed(change: InboxChange, cx: &mut App) {
@@ -229,6 +272,7 @@ pub fn mail_changed(change: InboxChange, cx: &mut App) {
     }
     match change {
         InboxChange::Arrived(mail) => {
+            follow_clock(cx);
             let (viewing, settings) = (viewing(cx), settings(cx));
             let notifier = &mut cx.global_mut::<Desktop>().notifier;
             let alerts = notifier.arrived(&mail, &viewing, &settings);
@@ -302,6 +346,7 @@ fn raise_filed(overdue: &[MailKey], cx: &mut App) {
     if filed.is_empty() {
         return;
     }
+    follow_clock(cx);
     let (viewing, settings) = (viewing(cx), settings(cx));
     let notifier = &mut cx.global_mut::<Desktop>().notifier;
     let alerts = notifier.filed(&filed, &viewing, &settings);
@@ -309,13 +354,66 @@ fn raise_filed(overdue: &[MailKey], cx: &mut App) {
     show(alerts, cx);
 }
 
-/// Raises what the last run queued and never showed.
+/// Raises what the last run queued and never showed, unless it is a quiet time.
 fn recover(cx: &mut App) {
+    follow_clock(cx);
+    raise_held(cx);
+    wait_for_filing(cx);
+}
+
+/// Raises the mail held in a quiet time, now over, or by the last run.
+fn raise_held(cx: &mut App) {
     forget_unchosen(cx);
     let settings = settings(cx);
-    let recovered = cx.global_mut::<Desktop>().notifier.recovered(&settings);
-    show(recovered, cx);
-    wait_for_filing(cx);
+    let held = cx.global_mut::<Desktop>().notifier.recovered(&settings);
+    show(held, cx);
+}
+
+fn now(cx: &App) -> SystemTime {
+    #[cfg(test)]
+    if let Some(now) = cx.global::<Desktop>().clock {
+        return now;
+    }
+    let _ = cx;
+    SystemTime::now()
+}
+
+/// Begins or ends a quiet time as the clock says, before mail is raised and every [`CLOCK_CHECK`] while
+/// one lasts. The end of one raises what came in it.
+fn follow_clock(cx: &mut App) {
+    let (now, zone, settings) = (now(cx), TimeZone::system(), settings(cx));
+    let notifier = &mut cx.global_mut::<Desktop>().notifier;
+    let was_paused = notifier.paused_until(&zone).is_some();
+    let ended = notifier.follow_clock(now, &zone, &settings);
+    let resumed = was_paused && notifier.paused_until(&zone).is_none();
+    if ended || resumed {
+        quiet_changed(ended, cx);
+    } else if was_paused {
+        // The day a pause ends on is called "Today" once midnight passed.
+        cx.refresh_windows();
+    }
+    watch_clock(cx);
+}
+
+fn watch_clock(cx: &mut App) {
+    let waits = cx.global::<Desktop>().notifier.waits_for_clock();
+    let watching = waits.then(|| {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(CLOCK_CHECK).await;
+            cx.update(follow_clock);
+        })
+    });
+    cx.global_mut::<Desktop>().watching_clock = watching;
+}
+
+/// Shows and keeps what makes it a quiet time now, and raises what came in the one that `ended`.
+fn quiet_changed(ended: bool, cx: &mut App) {
+    if ended {
+        raise_held(cx);
+    }
+    save(cx);
+    update_tray(cx);
+    cx.refresh_windows();
 }
 
 /// Drops the mail held for a summary that the user has since chosen not to hear of.
@@ -407,6 +505,36 @@ pub fn set_notifies(notifies: bool, cx: &mut App) {
     }
 }
 
+/// That notifications are paused and until when, or `None` when they aren't paused.
+pub fn paused(cx: &App) -> Option<SharedString> {
+    let zone = TimeZone::system();
+    let until = cx.try_global::<Desktop>()?.notifier.paused_until(&zone)?;
+    let when = format::when(until, now(cx), &zone);
+    Some(text!("notifications.paused_until", when = when))
+}
+
+/// Pauses the notifications until tomorrow morning, or resumes them.
+pub fn set_paused(paused: bool, cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        handle(&pause_request(paused), cx);
+    }
+}
+
+fn pause_request(pause: bool) -> Request {
+    match pause {
+        true => Request::PauseUntilTomorrow,
+        false => Request::Resume,
+    }
+}
+
+/// What the palette and the tray call the command that pauses the notifications, or ends their pause.
+pub(crate) fn pause_label(paused: bool) -> SharedString {
+    match paused {
+        true => text!("notifications.resume"),
+        false => text!("notifications.pause"),
+    }
+}
+
 /// Whether the user wants closing the last window to leave the app in the tray.
 pub fn wants_to_keep_running(cx: &App) -> bool {
     cx.try_global::<Desktop>()
@@ -485,6 +613,7 @@ fn denied(notifications: bool, number: bool) -> Option<&'static str> {
 struct TrayState {
     unread: Option<usize>,
     quiet: bool,
+    paused: bool,
     keep_running: bool,
 }
 
@@ -530,6 +659,7 @@ impl Desktop {
             viewing: Vec::new(),
             unread: None,
             asked: false,
+            watching_clock: None,
             saves: None,
             changed: None,
             shown: BTreeMap::new(),
@@ -538,6 +668,8 @@ impl Desktop {
             told: Vec::new(),
             #[cfg(test)]
             badges: Vec::new(),
+            #[cfg(test)]
+            clock: None,
             #[cfg(any(target_os = "linux", windows))]
             tray: None,
         }
@@ -564,6 +696,7 @@ impl Desktop {
         TrayState {
             unread: self.unread,
             quiet: self.notifier.quiet(),
+            paused: self.notifier.paused_until(&TimeZone::system()).is_some(),
             keep_running: self.keep_running,
         }
     }
@@ -617,16 +750,24 @@ fn handle(request: &Request, cx: &mut App) {
         }
         Request::Quit => cx.quit(),
         Request::SetQuiet(quiet) => {
-            if !quiet {
-                forget_unchosen(cx);
-            }
-            let settings = settings(cx);
-            let held = cx.global_mut::<Desktop>().notifier.set_quiet(quiet, &settings);
-            save(cx);
-            update_tray(cx);
-            cx.refresh_windows();
-            show(held, cx);
+            follow_clock(cx);
+            let ended = cx.global_mut::<Desktop>().notifier.set_quiet(quiet);
+            quiet_changed(ended, cx);
             ask_permission(cx);
+        }
+        Request::PauseUntilTomorrow => {
+            let (now, zone, settings) = (now(cx), TimeZone::system(), settings(cx));
+            let notifier = &mut cx.global_mut::<Desktop>().notifier;
+            notifier.pause_until_tomorrow(now, &zone, &settings);
+            quiet_changed(false, cx);
+            watch_clock(cx);
+        }
+        Request::Resume => {
+            let (now, zone, settings) = (now(cx), TimeZone::system(), settings(cx));
+            let notifier = &mut cx.global_mut::<Desktop>().notifier;
+            let ended = notifier.resume(now, &zone, &settings);
+            quiet_changed(ended, cx);
+            watch_clock(cx);
         }
         Request::SetKeepRunning(keep_running) => {
             cx.global_mut::<Desktop>().keep_running = keep_running;
@@ -813,16 +954,15 @@ fn state_file() -> Option<PathBuf> {
 fn notice(alert: Alert, cx: &App) -> Notice {
     let names_senders = alert.shows != NotifyShows::OnlyThatMailCame;
     let kept = crate::kept_mail(cx).map(|kept| kept.read(cx));
-    let accounts = |mail: &[MailKey]| {
+    let account = |key: MailKey| {
         kept.filter(|kept| names_senders || kept.accounts().len() > 1)
-            .map_or_default(|kept| accounts_of(mail, kept))
+            .and_then(|kept| account_of(key, kept))
     };
     let (title, body, opens) = match alert.kind {
         AlertKind::Message { key, .. } if !names_senders => {
-            let title = match &accounts(&[key])[..] {
-                [] => text!("notify.new_mail"),
-                [account] => text!("notify.new_mail_in", account = account),
-                accounts => plural!("notify.new_mail_in_several", accounts.len()),
+            let title = match account(key) {
+                None => text!("notify.new_mail"),
+                Some(account) => text!("notify.new_mail_in", account = account),
             };
             (title.into(), String::new(), Request::Open(Some(key)))
         }
@@ -846,7 +986,7 @@ fn notice(alert: Alert, cx: &App) -> Notice {
                 .filter(|_| names_senders)
                 .map_or_default(|kept| senders_of(&mail, kept));
             (
-                summary_title(mail.len(), &accounts(&mail)),
+                summary_title(mail.len(), mail.first().and_then(|&key| account(key))),
                 summary_body(&senders),
                 Request::OpenNewest(mail),
             )
@@ -861,12 +1001,11 @@ fn notice(alert: Alert, cx: &App) -> Notice {
     }
 }
 
-fn accounts_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
-    let accounts = kept.accounts().iter();
+fn account_of(key: MailKey, kept: &Mail) -> Option<String> {
+    let mut accounts = kept.accounts().iter();
     accounts
-        .filter(|state| mail.iter().any(|key| key.account == state.account.id))
+        .find(|state| state.account.id == key.account)
         .map(AccountState::label)
-        .collect()
 }
 
 /// Up to three senders of `mail`, each once: two to name, and whether there are others.
@@ -888,15 +1027,10 @@ fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
     senders
 }
 
-fn summary_title(count: usize, accounts: &[String]) -> String {
-    match accounts {
-        [] => plural!("notify.new", count),
-        [account] => plural!("notify.new_in", count, account = account),
-        accounts => text!(
-            "notify.new_in_several",
-            messages = plural!("notify.new", count),
-            accounts = plural!("notify.accounts", accounts.len())
-        ),
+fn summary_title(count: usize, account: Option<String>) -> String {
+    match account {
+        None => plural!("notify.new", count),
+        Some(account) => plural!("notify.new_in", count, account = account),
     }
     .into()
 }
@@ -1076,7 +1210,7 @@ mod tests {
     fn keep_running_is_on_until_turned_off_and_survives_a_restart_with_the_queue() {
         assert!(load("").1, "on by default");
         let mut notifier = Notifier::default();
-        notifier.set_quiet(true, &Settings::default());
+        notifier.set_quiet(true);
         for keep_running in [true, false] {
             let (queue, kept) = load(&state(&notifier, keep_running));
             assert_eq!((queue.quiet(), kept), (true, keep_running));
@@ -1250,18 +1384,17 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_counts_its_messages_and_accounts() {
-        let accounts = ["Work", "Home"].map(str::to_owned);
+    fn a_summary_counts_its_messages_and_names_its_account() {
         assert_eq!(
             [
-                summary_title(1, &accounts[..1]),
-                summary_title(5, &accounts[..1]),
-                summary_title(3, &accounts),
+                summary_title(1, Some("Work".into())),
+                summary_title(5, Some("Work".into())),
+                summary_title(3, None),
             ],
             [
                 "1 new message in Work",
                 "5 new messages in Work",
-                "3 new messages in 2 accounts"
+                "3 new messages"
             ]
         );
     }
@@ -1404,6 +1537,107 @@ mod tests {
         assert_eq!(
             told(cx),
             [("New mail in demo2@example.org".to_owned(), String::new())]
+        );
+    }
+
+    /// Has the computer's clock say `local`.
+    fn set_clock(cx: &mut gpui_kit::TestAppContext, local: &str) {
+        let local: jiff::civil::DateTime = local.parse().unwrap();
+        let now = TimeZone::system().to_timestamp(local).unwrap();
+        cx.update(|cx| cx.global_mut::<Desktop>().clock = Some(now.try_into().unwrap()));
+    }
+
+    /// Keeps a demo account whose quiet hours, 22:00 to 08:00, have begun, and answers with its Inbox.
+    fn keep_quiet_hours(profile: crate::Profile, cx: &mut gpui_kit::TestAppContext) -> MailboxId {
+        let inbox = keep_demo_mail(profile, 0, cx)[0].mailbox;
+        choose(cx, |settings| {
+            settings.quiet_hours = true;
+            settings.notify_sound = engine::NotifySound::All;
+        });
+        set_clock(cx, "2026-12-29T23:00");
+        inbox
+    }
+
+    fn one_message_from_grace() -> Vec<(String, String)> {
+        vec![("1 new message in demo1@example.org".into(), "Grace Hopper".into())]
+    }
+
+    #[gpui_kit::test]
+    fn a_computer_that_slept_past_the_end_shows_the_summary_when_it_wakes(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let inbox = keep_quiet_hours(crate::Profile::scratch(directory.path()), cx);
+        let mail = store_mail(cx, crate::demo::UNDOWNLOADED, inbox);
+        arrive(cx, vec![mail]);
+        pass(cx, CLOCK_CHECK);
+        let night = told(cx);
+        set_clock(cx, "2026-12-31T09:15");
+        pass(cx, CLOCK_CHECK);
+        let awake = told(cx);
+        pass(cx, CLOCK_CHECK);
+        assert_eq!(
+            (night, awake, told(cx)),
+            (vec![], one_message_from_grace(), vec![])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn merle_started_after_the_end_shows_the_summary_then(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let inbox = keep_quiet_hours(crate::Profile::scratch(directory.path()), cx);
+        let mail = store_mail(cx, crate::demo::UNDOWNLOADED, inbox);
+        arrive(cx, vec![mail]);
+        let mut started = |local: &str| {
+            cx.update(|cx| {
+                let saved = cx.global::<Desktop>().notifier.save();
+                cx.set_global(Desktop {
+                    notifier: Notifier::load(&saved),
+                    ..Desktop::detached()
+                });
+            });
+            set_clock(cx, local);
+            cx.update(recover);
+            told(cx)
+        };
+        assert_eq!(
+            [started("2026-12-30T07:59"), started("2026-12-30T10:00")],
+            [vec![], one_message_from_grace()]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_icon_counts_mail_that_comes_while_quiet_and_nothing_sounds(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let inbox = keep_quiet_hours(crate::Profile::scratch(directory.path()), cx);
+        let before = unread(cx).unwrap();
+        let mail = store_mail(cx, crate::demo::UNDOWNLOADED, inbox);
+        arrive(cx, vec![mail]);
+        assert_eq!((told(cx), unread(cx)), (vec![], Some(before + 1)));
+        set_clock(cx, "2026-12-30T08:00");
+        pass(cx, CLOCK_CHECK);
+        let sounds = cx.update(|cx| {
+            let told = &cx.global::<Desktop>().told;
+            told.iter().map(|notice| notice.sound).collect::<Vec<_>>()
+        });
+        assert_eq!(sounds, [false]);
+    }
+
+    #[gpui_kit::test]
+    fn a_pause_is_kept_in_the_state_file_and_ends_by_itself(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notifications");
+        cx.update(|cx| start_on(path.clone(), cx));
+        set_clock(cx, "2026-12-29T15:00");
+        cx.update(|cx| set_paused(true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| start_on(path, cx));
+        set_clock(cx, "2026-12-29T15:00");
+        cx.update(recover);
+        let kept = cx.update(|cx| paused(cx));
+        set_clock(cx, "2026-12-30T08:00");
+        pass(cx, CLOCK_CHECK);
+        assert_eq!(
+            (kept.as_deref(), cx.update(|cx| paused(cx))),
+            (Some("Notifications paused until Tomorrow, 08:00"), None)
         );
     }
 
@@ -1625,18 +1859,18 @@ mod tests {
             saves: Some(saves),
             ..Desktop::detached()
         };
-        quiet.notifier.set_quiet(true, &Settings::default());
+        quiet.notifier.set_quiet(true);
         cx.update(|cx| {
             cx.set_global(quiet);
             mail_changed(InboxChange::Arrived(vec![new_mail(1), new_mail(2)]), cx);
         });
         let mut restarted = load(&saved.try_recv().unwrap()).0;
         let mail = [2, 1].map(|uid| new_mail(uid).key).to_vec();
+        restarted.set_quiet(false);
+        let summaries = restarted.recovered(&Settings::default()).into_iter();
         assert_eq!(
-            restarted
-                .set_quiet(false, &Settings::default())
-                .map(|alert| alert.kind),
-            Some(AlertKind::Summary { mail })
+            summaries.map(|alert| alert.kind).collect::<Vec<_>>(),
+            [AlertKind::Summary { mail }]
         );
     }
 
@@ -1649,7 +1883,7 @@ mod tests {
         let removing = cx.update(|cx| {
             let desktop = cx.global_mut::<Desktop>();
             desktop.saves = Some(saves);
-            desktop.notifier.set_quiet(true, &Settings::default());
+            desktop.notifier.set_quiet(true);
             let mut held = new_mail(1);
             held.key.account = account;
             mail_changed(InboxChange::Arrived(vec![held]), cx);
@@ -1658,7 +1892,7 @@ mod tests {
         });
         removing.await;
         let last_saved = std::iter::from_fn(|| saved.try_recv().ok()).last().unwrap();
-        assert_eq!(load(&last_saved).0.set_quiet(false, &Settings::default()), None);
+        assert_eq!(load(&last_saved).0.unshown(), []);
     }
 
     #[gpui_kit::test]

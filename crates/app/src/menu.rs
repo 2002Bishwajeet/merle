@@ -3,7 +3,7 @@
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::inbox::{CheckForMail, NewMessage, OpenSettings};
+use crate::inbox::{CheckForMail, NewMessage, OpenSettings, PrintMessage, SavePdf};
 use crate::keys;
 
 actions!(
@@ -113,6 +113,8 @@ fn file_menu() -> Menu {
     Menu::new(text!("menu.file")).items([
         MenuItem::action(text!("menu.new_message"), NewMessage),
         MenuItem::action(text!("menu.check_mail"), CheckForMail),
+        MenuItem::action(text!("menu.save_pdf"), SavePdf),
+        MenuItem::action(text!("menu.print"), PrintMessage),
         MenuItem::action(text!("menu.close"), CloseWindow),
     ])
 }
@@ -353,6 +355,8 @@ mod tests {
                 key("cmd-q"),
                 key("cmd-n"),
                 key(keys::CHECK_MAIL),
+                None,
+                key(keys::PRINT),
                 key("cmd-w"),
                 key("cmd-m"),
                 None,

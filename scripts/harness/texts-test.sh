@@ -10,18 +10,24 @@ screen='fn screen() {
     log::warn!("The log is {}", "in English");
     let title = text!("mail.sent_to", name = "ada");
     row().id("mail-row").label(title).child(plural!("mail.count", 2)).child("·").child(numbered("day", 1))
+        .child(texts::known(&format!("language.{code}")))
 }
 #[cfg(test)]
 mod tests {
     const SHOWN: &str = "Not a text of the app";
+}
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    const SHOWN: &str = "Not a text of the app either";
 }'
 texts='{
   "day.1": "Monday",
+  "language.fr": "French",
   "mail.count.one": "%{count} message",
   "mail.count.other": "%{count} messages",
   "mail.sent_to": "Sent to %{name}"
 }'
-notes='{"placeholders": {"count": "A number.", "name": "A person."}, "texts": {"day": "A day of the week."}}'
+notes='{"placeholders": {"count": "A number.", "name": "A person."}, "texts": {"day": "A day of the week.", "language": "A language."}}'
 # expect <name> <exit> <words the output must contain> <source> <catalogue> <notes>
 expect() {
   local name=$1 want=$2 words=$3 out code
@@ -42,7 +48,7 @@ expect "a count without a form" 1 "no English text for mail.count.one" "$screen"
 expect "a value without a place" 1 "mail.sent_to has {'name'}" "${screen/name = /address = }" "$texts" "$notes"
 expect "a text nothing asks for" 1 "nothing asks for mail.sent_to" "${screen/text!(\"mail.sent_to\", name = \"ada\")/subject()}" "$texts" "$notes"
 expect "a catalogue out of order" 1 "sort it by key" "$screen" "${texts/day.1/night.1}" "$notes"
-expect "a word without a note" 1 "say what day.1 ('Monday') means" "$screen" "$texts" "${notes/\"day\": \"A day of the week.\"/}"
+expect "a word without a note" 1 "say what day.1 ('Monday') means" "$screen" "$texts" "${notes/\"day\": \"A day of the week.\", /}"
 expect "a placeholder without a note" 1 "say what %{name} stands for" "$screen" "$texts" "${notes/, \"name\": \"A person.\"/}"
 expect "a note without a text" 1 "there is no text night" "$screen" "$texts" "${notes/\"day\": /\"night\": \"A night.\", \"day\": }"
 exit $fail

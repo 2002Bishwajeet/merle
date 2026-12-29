@@ -13,7 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Theme, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems,
@@ -853,6 +853,18 @@ pub(crate) fn listed_under(row: &ThreadRow, outgoing: bool) -> (String, Option<&
     }
 }
 
+/// The heading over the threads of a day, with `above` over its text.
+pub(crate) fn day_heading(label: impl Into<SharedString>, above: Pixels, theme: &Theme) -> Div {
+    div()
+        .h(theme::day_heading_height())
+        .pt(above)
+        .pl(theme::dot_lane_width())
+        .text_role(TextRole::Meta)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(label.into())
+}
+
 /// The row of a thread or message, dated `date`, under its sender's name.
 fn message_row(row: &ThreadRow, date: String) -> MessageRow {
     row_under(listed_under(row, false), row, date)
@@ -908,19 +920,12 @@ impl ListDelegate for ThreadList {
         };
         let theme = cx.theme();
         Some(
-            div()
+            day_heading(label.clone(), theme.spacing_tokens().sm, theme)
                 .id(("day", section))
                 .test_support()
-                .aria_label(label.clone())
+                .aria_label(label)
                 .relative()
-                .top(top)
-                .h(theme::day_heading_height())
-                .pt(theme.spacing_tokens().sm)
-                .pl(theme::dot_lane_width())
-                .text_role(TextRole::Meta)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.muted_foreground)
-                .child(label),
+                .top(top),
         )
     }
 

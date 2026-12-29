@@ -1,7 +1,8 @@
 # A click on a new-mail notification (#22) opens its message in its mailbox (#13): UID 1 of a
 # demo account of 200 messages, the oldest, at the bottom of the Inbox, selected and shown in
 # the reader, while the list showed the Archive; then one whose message is gone. Then do not
-# disturb (#114): on with its key, which the top bar shows, off in the palette.
+# disturb (#114): on with its key, which the top bar shows, off in the palette. Then a pause until
+# tomorrow (#677): from the palette, shown in the top bar until when, ended by a click on it.
 seed 200
 wait-idle
 key ctrl-k
@@ -51,3 +52,26 @@ appearance dark
 screenshot do-not-disturb-900x700-dark.png
 click do-not-disturb
 expect-gone do-not-disturb
+resize 1280x800
+appearance dark
+key ctrl-k
+type Pause until tomorrow
+wait 500
+key enter
+wait 500
+expect-label paused Notifications paused until Tomorrow, 08:00
+screenshot paused-dark.png
+appearance light
+screenshot paused-light.png
+key ctrl-k
+type Resume
+wait 500
+expect dialog
+screenshot paused-palette-light.png
+key escape
+wait 500
+resize 900x700
+wait-idle
+screenshot paused-900x700-light.png
+click paused
+expect-gone paused

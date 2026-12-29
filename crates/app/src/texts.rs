@@ -38,6 +38,11 @@ pub(crate) fn text(key: &str) -> SharedString {
     rust_i18n::t!(key).into()
 }
 
+/// [`text`] of a key put together in the code, if there is such a text.
+pub(crate) fn known(key: &str) -> Option<SharedString> {
+    InUse.translate("", key).map(|text| text.into_owned().into())
+}
+
 /// [`text`] with `values` in the place of the placeholders of their names.
 pub(crate) fn filled(key: &str, values: &[(&str, &dyn Display)]) -> SharedString {
     let names: Vec<_> = values.iter().map(|&(name, _)| name).collect();

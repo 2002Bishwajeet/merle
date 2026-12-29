@@ -225,11 +225,10 @@ impl MessageRow {
 
     /// The edge of the row the cursor is on. A checked row's sits inside its fill, so it never
     /// draws a line across the block it is joined into.
-    fn edge(&self, theme: &Theme) -> Option<Div> {
+    fn edge(&self, radius: Pixels, theme: &Theme) -> Option<Div> {
         if !self.cursor || (self.selecting && !self.list_focused) {
             return None;
         }
-        let radius = self.radius(theme);
         let edge = div()
             .absolute()
             .map(|edge| match self.checked {
@@ -290,10 +289,10 @@ impl MessageRow {
     }
 
     /// The flag and the time at the row's right edge, hidden under the buttons of a hovered row.
-    fn meta(&self, theme: &Theme) -> Div {
+    fn meta(&self, gap: Pixels, theme: &Theme) -> Div {
         h_flex()
             .flex_shrink_0()
-            .gap(theme.spacing_tokens().sm)
+            .gap(gap)
             .text_role(TextRole::Meta)
             .when(self.actions, |meta| {
                 meta.group_hover(ROW_GROUP, gpui_kit::Styled::invisible)
@@ -344,9 +343,10 @@ pub(crate) fn check_disc(checked: bool, theme: &Theme) -> Div {
 }
 
 impl RenderOnce for MessageRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let space = theme.spacing_tokens();
+        let space = theme::spacing(window, cx);
+        let radius = self.radius(theme) * theme::drawn_at(window, cx);
         let weight = self.weight();
         let sender = h_flex()
             .min_w_0()
@@ -405,7 +405,7 @@ impl RenderOnce for MessageRow {
                         .h(TextRole::List.line_height())
                         .gap(space.md)
                         .child(sender.flex_1())
-                        .child(self.meta(theme)),
+                        .child(self.meta(space.sm, theme)),
                 )
                 .child(
                     h_flex().gap(space.sm).child(summary).when_some(
@@ -441,11 +441,10 @@ impl RenderOnce for MessageRow {
                         .flex_shrink_0(),
                 )
                 .child(summary)
-                .child(self.meta(theme))
+                .child(self.meta(space.sm, theme))
                 .into_any_element(),
         };
 
-        let radius = self.radius(theme);
         self.corners(h_flex(), radius)
             .relative()
             .w_full()
@@ -468,7 +467,7 @@ impl RenderOnce for MessageRow {
                     .min_w_0()
                     .child(text),
             )
-            .children(self.edge(theme))
+            .children(self.edge(radius, theme))
     }
 }
 

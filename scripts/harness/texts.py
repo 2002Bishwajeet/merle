@@ -17,7 +17,7 @@ from pathlib import Path
 # They show only made-up mail, or run without a screen.
 WITHOUT_TEXTS = {
     "demo.rs", "driver.rs", "fake_smtp.rs", "gallery.rs", "diagnostics.rs", "memory.rs", "reopen.rs", "tests.rs",
-    "theme/literals.rs",
+    "spelling/check.rs", "theme/literals.rs",
 }
 # Names, and what is typed or read by a program: the same in every language.
 IN_EVERY_LANGUAGE = {
@@ -53,6 +53,7 @@ NOT_SHOWN = {
         "About", "Accounts", "Agents", "Appearance", "Compose", "Encryption", "Inbox", "Notifications", "Rules",
     },
     "settings/own_keys.rs": {"-----BEGIN PGP PRIVATE KEY BLOCK-----"},
+    "spelling/linux.rs": {"SET "},
     "texts.rs": {"English"},
     "theme/mod.rs": {"rust-mail Light", "rust-mail Dark", "rust-mail Dusk"},
     "update.rs": {
@@ -73,12 +74,13 @@ SHOWN_BY = re.compile(
 )
 ASKED = re.compile(r"\b(text|plural)!\s*\($")
 NUMBERED = re.compile(r"\b(?:numbered|weekday)\($")
+KNOWN = re.compile(r"\bknown\(\s*&format!\($")
 FORMS = ("zero", "one", "two", "few", "many", "other")
 TOKEN = re.compile(
     r"""(?P<skip>//[^\n]*|/\*.*?\*/|'(?:\\[^']+|[^\\'])')
     |(?P<raw>\b[bc]?r(?P<hashes>\#*)"(?P<inner>.*?)"(?P=hashes))
     |"(?P<text>(?:\\.|[^"\\])*)"
-    |(?P<test>\#\[cfg\((?:test|any\(test,\ feature\ =\ "driver"\))\)\])
+    |(?P<test>\#\[cfg\((?:test|any\(test,\ feature\ =\ "driver"\)|all\(test,[^()]*\))\)\])
     |(?P<open>[(\[{])|(?P<close>[)\]}])""",
     re.S | re.X,
 )
@@ -201,6 +203,8 @@ def check(crate):
                         problems.append(f"{where}: {key} has {placeholders(texts[key])}, the call gives {given}")
             elif NUMBERED.search(before):
                 numbered.add(literal)
+            elif KNOWN.search(before):
+                numbered.add(literal.rpartition(".")[0])
             elif not quiet and not KEY_CONTEXT.search(before):
                 text = plain(literal)
                 kept = text in IN_EVERY_LANGUAGE or text in NOT_SHOWN.get(file, set())

@@ -4,7 +4,7 @@ use engine::{
     Accent, Acceptance, AccountAccess, AccountId, AgentAccess, AgentTool, Agents, Appearance, Categories,
     ComposeCorner, ComposePlace, Density, IconNumber, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
     MailboxAccess, NotifyAccounts, NotifyMail, NotifyShows, NotifySound, ReplyPlace, SenderPhotos, Settings,
-    TextSize, ToolAccess, UpdateChannel,
+    SpellCheck, TextSize, ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 use zeroize::Zeroizing;
@@ -21,6 +21,10 @@ const FIND_KEYS: &str = "find_keys";
 /// An address's key is looked up online at most this often, in seconds.
 const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
+const SPELL_CHECK: &str = "spell_check";
+/// The words the user added to the dictionary, one a line. Kept apart from `Settings`: only a message
+/// being written needs them.
+const OWN_WORDS: &str = "own_words";
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const UPDATE_CHANNEL: &str = "update_channel";
@@ -193,6 +197,7 @@ impl Store {
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
             find_keys: flag(FIND_KEYS, defaults.find_keys),
             compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
+            spell_check: value(SPELL_CHECK).map_or(defaults.spell_check, SpellCheck::from_key),
             max_body: value(MAX_BODY)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(defaults.max_body),
@@ -252,6 +257,29 @@ impl Store {
         Ok(())
     }
 
+    /// The words the user added to the dictionary.
+    pub fn own_words(&self) -> Result<Vec<String>> {
+        let words: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE name = ?1", [OWN_WORDS], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(words.unwrap_or_default().lines().map(str::to_owned).collect())
+    }
+
+    /// Adds `word` to them, once.
+    pub fn add_own_word(&mut self, word: &str) -> Result<()> {
+        if !self.own_words()?.iter().any(|own| own == word) {
+            self.conn.execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = value || char(10) || excluded.value",
+                [OWN_WORDS, word],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Changes the saved settings and returns them, with no other connection writing in between.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
         let tx = self.write()?;
@@ -279,6 +307,7 @@ impl Store {
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
             (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
+            (SPELL_CHECK, settings.spell_check.key()),
             (MAX_BODY, max_body.as_str()),
             (CHECK_UPDATES, flag(settings.check_updates)),
             (

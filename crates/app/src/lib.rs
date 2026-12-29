@@ -41,6 +41,7 @@ pub mod openpgp;
 mod palette;
 mod photo;
 mod photo_dialog;
+mod print;
 pub mod profile;
 mod quiet;
 mod reader;
@@ -51,6 +52,7 @@ pub mod reopen;
 pub mod settings;
 pub mod setup;
 pub mod smime;
+mod spelling;
 pub mod theme;
 mod thread_list;
 mod thumbnail;
@@ -81,6 +83,8 @@ pub use reader::{
     Body, BodyView, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader, ReaderEvent,
     RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified, no_selection,
 };
+#[cfg(debug_assertions)]
+pub use spelling::check_system_spelling;
 
 /// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
 /// bar. Call once after `gpui_kit::init`.
