@@ -1054,6 +1054,84 @@ async fn a_tab_learns_from_the_last_50_messages_moved_there() {
     );
 }
 
+#[tokio::test]
+async fn lessons_pushed_out_come_back_when_the_later_ones_are_taken_back() {
+    let (_server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    let mail: Vec<_> = (100..210)
+        .map(|uid| common::message(uid, &format!("Rehearsal{uid}")))
+        .collect();
+    let inbox = mailbox(store, "INBOX").0;
+    let ids = store.add_messages(inbox, &mail).unwrap();
+    let (first, later) = ids.split_at(50);
+    store.move_to_category(first, choir).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    let of_first = learned(&fixture);
+
+    let store = &mut fixture.store;
+    let former = store.move_to_category(later, choir).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    let of_later = learned(&fixture);
+    assert_ne!(of_later, of_first);
+
+    let store = &mut fixture.store;
+    store.undo_category_move(&former).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    assert_eq!(learned(&fixture), of_first);
+}
+
+#[tokio::test]
+async fn mail_moved_all_at_once_fills_the_room_its_newest_leave() {
+    let (_server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    let mail: Vec<_> = (100..220).map(|uid| common::message(uid, "Rehearsal")).collect();
+    let inbox = mailbox(store, "INBOX").0;
+    let ids = store.add_messages(inbox, &mail).unwrap();
+    store.move_to_category(&ids, choir).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    store.move_to_category(&ids[70..], Category::Social).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    let counts = |fixture: &common::Fixture| [choir, Category::Social].map(|tab| lessons(fixture, tab));
+    let refilled = counts(&fixture);
+
+    let store = &mut fixture.store;
+    store
+        .change_settings(|settings| settings.categories.learn(choir, false))
+        .unwrap();
+    store.move_to_category(&ids[20..70], Category::Social).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    assert_eq!(refilled, [50, 50]);
+    assert_eq!(
+        counts(&fixture),
+        [0, 50],
+        "a tab that no longer learns stays as it is"
+    );
+}
+
+#[tokio::test]
+async fn mail_moved_while_a_tab_did_not_learn_is_never_learned_from() {
+    let (_server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    let mail: Vec<_> = (100..104).map(|uid| common::message(uid, "Rehearsal")).collect();
+    let inbox = mailbox(store, "INBOX").0;
+    let ids = store.add_messages(inbox, &mail).unwrap();
+    store.move_to_category(&ids[..1], Category::Social).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    for (learn, moved) in [(false, &ids[..2]), (true, &ids[2..])] {
+        store
+            .change_settings(|settings| settings.categories.learn(choir, learn))
+            .unwrap();
+        store.move_to_category(moved, choir).unwrap();
+        store.file_due(ACCOUNT, 0).unwrap();
+    }
+    store.move_to_category(&ids[3..], Category::Social).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    assert_eq!(lessons(&fixture, choir), 1);
+}
+
 /// Mails of 250 words each, the common ones in most of them. Only the newest of each round have a
 /// body, more than the model reads: parsing 50,000 would take the test a minute.
 #[test]

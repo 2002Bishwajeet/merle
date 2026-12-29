@@ -1,6 +1,6 @@
 //! What the junk filter learned (#164), and the mail it has yet to judge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine::{
     AccountId, Action, Envelope, JUNK_ABOVE, JunkStore, Learned, MailKey, MailboxId, MessageId, Messages,
@@ -30,7 +30,7 @@ pub(crate) struct Lessons {
     pub(crate) learns: fn(&Connection, &str) -> Result<bool>,
     pub(crate) tokens: fn(&Envelope, &str) -> Vec<String>,
     /// How many of the messages last given each mark to remember, all if `None`. Then `marks` numbers
-    /// them by `lesson`.
+    /// them by `lesson`, which one it forgot or passed over for newer ones keeps, without `tokens`.
     pub(crate) newest: Option<usize>,
 }
 
@@ -313,18 +313,20 @@ impl Lessons {
     /// Learns from the marks on messages of `account` noted since it last did.
     pub(crate) fn learn(&self, store: &mut Store, account: AccountId) -> Result<()> {
         // CROSS JOIN keeps the marks outermost, so this costs those pending and not the account's mail.
-        let pending: Vec<(u64, Option<String>)> = store
+        let pending: Vec<(u64, Option<String>, Option<String>)> = store
             .conn
             .prepare_cached(&format!(
-                "SELECT k.message_id, CAST(k.marked AS TEXT) FROM {} k
+                "SELECT k.message_id, CAST(k.marked AS TEXT), CAST(k.learned AS TEXT) FROM {} k
                  CROSS JOIN messages m ON m.id = k.message_id
                  WHERE k.marked IS NOT k.learned AND m.account_id = ?1 ORDER BY k.message_id DESC",
                 self.marks
             ))?
-            .query_map([account.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([account.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut marked_so: HashMap<String, usize> = HashMap::new();
-        for (message, mark) in pending {
+        let mut unmarked: HashSet<String> = HashSet::new();
+        for (message, mark, was) in pending {
+            unmarked.extend(was);
             let teaches = mark.is_some_and(|mark| {
                 let as_many = marked_so.entry(mark).or_default();
                 *as_many += 1;
@@ -337,6 +339,50 @@ impl Lessons {
             self.learn_from(&tx, account, message, words.as_deref())?;
             if teaches {
                 self.forget_older(&tx, account, message)?;
+                forget_rare(&tx, account, MAX_TOKENS)?;
+            }
+            tx.commit()?;
+        }
+        for mark in unmarked {
+            self.learn_again(store, account, &mark)?;
+        }
+        Ok(())
+    }
+
+    /// Fills the room that lessons taken back left in `mark`, from the last messages forgotten that
+    /// still have it.
+    fn learn_again(&self, store: &mut Store, account: AccountId, mark: &str) -> Result<()> {
+        let (Some(newest), Some(counter)) = (self.newest, (self.counter)(mark)) else {
+            return Ok(());
+        };
+        let marks = self.marks;
+        let of_mark = format!(
+            "FROM {marks} k CROSS JOIN messages m ON m.id = k.message_id WHERE k.learned = ?1 AND m.account_id = ?2"
+        );
+        let forgotten: Vec<u64> = store
+            .conn
+            .prepare_cached(&format!(
+                "SELECT k.message_id {of_mark} AND k.marked = ?1 AND k.tokens = '' AND k.lesson IS NOT NULL
+                 ORDER BY k.lesson DESC, k.message_id DESC
+                 LIMIT max(0, ?3 - (SELECT count(*) {of_mark} AND k.tokens != ''))"
+            ))?
+            .query_map(params![mark, account.0, newest], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for message in forgotten {
+            if !(self.learns)(&store.conn, mark)? {
+                break;
+            }
+            let words = self.words_of(&store.conn, MessageId(message))?;
+            let tx = store.write()?;
+            let still_forgotten = tx.execute(
+                &format!(
+                    "UPDATE {marks} SET tokens = ?3
+                     WHERE message_id = ?1 AND marked = ?2 AND learned = ?2 AND tokens = '' AND ?3 != ''"
+                ),
+                params![message, mark, words.join("\n")],
+            )?;
+            if still_forgotten > 0 {
+                count(&tx, account, counter, words.iter().map(String::as_str))?;
                 forget_rare(&tx, account, MAX_TOKENS)?;
             }
             tx.commit()?;
@@ -362,25 +408,26 @@ impl Lessons {
         else {
             return Ok(());
         };
-        let older: Vec<(u64, Option<String>, String)> = tx
+        let older: Vec<(u64, Option<String>, String, i64)> = tx
             .prepare_cached(&format!(
-                "SELECT k.message_id, k.marked, k.tokens FROM {marks} k CROSS JOIN messages m ON m.id = k.message_id
+                "SELECT k.message_id, k.marked, k.tokens, coalesce(k.lesson, 0)
+                 FROM {marks} k CROSS JOIN messages m ON m.id = k.message_id
                  WHERE k.learned = ?1 AND k.tokens != '' AND m.account_id = ?2
                  ORDER BY k.lesson DESC LIMIT -1 OFFSET ?3"
             ))?
             .query_map(params![mark, account.0, newest], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        for (message, marked, tokens) in older {
+        for (message, marked, tokens, lesson) in older {
             uncount(tx, account, counter, tokens.lines())?;
             // An UPDATE to a shorter row never merges pages, so the file would keep the room of the words.
             tx.prepare_cached(&format!("DELETE FROM {marks} WHERE message_id = ?1"))?
                 .execute([message])?;
             tx.prepare_cached(&format!(
-                "INSERT INTO {marks} (message_id, marked, learned) VALUES (?1, ?2, ?3)"
+                "INSERT INTO {marks} (message_id, marked, learned, lesson) VALUES (?1, ?2, ?3, ?4)"
             ))?
-            .execute(params![message, marked, mark])?;
+            .execute(params![message, marked, mark, lesson])?;
         }
         Ok(())
     }
@@ -417,15 +464,21 @@ impl Lessons {
             tx.execute(&format!("DELETE FROM {marks} WHERE message_id = ?1"), [message])?;
             return Ok(());
         };
+        let learns = (self.learns)(tx, &marked)?;
         let words = match (counter(&marked), words) {
-            (Some(counter), Some(words)) if (self.learns)(tx, &marked)? => {
+            (Some(counter), Some(words)) if learns => {
                 count(tx, account, counter, words.iter().map(String::as_str))?;
                 words
             }
             _ => &[],
         };
+        let lesson = match (self.newest, learns) {
+            (None, _) => "",
+            (Some(_), true) => ", lesson = 0",
+            (Some(_), false) => ", lesson = NULL",
+        };
         tx.execute(
-            &format!("UPDATE {marks} SET learned = marked, tokens = ?2 WHERE message_id = ?1"),
+            &format!("UPDATE {marks} SET learned = marked, tokens = ?2{lesson} WHERE message_id = ?1"),
             params![message, words.join("\n")],
         )?;
         Ok(())

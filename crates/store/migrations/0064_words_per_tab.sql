@@ -24,6 +24,7 @@ ALTER TABLE junk_tokens DROP COLUMN in_social;
 ALTER TABLE junk_tokens DROP COLUMN in_forums;
 
 -- The model remembers the last messages moved to each tab and forgets the ones before (Lessons::newest):
--- `lesson` numbers those it learned from, in order. One it forgot has no `tokens` left.
+-- `lesson` numbers those it learned from, in order. One it forgot has no `tokens` left, but keeps its number
+-- to be learned from again once later ones are taken back.
 ALTER TABLE category_marks ADD COLUMN lesson INTEGER;
 CREATE INDEX category_marks_lessons ON category_marks (learned, lesson) WHERE tokens != '';
