@@ -1,0 +1,107 @@
+# The text size (#672): Appearance's tiles and slider, then every view at Largest and 900x700, from
+# the first launch on. The slider is clicked in its middle and moved by the arrow keys.
+text-size largest
+resize 900x700
+wait-idle
+appearance light
+expect welcome
+wait 600
+screenshot largest-01-welcome.png
+key enter
+wait-idle
+expect setup-address
+wait 600
+screenshot largest-02-address.png
+type ada@example.com
+key enter
+wait-idle
+expect setup-found
+wait 600
+screenshot largest-03-sign-in.png
+click setup-edit-servers
+wait 600
+screenshot largest-04-servers.png
+seed 30
+resize 900x700
+wait-idle
+screenshot largest-05-list.png
+click account
+wait 300
+screenshot largest-05-account-menu.png
+key escape
+wait-idle
+key j
+key enter
+wait-idle
+screenshot largest-06-reader-html.png
+key escape
+key j 8
+key enter
+wait-idle
+screenshot largest-07-reader-plain.png
+key escape
+key c
+wait-idle
+expect compose
+screenshot largest-08-compose.png
+key escape
+wait-idle
+key ctrl-,
+wait-idle
+screenshot largest-09-accounts.png
+click settings/Appearance
+screenshot largest-10-appearance.png
+appearance dark
+screenshot largest-10-appearance-dark.png
+appearance light
+scroll settings-view/Appearance 500
+wait 300
+screenshot largest-11-appearance-end.png
+scroll settings-view/Appearance -2000
+click settings/Inbox
+screenshot largest-12-inbox.png
+click settings/Rules
+screenshot largest-13-rules.png
+click settings/Notifications
+screenshot largest-14-notifications.png
+click settings/Compose
+screenshot largest-15-compose-settings.png
+click settings/Encryption
+screenshot largest-16-encryption.png
+click settings/Agents
+screenshot largest-17-agents.png
+click settings/About
+wait-idle
+screenshot largest-18-about.png
+key escape
+wait-idle
+text-size default
+resize 1280x800
+wait-idle
+key ctrl-,
+click settings/Appearance
+appearance light
+screenshot appearance-light.png
+appearance dark
+screenshot appearance-dark.png
+appearance dusk
+screenshot appearance-dusk.png
+appearance light
+# A click in the middle of the slider picks Larger; the arrow keys step it.
+click text-size
+key left
+key right
+screenshot appearance-larger.png
+key left
+click appearance-light
+key right
+expect settings-saved
+screenshot appearance-arrows.png
+resize 900x700
+wait-idle
+key ctrl-,
+click settings/Appearance
+appearance light
+screenshot appearance-900-light.png
+appearance dark
+screenshot appearance-900-dark.png
