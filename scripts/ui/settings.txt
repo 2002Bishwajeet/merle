@@ -83,18 +83,26 @@ click generate-key-demo1@example.org
 screenshot settings-05-encryption-light.png
 appearance dark
 screenshot settings-05-encryption-dark.png
-# Find a contact's key online: it is kept undecided, then accepted.
+# Look for a person's key online: it isn't used until the user says so.
 click key-row-demo1@example.org
+expect no-keys
 click find-key-address
 type alice@example.org
+expect no-key-for
 click find-key
 wait-idle
+expect-gone no-key-for
+click person-alice@example.org
+wait 300
 expect accepted-alice@example.org
 screenshot settings-05-found-key-dark.png
 click accepted-alice@example.org
 wait-idle
 appearance light
+expect-gone accepted-alice@example.org
 screenshot settings-05-accepted-key-light.png
+click person-alice@example.org
+wait 300
 appearance dark
 click import-key
 scroll settings-view/Encryption 400

@@ -192,7 +192,8 @@ icon_assets!(
         Camera,
         Save,
         Maximize2,
-        Minimize2
+        Minimize2,
+        Ban
     ]
 );
 
