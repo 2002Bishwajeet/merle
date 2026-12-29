@@ -367,10 +367,16 @@ impl SettingsScreen {
                                 .text_role(TextRole::SectionTitle)
                                 .child(text!("notifications.shows")),
                         )
-                        .child(radios(ID, choices, chosen, choose, cx))
+                        // A radio's words run as far past the column as its disc takes.
+                        .child(div().pr(space.xxl).child(radios(ID, choices, chosen, choose, cx)))
                         .children(self.failed(ID, cx)),
                 )
-                .child(div().flex_none().when(!on, |sample| sample.opacity(0.5)).child(sample)),
+                .child(
+                    div()
+                        .flex_none()
+                        .when(!on, |sample| sample.opacity(0.5))
+                        .child(sample),
+                ),
         )
     }
 
@@ -414,7 +420,10 @@ impl SettingsScreen {
     fn quiet_hours(&self, on: bool, window: &Window, cx: &Context<Self>) -> Group {
         const HOURS: &str = "quiet-hours";
         let settings = self.mail.read(cx).settings();
-        let band = self.page.held.map_or_else(|| Band::of(settings), |held| held.band);
+        let band = self
+            .page
+            .held
+            .map_or_else(|| Band::of(settings), |held| held.band);
         let title = text!("notifications.quiet_hours");
         let switch = self
             .toggle(
@@ -456,9 +465,9 @@ impl SettingsScreen {
             from = band.time(End::From),
             until = band.time(End::Until)
         );
-        let (ink, edge, fill) = match enabled {
-            true => (theme.foreground, theme.primary, theme::selected_fill(theme)),
-            false => (theme.muted_foreground, theme.border, theme.background),
+        let (ink, edge) = match enabled {
+            true => (theme.foreground, theme.primary),
+            false => (theme.muted_foreground, theme.primary.opacity(0.5)),
         };
         let times = h_flex()
             .id("quiet-times")
@@ -505,7 +514,7 @@ impl SettingsScreen {
                     .rounded(theme.radius)
                     .border_1()
                     .border_color(edge)
-                    .bg(fill)
+                    .bg(theme::selected_fill(theme))
                     .children(within)
                     .child(self.handle(End::From, band, enabled, window, cx))
                     .child(self.handle(End::Until, band, enabled, window, cx)),
@@ -537,7 +546,11 @@ impl SettingsScreen {
         let [from, until] = &self.page.ends;
         let (id, said, focus) = match end {
             End::From => ("quiet-from", text!("notifications.from", time = time), from),
-            End::Until => ("quiet-until", text!("notifications.until_time", time = time), until),
+            End::Until => (
+                "quiet-until",
+                text!("notifications.until_time", time = time),
+                until,
+            ),
         };
         let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
         let (width, bar) = theme::quiet_handle();
@@ -597,7 +610,7 @@ impl SettingsScreen {
                     .rounded(theme.radius_full())
                     .bg(match enabled {
                         true => theme.primary,
-                        false => theme.muted_foreground,
+                        false => theme.primary.opacity(0.5),
                     }),
             )
             .a11y_disabled(!enabled)
@@ -771,8 +784,8 @@ impl RenderOnce for Sample {
                 .test_support()
                 .aria_label(number.clone())
                 .absolute()
-                .top(-space.sm)
-                .left(relative(0.5))
+                .top(-space.xs)
+                .left(relative(0.65))
                 .h(TextRole::Chip.line_height())
                 .min_w(TextRole::Chip.line_height())
                 .px(space.xs)
@@ -788,7 +801,7 @@ impl RenderOnce for Sample {
             .w_full()
             .h(bar)
             .px(space.md)
-            .gap(space.lg + space.xs)
+            .gap(space.xxl)
             .justify_end()
             .rounded_t(radius)
             .bg(theme.background)
@@ -948,10 +961,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn only_a_system_that_says_no_is_said_to_block_notifications(cx: &mut gpui_kit::TestAppContext) {
-        assert_eq!(
-            [None, Some(true), Some(false)].map(blocked),
-            [false, false, true]
-        );
+        assert_eq!([None, Some(true), Some(false)].map(blocked), [false, false, true]);
         // A test runs outside an app bundle, so macOS says as little here as Linux and Windows do.
         let here = cx.update(|cx| desktop::allowed(cx)).await;
         assert!(!blocked(here));

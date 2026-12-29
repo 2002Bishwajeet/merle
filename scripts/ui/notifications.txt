@@ -106,11 +106,14 @@ click pause-notifications
 expect-label paused-until Paused until Tomorrow, 08:00
 click notify-shows-only_that_mail_came
 drag quiet-from quiet-until
-expect-label quiet-from from 07:30
+expect-label quiet-from from 07:00
+# A setting that saves goes back to the theme it has kept.
+appearance dark
 wait 300
 screenshot notifications-page-short-paused-dark.png
 key left 22
-expect-label quiet-from from 20:30
+expect-label quiet-from from 20:00
+appearance dark
 scroll settings-view/Notifications 900
 wait 300
 click icon-number
@@ -137,6 +140,7 @@ resize 900x700
 key ctrl-,
 click settings/Notifications
 wait-idle
+appearance dark
 wait 300
 screenshot notifications-page-900x700-dark.png
 appearance light

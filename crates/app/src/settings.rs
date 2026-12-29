@@ -2427,7 +2427,8 @@ mod tests {
         opened.click("open-system-settings", cx);
         let url = cx.opened_url().expect("the system's settings open");
         assert!(
-            url.starts_with("x-apple.systempreferences:") && url.ends_with("?id=io.github.2002bishwajeet.merle"),
+            url.starts_with("x-apple.systempreferences:")
+                && url.ends_with("?id=io.github.2002bishwajeet.merle"),
             "{url}"
         );
     }
