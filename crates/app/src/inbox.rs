@@ -3723,7 +3723,11 @@ impl Inbox {
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
                 this.compose_events.clear();
-                this.list.update(cx, |list, cx| list.focus(window, cx));
+                if this.one_pane && this.reading {
+                    this.reader.focus_handle(cx).focus(window, cx);
+                } else {
+                    this.list.update(cx, |list, cx| list.focus(window, cx));
+                }
                 cx.notify();
             }),
         ];
@@ -4280,8 +4284,10 @@ impl Inbox {
             .collapsed(compact)
             .render("settings-menu", window, cx)
             .into_any_element();
+        // The list keeps its groups' heights while its width stays, so each rem has its own.
+        let key = SharedString::from(format!("folders/{compact}/{}", window.rem_size()));
         let folders = window
-            .use_keyed_state(("folders", usize::from(compact)), cx, |window, _| {
+            .use_keyed_state(key, cx, |window, _| {
                 let overdraw = window.viewport_size().height;
                 gpui_kit::ListState::new(groups.len(), ListAlignment::Top, overdraw).measure_all()
             })
@@ -5470,10 +5476,15 @@ impl Inbox {
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
     /// rules, down to their icons beside a list in a window narrower than
-    /// [`theme::toolbar_labels_from`].
+    /// [`theme::toolbar_labels_from`], and in one pane narrower than
+    /// [`theme::one_pane_toolbar_labels_from`].
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = !self.shows_draft(cx);
-        let narrow = window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
+        let labels_from = match self.one_pane {
+            true => theme::one_pane_toolbar_labels_from(),
+            false => theme::toolbar_labels_from(),
+        };
+        let icon_only = window.viewport_size().width < labels_from.to_pixels(window.rem_size());
         let back = (self.one_pane && self.reading).then(|| {
             let list = self.list_title(cx);
             ToolbarButton::new(
@@ -5485,7 +5496,7 @@ impl Inbox {
             )
         });
         let buttons = match on_threads {
-            true => self.toolbar_buttons(narrow && !self.one_pane, cx),
+            true => self.toolbar_buttons(icon_only, cx),
             false => Vec::new(),
         };
         let space = cx.theme().spacing_tokens();

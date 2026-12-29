@@ -35,6 +35,7 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light, dark or dusk
+//! text-size largest   set the text size (smaller, default, larger, large or largest)
 //! language en-XA      show the app in that language (en-XA is the made-up one that finds untranslated texts)
 //! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
 //! other-keys 210      keep keys and certificates for that many people who wrote to the last demo account, one of whom sent a new key
@@ -68,7 +69,7 @@ use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
 use engine::{
     Acceptance, Address, Appearance, Envelope, Flags, MailKey, MailboxRole, MessageSummary, Settings,
-    SyncEvent, Uid,
+    SyncEvent, TextSize, Uid,
 };
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
@@ -304,6 +305,7 @@ enum Command {
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(Appearance),
+    TextSize(TextSize),
     Language(&'static str),
     OwnKey(OwnKey),
     OtherKeys(u32),
@@ -570,6 +572,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         },
+        "text-size" => Command::TextSize(
+            TextSize::from_key(argument)
+                .ok_or_else(|| format!("text-size: expected a size's key, got {argument:?}"))?,
+        ),
         "language" => match LANGUAGES.iter().find(|language| language.tag == argument) {
             Some(language) => Command::Language(language.tag),
             None => return Err(format!("language: Merle has no texts in {argument:?}")),
@@ -1295,17 +1301,9 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
+            Command::TextSize(size) => self.change_settings(|settings| settings.text_size = size),
             Command::Language(tag) => {
-                let mail = self.mail.clone();
-                self.cx
-                    .update(|cx| {
-                        mail.update(cx, |mail, cx| {
-                            mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
-                        })
-                    })
-                    .map_err(|error| error.to_string())?;
-                self.cx.run_until_parked();
-                Ok(String::new())
+                self.change_settings(|settings| settings.language = Some(tag.to_owned()))
             }
             Command::OwnKey(own) => {
                 let mail = self.mail.clone();
@@ -1362,6 +1360,15 @@ impl Driver {
                 ))
             }
         }
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<String, String> {
+        let mail = self.mail.clone();
+        self.cx
+            .update(|cx| mail.update(cx, |mail, cx| mail.change_settings(change, cx)))
+            .map_err(|error| error.to_string())?;
+        self.cx.run_until_parked();
+        Ok(String::new())
     }
 
     /// `spec`, with `row:N` as the message in that row of the list.

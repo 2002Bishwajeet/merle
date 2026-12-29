@@ -190,7 +190,8 @@ pub(crate) fn account_button(
             .icon(Icon::new(IconName::CircleUser))
             .hint(Hint::new(text!("accounts.title")), cx),
     };
-    button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+    button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+        let width = theme::accounts::menu_width().to_pixels(window.rem_size());
         let show = |card: &Card| {
             let (inbox, id) = (inbox.clone(), card.id);
             move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, cx: &mut App| {
@@ -200,8 +201,8 @@ pub(crate) fn account_button(
             }
         };
         let menu = menu
-            .min_w(theme::accounts::menu_width())
-            .max_w(theme::accounts::menu_width())
+            .min_w(width)
+            .max_w(width)
             .max_h(theme::accounts::menu_max_height())
             .scrollable(true);
         let menu = match head.clone() {

@@ -20,10 +20,11 @@ mod rules;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use engine::{AccountId, Appearance, Category, Density, Settings, UpdateChannel};
+use engine::{AccountId, Appearance, Category, Density, Settings, TextSize, UpdateChannel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::slider::SliderState;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
@@ -245,6 +246,9 @@ pub struct SettingsScreen {
     category_names: Vec<(Category, Entity<InputState>)>,
     /// The language the names were last written in.
     language: Option<String>,
+    text_size: Entity<SliderState>,
+    /// The text size the slider was last put at.
+    text_size_shown: TextSize,
     /// What About shows, while it does.
     about: Option<about::About>,
 }
@@ -298,7 +302,10 @@ impl SettingsScreen {
             .detach();
             category_names.push((category, input));
         }
+        let size = mail.read(cx).settings().text_size;
+        let text_size = Self::text_size_slider(size, window, cx);
         cx.observe_in(&mail, window, |this, mail, window, cx| {
+            this.show_text_size(window, cx);
             let settings = mail.read(cx).settings();
             if this.language != settings.language {
                 this.language.clone_from(&settings.language);
@@ -343,6 +350,8 @@ impl SettingsScreen {
             log: agents::Log::default(),
             connect: None,
             category_names,
+            text_size,
+            text_size_shown: size,
             about: None,
         };
         cx.observe(&screen.mail, |this, _, cx| this.follow_log(cx))
@@ -546,7 +555,7 @@ impl Render for SettingsScreen {
             .text_color(cx.theme().foreground);
         let groups = match self.area {
             Area::Accounts => self.accounts(window, cx),
-            Area::Appearance => self.appearance(cx),
+            Area::Appearance => self.appearance(window, cx),
             Area::Inbox => self.inbox(window, cx),
             Area::Rules => self.rules(cx),
             Area::Notifications => self.notifications(cx),
@@ -567,7 +576,11 @@ impl Render for SettingsScreen {
                     .id("settings-column")
                     .test_support()
                     .w_full()
-                    .max_w(theme::settings_width())
+                    // The mail window beside Appearance's choices is #673.
+                    .max_w(match self.area {
+                        Area::Appearance if !theme::one_pane(window) => theme::appearance_width(),
+                        _ => theme::settings_width(),
+                    })
                     .child(
                         div()
                             .pb(space.xl)
@@ -1630,7 +1643,7 @@ mod tests {
         let mut stamped = Vec::new();
         for (area, clicks) in [
             (Area::Appearance, &["density-compact"][..]),
-            (Area::Appearance, &["accent", "accent-green"]),
+            (Area::Appearance, &["accent-green"]),
             (Area::Inbox, &["category-on-social"]),
             (Area::Inbox, &["junk-filter-1"]),
             (Area::Notifications, &["notify-new-mail"]),
@@ -2459,11 +2472,13 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
-            crate::theme::show_largest_text(cx);
         });
         let mut kept = None;
         let opened = open_in_app(cx, |store| {
             one_account(store);
+            store
+                .change_settings(|settings| settings.text_size = TextSize::Largest)
+                .unwrap();
             kept = Some(keep(store, &mail_pgp::testing::TestKey::new(&[ADA]), true));
         })
         .await;
