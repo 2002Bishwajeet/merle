@@ -896,29 +896,207 @@ async fn the_rule_that_caught_a_message_can_be_asked_for() {
     );
 }
 
+/// A mail of a kind no rule knows: of [`OFFER`] or of [`THREAD`].
+fn of_kind(id: &str, text: &str) -> Vec<u8> {
+    raw(id, &format!("{id}@example.net"), "", text)
+}
+
+/// Delivers `count` mails like `text` and moves each to `category`: the messages.
+async fn teach(
+    server: &FakeServer,
+    store: &mut Store,
+    (kind, text, category): (&str, &str, Category),
+    count: usize,
+) -> Vec<MessageId> {
+    let mut moved = Vec::with_capacity(count);
+    for n in 0..count {
+        arrives(server, store, &of_kind(&format!("{kind}{n}"), text)).await;
+        moved.push(newest(store));
+        store.move_to_category(&moved[n..], category).unwrap();
+    }
+    store.file_due(ACCOUNT, 0).unwrap();
+    moved
+}
+
+/// In how many messages the model saw each word, by tab.
+fn learned(fixture: &common::Fixture) -> Vec<(Category, String, u32)> {
+    database(fixture)
+        .prepare(
+            "SELECT coalesce(built_in, 'own-' || id), token, seen FROM category_words JOIN category_tabs ON id = tab
+             WHERE seen > 0 ORDER BY tab, token",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            let key: String = row.get(0)?;
+            Ok((Category::from_key(&key).unwrap(), row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// How many messages the model learned from for `category`.
+fn lessons(fixture: &common::Fixture, category: Category) -> u32 {
+    let learned = learned(fixture);
+    let mut messages = learned
+        .iter()
+        .filter(|(tab, word, _)| *tab == category && word.is_empty());
+    messages.next().map_or(0, |&(_, _, seen)| seen)
+}
+
 #[tokio::test]
-async fn the_model_files_mail_like_what_was_moved_to_an_own_tab_while_that_learns() {
+async fn ten_messages_moved_to_an_own_tab_bring_it_the_eleventh_and_no_unlike_one() {
     let (server, mut fixture) = synced().await;
     let store = &mut fixture.store;
     let choir = store.add_tab("Choir").unwrap();
-    for (kind, text, category) in [("offer", OFFER, Category::Promotions), ("thread", THREAD, choir)] {
-        for n in 0..5 {
-            let mail = raw(&format!("{kind}{n}"), &format!("{kind}{n}@example.org"), "", text);
-            arrives(&server, store, &mail).await;
-            store.move_to_category(&[newest(store)], category).unwrap();
-        }
+    teach(&server, store, ("offer", OFFER, Category::Promotions), 5).await;
+    teach(&server, store, ("thread", THREAD, choir), 10).await;
+    let mut filed = Vec::new();
+    for (id, text) in [("a", THREAD), ("b", OFFER), ("c", "Lunch at noon with Zoe?")] {
+        filed.push(arrives(&server, store, &of_kind(id, text)).await);
     }
-    let like = |id: &str| raw(id, &format!("{id}@example.net"), "", THREAD);
-    let learned = arrives(&server, store, &like("a")).await;
+    assert_eq!(filed, [choir, Category::Promotions, Category::Primary]);
+}
+
+#[tokio::test]
+async fn a_tab_that_does_not_learn_neither_counts_nor_takes_mail_by_the_model() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    teach(&server, store, ("offer", OFFER, Category::Promotions), 5).await;
+    teach(&server, store, ("thread", THREAD, choir), 5).await;
+    let taken = arrives(&server, store, &of_kind("a", THREAD)).await;
     store
         .change_settings(|settings| settings.categories.learn(choir, false))
         .unwrap();
-    let off = arrives(&server, store, &like("b")).await;
-    store.move_to_category(&[newest(store)], choir).unwrap();
-    let after = arrives(&server, store, &like("c")).await;
-    let moved = categories(store)[12];
+    let before = learned(&fixture);
+    let store = &mut fixture.store;
+    let moved = teach(&server, store, ("more", THREAD, choir), 5).await;
+    let left = arrives(&server, store, &of_kind("b", THREAD)).await;
+    let stays = store.category(moved[0]).unwrap();
+    assert_eq!((taken, left, stays), (choir, Category::Primary, Some(choir)));
+    assert_eq!(learned(&fixture), before);
+}
+
+#[tokio::test]
+async fn the_rules_of_every_tab_come_before_the_model() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let bank = tab(store, "Bank", &[subject("statement")]);
+    let choir = store.add_tab("Choir").unwrap();
+    teach(&server, store, ("offer", OFFER, Category::Promotions), 5).await;
+    teach(&server, store, ("thread", THREAD, choir), 10).await;
+    let model = arrives(&server, store, &of_kind("a", THREAD)).await;
+    let own_rule = arrives(&server, store, &of_kind("statement", THREAD)).await;
+    let built_in_rule = arrives(&server, store, &raw("b", "ann@lists.example", LIST, THREAD)).await;
     assert_eq!(
-        (learned, off, after, moved),
-        (choir, Category::Primary, Category::Primary, choir)
+        (model, own_rule, built_in_rule),
+        (choir, bank, Category::Forums),
+        "the tab that learned is above both"
     );
+}
+
+#[tokio::test]
+async fn moving_mail_away_undoing_a_move_and_deleting_the_tab_take_back_what_was_learned() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    let band = store.add_tab("Band").unwrap();
+    let mail = teach(&server, store, ("thread", THREAD, choir), 2).await;
+    let of_two = learned(&fixture);
+
+    let store = &mut fixture.store;
+    let former = store.move_to_category(&mail[1..], band).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    let away = [choir, band].map(|tab| lessons(&fixture, tab));
+
+    fixture.store.undo_category_move(&former).unwrap();
+    fixture.store.file_due(ACCOUNT, 0).unwrap();
+    let undone = learned(&fixture);
+
+    fixture.store.delete_tab(choir).unwrap();
+    fixture.store.file_due(ACCOUNT, 0).unwrap();
+    assert_eq!(lessons(&fixture, choir), 0);
+    assert_eq!(away, [1, 1]);
+    assert_eq!(undone, of_two);
+    assert_eq!(learned(&fixture), []);
+}
+
+#[tokio::test]
+async fn a_tab_learns_from_the_last_50_messages_moved_there() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let choir = store.add_tab("Choir").unwrap();
+    let first = teach(&server, store, ("offer", OFFER, choir), 1).await[0];
+    let mail: Vec<_> = (100..200).map(|uid| common::message(uid, "Rehearsal")).collect();
+    let inbox = mailbox(store, "INBOX").0;
+    let ids = store.add_messages(inbox, &mail).unwrap();
+    store.move_to_category(&ids[..49], choir).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    let seen = |fixture: &common::Fixture| {
+        let offers = learned(fixture)
+            .into_iter()
+            .filter(|(_, word, _)| word == "shoes");
+        let offers: Vec<_> = offers.map(|(tab, _, seen)| (tab, seen)).collect();
+        (offers, [choir, Category::Social].map(|tab| lessons(fixture, tab)))
+    };
+    let full = seen(&fixture);
+
+    let store = &mut fixture.store;
+    store.move_to_category(&ids[49..], choir).unwrap();
+    store.move_to_category(&[first], Category::Social).unwrap();
+    store.file_due(ACCOUNT, 0).unwrap();
+    assert_eq!(full, (vec![(choir, 1)], [50, 0]));
+    assert_eq!(
+        seen(&fixture),
+        (vec![(Category::Social, 1)], [50, 1]),
+        "a lesson pushed out as its message moves away is taken back once"
+    );
+}
+
+/// Mails of 250 words each, the common ones in most of them. Only the newest of each round have a
+/// body, more than the model reads: parsing 50,000 would take the test a minute.
+#[test]
+fn ten_tabs_and_50_000_moved_messages_add_less_than_5_mb() {
+    const ROUND: usize = 25_000;
+    let mut fixture = open();
+    let mut random = 7_u32;
+    let mut text = |tab: usize| -> String {
+        let mut words = String::new();
+        for _ in 0..250 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let rank = (f64::from(random) / f64::from(u32::MAX)).powi(3) * 20_000.0;
+            let tab = if rank < 500.0 { 0 } else { tab };
+            words.push_str(&format!("w{}{tab} ", rank.floor()));
+        }
+        words
+    };
+    let mail: Vec<_> = (1..=50_000).map(|n| common::message(n, "Hello")).collect();
+    let store = &mut fixture.store;
+    let ids = store.add_messages(fixture.inbox, &mail).unwrap();
+    for round in ids.chunks(ROUND) {
+        for (n, &id) in round.iter().enumerate().skip(ROUND - 1_000) {
+            let body = raw(&id.0.to_string(), "bob@example.com", "", &text(n % 10));
+            store.save_body(id, &body).unwrap();
+        }
+    }
+    let tabs: Vec<_> = (0..10)
+        .map(|n| store.add_tab(&format!("Tab {n}")).unwrap())
+        .collect();
+    let database = database(&fixture);
+    let size = || -> i64 {
+        let bytes = "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size";
+        database.query_row(bytes, [], |row| row.get(0)).unwrap()
+    };
+    let before = size();
+    for round in ids.chunks(ROUND) {
+        for (n, &tab) in tabs.iter().enumerate() {
+            let moved: Vec<_> = round.iter().skip(n).step_by(10).copied().collect();
+            fixture.store.move_to_category(&moved, tab).unwrap();
+        }
+        fixture.store.file_due(ACCOUNT, 0).unwrap();
+    }
+    let grown = size() - before;
+    assert_eq!(lessons(&fixture, tabs[9]), 50);
+    assert!(grown < 5_000_000, "{grown} bytes");
 }

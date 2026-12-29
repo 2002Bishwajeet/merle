@@ -1,6 +1,5 @@
 //! The category each message in an Inbox is filed under (#175), and what the user moved where.
 
-use std::collections::HashMap;
 use std::iter::{once, repeat};
 
 use engine::{
@@ -21,21 +20,11 @@ use crate::{Result, Store};
 
 const LESSONS: Lessons = Lessons {
     marks: "category_marks",
-    counter: |mark| Category::from_key(mark).map(counter),
+    counter: |mark| Category::from_key(mark).map(|category| Counter::Tab(tabs::id(category))),
     learns: |conn, mark| Ok(tabs::learns(conn, mark)?.unwrap_or(false)),
     tokens: category_tokens,
+    newest: Some(50),
 };
-
-fn counter(category: Category) -> Counter {
-    Counter::Column(match category {
-        Category::Primary => "in_primary",
-        Category::Updates => "in_updates",
-        Category::Promotions => "in_promotions",
-        Category::Social => "in_social",
-        Category::Forums => "in_forums",
-        Category::Own(tab) => return Counter::Tab(tab),
-    })
-}
 
 /// Holds for the messages `m` the user moved to a category.
 const MOVED: &str =
@@ -514,42 +503,34 @@ fn learned(
     tokens: &[String],
 ) -> Result<Vec<Vec<u32>>> {
     const AT_ONCE: usize = 100;
-    let at = |wanted| categories.iter().position(|&category| category == wanted);
+    let tabs: Vec<u32> = categories.iter().map(|&category| tabs::id(category)).collect();
     let some = ["?"; AT_ONCE].join(", ");
-    let mut built_in = conn.prepare_cached(&format!(
-        "SELECT token, in_primary, in_updates, in_promotions, in_social, in_forums FROM junk_tokens
-         WHERE account_id = ? AND token IN ({some})"
+    let mut words = conn.prepare_cached(&format!(
+        "SELECT token, tab, seen FROM category_words WHERE account_id = ? AND token IN ({some}) ORDER BY token"
     ))?;
-    let mut own = conn.prepare_cached(&format!(
-        "SELECT token, tab, seen FROM category_words WHERE account_id = ? AND token IN ({some})"
-    ))?;
-    let have_own = categories
-        .iter()
-        .any(|category| matches!(category, Category::Own(_)));
-    let mut learned: HashMap<String, Vec<u32>> = HashMap::with_capacity(tokens.len());
-    let mut count = |token: String, category: Category, seen: u32| {
-        if let Some(at) = at(category) {
-            learned.entry(token).or_insert_with(|| vec![0; categories.len()])[at] = seen;
-        }
-    };
+    let mut learned: Vec<Vec<u32>> = Vec::with_capacity(tokens.len());
     for tokens in tokens.chunks(AT_ONCE) {
         let tokens = tokens.iter().map(|token| token as &dyn ToSql);
         let filled = tokens.chain(repeat(&Null as &dyn ToSql)).take(AT_ONCE);
-        let asked: Vec<&dyn ToSql> = once(&account.0 as &dyn ToSql).chain(filled).collect();
-        let mut rows = built_in.query(params_from_iter(&asked))?;
+        let asked = once(&account.0 as &dyn ToSql).chain(filled);
+        let mut rows = words.query(params_from_iter(asked))?;
+        let mut last = None;
         while let Some(row) = rows.next()? {
-            for (column, category) in (1..).zip(Category::BUILT_IN) {
-                count(row.get(0)?, category, row.get(column)?);
+            let tab: u32 = row.get(1)?;
+            let Some(at) = tabs.iter().position(|&wanted| wanted == tab) else {
+                continue;
+            };
+            let token = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            if last.as_deref() != Some(token) {
+                last = Some(token.to_owned());
+                learned.push(vec![0; tabs.len()]);
             }
-        }
-        if have_own {
-            let mut rows = own.query(params_from_iter(&asked))?;
-            while let Some(row) = rows.next()? {
-                count(row.get(0)?, Category::Own(row.get(1)?), row.get(2)?);
+            if let Some(seen) = learned.last_mut() {
+                seen[at] = row.get(2)?;
             }
         }
     }
-    Ok(learned.into_values().collect())
+    Ok(learned)
 }
 
 fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
@@ -593,6 +574,9 @@ fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
     use engine::testing::FakeServer;
     use engine::{
         Account, Identities, Identity, ImapSession as _, Protocol, SmtpServer, TlsMode, file_lacking,
@@ -601,6 +585,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::tests::{migrations_before, old_profile};
     use crate::{KeySource, TestKey};
 
     const ACCOUNT: AccountId = AccountId(1);
@@ -795,5 +780,129 @@ mod tests {
             round(&store) > before,
             "a step of the Inbox filed again starts over"
         );
+    }
+
+    /// As [`learned`] was when each of the five had a column (#175).
+    fn learned_by_column(conn: &Connection, account: AccountId, tokens: &[String]) -> Vec<Vec<u32>> {
+        let some = ["?"; 100].join(", ");
+        let mut words = conn
+            .prepare_cached(&format!(
+                "SELECT token, in_primary, in_updates, in_promotions, in_social, in_forums FROM by_column
+                 WHERE account_id = ? AND token IN ({some})"
+            ))
+            .unwrap();
+        let mut learned: HashMap<String, Vec<u32>> = HashMap::new();
+        for tokens in tokens.chunks(100) {
+            let tokens = tokens.iter().map(|token| token as &dyn ToSql);
+            let filled = tokens.chain(repeat(&Null as &dyn ToSql)).take(100);
+            let asked = once(&account.0 as &dyn ToSql).chain(filled);
+            let mut rows = words.query(params_from_iter(asked)).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for at in 0..5 {
+                    let seen = learned.entry(row.get(0).unwrap()).or_insert_with(|| vec![0; 5]);
+                    seen[at] = row.get(at + 1).unwrap();
+                }
+            }
+        }
+        learned.into_values().collect()
+    }
+
+    /// Only the lookup of a message's words changed, so its cost is held against that of all of filing.
+    #[tokio::test]
+    async fn perf_filing_by_a_row_per_tab_takes_a_tenth_longer_than_by_a_column_at_most() {
+        let (_dir, mut store, _server) = upgraded().await;
+        let words: Vec<String> = (0..300).map(|n| format!("word{n}")).collect();
+        let raw = format!("From: <bob@example.com>\r\n\r\n{}", words.join(" "));
+        store.save_body(MessageId(1), raw.as_bytes()).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "UPDATE messages SET header_marks = 0;
+                 WITH RECURSIVE n (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n LIMIT 5000)
+                 INSERT INTO category_words (account_id, token, tab, seen)
+                     SELECT 1, 'word' || n, id, 1 + (n + id) % 7 FROM n JOIN category_tabs
+                     UNION ALL SELECT 1, '', id, 20 FROM category_tabs;
+                 CREATE TABLE by_column (account_id, token, junk, good, in_primary, in_updates, in_promotions,
+                     in_social, in_forums, PRIMARY KEY (account_id, token)) WITHOUT ROWID;
+                 INSERT INTO by_column SELECT account_id, token, 0, 0, max(seen) FILTER (WHERE tab = 1),
+                     max(seen) FILTER (WHERE tab = 2), max(seen) FILTER (WHERE tab = 3),
+                     max(seen) FILTER (WHERE tab = 4), max(seen) FILTER (WHERE tab = 5)
+                     FROM category_words GROUP BY token;",
+            )
+            .unwrap();
+        let tabs = Tabs::of(&store.conn).unwrap();
+        let (conn, five) = (&store.conn, &Category::BUILT_IN);
+        let filing = median(|| judge(conn, &tabs, MessageId(1), None).unwrap());
+        let by_tab = median(|| learned(conn, ACCOUNT, five, &words).unwrap());
+        let by_column = median(|| learned_by_column(conn, ACCOUNT, &words));
+        println!("filing {filing:?}, of that the words {by_tab:?}, by column {by_column:?}");
+        assert!(
+            by_tab < by_column + filing / 10,
+            "{by_tab:?}, {by_column:?} of {filing:?}"
+        );
+    }
+
+    fn median<T>(mut run: impl FnMut() -> T) -> Duration {
+        let mut times: Vec<Duration> = (0..51)
+            .map(|_| {
+                let start = Instant::now();
+                std::hint::black_box(run());
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    }
+
+    #[test]
+    fn the_words_of_each_built_in_tab_are_counted_under_its_row() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        for category in Category::BUILT_IN {
+            let sql = "SELECT id FROM category_tabs WHERE built_in = ?1";
+            let id: u32 = store
+                .conn
+                .query_row(sql, [category.key()], |row| row.get(0))
+                .unwrap();
+            assert_eq!(tabs::id(category), id, "{category:?}");
+        }
+    }
+
+    #[test]
+    fn a_store_from_before_words_were_kept_per_tab_keeps_what_the_model_and_the_junk_filter_learned() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let old = old_profile(&path, migrations_before("own_tab_words"));
+        old.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO category_tabs (id, place, name) VALUES (6, 1, 'Choir');
+             INSERT INTO category_words (account_id, token, tab, seen) VALUES (1, '', 6, 4), (1, 'sale', 6, 1);
+             INSERT INTO junk_tokens
+                 (account_id, token, junk, good, in_primary, in_updates, in_promotions, in_social, in_forums)
+             VALUES (1, '', 9, 8, 1, 2, 3, 4, 5), (1, 'sale', 7, 0, 0, 0, 3, 0, 0), (1, 'patch', 0, 0, 0, 0, 0, 0, 5);",
+        )
+        .unwrap();
+        drop(old);
+        let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        let categories = [&Category::BUILT_IN[..], &[Category::Own(6)]].concat();
+        let words = [MESSAGES, "sale", "patch"];
+        let of_tabs = words.map(|word| {
+            learned(&store.conn, ACCOUNT, &categories, &[word.to_owned()])
+                .unwrap()
+                .concat()
+        });
+        let junk: Vec<(String, u32, u32)> = store
+            .conn
+            .prepare("SELECT token, junk, good FROM junk_tokens ORDER BY token")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            of_tabs,
+            [[1, 2, 3, 4, 5, 4], [0, 0, 3, 0, 0, 1], [0, 0, 0, 0, 5, 0]]
+        );
+        assert_eq!(junk, [(String::new(), 9, 8), ("sale".into(), 7, 0)]);
     }
 }
