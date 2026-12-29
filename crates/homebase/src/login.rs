@@ -12,10 +12,10 @@ use base64::engine::general_purpose::STANDARD;
 use engine::Secret;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use ureq::Body;
 use ureq::config::ConfigBuilder;
 use ureq::http::Response;
 use ureq::typestate::AgentScope;
+use ureq::{Body, RequestBuilder};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -90,17 +90,15 @@ impl Login {
         format!("https://{}{path}", self.identity)
     }
 
-    fn bearer(&self) -> Zeroizing<String> {
-        Zeroizing::new(format!("Bearer {}", self.token.expose()))
+    fn authorized<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        let bearer = Zeroizing::new(format!("Bearer {}", self.token.expose()));
+        request.header("Authorization", bearer.as_str())
     }
 
     /// The identity's answer at `path`. `what` says in an error what it was asked to do.
     pub(crate) fn get<T: DeserializeOwned>(&self, path: &str, what: &str) -> Result<T> {
-        let request = self.agent.get(self.url(path));
-        self.opened(
-            request.header("Authorization", self.bearer().as_str()).call(),
-            what,
-        )
+        let request = self.authorized(self.agent.get(self.url(path)));
+        self.opened(request.call(), what)
     }
 
     pub(crate) fn post<T: DeserializeOwned>(
@@ -110,8 +108,7 @@ impl Login {
         what: &str,
     ) -> Result<T> {
         let sealed = Envelope::seal(&self.shared_secret, &Zeroizing::new(json(body)?))?;
-        let request = self.agent.post(self.url(path));
-        let request = request.header("Authorization", self.bearer().as_str());
+        let request = self.authorized(self.agent.post(self.url(path)));
         self.opened(
             request.content_type("application/json").send(json(&sealed)?),
             what,
@@ -136,15 +133,13 @@ impl Login {
             format!("\r\n--{boundary}--\r\n").as_bytes(),
         ]
         .concat();
-        let request = self.agent.post(self.url(path));
-        let request = request.header("Authorization", self.bearer().as_str());
+        let request = self.authorized(self.agent.post(self.url(path)));
         let kind = format!("multipart/form-data; boundary={boundary}");
         succeeded(request.content_type(kind).send(form), what).map(drop)
     }
 
     pub(crate) fn delete(&self, path: &str, what: &str) -> Result<()> {
-        let request = self.agent.delete(self.url(path));
-        let request = request.header("Authorization", self.bearer().as_str());
+        let request = self.authorized(self.agent.delete(self.url(path)));
         succeeded(request.call(), what).map(drop)
     }
 

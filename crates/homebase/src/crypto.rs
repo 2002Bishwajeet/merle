@@ -76,7 +76,6 @@ impl Exchange {
     pub(crate) fn new() -> Result<Exchange> {
         loop {
             let scalar = Zeroizing::new(random::<COORDINATE>()?);
-            // Almost every value is a valid scalar.
             if let Ok(secret) = SecretKey::from_slice(&*scalar) {
                 return Ok(Exchange(secret));
             }
@@ -86,7 +85,6 @@ impl Exchange {
     /// The public key as a sign-in sends it: a JWK, base64url as a whole.
     pub(crate) fn public_jwk_base64url(&self) -> String {
         let point = self.0.public_key().to_sec1_point(false);
-        // 0x04 | x | y.
         let (x, y) = point.as_bytes()[1..].split_at(COORDINATE);
         let (x, y) = (URL_SAFE_NO_PAD.encode(x), URL_SAFE_NO_PAD.encode(y));
         URL_SAFE_NO_PAD.encode(format!(r#"{{"kty":"EC","crv":"P-384","x":"{x}","y":"{y}"}}"#))
