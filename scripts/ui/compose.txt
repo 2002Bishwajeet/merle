@@ -100,9 +100,11 @@ screenshot compose-15-large-900x700-dark.png
 appearance light
 screenshot compose-15-large-900x700-light.png
 key escape
-# The panel follows a window made smaller, down to about 560 px: the bar with its word and the
-# saved time (#682).
+# The narrowest the panel gets, about 560 px: the bar with its word and the saved time (#682). The
+# driver's resize opens a new window, so the panel is opened again there.
 resize 626x700
+wait-idle
+key c
 wait-idle
 expect compose-panel
 type grace

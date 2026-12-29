@@ -30,8 +30,7 @@ screenshot narrow-panel-900x700-light.png
 key f6
 key space
 key f6
-type grace
-key escape
+click compose-close
 wait-idle
 expect-gone compose-panel
 click back

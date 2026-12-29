@@ -2062,8 +2062,7 @@ impl Render for Compose {
             .child(content);
         let pane = on_files(pane, cx);
         if self.floats() {
-            pane.focus_trap("compose-focus", &self.focus_handle)
-                .into_any_element()
+            pane.focus_trap("compose", &self.focus_handle).into_any_element()
         } else {
             pane.into_any_element()
         }
