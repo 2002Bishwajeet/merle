@@ -1,0 +1,21 @@
+# Progress on #28
+
+All units are done: benches, memory release points, scripts/bench/rss.sh, docs/BENCHMARKS.md with Merle's row.
+Thunderbird's row in the docs stays empty on purpose (decisions.tsv, plan).
+
+Next: read the result of the gate's CI run. The clippy run after merging origin/main passed.
+
+Fix stage: scripts/bench/rss.sh now fails when a reading was swapped out (new `scripts/rss.sh row`, tested by rss-test.sh).
+To run it on this laptop, give it a prebuilt driver build: MERLE=<path>. Its own release build doesn't fit the build slot's 3 GB;
+CI built and ran it as written (run 52436238579). An exit 1 with "swapped out in part" is the new check, when memory is short.
+
+Second fix stage: no code change. scripts/bench/rss.sh can't pass here while other lanes build (they page the idle app out, and the
+guard fails the run). It runs in full on CI instead: Actions run 52475754449, at 3ac6a136, whose workflow change is already reverted.
+Green: the script exits 0 with the row step; compare its row with the one in docs/BENCHMARKS.md (130 MB PSS). Nothing else is left.
+
+Third fix stage: no code change. Run 52475754449 was the one-off benchmark run, not a gate run: its workflow had only the ui job, so
+no contract. Its result: 130 MB PSS, the same as docs/BENCHMARKS.md. The gate's run for HEAD is 52475984119. Don't push another
+one-off workflow run for this issue: nothing is left to measure.
+
+Second attempt: scripts/bench/rss.sh starts from any directory now, with a test (`scripts/rss-test.sh bench`). Nothing else is open;
+only the CI result of the gate is left to read.
