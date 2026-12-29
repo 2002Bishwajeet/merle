@@ -4393,8 +4393,9 @@ impl Inbox {
     }
 
     /// The menu behind the list header's `⋯`: how rows are drawn, and what acts on all of them.
-    fn render_list_options(&self, tabs: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_list_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let inbox = cx.weak_entity();
+        let tabs = matches!(self.listing, Listing::Place(place, _) if self.has_tabs(place));
         Button::new("list-options")
             .ghost()
             .size(theme::control_height())
@@ -4443,10 +4444,7 @@ impl Inbox {
         let list = self.list.read(cx);
         let (rows, marked) = (list.delegate().len(), list.delegate().any_checked());
         let scrolled = rows > 0 && list.scroll_handle().base_handle().offset().y < Pixels::ZERO;
-        let tabs = match self.listing {
-            Listing::Place(place, _) => Some(self.has_tabs(place)),
-            _ => None,
-        };
+        let in_mailbox = matches!(self.listing, Listing::Place(..));
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let actions: Vec<AnyElement> = if marked {
@@ -4477,7 +4475,7 @@ impl Inbox {
                 .disabled_because((rows == 0).then_some("Trash is empty"))
                 .into_any_element()
             });
-            let options = tabs.map(|tabs| self.render_list_options(tabs, cx).into_any_element());
+            let options = in_mailbox.then(|| self.render_list_options(cx).into_any_element());
             empty_trash.into_iter().chain(options).collect()
         };
         let theme = cx.theme();
