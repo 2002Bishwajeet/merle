@@ -59,11 +59,12 @@ impl TabLabel {
     /// Takes the room the name needs while its tab is shown, so no tab moves when another is.
     fn new(category: Category, name: SharedString, window: &Window) -> Self {
         let whole = label_width(name.clone(), FontWeight::SEMIBOLD, window);
-        let widest = theme::category_tab_max_width().to_pixels(window.rem_size());
+        let rem_size = window.rem_size();
+        let widest = theme::category_tab_max_width().to_pixels(rem_size);
         Self {
             category,
             name,
-            width: whole.min(widest) + theme::tab_padding() * 2.,
+            width: whole.min(widest) + theme::tab_padding().to_pixels(rem_size) * 2.,
             cut: whole > widest,
         }
     }
@@ -81,14 +82,16 @@ fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixel
 /// The width of "n more" for some of `tabs` tabs.
 fn more_width(tabs: usize, space: Pixels, window: &Window) -> Pixels {
     let widest = plural!("tabs.more", tabs).replace(|c: char| c.is_ascii_digit(), "0");
-    let arrow = theme::tab_arrow_size().to_pixels(window.rem_size());
-    label_width(widest.into(), FontWeight::MEDIUM, window) + space + arrow + theme::tab_padding() * 2.
+    let rem_size = window.rem_size();
+    let arrow = theme::tab_arrow_size().to_pixels(rem_size);
+    let padding = theme::tab_padding().to_pixels(rem_size);
+    label_width(widest.into(), FontWeight::MEDIUM, window) + space + arrow + padding * 2.
 }
 
 /// The room for tabs and "n more" in a list column `column` wide, before the button that adds a tab.
 fn room(column: Pixels, rem_size: Pixels) -> Pixels {
-    column + theme::tab_padding()
-        - theme::list_text_inset()
+    column + theme::tab_padding().to_pixels(rem_size)
+        - theme::list_text_inset().to_pixels(rem_size)
         - theme::control_height().to_pixels(rem_size)
         - theme::list_gutter()
 }

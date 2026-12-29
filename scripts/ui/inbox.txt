@@ -52,6 +52,7 @@ appearance dark
 screenshot inbox-tooltip-dark.png
 key ctrl-,
 click settings/Appearance
+scroll settings-view/Appearance 900
 click show-keys
 key escape
 wait-idle
@@ -78,6 +79,7 @@ wait-idle
 wait 6000
 key ctrl-,
 click settings/Appearance
+scroll settings-view/Appearance 900
 click show-keys
 click density-compact
 key escape

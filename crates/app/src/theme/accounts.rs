@@ -26,8 +26,8 @@ pub fn trouble_dot_inset() -> Pixels {
     px(2.)
 }
 
-pub fn menu_width() -> Pixels {
-    px(320.)
+pub fn menu_width() -> Rems {
+    rems(320. / REM_SIZE)
 }
 
 /// How tall the menu grows before it scrolls: eight accounts.

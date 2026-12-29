@@ -1,0 +1,39 @@
+# The first launch's last steps at the largest text and 900x700 (#672), against the local mail
+# fixture: Seal your letters, the key ready and Getting your mail. text-size.txt draws the steps
+# before them.
+text-size largest
+resize 900x700
+appearance light
+key enter
+wait-idle
+type alice@rust-mail.test
+key enter
+wait-idle
+expect setup-sign-in
+click setup-host
+type 127.0.0.1
+click setup-port
+key ctrl-a
+type 31993
+scroll onboarding-scroll 600
+wait 300
+click setup-password
+type alice-fixture-pw
+key enter
+wait-idle 60000
+expect seal
+wait 600
+screenshot largest-19-seal.png
+click seal-go
+wait 600
+expect seal-ready
+screenshot largest-20-seal-ready.png
+click seal-continue
+wait-idle 60000
+wait 600
+expect first-sync
+screenshot largest-21-first-sync.png
+progress INBOX 3120 5040
+wait 500
+screenshot largest-22-first-sync-mid.png
+synced

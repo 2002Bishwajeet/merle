@@ -3017,6 +3017,7 @@ async fn show_keys_on_buttons_changes_the_open_window_at_once(cx: &mut TestAppCo
         (kept, texts_in(cx, *window, "search").contains(&"/".to_owned()))
     };
     let before = state(cx);
+    scroll_appearance_to_end(cx, *window);
     click(cx, *window, "show-keys");
     let on = state(cx);
     click(cx, *window, "show-keys");
@@ -3345,4 +3346,254 @@ async fn sent_lists_who_each_message_went_to(cx: &mut TestAppContext) {
     let row = find_in(cx, *window, ("message", id)).expect("the sent message is listed");
     let label = row.label().unwrap().to_owned();
     assert!(label.contains("Grace Hopper"), "{label}");
+}
+
+/// Appearance's last choices stand under the fold at the usual window size.
+fn scroll_appearance_to_end(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+        window.scroll("settings-view/Appearance", down, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+fn kept_settings(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> engine::Settings {
+    cx.update(|cx| inbox.read(cx).mail().read(cx).store().settings().unwrap())
+}
+
+#[gpui_kit::test]
+async fn the_theme_and_row_tiles_are_chosen_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let themes = ["system", "light", "dark", "dusk"].map(|key| format!("appearance-{key}"));
+    let checked = |cx: &mut TestAppContext, ids: &[String]| -> Vec<bool> {
+        ids.iter()
+            .map(|id| {
+                let found = find_in(cx, *window, ElementId::Name(id.clone().into()));
+                found.and_then(|tile| tile.checked()) == Some(true)
+            })
+            .collect()
+    };
+    click(cx, *window, "appearance-light");
+    let mut chosen = Vec::new();
+    for key in ["right", "down", "up"] {
+        press(cx, *window, key);
+        settle(cx, *window);
+        chosen.push((kept_settings(cx, inbox).appearance, checked(cx, &themes)));
+    }
+    assert_eq!(
+        chosen,
+        [
+            (engine::Appearance::Dark, vec![false, false, true, false]),
+            (engine::Appearance::Dusk, vec![false, false, false, true]),
+            (engine::Appearance::Dark, vec![false, false, true, false]),
+        ]
+    );
+    let densities = ["comfortable", "compact"].map(|key| format!("density-{key}"));
+    click(cx, *window, "density-comfortable");
+    press(cx, *window, "right");
+    settle(cx, *window);
+    assert_eq!(
+        (kept_settings(cx, inbox).density, checked(cx, &densities)),
+        (Density::Compact, vec![false, true])
+    );
+}
+
+/// The widths and heights the text size scales: the list, a message's row and the plain text.
+fn sizes_in_the_mail(cx: &mut TestAppContext, window: AnyWindowHandle) -> [f32; 2] {
+    [
+        f32::from(bounds_of(cx, window, "list-column").size.width),
+        cx.update_window(window, |_, window, _| {
+            f32::from(window.find(("text-piece", 0usize)).bounds().size.height)
+        })
+        .unwrap(),
+    ]
+}
+
+#[gpui_kit::test]
+async fn the_text_size_changes_every_view_at_once_and_is_kept(cx: &mut TestAppContext) {
+    let mut added = Vec::new();
+    let opened = open_with(cx, |store| {
+        added = seed_with(
+            store,
+            vec![(
+                100,
+                envelope("Plain", SystemTime::now() + Duration::from_secs(60)),
+            )],
+        );
+        store
+            .save_body(
+                added[0],
+                b"Content-Type: text/plain\r\n\r\nA line of the message\r\n",
+            )
+            .unwrap();
+    })
+    .await;
+    let window = opened.window;
+    let grown = |from: f32, to: f32| (to / from - 1.25).abs() < 0.04;
+    press(cx, window, "enter");
+    settle(cx, window);
+    let before = sizes_in_the_mail(cx, window);
+
+    press(cx, window, "ctrl-,");
+    click_area(cx, window, "Appearance");
+    let tile = |cx: &mut TestAppContext| f32::from(bounds_of(cx, window, "density-compact").size.height);
+    let tile_before = tile(cx);
+    click(cx, window, "text-size");
+    press(cx, window, "end");
+    settle(cx, window);
+    assert_eq!(
+        kept_settings(cx, &opened.inbox).text_size,
+        engine::TextSize::Largest
+    );
+    assert!(
+        grown(tile_before, tile(cx)),
+        "Settings: {tile_before} to {}",
+        tile(cx)
+    );
+    press(cx, window, "escape");
+    settle(cx, window);
+    let after = sizes_in_the_mail(cx, window);
+    assert!(
+        before.iter().zip(after).all(|(from, to)| grown(*from, to)),
+        "{before:?} to {after:?}"
+    );
+
+    // A restart: the same profile opens again, in an app that draws at the usual size until then.
+    cx.update(|cx| app::theme::apply(&engine::Settings::default(), cx));
+    // The first run still holds its profile, so the second opens a copy of what it left on disk.
+    let copy = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(opened.directory.path()).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if entry.file_type().unwrap().is_file() && !name.ends_with(".lock") && !name.ends_with("-shm") {
+            std::fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+        }
+    }
+    let profile = Profile::scratch(copy.path());
+    let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            app::theme::window_size(),
+        ))),
+        ..Default::default()
+    };
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| Inbox::new(mail, window, cx))
+        })
+    });
+    let (again, _) = opening.await.expect("open the inbox window again");
+    settle(cx, again);
+    let rem = cx.update_window(again, |_, window, _| window.rem_size()).unwrap();
+    assert_eq!(rem, px(20.));
+}
+
+#[gpui_kit::test]
+async fn the_text_size_slider_says_its_step_and_the_arrow_keys_move_it(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let said = |cx: &mut TestAppContext| {
+        let slider = cx
+            .update_window(*window, |_, window, _| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|node| {
+                        node.role() == Some(Role::Slider) && node.path().contains(&"text-size".into())
+                    })
+                    .and_then(|node| node.label().map(str::to_owned))
+            })
+            .unwrap();
+        (slider.unwrap_or_default(), kept_settings(cx, inbox).text_size)
+    };
+    let mut steps = vec![said(cx)];
+    // A click in the middle of the slider picks the third step and gives it the focus.
+    click(cx, *window, "text-size");
+    steps.push(said(cx));
+    for key in ["left", "right"] {
+        press(cx, *window, key);
+        settle(cx, *window);
+        steps.push(said(cx));
+    }
+    let step = |name: &str, size| (format!("Text size: {name}"), size);
+    assert_eq!(
+        steps,
+        [
+            step("Default", engine::TextSize::Default),
+            step("Larger", engine::TextSize::Larger),
+            step("Default", engine::TextSize::Default),
+            step("Larger", engine::TextSize::Larger),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn show_keys_on_buttons_is_the_setting_the_keys_are_shown_by(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let compose_names_its_key =
+        |cx: &mut TestAppContext| texts_in(cx, *window, "sidebar-compose").contains(&"C".to_owned());
+    let before = compose_names_its_key(cx);
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    scroll_appearance_to_end(cx, *window);
+    click(cx, *window, "show-keys");
+    let kept = kept_settings(cx, inbox).show_keys;
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    assert_eq!((before, kept, compose_names_its_key(cx)), (false, true, true));
+}
+
+#[gpui_kit::test]
+async fn closing_a_reply_in_a_narrow_window_leaves_the_windows_keys_working(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    press(cx, *window, "r");
+    settle(cx, *window);
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    press(cx, *window, "ctrl-,");
+    settle(cx, *window);
+    assert!(is_shown(cx, *window, "settings-title"));
+}
+
+#[gpui_kit::test]
+async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, GENERATED).unwrap();
+        store
+            .change_settings(|settings| settings.text_size = engine::TextSize::Largest)
+            .unwrap();
+    })
+    .await;
+    resize(cx, *window, 900., 700.);
+    // Each with its path, so that a failure says what reaches past.
+    let past = |cx: &mut TestAppContext| -> Vec<(Vec<ElementId>, Bounds<gpui_kit::Pixels>)> {
+        settle(cx, *window);
+        cx.update_window(*window, |_, window, _| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .map(|element| (element.path().to_vec(), element.bounds()))
+                .filter(|(_, bounds)| bounds.right() > px(900.5))
+                .collect()
+        })
+        .unwrap()
+    };
+    assert_eq!(past(cx), [], "the list");
+    press(cx, *window, "enter");
+    assert_eq!(past(cx), [], "the reader");
+    press(cx, *window, "r");
+    assert_eq!(past(cx), [], "compose");
+    press(cx, *window, "escape");
+    press(cx, *window, "ctrl-,");
+    for area in app::settings::Area::ALL.map(app::settings::Area::key) {
+        click_area(cx, *window, area);
+        assert_eq!(past(cx), [], "{area}");
+    }
 }
