@@ -14,8 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AccessibleAction, App, AppContext as _, Context, DevicePixels, Div, DragMoveEvent, Empty, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Orientation,
-    ParentElement as _, Pixels, RenderImage, RenderOnce, Role, SharedString, Size,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
+    Orientation, ParentElement as _, Pixels, RenderImage, RenderOnce, Role, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window, div, img,
     prelude::FluentBuilder as _, relative, size,
 };
@@ -150,6 +150,12 @@ fn clock(minute: u16) -> String {
     format::clock_time(Time::constant(at(minute / 60), at(minute % 60), 0, 0))
 }
 
+/// The colour of the band's edge and of its ends.
+fn accent(enabled: bool, cx: &App) -> Hsla {
+    let primary = cx.theme().primary;
+    if enabled { primary } else { primary.opacity(0.5) }
+}
+
 /// What a drag of an end of the band carries.
 struct Moving(End);
 
@@ -180,11 +186,8 @@ impl SettingsScreen {
     /// are paused.
     pub(super) fn notifications_title(&self, cx: &Context<Self>) -> Div {
         let paused = desktop::paused_until(cx);
-        let icon = match paused {
-            Some(_) => IconName::Bell,
-            None => IconName::BellOff,
-        };
         let pause = paused.is_none();
+        let icon = if pause { IconName::BellOff } else { IconName::Bell };
         let button = small_button(PAUSE, desktop::pause_label(!pause), cx)
             .icon(icon)
             .flex_none()
@@ -465,9 +468,9 @@ impl SettingsScreen {
             from = band.time(End::From),
             until = band.time(End::Until)
         );
-        let (ink, edge) = match enabled {
-            true => (theme.foreground, theme.primary),
-            false => (theme.muted_foreground, theme.primary.opacity(0.5)),
+        let ink = match enabled {
+            true => theme.foreground,
+            false => theme.muted_foreground,
         };
         let times = h_flex()
             .id("quiet-times")
@@ -513,7 +516,7 @@ impl SettingsScreen {
                     .justify_between()
                     .rounded(theme.radius)
                     .border_1()
-                    .border_color(edge)
+                    .border_color(accent(enabled, cx))
                     .bg(theme::selected_fill(theme))
                     .children(within)
                     .child(self.handle(End::From, band, enabled, window, cx))
@@ -608,10 +611,7 @@ impl SettingsScreen {
                     .w(bar.width)
                     .h(bar.height)
                     .rounded(theme.radius_full())
-                    .bg(match enabled {
-                        true => theme.primary,
-                        false => theme.primary.opacity(0.5),
-                    }),
+                    .bg(accent(enabled, cx)),
             )
             .a11y_disabled(!enabled)
     }

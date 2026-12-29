@@ -1082,11 +1082,12 @@ pub fn sample_icon() -> (Rems, Pixels) {
     (rems(16. / REM_SIZE), px(4.))
 }
 
-/// The notification on that desktop, and the avatar on it.
+/// The notification on that desktop.
 pub fn sample_notification_width() -> Rems {
     rems(316. / REM_SIZE)
 }
 
+/// The avatar on that notification.
 pub fn sample_avatar() -> Rems {
     rems(36. / REM_SIZE)
 }
