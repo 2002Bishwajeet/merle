@@ -5184,8 +5184,9 @@ pub(crate) mod tests {
             cx.update_window(window, |_, window, cx| {
                 let page = window.find(("page", 1u64)).bounds();
                 let line = page.center().y;
+                let inset = 1.;
                 window.drag(
-                    point(page.left() + px(1.), line),
+                    point(page.left() + px(inset), line),
                     point(page.left() + px(reach), line),
                     cx,
                 );

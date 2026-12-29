@@ -463,6 +463,12 @@ pub fn welcome_art_anchor(narrow: bool) -> (f32, f32) {
     (if narrow { 0.5 } else { 0.6 }, 1.)
 }
 
+/// How strongly the welcome's etching is inked: in full up to the usual text size, fainter as
+/// larger text runs further over the drawing, down to 0.4 at the largest.
+pub fn welcome_art_opacity(rem: Pixels) -> f32 {
+    (1. - (f32::from(rem) / REM_SIZE - 1.) * 2.4).clamp(0.4, 1.)
+}
+
 /// The height of onboarding's one primary button, a pill.
 pub fn onboarding_button_height() -> Pixels {
     px(48.)
@@ -793,6 +799,12 @@ pub fn remote_bar_height() -> Rems {
 /// their labels and keep their icons and tooltips.
 pub fn toolbar_labels_from() -> Rems {
     rems(1200. / REM_SIZE)
+}
+
+/// Below this window width, 768 px, the reader toolbar in one pane keeps only its icons too:
+/// its labels no longer fit.
+pub fn one_pane_toolbar_labels_from() -> Rems {
+    rems(768. / REM_SIZE)
 }
 
 /// The tallest each side of the open message its thread grows, three folded messages, before it
@@ -1141,6 +1153,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_welcome_etching_fades_only_under_larger_text() {
+        let inked = |scale: f32| welcome_art_opacity(px(REM_SIZE * scale));
+        assert_eq!((inked(0.93), inked(1.), inked(1.25)), (1., 1., 0.4));
+        assert!(inked(1.14) < inked(1.07));
     }
 
     #[test]

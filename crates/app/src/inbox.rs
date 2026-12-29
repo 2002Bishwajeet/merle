@@ -5416,10 +5416,15 @@ impl Inbox {
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
     /// rules, down to their icons beside a list in a window narrower than
-    /// [`theme::toolbar_labels_from`].
+    /// [`theme::toolbar_labels_from`], and in one pane narrower than
+    /// [`theme::one_pane_toolbar_labels_from`].
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = !self.shows_draft(cx);
-        let narrow = window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
+        let labels_from = match self.one_pane {
+            true => theme::one_pane_toolbar_labels_from(),
+            false => theme::toolbar_labels_from(),
+        };
+        let icon_only = window.viewport_size().width < labels_from.to_pixels(window.rem_size());
         let back = (self.one_pane && self.reading).then(|| {
             let list = self.list_title(cx);
             ToolbarButton::new(
@@ -5431,7 +5436,7 @@ impl Inbox {
             )
         });
         let buttons = match on_threads {
-            true => self.toolbar_buttons(narrow && !self.one_pane, cx),
+            true => self.toolbar_buttons(icon_only, cx),
             false => Vec::new(),
         };
         let space = cx.theme().spacing_tokens();
