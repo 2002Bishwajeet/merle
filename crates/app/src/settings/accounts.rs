@@ -577,7 +577,6 @@ fn seen_by(state: &AccountState, cx: &App) -> Div {
                 .items_start()
                 .gap(space.lg)
                 .child(sees("gravatar", text!("accounts.apps_ask_gravatar"), on_gravatar))
-                .child(sees("key", text!("accounts.people_with_key"), None))
                 .child(sees("others", text!("accounts.everyone_else"), None)),
         )
 }

@@ -191,8 +191,8 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 
 **Accounts** ([picture](design/settings-accounts.webp)). A 72 px row for each: a 40 px avatar, the name and address, when it was last updated. An account with trouble says what stops it and since when on a line of its own ("The server refused the password on Wednesday") with its fix as a small outline button (`Update password`, `Sign in again`, `Try again`), open or not. Open:
 - the photo at 88 px, `Name others see`, and `Change photo…`;
-- a `field` band, "Email carries no photo, so each person's app looks for one.", with three circles as others see them: `Apps that ask Gravatar`, `People with your key`, `Everyone else`. A circle is the photo only where Merle knows it is there, and the letter otherwise;
-- `On Gravatar` ("Found for this address. Change it at gravatar.com.", or "Not found." or "Not looked up yet." with `Look now`), and the switch `In your key` ("Goes out with your key. People who have it see it, and no one else is asked."), only for an account with a key;
+- a `field` band, "Email carries no photo, so each person's app looks for one.", with two circles as others see them: `Apps that ask Gravatar`, `Everyone else`. A circle is the photo only where Merle knows it is there, and the letter otherwise;
+- `On Gravatar` ("Found for this address. Change it at gravatar.com.", or "Not found." or "Not looked up yet." with `Look now`). Merle puts no photo in the user's key: Autocrypt has no room for one and public key directories strip it (`docs/PRIOR-ART.md`, "Photos inside OpenPGP keys");
 - `Servers and password…`, `Test the connection`, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button.
 
 `Add account` and `Import mail…` are the last rows.
@@ -234,7 +234,7 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 
 **Encryption** ([picture](design/settings-encryption.webp)).
 - A row per account with its state in words: `Backed up on 3 December`, `Not backed up`, `Expired on 1 December`, `No key`. The first one that needs something is open, else the first.
-- Open, the key is a `selected` card, 16 px round, padding 20×24: name and address, the fingerprint at 16/26 on two lines of five groups, Created, Expires, Backup and Photo, and its state at the top right (`In use` in `ok`, `Expired` or `Can't encrypt` in `error`). Fine `cta` waves run off its right side; they stand for nothing and carry no meaning.
+- Open, the key is a `selected` card, 16 px round, padding 20×24: name and address, the fingerprint at 16/26 on two lines of five groups, Created, Expires and Backup, and its state at the top right (`In use` in `ok`, `Expired` or `Can't encrypt` in `error`). Fine `cta` waves run off its right side; they stand for nothing and carry no meaning.
 - Under it one line on what to do next and its button: `Back up…` first until there is a backup, `Extend for two years` when it has expired or does within 30 days, then `Copy public key` and `⋯` (`Save public key…`, `Set an expiry…`, `Use another key…`). `Revoke…` joins the menu once Merle can revoke.
 - "Backed up" means the backup file was written, on that date. Merle can't know that it is still there and doesn't say so.
 - No key ([picture](design/settings-encryption-new-key.webp)): "With a key, people can send you mail only you can read, and check that yours is from you." with `Create a key` and `Use my own key…`.
