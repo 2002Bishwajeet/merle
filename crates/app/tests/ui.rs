@@ -2823,11 +2823,11 @@ fn check_toolbar_icons(cx: &mut TestAppContext, window: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
-async fn below_1200_px_every_button_of_the_reader_toolbar_is_an_icon_with_its_name_and_a_tooltip(
+async fn below_1280_px_every_button_of_the_reader_toolbar_is_an_icon_with_its_name_and_a_tooltip(
     cx: &mut TestAppContext,
 ) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    resize(cx, *window, 1100., 800.);
+    resize(cx, *window, 1240., 800.);
     check_toolbar_icons(cx, *window);
 }
 

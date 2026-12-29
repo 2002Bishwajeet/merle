@@ -806,16 +806,16 @@ pub fn remote_bar_height() -> Rems {
     rems(28. / REM_SIZE)
 }
 
-/// Below this window width, 1200 px, the reader toolbar's buttons drop
+/// Below this window width, 1280 px, the reader toolbar's buttons drop
 /// their labels and keep their icons and tooltips.
 pub fn toolbar_labels_from() -> Rems {
-    rems(1200. / REM_SIZE)
+    rems(1280. / REM_SIZE)
 }
 
-/// Below this window width, 768 px, the reader toolbar in one pane keeps only its icons too:
+/// Below this window width, 808 px, the reader toolbar in one pane keeps only its icons too:
 /// its labels no longer fit.
 pub fn one_pane_toolbar_labels_from() -> Rems {
-    rems(768. / REM_SIZE)
+    rems(808. / REM_SIZE)
 }
 
 /// The tallest each side of the open message its thread grows, three folded messages, before it
