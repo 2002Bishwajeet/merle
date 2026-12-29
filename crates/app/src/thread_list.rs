@@ -1004,7 +1004,6 @@ impl ListDelegate for ThreadList {
             marked: checked,
         };
         let row = &row;
-        // A compact row has no avatar.
         if density == Density::Comfortable
             && let (_, Some(person)) = listed_under(row, self.outgoing)
         {

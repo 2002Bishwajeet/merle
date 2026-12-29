@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 use engine::{JUNK, MessageId, NOT_JUNK, SenderPhotos};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use crate::contacts::is_own_address;
 use crate::junk::wrote_to;
 use crate::messages::{decode_addresses, flags_from, in_junk, unix_seconds};
 use crate::settings::sender_photos_on;
@@ -134,7 +135,7 @@ fn may_ask(conn: &Connection, message: MessageId, address: &str, now: u64) -> Re
     let choice = sender_photos_on(conn)?;
     Ok(allows(conn, choice, address)?
         && (wrote(conn, message, address)? || wrote_to(conn, address)?)
-        && !is_own(conn, address)?
+        && !is_own_address(conn, address)?
         && !may_be_junk(conn, message)?
         && !asked_lately(conn, address, now)?)
 }
@@ -148,12 +149,6 @@ fn wrote(conn: &Connection, message: MessageId, address: &str) -> Result<bool> {
     Ok(senders
         .iter()
         .any(|sender| sender.email.trim().to_lowercase() == address))
-}
-
-fn is_own(conn: &Connection, address: &str) -> Result<bool> {
-    Ok(conn
-        .prepare_cached("SELECT 1 FROM identities WHERE lower(email) = ?1")?
-        .exists([address])?)
 }
 
 fn may_be_junk(conn: &Connection, message: MessageId) -> Result<bool> {
