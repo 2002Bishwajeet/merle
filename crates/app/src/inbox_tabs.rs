@@ -401,7 +401,7 @@ mod tests {
 
     fn fitted(widths: &[f32], active: usize, column: f32) -> (Vec<usize>, Vec<usize>) {
         let widths: Vec<_> = widths.iter().map(|&width| px(width)).collect();
-        fit(&widths, active, room(px(column), px(16.)), px(MORE))
+        fit(&widths, active, room(px(column), px(theme::REM_SIZE)), px(MORE))
     }
 
     #[test]

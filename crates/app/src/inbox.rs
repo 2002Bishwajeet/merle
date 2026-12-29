@@ -7534,8 +7534,8 @@ mod tests {
             .map(|category| listed_in(&demo, cx, category))
             .collect();
         let [all] = demo.held(cx, [MailboxRole::Inbox]);
-        demo.run(cx, &|inbox, _, cx| inbox.save_list_width(504, cx));
-        click(&demo, cx, "category-promotions");
+        click(&demo, cx, "more-tabs");
+        click(&demo, cx, "more-promotions");
         let shown = listed(&demo, cx);
         demo.run(cx, &|inbox, window, cx| {
             inbox.mark_all_read(&MarkAllRead, window, cx);
