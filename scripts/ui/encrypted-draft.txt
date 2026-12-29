@@ -35,12 +35,12 @@ screenshot encrypted-draft-00-narrow-largest-dark.png
 appearance light
 screenshot encrypted-draft-00-narrow-largest-light.png
 text-size default
-resize 1280x800
-wait-idle
-screenshot encrypted-draft-00-written-light.png
+# Closed before the resize, which opens a new window without the pane.
 key escape
 wait-idle
 expect-gone compose
+resize 1280x800
+wait-idle
 click demo1@example.org/Drafts
 wait-idle
 expect kept-here-draft

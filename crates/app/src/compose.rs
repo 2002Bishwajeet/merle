@@ -19,7 +19,7 @@ use gpui_kit::component::attachment::{
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -517,9 +517,7 @@ impl Compose {
                     window,
                     |this, _, event: &RecipientEvent, _, cx| match event {
                         RecipientEvent::Changed => {
-                            if this.problem.is_some() {
-                                this.problem = before_sending(&this.headers(cx)).err();
-                            }
+                            this.recheck_problem(cx);
                             this.check_keys(cx);
                             this.changed(cx);
                         }
@@ -667,6 +665,21 @@ impl Compose {
             encrypt: draft.encrypt,
             sign: draft.sign,
         }
+    }
+
+    /// Keeps a refusal true to the recipients. While an address is still being typed, a new one
+    /// is not said.
+    fn recheck_problem(&mut self, cx: &mut Context<Self>) {
+        let Some(said) = self.problem.take() else {
+            return;
+        };
+        let typing = [&self.to, &self.cc, &self.bcc].into_iter().any(|field| {
+            let field = field.read(cx);
+            field.addresses(cx).len() > field.finished().len()
+        });
+        self.problem = before_sending(&self.headers(cx))
+            .err()
+            .filter(|problem| !typing || *problem == said);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -1283,6 +1296,15 @@ impl Compose {
 
     /// What the lock's tooltip says: what being encrypted means, or why it isn't.
     fn encrypt_tooltip(&self) -> String {
+        let said = self.encryption_said();
+        if self.keys.own && !self.draft.encrypt && !self.draft.sign {
+            format!("{said}. Right-click to sign.").replace("..", ".")
+        } else {
+            said
+        }
+    }
+
+    fn encryption_said(&self) -> String {
         let encrypt = self.draft.encrypt;
         if !encrypt && !encrypt_offered(&self.keys) && !self.keys.own {
             "Not encrypted: generate a key in Settings to encrypt and sign".into()
@@ -1319,6 +1341,30 @@ impl Compose {
                 .text_color(colour)
                 .child(words),
         )
+    }
+
+    /// The word's menu: signing, which the word doesn't speak of.
+    fn sign_menu(
+        &self,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+        let this = cx.weak_entity();
+        move |menu, _, cx| {
+            let Some(compose) = this.upgrade() else {
+                return menu;
+            };
+            let compose = compose.read(cx);
+            let (signed, offered) = (compose.draft.sign, compose.keys.own || compose.draft.sign);
+            let this = this.clone();
+            menu.item(
+                PopupMenuItem::new("Sign this message")
+                    .checked(signed)
+                    .disabled(!offered)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, Self::toggle_sign).ok();
+                    }),
+            )
+        }
     }
 
     /// Send with its split arrow for Send later, attach, formatting, the lock with whether the
@@ -1394,7 +1440,8 @@ impl Compose {
                         Hint::new(self.encrypt_tooltip()).key(&ToggleEncrypt, KEY_CONTEXT),
                         cx,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx)))
+                    .context_menu(self.sign_menu(cx)),
             )
             .child(div().flex_1())
             .children(self.render_saved(cx))
@@ -3511,7 +3558,7 @@ mod tests {
             (
                 Some("Encrypted"),
                 Some("Not encrypted"),
-                "Not encrypted. No key for bob@example.org."
+                "Not encrypted. No key for bob@example.org. Right-click to sign."
             )
         );
         cx.update(|cx| compose.update(cx, Compose::toggle_encrypt));
@@ -3587,6 +3634,50 @@ mod tests {
                 .unwrap();
             assert_eq!((asked, closed.get()), (fails, !fails));
         }
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_message_can_be_signed_from_the_words_menu(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, false, cx);
+            to_ada(account)
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (false, false));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click("compose-encrypt", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // Up from an open menu picks its last item.
+        press(window, &["up"], cx);
+        press(window, &["enter"], cx);
+        assert_eq!(
+            (protection(&compose, cx), shown_notes(&compose, cx)),
+            ((false, true), vec![("Signed, but not encrypted.".to_owned(), false)])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn typing_a_recipient_after_a_refusal_says_nothing_new(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |_, account, _| LocalDraft {
+            account,
+            to: Vec::new(),
+            ..draft()
+        })
+        .await;
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| compose.send(&[], None, window, cx));
+        })
+        .unwrap();
+        let refused = cx.update(|cx| compose.read(cx).problem.clone());
+        add(cx, window, "b");
+        cx.run_until_parked();
+        assert_eq!(
+            (refused.is_some(), cx.update(|cx| compose.read(cx).problem.clone())),
+            (true, None)
+        );
     }
 
     #[gpui_kit::test]
