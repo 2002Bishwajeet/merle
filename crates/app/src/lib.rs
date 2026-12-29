@@ -78,12 +78,12 @@ pub use inbox::{
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
 pub use profile::Profile;
-#[cfg(debug_assertions)]
-pub use spelling::check_system_spelling;
 pub use reader::{
     Body, BodyView, NO_SELECTION, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader,
     ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
+#[cfg(debug_assertions)]
+pub use spelling::check_system_spelling;
 
 /// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
 /// bar. Call once after `gpui_kit::init`.

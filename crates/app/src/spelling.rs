@@ -588,7 +588,10 @@ mod tests {
         let offered = |installed: &[&str], system: &str| {
             let languages = languages(installed, system);
             let usable = languages.usable().into_iter().map(|(choice, _)| choice);
-            (usable.collect::<Vec<_>>(), languages.in_effect(&SpellCheck::System))
+            (
+                usable.collect::<Vec<_>>(),
+                languages.in_effect(&SpellCheck::System),
+            )
         };
         let english = SpellCheck::Language("en_US".into());
         assert_eq!(
