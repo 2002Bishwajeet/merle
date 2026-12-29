@@ -655,6 +655,17 @@ async fn an_added_account_can_make_its_key_and_says_how_its_first_sync_goes(cx: 
     }
 }
 
+/// The demo accounts have no password, and that trouble comes before the offer of a photo.
+fn clear_trouble(opened: &Opened, cx: &mut TestAppContext, accounts: &[engine::AccountId]) {
+    opened.mail.update(cx, |mail, cx| {
+        for &account in accounts {
+            mail.set_status(account, Status::UpToDate);
+        }
+        mail.reload(cx);
+    });
+    cx.run_until_parked();
+}
+
 /// Whether the account button has its badge, and its menu the line and the two answers.
 fn photo_offer(opened: &Opened, cx: &mut TestAppContext) -> [bool; 4] {
     let badge = opened.shows(cx, "account-photo-badge");
@@ -673,6 +684,7 @@ fn first_account(opened: &Opened, cx: &mut TestAppContext) -> engine::AccountId 
 async fn the_photo_offer_shows_only_without_a_photo_or_a_no(cx: &mut TestAppContext) {
     let opened = open(cx, DEMO, None).await;
     let demo = first_account(&opened, cx);
+    clear_trouble(&opened, cx, &[demo]);
     let none = photo_offer(&opened, cx);
     let square = image::RgbaImage::new(crate::photo::SIDE, crate::photo::SIDE);
     opened
@@ -707,6 +719,7 @@ async fn no_thanks_ends_the_offer_for_that_account_over_restarts_and_no_other(cx
         let accounts = opened.mail.read(cx).accounts();
         [accounts[0].account.id, accounts[1].account.id]
     });
+    clear_trouble(&opened, cx, &[first, second]);
     opened.click(cx, "account");
     opened.click(cx, "account-no-thanks");
     let declined = photo_offer(&opened, cx);
@@ -748,6 +761,7 @@ async fn an_account_in_trouble_shows_its_dot_and_not_the_photo_badge(cx: &mut Te
 async fn the_photo_badge_is_no_tab_stop_and_the_button_says_no_photo_yet(cx: &mut TestAppContext) {
     let opened = open(cx, DEMO, None).await;
     let demo = first_account(&opened, cx);
+    clear_trouble(&opened, cx, &[demo]);
     let at_button = |cx: &mut TestAppContext| {
         opened.with_window(cx, |window, _| window.find("account").focused() == Some(true))
     };
