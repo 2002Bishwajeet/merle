@@ -113,3 +113,31 @@ expect-gone more-forums
 screenshot tabs-03-picked-dark.png
 appearance light
 screenshot tabs-03-picked-light.png
+
+# The list's menu, then a tab's own menu from the keyboard, back on the tabs after ← and →.
+click list-options
+wait 300
+screenshot tabs-04-options-light.png
+key escape
+wait 300
+click new-tab
+wait-idle
+expect settings-title
+key escape
+wait-idle
+
+resize 900x700
+wait-idle
+screenshot tabs-02-narrow-light.png
+appearance dark
+screenshot tabs-02-narrow-dark.png
+key shift-tab
+key left
+key left
+wait-idle
+screenshot tabs-05-focus-dark.png
+key shift-f10
+wait 300
+screenshot tabs-06-menu-dark.png
+appearance light
+screenshot tabs-06-menu-light.png
