@@ -543,7 +543,6 @@ impl SettingsScreen {
         ))
     }
 
-    /// The button that asks for a contact's key, or what it asks.
     /// The buttons under the list of other people's keys, `more` first, and the form of the one that
     /// imports a key.
     pub(super) fn contact_key_import(&self, more: Option<Button>, cx: &Context<Self>) -> Div {

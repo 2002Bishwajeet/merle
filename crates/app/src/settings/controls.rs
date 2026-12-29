@@ -909,7 +909,7 @@ pub(super) fn key_fingerprint(
 }
 
 /// The lines [`fingerprint`] shows one on.
-pub(super) fn fingerprint_lines(fingerprint: &str) -> Vec<String> {
+fn fingerprint_lines(fingerprint: &str) -> Vec<String> {
     let spaced = spaced(fingerprint);
     let groups: Vec<&str> = spaced.split(' ').collect();
     groups.chunks(5).map(|line| line.join(" ")).collect()

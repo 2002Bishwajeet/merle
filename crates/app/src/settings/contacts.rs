@@ -100,12 +100,12 @@ impl SettingsScreen {
         let cx = &*cx;
         let theme = cx.theme();
         let loading = listed.is_empty() && self.loading_contacts.is_some();
-        let has_key = |email: &str| {
-            let mut people = listed.iter();
-            people.any(|person| person.email == email && person.key.is_some())
+        let has_key = || {
+            listed
+                .iter()
+                .any(|person| person.email == sought && person.key.is_some())
         };
-        let lacking =
-            !sought.is_empty() && (shown.is_empty() || is_valid_email(&sought) && !has_key(&sought));
+        let lacking = !sought.is_empty() && (shown.is_empty() || is_valid_email(&sought) && !has_key());
         let none = listed.is_empty() && !loading && !lacking;
         let show_all = some.then(|| {
             let count = format::number(listed.len());
