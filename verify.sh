@@ -23,14 +23,14 @@ if git ls-files | grep -E '\.(dic|aff)$' | grep -v '^scripts/ui/spelling/'; then
 cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=compose::spelling::tests::without_a_dictionary_no_word_is_marked) + test(=spelling::linux::tests::the_missing_package_has_the_name_the_system_gives_it) + test(=settings::tests::compose_names_the_dictionary_that_is_missing)'
 
 # "The language follows the system, and can be changed or turned off in Settings and per message."
-cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::tests::the_dictionary_nearest_the_systems_language_is_taken) + test(=spelling::tests::a_message_is_offered_only_the_dictionaries_that_are_installed) + test(=compose::spelling::tests::spelling_is_changed_in_settings_and_for_one_message)'
+cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::tests::the_dictionary_nearest_the_systems_language_is_taken) + test(=spelling::tests::a_message_is_offered_only_the_dictionaries_that_are_installed) + test(=spelling::tests::a_word_is_judged_in_each_line_where_the_system_chooses_the_language) + test(=compose::spelling::tests::spelling_is_changed_in_settings_and_for_one_message)'
 cargo nextest run -p mail-store --locked --no-tests=fail -E 'test(the_spelling_language_is_kept)'
 
 # "Addresses, links, quoted text and the signature aren't checked. The word being typed isn't marked until it is finished."
 cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::words::tests::addresses_links_quoted_text_and_the_signature_are_left_out) + test(=compose::spelling::tests::a_word_is_marked_once_it_is_finished)'
 
 # "Checking runs off the UI thread and only for what changed. Text never leaves the computer."
-cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::tests::only_lines_with_a_new_word_are_checked)'
+cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::tests::only_lines_with_a_new_word_are_checked) + test(=spelling::tests::a_word_keeps_its_mark_while_the_line_around_it_is_not_checked_again)'
 
 # "The dictionary is loaded when compose opens and freed after it closes: the PR gives the memory with compose closed, before and after."
 cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=compose::spelling::tests::the_dictionary_goes_with_the_message)'
