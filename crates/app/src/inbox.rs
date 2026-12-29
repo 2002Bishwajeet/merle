@@ -1840,6 +1840,12 @@ impl Inbox {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
+    pub(crate) fn decline_photo(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        if let Err(error) = self.mail.update(cx, |mail, cx| mail.decline_photo(account, cx)) {
+            log::warn!("can't keep the no to a photo: {error}");
+        }
+    }
+
     /// The focus of what is drawn: the account page, Settings, the tab editor over the list or the list.
     /// An action sent to one that isn't drawn is lost.
     fn focus_in_view(&self, cx: &App) -> FocusHandle {

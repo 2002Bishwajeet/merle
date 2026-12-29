@@ -58,6 +58,7 @@ click setup-password
 key enter
 wait-idle 60000
 expect account-added
+expect added-add-photo
 # The bar moves to where the sync is.
 wait 500
 screenshot alice-02-added-light.png

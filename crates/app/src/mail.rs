@@ -38,6 +38,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
+use crate::components::initial;
 use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
@@ -214,6 +215,8 @@ pub struct AccountState {
     pub failing_since: Option<SystemTime>,
     pub photo: Option<Photo>,
     pub(crate) photo_from_google: bool,
+    /// The user said no thanks to the offer of a photo.
+    photo_declined: bool,
     /// The user went to Google to change the photo there and hasn't come back yet.
     photo_changing: bool,
     /// What gravatar.com last answered for the account; [`AccountState::on_gravatar`] says whether it holds.
@@ -236,6 +239,11 @@ impl AccountState {
             self.furthest.insert(mailbox, (uids, furthest.clone()));
         }
         furthest
+    }
+
+    /// The letter the people written to see, while a photo is still to be offered.
+    pub(crate) fn photo_offer(&self) -> Option<SharedString> {
+        (self.photo.is_none() && !self.photo_declined).then(|| initial(&self.seen_as()))
     }
 
     /// The account's address.
@@ -1139,6 +1147,7 @@ impl Mail {
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
                 photo_changing: false,
+                photo_declined: self.store.photo_offer_declined(id).unwrap_or(false),
                 gravatar: gravatar.map(OnGravatar::kept),
                 photo,
                 worker: None,
@@ -2602,6 +2611,17 @@ impl Mail {
         Ok(())
     }
 
+    /// Stops offering a photo for `account`, for good.
+    pub(crate) fn decline_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
+        self.store.decline_photo_offer(account).map_err(said)?;
+        if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
+            state.photo_declined = true;
+        }
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
+    }
+
     fn show_photo(&mut self, account: AccountId, photo: Option<Photo>, cx: &mut Context<Self>) {
         let from_google = photo.is_some() && !self.photo_is_chosen(account);
         let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) else {
@@ -2815,6 +2835,7 @@ impl Mail {
                     photo: None,
                     photo_from_google: false,
                     photo_changing: false,
+                    photo_declined: false,
                     gravatar: None,
                     worker: None,
                     restarting: false,

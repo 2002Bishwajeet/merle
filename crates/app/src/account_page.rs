@@ -19,9 +19,11 @@ use mail_pgp::own_encryption_key;
 
 use crate::assets::Etching;
 use crate::components::{
-    Avatar, address_lines, error_line, first_sync, muted_line, page_button, page_heading, small_button,
+    Avatar, address_lines, error_line, first_sync, muted_line, page_button, page_heading, photo_offer,
+    small_button,
 };
 use crate::mail::{Mail, NotKept, SyncProgress};
+use crate::photo_dialog;
 use crate::quiet::{Print, printed};
 use crate::reasons::said;
 use crate::settings::fingerprint;
@@ -327,6 +329,17 @@ impl AccountPage {
                     ),
                 )
                 .child(self.encryption(added, cx))
+                .children(photo_offer(
+                    state,
+                    "added-add-photo",
+                    {
+                        let account = added.account;
+                        cx.listener(move |this, _, window, cx| {
+                            photo_dialog::open(this.mail.clone(), account, &this.button, window, cx);
+                        })
+                    },
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
