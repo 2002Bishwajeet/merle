@@ -1,5 +1,5 @@
 # 827, attempt 2
-Done: needs-fix 2 (a message offers installed dictionaries only); `merle --check-spelling` runs in CI's platforms jobs; a silent macOS checker no longer blocks a message. macOS passed in CI run 52494717973, as did gate, test and ui.
-Open: Windows still marked a word right after `ISpellChecker::Add`. The check now waits up to 10 s and prints Merle's warnings.
-- Green: Windows applies it late; nothing to do, `Spelling::learn` marks it right in the open message at once.
-- Red: read the "Ask the system's spell checker" step of platforms (windows-2025). "can't add a word" in it means Add failed; without it, Add said yes and the word stayed marked.
+Done: both needs-fix items, checked again on 44408c71. A message offers installed dictionaries only; `merle --check-spelling` passes on macOS and Windows in CI.
+Open: the ui job of CI run 52507786934 (attempt 2). Attempt 1 failed only in apt, on a slow mirror; no code changed since.
+- Green: open the PR, with `## Assumptions` and the memory with compose closed, before and after.
+- Red in apt again: re-run the job. Red in a flow: read its log and the evidence artifact.
