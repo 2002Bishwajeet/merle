@@ -867,8 +867,8 @@ pub fn tab_strip_height() -> Rems {
 }
 
 /// The space on each side of a tab's name, which its click and its focus ring reach over.
-pub fn tab_padding() -> Pixels {
-    px(8.)
+pub fn tab_padding() -> Rems {
+    rems(8. / REM_SIZE)
 }
 
 /// The thickness of the line under the tab shown.
