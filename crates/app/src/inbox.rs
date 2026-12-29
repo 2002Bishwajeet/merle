@@ -1835,13 +1835,21 @@ impl Inbox {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
+    /// The focus of what is drawn: the account page, Settings, the tab editor over the list or the list.
+    /// An action sent to one that isn't drawn is lost.
+    fn focus_in_view(&self, cx: &App) -> FocusHandle {
+        let covering = self.tab_editor().filter(|_| self.list_covered(cx));
+        match (self.setup(), &self.settings, covering) {
+            (Some(page), ..) => page.focus_handle(cx),
+            (None, Some(settings), _) => settings.focus_handle(cx),
+            (None, None, Some(editor)) => editor.focus_handle(cx),
+            (None, None, None) => self.list.focus_handle(cx),
+        }
+    }
+
     /// Opens the dialog that imports the mail in `paths`, or asks where it is.
     fn import_mail(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let opener = match (self.setup(), &self.settings) {
-            (Some(page), _) => page.focus_handle(cx),
-            (None, Some(settings)) => settings.focus_handle(cx),
-            (None, None) => self.list.focus_handle(cx),
-        };
+        let opener = self.focus_in_view(cx);
         import_dialog::open(self.mail.clone(), paths, &opener, window, cx);
     }
 
@@ -1934,7 +1942,7 @@ impl Inbox {
         editor.focus_handle(cx).focus(window, cx);
         self.tab_editor = Some(EditingTabs {
             editor: editor.clone(),
-            before: self.opened,
+            before: self.message_read(cx),
             reading: self.reading,
             _events: events,
         });
@@ -1961,12 +1969,31 @@ impl Inbox {
                     self.open_message(key, window, cx);
                 }
             }
-            TabEditorEvent::Deleted(deleted, name) => {
-                let done = text!("tab_editor.deleted", tab = name);
-                self.offer_undo(Undoable::Tab(deleted.clone()), done, window, cx);
-            }
+            TabEditorEvent::Delete(tab, name) => self.delete_tab(*tab, name.clone(), window, cx),
             TabEditorEvent::Edit(_) | TabEditorEvent::Saved => {}
         }
+    }
+
+    /// Deletes `tab`, called `name`, and offers to undo it, whether or not the editor is still open by then.
+    fn delete_tab(&self, tab: Category, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let deleting = self.mail.update(cx, |mail, cx| mail.delete_tab(tab, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let deleted = deleting.await;
+            this.update_in(cx, |this, window, cx| match deleted {
+                Ok(deleted) => {
+                    let done = text!("tab_editor.deleted", tab = name);
+                    this.offer_undo(Undoable::Tab(deleted), done, window, cx);
+                }
+                Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The message in the reader.
+    fn message_read(&self, cx: &App) -> Option<MessageId> {
+        self.reader.read(cx).shown().map(|(_, message)| message)
     }
 
     /// Drops the tab editor, saving what is typed in it.
@@ -1983,7 +2010,7 @@ impl Inbox {
         let Some(open) = self.leave_tab_editor(cx) else {
             return;
         };
-        if let Some(before) = open.before.filter(|_| self.opened != open.before) {
+        if let Some(before) = open.before.filter(|_| self.message_read(cx) != open.before) {
             let store = self.mail.read(cx).store();
             let message = store.message(before).ok().flatten();
             let key = message.and_then(|message| {
@@ -4355,11 +4382,7 @@ impl Inbox {
             }));
         }
         entries.extend(self.mailbox_entries(cx));
-        let target = match (self.setup(), &self.settings) {
-            (Some(page), _) => page.focus_handle(cx),
-            (None, Some(settings)) => settings.read(cx).focus_handle(cx),
-            (None, None) => self.list.read(cx).focus_handle(cx),
-        };
+        let target = self.focus_in_view(cx);
         palette::open(
             "Type a command or a mailbox",
             entries,

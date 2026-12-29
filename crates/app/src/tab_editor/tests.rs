@@ -157,6 +157,7 @@ async fn a_new_tab_left_without_a_name_and_rules_is_gone_again(cx: &mut TestAppC
     click(&demo, cx, "new-tab");
     click(&demo, cx, "category-row-updates");
     assert_eq!(kept(&demo, cx), before, "another row opened");
+    demo.press(cx, "escape");
 
     click(&demo, cx, "new-tab");
     demo.run(cx, &|inbox, window, cx| {
@@ -372,6 +373,41 @@ async fn deleting_a_tab_asks_first_and_undo_brings_it_back(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+async fn leaving_while_a_tab_is_deleted_still_offers_undo(cx: &mut TestAppContext) {
+    let (demo, made) = choir(cx, &["Choir"]).await;
+    let order = kept(&demo, cx);
+    edit(&demo, cx, made[0]);
+    let editor = editor(&demo, cx).unwrap();
+    cx.update_window(demo.window, |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.focus.focus(window, cx);
+            editor.delete(made[0], "Choir".into(), cx);
+        });
+    })
+    .unwrap();
+    let under_way = kept(&demo, cx);
+    demo.press(cx, "escape");
+    let left = cx.update(|cx| demo.inbox.read(cx).tab_editor().is_none());
+    let deleted = kept(&demo, cx);
+    assert_eq!((under_way, left), (order.clone(), true));
+    assert!(!deleted.contains(&"Choir".to_owned()), "{deleted:?}");
+    assert!(says(&demo, cx, "undo").is_some(), "Undo is offered");
+
+    undo(&demo, cx);
+    assert_eq!(kept(&demo, cx), order);
+}
+
+#[gpui_kit::test]
+async fn an_action_of_the_palette_runs_beside_an_open_row(cx: &mut TestAppContext) {
+    let (demo, made) = choir(cx, &["Choir"]).await;
+    edit(&demo, cx, made[0]);
+    demo.press(cx, crate::keys::PALETTE);
+    type_in(&demo, cx, "Settings");
+    demo.press(cx, "enter");
+    assert!(settings_area(&demo, cx).is_some());
+}
+
+#[gpui_kit::test]
 async fn a_used_name_is_refused_under_the_field_and_the_old_one_stays(cx: &mut TestAppContext) {
     let (demo, made) = choir(cx, &["Choir"]).await;
     edit(&demo, cx, made[0]);
@@ -416,7 +452,8 @@ async fn esc_and_done_go_back_to_the_message_that_was_open(cx: &mut TestAppConte
         crate::demo::file(mail.store_mut()).unwrap();
         mail.reload(cx);
     });
-    cx.run_until_parked();
+    let left = demo.run(cx, &|_, _, _| ());
+    assert_eq!(left, 0, "Primary is empty behind the editor");
     click(&demo, cx, "tabs-done");
     assert_eq!((editor(&demo, cx).is_none(), shown(cx)), (true, before), "Done");
 }

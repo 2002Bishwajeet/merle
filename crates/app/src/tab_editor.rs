@@ -23,7 +23,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
-use mail_store::{DeletedTab, TakenBy, ThreadRow};
+use mail_store::{TakenBy, ThreadRow};
 
 use crate::components::{Hint, Hinted as _, error_line, muted_line, page_field, small_button};
 use crate::format;
@@ -64,7 +64,8 @@ pub(crate) enum TabEditorEvent {
     /// In Settings: a row to open in the editor, or with `None` a new tab.
     Edit(Option<Category>),
     Saved,
-    Deleted(DeletedTab, SharedString),
+    /// A tab to delete, and its name.
+    Delete(Category, SharedString),
     /// A message beside the editor to open.
     Read(MailboxId, Uid),
 }
@@ -611,16 +612,10 @@ impl TabEditor {
 
     fn delete(&mut self, tab: Category, name: SharedString, cx: &mut Context<Self>) {
         self.finish(cx);
-        let deleting = self.mail.update(cx, |mail, cx| mail.delete_tab(tab, cx));
-        cx.spawn(async move |this, cx| {
-            let deleted = deleting.await;
-            this.update(cx, |this, cx| match deleted {
-                Ok(deleted) => cx.emit(TabEditorEvent::Deleted(deleted, name)),
-                Err(error) => this.report(row_id(tab), Err(error), cx),
-            })
-            .ok();
-        })
-        .detach();
+        // A new tab without a name and rules is gone by now.
+        if self.tabs(cx).contains(&tab) {
+            cx.emit(TabEditorEvent::Delete(tab, name));
+        }
     }
 }
 
