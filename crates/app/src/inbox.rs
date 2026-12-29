@@ -6849,7 +6849,10 @@ mod tests {
                     inbox.show_selected(cx);
                     let (key, message) = inbox.reader.read(cx).shown().expect("a message is shown");
                     let mail = inbox.mail.read(cx);
-                    let state = mail.accounts().iter().find(|state| state.account.id == key.account);
+                    let state = mail
+                        .accounts()
+                        .iter()
+                        .find(|state| state.account.id == key.account);
                     let address = state.unwrap().account.identities.default_identity().address();
                     let draft = engine::LocalDraft {
                         answers: Some((message, Answer::Reply)),
