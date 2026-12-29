@@ -29,6 +29,8 @@ screenshot encrypted-draft-00-narrow-light.png
 appearance dark
 screenshot encrypted-draft-00-narrow-dark.png
 text-size largest
+# A new size redraws in the appearance the settings hold.
+appearance dark
 wait-idle
 expect-label compose-encrypt Encrypted
 screenshot encrypted-draft-00-narrow-largest-dark.png

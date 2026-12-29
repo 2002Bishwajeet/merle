@@ -3709,8 +3709,13 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_refusal_stays_when_sending_turns_the_typed_address_into_a_chip(cx: &mut TestAppContext) {
-        let (_directory, _mail, _account, window, compose) =
-            opened(cx, |_, account, _| LocalDraft { account, ..draft() }).await;
+        let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, cx| {
+            // A lookup would wake the test from a thread of its own.
+            mail.change_settings(|settings| settings.find_keys = false, cx)
+                .unwrap();
+            LocalDraft { account, ..draft() }
+        })
+        .await;
         // A field says that it was left only in the active window.
         cx.update_window(window, |_, window, _| window.activate_window())
             .unwrap();
