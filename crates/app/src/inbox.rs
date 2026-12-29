@@ -7713,7 +7713,9 @@ mod tests {
             (social, tabs(&demo, cx), listed(&demo, cx)),
             (
                 1,
-                ["[Primary]", "Updates"].map(str::to_owned).to_vec(),
+                ["[Primary]", "Updates", "Promotions", "Forums"]
+                    .map(str::to_owned)
+                    .to_vec(),
                 primary + social
             )
         );
@@ -7750,7 +7752,7 @@ mod tests {
         demo.press(cx, "enter");
         assert_eq!(settings_area(&demo, cx), Some(Area::Inbox));
         demo.run(cx, &|inbox, window, cx| {
-            inbox.select(role_place(inbox, MailboxRole::Sent), window, cx);
+            inbox.select(role_place(inbox, MailboxRole::Junk), window, cx);
         });
         click(&demo, cx, "list-options");
         let offered = menu_items(&demo, cx);
