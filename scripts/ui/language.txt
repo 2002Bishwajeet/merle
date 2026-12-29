@@ -1,0 +1,82 @@
+# The languages (#829): in the made-up test language, whose texts are accented, bracketed and a third longer,
+# a text without brackets doesn't come from the catalogue, and a cut-off one has no room to grow. The sidebar,
+# then each area of Settings, and the menu that picks the language. The list, the reader and the rest of the app
+# stay English until #831.
+seed 30
+wait-idle
+# A send turned down, so that the agents' activity has something to show.
+agent-send
+wait-idle
+click reject-agent-send
+wait-idle
+wait 500
+expect-gone agent-send
+language en-XA
+wait 500
+appearance light
+wait-idle
+wait 500
+expect-label open-settings [Šééţţîîñĝš]
+screenshot language-01-sidebar-light.png
+appearance dark
+screenshot language-01-sidebar-dark.png
+click open-settings
+click settings/Appearance
+wait 300
+expect-label settings-title [Åppééååŕååñçéé]
+screenshot language-02-settings-appearance-dark.png
+appearance light
+screenshot language-02-settings-appearance-light.png
+click language
+wait 300
+expect language-system
+screenshot language-03-menu-light.png
+key escape
+wait 300
+click settings/Accounts
+click account-1
+wait 300
+screenshot language-04-accounts-light.png
+click settings/Inbox
+wait 300
+screenshot language-05-inbox-light.png
+scroll settings-view/Inbox 2000
+wait 300
+screenshot language-05b-inbox-end-light.png
+click settings/Rules
+click add-rule-1
+wait 300
+screenshot language-05c-rule-light.png
+click settings/Notifications
+wait 300
+screenshot language-06-notifications-light.png
+click settings/Compose
+wait 300
+screenshot language-07-compose-light.png
+click settings/Encryption
+wait-idle
+screenshot language-08-encryption-light.png
+scroll settings-view/Encryption 2000
+wait 300
+screenshot language-08b-encryption-end-light.png
+click settings/Agents
+wait 300
+screenshot language-09-agents-light.png
+click agents-enabled
+wait 300
+scroll settings-view/Agents 2000
+wait 300
+screenshot language-09b-agents-end-light.png
+click settings/About
+wait-idle
+screenshot language-10-about-light.png
+click settings/Appearance
+wait 300
+click language
+wait 300
+click language-system
+wait 300
+expect-label settings-title Appearance
+key escape
+wait 300
+expect-label open-settings Settings

@@ -11,13 +11,13 @@ impl SettingsScreen {
         let plain = self
             .switch_row(
                 "plain-text-default",
-                "Plain text",
+                text!("compose_settings.plain"),
                 plain,
                 true,
                 |settings, on| settings.compose_plain = on,
                 cx,
             )
-            .note("New messages start without formatting. Each one can still switch.");
+            .note(text!("compose_settings.plain_note"));
         vec![Group::default().child(plain), self.identities(cx)]
     }
 }

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::counted_messages;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress as Bar;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, scroll::ScrollableElement as _, v_flex};
@@ -18,7 +17,8 @@ use gpui_kit::{
 use mail_store::{FoundFolder, FoundMail, ImportReport};
 
 use crate::components::{DraggedIn, TakesFiles, error_line, muted_line, on_files, small_button};
-use crate::mail::{ImportProgress, Mail, SyncProgress, grouped_digits};
+use crate::format;
+use crate::mail::{ImportProgress, Mail, SyncProgress};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const KEY_CONTEXT: &str = "ImportDialog";
@@ -237,7 +237,7 @@ impl ImportDialog {
             messages(found.messages()),
             match found.folders.len() {
                 1 => "1 folder".to_owned(),
-                count => format!("{} folders", grouped_digits(count)),
+                count => format!("{} folders", format::number(count)),
             }
         ));
         let rows = found.clone();
@@ -283,7 +283,11 @@ impl ImportDialog {
         };
         let line = match work.progress.cancelled() {
             true => "Stopping\u{2026}".into(),
-            false => format!("Importing {}", progress.amount()),
+            false => format!(
+                "Importing {} of {}",
+                format::number(progress.done),
+                format::number(progress.total)
+            ),
         };
         v_flex()
             .gap(cx.theme().spacing_tokens().sm)
@@ -327,7 +331,7 @@ impl ImportDialog {
             let title = format!("{} couldn\u{2019}t be imported", messages(report.skipped));
             let more = report.skipped - report.named.len();
             let named = report.named.iter().map(ToString::to_string);
-            let more = (more > 0).then(|| format!("and {} more", grouped_digits(more)));
+            let more = (more > 0).then(|| format!("and {} more", format::number(more)));
             v_flex()
                 .gap(space.xs)
                 .child(
@@ -443,11 +447,8 @@ impl Render for ImportDialog {
     }
 }
 
-fn messages(count: usize) -> String {
-    match count {
-        1 => counted_messages(1),
-        count => format!("{} messages", grouped_digits(count)),
-    }
+fn messages(count: usize) -> SharedString {
+    plural!("messages", count)
 }
 
 /// A line that says how things stand, read out as it changes.
@@ -465,7 +466,7 @@ fn status(id: &'static str, line: String, cx: &App) -> Div {
 fn folder_row(folder: &FoundFolder, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
-    let count = grouped_digits(folder.messages);
+    let count = format::number(folder.messages);
     h_flex()
         .id(SharedString::from(format!("import-folder/{}", folder.name)))
         .test_support()
@@ -482,7 +483,7 @@ fn folder_row(folder: &FoundFolder, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use engine::MailboxId;
+    use engine::{AccountId, MailboxId};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, ElementId, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext,
@@ -504,6 +505,11 @@ mod tests {
 
     impl Demo {
         async fn open(cx: &mut TestAppContext) -> Self {
+            Self::open_with(cx, |_, _| {}).await
+        }
+
+        /// After `prepare` has changed the store, which has the demo account.
+        async fn open_with(cx: &mut TestAppContext, prepare: impl FnOnce(&mut Store, AccountId)) -> Self {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::init(cx);
@@ -513,7 +519,8 @@ mod tests {
             crate::demo::write_thunderbird(other_app.path()).unwrap();
             let profile = Profile::scratch(directory.path());
             let mut store = Store::open(&profile.database, &profile.key).unwrap();
-            crate::demo::seed(&mut store, 0).unwrap();
+            let account = crate::demo::seed(&mut store, 0).unwrap();
+            prepare(&mut store, account);
             let settings = engine::Settings {
                 load_pictures: true,
                 ..store.settings().unwrap()
@@ -673,6 +680,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_palette_tells_imported_folders_from_the_accounts(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx).await;
+        demo.import(cx);
+        demo.click(cx, "import-close");
+        let entries = |cx: &mut TestAppContext| -> Vec<String> {
+            let entries = cx.update(|cx| demo.inbox.read(cx).mailbox_entries(cx));
+            entries.iter().map(|entry| entry.label.to_string()).collect()
+        };
+        let imported = |entries: &[String]| -> Vec<String> {
+            let imported = entries.iter().filter(|entry| entry.ends_with("– Imported"));
+            imported.cloned().collect()
+        };
+        let before = entries(cx);
+        assert_eq!(before.iter().filter(|entry| *entry == "Go to Inbox").count(), 1);
+        assert_eq!(
+            imported(&before),
+            [
+                "Go to Inbox – Imported",
+                "Go to Sailing club – Imported",
+                "Go to Sailing club/Invoices – Imported",
+                "Go to Sent – Imported",
+            ]
+        );
+        demo.read_newest_in(cx, "Inbox");
+        demo.run(cx, |window, cx| window.press("#", cx));
+        let after = imported(&entries(cx));
+        assert!(after.contains(&"Go to Trash – Imported".to_owned()), "{after:?}");
+    }
+
+    #[gpui_kit::test]
     async fn a_damaged_message_is_named_at_the_end(cx: &mut TestAppContext) {
         let demo = Demo::open(cx).await;
         demo.import(cx);
@@ -761,6 +798,20 @@ mod tests {
         demo.import(cx);
         demo.click(cx, "import-close");
         assert_eq!(shown(cx), before);
+    }
+
+    #[gpui_kit::test]
+    async fn an_import_before_the_account_has_folders_opens_nothing(cx: &mut TestAppContext) {
+        let demo = Demo::open_with(cx, |store, account| {
+            for (mailbox, _) in store.mailboxes(account).unwrap() {
+                store.remove_mailbox(mailbox).unwrap();
+            }
+        })
+        .await;
+        demo.import(cx);
+        demo.click(cx, "import-close");
+        assert!(demo.folders(cx).contains(&"Inbox".to_owned()));
+        assert_eq!(cx.update(|cx| demo.inbox.read(cx).current_mailbox()), None);
     }
 
     #[gpui_kit::test]
