@@ -117,7 +117,8 @@ fn file_menu() -> Menu {
     ])
 }
 
-/// macOS adds its own window commands and the open windows to the menu of this name.
+/// macOS adds its own window commands and the open windows to this menu, which GPUI knows by its English name:
+/// in another language it has only ours.
 fn window_menu() -> Menu {
     Menu::new(text!("menu.window")).items([
         MenuItem::action(text!("menu.minimize"), Minimize),

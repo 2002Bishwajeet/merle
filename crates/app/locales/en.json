@@ -1355,6 +1355,7 @@
   "sidebar.unread.other": "%{mailbox}, %{count} unread",
   "sign_in.not_in_this_build": "This build of Merle can't sign in with %{provider}.",
   "sign_in.signing_in": "Signing in…",
+  "sign_in.stopped": "The sign-in with %{provider} stopped: %{detail}.",
   "sign_in.waiting": "Waiting for %{name}…",
   "sign_in.with": "Sign in with %{name}",
   "size.bytes.one": "%{count} byte",

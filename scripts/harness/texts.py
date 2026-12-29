@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Checks the texts of the app (#831): each comes from crates/app/locales/en.json, by a key.
+
+Fails when a source writes English of its own, when the code asks for a key the catalogue lacks or for other
+placeholders than its text has, when the catalogue holds a text nothing asks for, and when a text a translator
+could take two ways has no note in notes.json. A note stands for all keys under its own ("date.month" for
+"date.month.3"), and a placeholder's for its name.
+
+  scripts/harness/texts.py [<crate directory>]
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+# They show only made-up mail, or run without a screen.
+WITHOUT_TEXTS = {
+    "demo.rs", "driver.rs", "fake_smtp.rs", "gallery.rs", "diagnostics.rs", "memory.rs", "reopen.rs", "tests.rs",
+    "theme/literals.rs",
+}
+# Names, and what is typed or read by a program: the same in every language.
+IN_EVERY_LANGUAGE = {
+    "Merle", "Merle ", "merle", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "List-Id",
+    "{} MB", "{} KB", "Ctrl Z", "© 2026 Merle contributors · AGPL-3.0-or-later",
+}
+# Literals by file that no screen shows: ids, key contexts, protocols, the log.
+NOT_SHOWN = {
+    "attachments.rs": {"the decoded length isn't known before reading it", "seek before the start"},
+    "desktop.rs": {
+        "keep-running 0",
+        "macOS doesn't let Merle show a number on its icon",
+        "macOS doesn't let Merle show notifications",
+        "macOS doesn't let Merle show notifications or a number on its icon",
+    },
+    "desktop/linux.rs": {"CloseNotification"},
+    "desktop/macos.rs": {"Copyright"},
+    "desktop/windows.rs": {"DisplayName", "Merle.Mail", "Software\\Classes\\AppUserModelId\\{APP_ID}"},
+    "format/clock.rs": {"Control Panel\\International", "ReadOne"},
+    "google.rs": {"Bearer {}"},
+    "inbox.rs": {
+        "Archive", "Drafts", "Inbox", "Junk", "Local drafts", "MessageList", "Scheduled", "Sent", "Snoozed", "Trash",
+    },
+    "mail.rs": {"one of its files can't be read ({})"},
+    "mail/on_gravatar.rs": {"the account was removed"},
+    "openpgp.rs": {"the key is gone", "PRIVATE KEY BLOCK"},
+    # The details to copy into a bug report, which we read.
+    "settings/about.rs": {
+        ", software", "Merle {}\nSystem: {OS} {ARCH}\nChannel: {}\nRenderer: {renderer}",
+    },
+    "recipients.rs": {"RecipientInput > Input"},
+    "settings.rs": {
+        "About", "Accounts", "Agents", "Appearance", "Compose", "Encryption", "Inbox", "Notifications", "Rules",
+    },
+    "settings/own_keys.rs": {"-----BEGIN PGP PRIVATE KEY BLOCK-----"},
+    "texts.rs": {"English"},
+    "theme/mod.rs": {"rust-mail Light", "rust-mail Dark", "rust-mail Dusk"},
+    "update.rs": {
+        "{manifest} offers {}, which isn't for the {} channel",
+        "the manifest changed after its signature was checked",
+    },
+}
+# The screen puts what these texts hold a place for in itself: a link, or a path that wraps.
+FILLED_BY_THE_SCREEN = {"about.crashes_in", "about.licence", "about.log_in", "about.mail_in"}
+# What takes a literal that nobody reads on a screen.
+QUIET_CALL = re.compile(
+    r"(?:\blog::\w+!|\b(?:debug_)?assert\w*!|\bpanic!|\bunreachable!|\be?print(?:ln)?!|\bns_string!|\.expect|#!?)\s*[(\[]$"
+)
+KEY_CONTEXT = re.compile(r"\bconst \w*CONTEXT\w*: &str\s*=\s*$")
+MARKUP = re.compile(r"<\w+>")
+SHOWN_BY = re.compile(
+    r"\.(?:label|child|placeholder|aria_label|accessibility_label|tooltip|description|title)\(\s*(?:format!\(\s*)?$"
+)
+ASKED = re.compile(r"\b(text|plural)!\s*\($")
+NUMBERED = re.compile(r"\b(?:numbered|weekday)\($")
+FORMS = ("zero", "one", "two", "few", "many", "other")
+TOKEN = re.compile(
+    r"""(?P<skip>//[^\n]*|/\*.*?\*/|'(?:\\[^']+|[^\\'])')
+    |(?P<raw>\b[bc]?r(?P<hashes>\#*)"(?P<inner>.*?)"(?P=hashes))
+    |"(?P<text>(?:\\.|[^"\\])*)"
+    |(?P<test>\#\[cfg\((?:test|any\(test,\ feature\ =\ "driver"\))\)\])
+    |(?P<open>[(\[{])|(?P<close>[)\]}])""",
+    re.S | re.X,
+)
+
+
+def item_end(source, start):
+    """Where the item that begins at `start` ends: at its closing brace or its semicolon."""
+    depth = 0
+    for token in re.compile(TOKEN.pattern + r"|(?P<end>;)", re.S | re.X).finditer(source, start):
+        if token["open"]:
+            depth += 1
+        elif token["close"]:
+            depth -= 1
+            if depth < 0 or (depth == 0 and token["close"] == "}"):
+                return token.end()
+        elif token["end"] and depth == 0:
+            return token.end()
+    return len(source)
+
+
+def literals(source):
+    """Each string literal outside tests, with where it starts and whether a quiet call holds it."""
+    at, open_calls = 0, []
+    while token := TOKEN.search(source, at):
+        at = token.end()
+        if token["test"]:
+            at = item_end(source, at)
+        elif token["open"]:
+            line = source[source.rfind("\n", 0, token.start()) + 1 : token.end()]
+            open_calls.append(bool(QUIET_CALL.search(line)))
+        elif token["close"]:
+            if open_calls:
+                open_calls.pop()
+        elif not token["skip"]:
+            text = token["inner"] if token["raw"] else token["text"]
+            yield token.start(), text, any(open_calls)
+
+
+def plain(literal):
+    """The literal as it is read, its line breaks in the source left out."""
+    literal = re.sub(r"\\\n\s*", "", literal)
+    literal = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda code: chr(int(code[1], 16)), literal)
+    return literal.replace("\\n", "\n").replace('\\"', '"')
+
+
+def is_words(text, shown):
+    """Whether `text` reads as words: more than one, or one with a capital, or any that goes on the screen."""
+    text = re.sub(r"\{[^}]*\}", "", text)
+    if MARKUP.match(text) or not re.search(r"[^\W\d_]{2}", text):
+        return False
+    return shown or " " in text or bool(re.match(r"[A-Z][a-z]", text))
+
+
+def names_after(source, at):
+    """The names of the values a `text!` or `plural!` call gives after its key, from `at`."""
+    depth, names = 0, set()
+    name = re.compile(TOKEN.pattern + r"|,\s*(?P<name>\w+)\s*=(?!=)", re.S | re.X)
+    for token in name.finditer(source, at):
+        if token["open"]:
+            depth += 1
+        elif token["close"]:
+            depth -= 1
+            if depth < 0:
+                break
+        elif token["name"] and depth == 0:
+            names.add(token["name"])
+    return names
+
+
+def placeholders(text):
+    return set(re.findall(r"%\{(\w+)\}", text))
+
+
+def stem(key):
+    start, _, form = key.rpartition(".")
+    return start if form in FORMS else key
+
+
+def noted(key, notes):
+    while key:
+        if key in notes:
+            return True
+        key = key.rpartition(".")[0]
+    return False
+
+
+def needs_note(text):
+    """A single word, or one that begins as if inside a sentence, can mean several things."""
+    letters = re.search(r"[^\W\d_]", re.sub(r"%\{\w+\}", "", text))
+    return bool(letters) and (" " not in text or text[0].islower())
+
+
+def check(crate):
+    problems = []
+    raw = (crate / "locales/en.json").read_text()
+    texts = json.loads(raw)
+    notes = json.loads((crate / "locales/notes.json").read_text())
+    if raw != json.dumps(dict(sorted(texts.items())), ensure_ascii=False, indent=2) + "\n":
+        problems.append("locales/en.json: sort it by key, one text a line")
+    if "\\" in raw:
+        problems.append("locales/en.json: a text has an escape; it is read in place")
+
+    asked, numbered = set(), set()
+    for path in sorted((crate / "src").rglob("*.rs")):
+        file = path.relative_to(crate / "src").as_posix()
+        if file in WITHOUT_TEXTS or path.name in WITHOUT_TEXTS:
+            continue
+        source = path.read_text()
+        for start, literal, quiet in literals(source):
+            before = source[max(0, start - 200) : start].rstrip()
+            where = f"src/{file}:{source.count(chr(10), 0, start) + 1}"
+            if call := ASKED.search(before):
+                asked.add(literal)
+                keys = [literal] if call[1] == "text" else [f"{literal}.one", f"{literal}.other"]
+                given = names_after(source, start + len(literal) + 2)
+                for key in keys:
+                    if key not in texts:
+                        problems.append(f"{where}: no English text for {key}")
+                    elif literal not in FILLED_BY_THE_SCREEN and placeholders(texts[key]) - {"count"} != given - {"count"}:
+                        problems.append(f"{where}: {key} has {placeholders(texts[key])}, the call gives {given}")
+            elif NUMBERED.search(before):
+                numbered.add(literal)
+            elif not quiet and not KEY_CONTEXT.search(before):
+                text = plain(literal)
+                kept = text in IN_EVERY_LANGUAGE or text in NOT_SHOWN.get(file, set())
+                if not kept and is_words(text, bool(SHOWN_BY.search(before))):
+                    problems.append(f"{where}: {text!r} is not in the catalogue")
+
+    names = set()
+    for key, text in texts.items():
+        names |= placeholders(text)
+        if stem(key) not in asked and key not in asked and key.rpartition(".")[0] not in numbered:
+            problems.append(f"locales/en.json: nothing asks for {key}")
+        if needs_note(text) and not noted(key, notes["texts"]):
+            problems.append(f"locales/notes.json: say what {key} ({text!r}) means")
+    for name in sorted(names - set(notes["placeholders"])):
+        problems.append(f"locales/notes.json: say what %{{{name}}} stands for")
+    for name in sorted(set(notes["placeholders"]) - names):
+        problems.append(f"locales/notes.json: no text has %{{{name}}}")
+    for key in notes["texts"]:
+        if not any(text == key or text.startswith(f"{key}.") for text in texts):
+            problems.append(f"locales/notes.json: there is no text {key}")
+    return problems
+
+
+if __name__ == "__main__":
+    crate = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[2] / "crates/app"
+    found = check(crate)
+    print("\n".join(found) if found else "every text comes from the catalogue")
+    sys.exit(bool(found))
