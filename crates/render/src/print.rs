@@ -32,6 +32,8 @@ const POINTS_PER_PIXEL: f32 = 0.75;
 /// Plain text is laid out this many bytes at a time, so a long one takes no more memory than a
 /// short one.
 const TEXT_PIECE: usize = 32 << 10;
+/// White between two messages on a page, in logical pixels.
+const BETWEEN: f32 = 40.;
 /// What must fit under a message's header for it to start on a page with room left, in logical
 /// pixels: a few lines.
 const UNDER_HEADER: f32 = 96.;
@@ -112,14 +114,10 @@ pub fn print(
     })
 }
 
-fn write_pdf(
-    title: &str,
-    sheet: Sheet,
-    messages: impl Iterator<Item = Printout>,
-) -> Result<Vec<u8>, Error> {
-    let mut parts = messages.enumerate().flat_map(|(at, message)| {
-        sources(message, at == 0).flat_map(move |source| source.lay_out(sheet.content_width()))
-    });
+fn write_pdf(title: &str, sheet: Sheet, messages: impl Iterator<Item = Printout>) -> Result<Vec<u8>, Error> {
+    let mut parts = messages
+        .flat_map(sources)
+        .flat_map(|source| source.lay_out(sheet.content_width()));
     let settings = PageSettings::from_wh(sheet.width, sheet.height)
         .ok_or_else(|| Error(format!("no page is {} by {} points", sheet.width, sheet.height)))?;
     let mut pdf = krilla::Document::new();
@@ -132,8 +130,8 @@ fn write_pdf(
         let mut used = 0.;
         while let Some(shown) = &mut part {
             match shown.paint(&mut surface, &mut fonts, sheet.content_height(), used) {
-                Painted::Whole(height) => {
-                    used += height;
+                Painted::Whole(filled) => {
+                    used = filled;
                     part = parts.next();
                 }
                 Painted::Part => break,
@@ -146,12 +144,14 @@ fn write_pdf(
 /// Something to print that is laid out by itself.
 struct Source {
     body: PrintedBody,
+    /// White above it, unless it starts a page, in logical pixels.
+    above: f32,
     /// Printed on a new page unless this much fits under it, in logical pixels.
     under: f32,
 }
 
 /// What `message` prints, in order: its header, its body and its attachments.
-fn sources(message: Printout, first: bool) -> impl Iterator<Item = Source> {
+fn sources(message: Printout) -> impl Iterator<Item = Source> {
     let markup = |html: String| PrintedBody::Html {
         html: Arc::new(SanitizedHtml {
             html,
@@ -160,23 +160,28 @@ fn sources(message: Printout, first: bool) -> impl Iterator<Item = Source> {
         images: Vec::new(),
     };
     let header = Source {
-        body: markup(header_html(&message, first)),
+        body: markup(header_html(&message)),
+        above: BETWEEN,
         under: UNDER_HEADER,
     };
     let attachments = (!message.attachments.is_empty()).then(|| Source {
         body: markup(attachments_html(&message.attachments)),
+        above: 18.,
         under: 1.,
     });
+    let body = |body| Source {
+        body,
+        above: 0.,
+        under: 0.,
+    };
     let body: Box<dyn Iterator<Item = Source>> = match message.body {
-        PrintedBody::Text(text) => {
-            Box::new(text_pieces(text).map(|text| Source { body: PrintedBody::Text(text), under: 0. }))
-        }
-        body @ PrintedBody::Html { .. } => Box::new(std::iter::once(Source { body, under: 0. })),
+        PrintedBody::Text(text) => Box::new(text_pieces(text).map(PrintedBody::Text).map(body)),
+        html @ PrintedBody::Html { .. } => Box::new(std::iter::once(body(html))),
     };
     std::iter::once(header).chain(body).chain(attachments)
 }
 
-fn header_html(message: &Printout, first: bool) -> String {
+fn header_html(message: &Printout) -> String {
     let lines: String = message
         .header
         .iter()
@@ -189,11 +194,10 @@ fn header_html(message: &Printout, first: bool) -> String {
         })
         .collect();
     format!(
-        "<div style=\"color:#000;padding:{above}px 0 18px\">\
+        "<div style=\"color:#000;padding-bottom:18px\">\
          <div style=\"font-size:21px;font-weight:700;line-height:1.3;padding-bottom:10px\">{subject}</div>\
          <table style=\"border-collapse:collapse;font-size:13px;line-height:1.45;width:100%\">{lines}</table>\
          <div style=\"border-top:1px solid #999;margin-top:10px\"></div></div>",
-        above = if first { 0 } else { 40 },
         subject = escaped(&message.subject),
     )
 }
@@ -204,13 +208,15 @@ fn attachments_html(names: &[String]) -> String {
         .map(|name| format!("<div>{}</div>", escaped(name)))
         .collect();
     format!(
-        "<div style=\"color:#000;font-size:13px;line-height:1.5;padding-top:18px\">\
+        "<div style=\"color:#000;font-size:13px;line-height:1.5\">\
          <div style=\"border-top:1px solid #999;padding-top:8px;color:#555\">Attachments</div>{names}</div>"
     )
 }
 
 fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// `text` in pieces of about [`TEXT_PIECE`] bytes that end where a line does, if it has lines.
@@ -233,7 +239,7 @@ impl Source {
     /// It laid out `width` logical pixels wide, and after it a note when it is cut off. HTML that Blitz
     /// can't lay out is printed as simplified text, as the reader then shows it.
     fn lay_out(self, width: f32) -> VecDeque<Part> {
-        let under = self.under;
+        let (above, under) = (self.above, self.under);
         let content = match self.body {
             PrintedBody::Html { html, images } => Content {
                 html: Arc::unwrap_or_clone(html),
@@ -241,25 +247,32 @@ impl Source {
                 remote: Remote::Blocked,
             },
             PrintedBody::Text(text) => {
-                return VecDeque::from([Part::new(text_document(&text, width), width, under)]);
+                return VecDeque::from([Part::new(text_document(&text, width), width, above, under)]);
             }
         };
         let laid_out = catch_unwind(AssertUnwindSafe(|| {
             let fetches = AbortController::default();
-            lay_out(&content, width, 1., Paper::Sheet, &Session::default(), &fetches.signal)
+            lay_out(
+                &content,
+                width,
+                1.,
+                Paper::Sheet,
+                &Session::default(),
+                &fetches.signal,
+            )
         }));
         match laid_out {
             Ok(Some((page, doc, _))) => {
-                let mut part = Part::new(doc, width, under);
+                let mut part = Part::new(doc, width, above, under);
                 part.flow.height = page.height;
                 let note = page
                     .truncated
-                    .then(|| Part::new(text_document(TRUNCATED_NOTE, width), width, 0.));
+                    .then(|| Part::new(text_document(TRUNCATED_NOTE, width), width, 0., 0.));
                 std::iter::once(part).chain(note).collect()
             }
             Ok(None) => VecDeque::new(),
             Err(_) => text_pieces(to_markdown(&content.html.html))
-                .map(|text| Part::new(text_document(&text, width), width, under))
+                .map(|text| Part::new(text_document(&text, width), width, above, under))
                 .collect(),
         }
     }
@@ -338,10 +351,7 @@ impl Flow {
     /// Where the last page ends: at the last ink, or where the document is cut off above it.
     fn ink_end(&self) -> f32 {
         let spans = self.lines.iter().chain(&self.boxes);
-        spans
-            .map(|span| span.bottom)
-            .fold(0., f32::max)
-            .min(self.height)
+        spans.map(|span| span.bottom).fold(0., f32::max).min(self.height)
     }
 
     /// The rows from `start` that `room` rows of a page of `page` rows take, with every line that
@@ -408,6 +418,7 @@ struct Part {
     width: f32,
     /// What it is shrunk by to fit the paper.
     fit: f32,
+    above: f32,
     under: f32,
     /// The row the next page starts at.
     at: f32,
@@ -417,14 +428,14 @@ struct Part {
 }
 
 enum Painted {
-    /// All that was left of it, this many points high.
+    /// All that was left of it, down to this many points from the top of the page.
     Whole(f32),
     /// It goes on, or starts, on the next page.
     Part,
 }
 
 impl Part {
-    fn new(doc: HtmlDocument, width: f32, under: f32) -> Part {
+    fn new(doc: HtmlDocument, width: f32, above: f32, under: f32) -> Part {
         let extent = extent(&doc, 1.);
         let mut flow = Flow {
             boxes: boxes(&doc),
@@ -449,6 +460,7 @@ impl Part {
             flow,
             width: wide,
             fit: width / wide,
+            above,
             under,
             at: 0.,
             printed: f32::NEG_INFINITY,
@@ -456,15 +468,21 @@ impl Part {
         }
     }
 
-    /// Paints what fits under the `used` points of a page `page` points high.
+    /// Paints what fits under the `used` points of a page `page` points high, and returns how many are
+    /// used then.
     fn paint(&mut self, surface: &mut Surface<'_>, fonts: &mut Fonts, page: f32, used: f32) -> Painted {
+        let starts = self.at == 0.;
+        let used = match starts && used > 0. {
+            true => used + self.above * POINTS_PER_PIXEL,
+            false => used,
+        };
         let points = POINTS_PER_PIXEL * self.fit;
         let (page, room) = (page / points, (page - used) / points);
         let wanted = match self.under > 0. {
             true => (self.flow.height + self.under).min(page),
             false => 1.,
         };
-        if used > 0. && self.at == 0. && room < wanted {
+        if used > 0. && starts && room < wanted {
             return Painted::Part;
         }
         let Some((slice, next)) = self.flow.slice(self.at, self.printed, room, page) else {
@@ -489,7 +507,7 @@ impl Part {
             surface.pop();
         }
         if whole {
-            return Painted::Whole(height * points);
+            return Painted::Whole(used + height * points);
         }
         self.at = next;
         self.printed = slice.end;
@@ -606,14 +624,231 @@ fn boxes(doc: &HtmlDocument) -> Vec<Span> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use lopdf::content::Content as Operations;
+
     use super::*;
+    use crate::net::tests::{GREEN_PNG, image_server};
+
+    fn html(html: &str, images: Vec<Option<Bytes>>) -> PrintedBody {
+        PrintedBody::Html {
+            html: Arc::new(mail_mime::sanitize_html(html, &[])),
+            images,
+        }
+    }
+
+    fn message(subject: &str, body: PrintedBody) -> Printout {
+        Printout {
+            subject: subject.to_owned(),
+            header: vec![
+                ("From", "Ada Lovelace <ada@example.org>".to_owned()),
+                ("To", "Grace Hopper <grace@example.org>".to_owned()),
+                ("Date", "Tuesday 8 December 2026, 18:00".to_owned()),
+            ],
+            body,
+            attachments: Vec::new(),
+        }
+    }
+
+    fn printed(messages: Vec<Printout>) -> lopdf::Document {
+        let pdf = print("Test", Sheet::A4, messages.into_iter()).unwrap();
+        lopdf::Document::load_mem(&pdf).unwrap()
+    }
+
+    /// The text of each page, its spaces and line breaks as single spaces.
+    fn pages(pdf: &lopdf::Document) -> Vec<String> {
+        pdf.get_pages()
+            .keys()
+            .map(|page| {
+                let text = pdf.extract_text(&[*page]).unwrap();
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            })
+            .collect()
+    }
+
+    fn in_order(text: &str, wanted: &[&str]) -> bool {
+        let mut rest = text;
+        wanted.iter().all(|wanted| match rest.split_once(wanted) {
+            Some((_, after)) => {
+                rest = after;
+                true
+            }
+            None => false,
+        })
+    }
+
+    fn numbered(lines: usize) -> String {
+        (0..lines).fold(String::new(), |mut text, line| {
+            writeln!(text, "line-{line}.").unwrap();
+            text
+        })
+    }
+
+    #[test]
+    fn a_message_prints_its_header_then_its_body_then_its_attachments() {
+        let mut lisbon = message("Photos from Lisbon", html("<p>See you on Friday</p>", Vec::new()));
+        lisbon.attachments = vec!["plan.csv".to_owned(), "agenda & notes.pdf".to_owned()];
+        let pages = pages(&printed(vec![lisbon]));
+        let wanted = [
+            "Photos from Lisbon",
+            "From",
+            "Ada Lovelace <ada@example.org>",
+            "To",
+            "Grace Hopper <grace@example.org>",
+            "Date",
+            "Tuesday 8 December 2026, 18:00",
+            "See you on Friday",
+            "Attachments",
+            "plan.csv",
+            "agenda & notes.pdf",
+        ];
+        assert!(pages.len() == 1 && in_order(&pages[0], &wanted), "{pages:?}");
+    }
+
+    #[test]
+    fn a_conversation_prints_in_order() {
+        let conversation = ["First", "Second", "Third"].map(|subject| {
+            let body = PrintedBody::Text(format!("Body of {subject}"));
+            message(subject, body)
+        });
+        let text = pages(&printed(conversation.into())).concat();
+        let wanted = [
+            "First",
+            "Body of First",
+            "Second",
+            "Body of Second",
+            "Third",
+            "Body of Third",
+        ];
+        assert!(in_order(&text, &wanted), "{text:?}");
+    }
+
+    /// The colours `pdf` fills with, as the content of its pages names them.
+    fn fills(pdf: &lopdf::Document) -> Vec<Vec<f32>> {
+        let mut fills = Vec::new();
+        for page in pdf.get_pages().into_values() {
+            let content = pdf.get_page_content(page);
+            for operation in Operations::decode(&content).unwrap().operations {
+                if matches!(operation.operator.as_str(), "g" | "rg" | "sc" | "scn") {
+                    let channels = operation.operands.iter();
+                    fills.push(channels.filter_map(|channel| channel.as_float().ok()).collect());
+                }
+            }
+        }
+        fills
+    }
+
+    #[test]
+    fn text_is_dark_on_white() {
+        let pdf = printed(vec![
+            message(
+                "Plain",
+                PrintedBody::Text("Without a colour of its own".to_owned()),
+            ),
+            message("Unstyled", html("<p>Nor has this</p>", Vec::new())),
+        ]);
+        let fills = fills(&pdf);
+        let dark = fills.iter().flatten().all(|channel| *channel <= 0.6);
+        assert!(!fills.is_empty() && dark, "{fills:?}");
+    }
+
+    #[test]
+    fn pages_are_the_size_of_the_sheet() {
+        let size = |sheet| {
+            let text = message("Notes", PrintedBody::Text("Hello".to_owned()));
+            let pdf = print("Test", sheet, std::iter::once(text)).unwrap();
+            let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+            let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+            let media = page.get(b"MediaBox").unwrap().as_array().unwrap();
+            [2, 3].map(|side| media[side].as_float().unwrap().round())
+        };
+        assert_eq!([Sheet::A4, Sheet::LETTER].map(size), [[595., 842.], [612., 792.]]);
+    }
+
+    #[test]
+    fn wide_mail_is_scaled_to_the_page() {
+        let width = Sheet::A4.content_width();
+        let wide = Source {
+            body: html(
+                "<table style=\"width:1400px;min-width:1400px\"><tr><td>Left</td><td align=\"right\">Right</td></tr></table>",
+                Vec::new(),
+            ),
+            above: 0.,
+            under: 0.,
+        };
+        let parts = wide.lay_out(width);
+        assert!(
+            parts[0].width >= 1400. && (parts[0].width * parts[0].fit - width).abs() < 1.,
+            "{} wide, shrunk by {}",
+            parts[0].width,
+            parts[0].fit
+        );
+    }
+
+    #[test]
+    fn every_line_is_printed_once() {
+        let body = html(
+            &format!("<div>{}</div>", numbered(200).replace('\n', "<br>")),
+            Vec::new(),
+        );
+        let pages = pages(&printed(vec![message("Long", body)]));
+        let text = pages.join(" ");
+        let wrong: Vec<usize> = (0..200)
+            .filter(|line| text.matches(&format!("line-{line}.")).count() != 1)
+            .collect();
+        assert!(
+            pages.len() > 2 && wrong.is_empty(),
+            "{} pages, {wrong:?}",
+            pages.len()
+        );
+    }
+
+    fn line(top: f32) -> Span {
+        Span {
+            top,
+            bottom: top + 20.,
+        }
+    }
+
+    #[test]
+    fn lines_that_straddle_the_break_move_on_whole() {
+        let flow = Flow {
+            lines: (0..20).map(|n| line(n as f32 * 20.)).collect(),
+            boxes: Vec::new(),
+            height: 400.,
+        };
+        let (first, next) = flow.slice(0., f32::NEG_INFINITY, 110., 110.).unwrap();
+        let (second, _) = flow.slice(next, first.end, 110., 110.).unwrap();
+        let on = |slice: &Slice| -> Vec<f32> {
+            let printed = flow.lines.iter().filter(|line| slice.prints(**line));
+            printed.map(|line| line.top).collect()
+        };
+        assert_eq!(
+            (on(&first), on(&second)),
+            (vec![0., 20., 40., 60., 80.], vec![100., 120., 140., 160., 180.])
+        );
+    }
+
+    #[test]
+    fn a_picture_moves_to_the_next_page_whole() {
+        let picture = Span {
+            top: 90.,
+            bottom: 170.,
+        };
+        let flow = Flow {
+            lines: vec![line(0.), line(180.)],
+            boxes: vec![picture],
+            height: 200.,
+        };
+        let (first, next) = flow.slice(0., f32::NEG_INFINITY, 100., 100.).unwrap();
+        assert_eq!((first.end, next), (picture.top, picture.top));
+    }
 
     #[test]
     fn a_cut_off_document_ends_where_it_is_cut() {
-        let line = |top: f32| Span {
-            top,
-            bottom: top + 20.,
-        };
         let flow = Flow {
             lines: vec![line(0.), line(500.)],
             boxes: Vec::new(),
@@ -624,5 +859,51 @@ mod tests {
             next >= flow.ink_end() - NEAR,
             "the page after the last one would never end"
         );
+    }
+
+    #[test]
+    fn the_text_of_a_newsletter_can_be_searched() {
+        let raw = include_bytes!("../../mime/tests/corpus/29-newsletter-essay.eml");
+        let essay = mail_mime::parse(raw).html.unwrap();
+        let text = pages(&printed(vec![message("On inboxes", html(&essay, Vec::new()))])).join(" ");
+        let wanted = [
+            "It shows weight instead of colour for what\u{2019}s unread.",
+            "why keyboard shortcuts should be visible",
+        ];
+        assert!(in_order(&text, &wanted), "{text}");
+    }
+
+    #[test]
+    fn printing_never_asks_for_remote_pictures() {
+        let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
+        let body = PrintedBody::Html {
+            html: Arc::new(SanitizedHtml {
+                html: r#"<img src="attachment:0" width="40" height="40"><img src="remote:0" width="40" height="40">"#
+                    .to_owned(),
+                remote_resources: vec![url],
+                inline: vec![0],
+            }),
+            images: vec![Some(Bytes::from_static(&GREEN_PNG))],
+        };
+        let pdf = printed(vec![message("Sale", body)]);
+        let is_picture = |object: &lopdf::Object| {
+            let subtype = object.as_stream().and_then(|stream| stream.dict.get(b"Subtype"));
+            subtype
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|name| name == b"Image")
+        };
+        let pictures = pdf.objects.values().filter(|object| is_picture(object)).count();
+        assert_eq!((requests.served.load(Ordering::SeqCst), pictures), (0, 1));
+    }
+
+    #[test]
+    fn long_text_is_laid_out_a_piece_at_a_time() {
+        let text = numbered(40_000);
+        let pieces: Vec<String> = text_pieces(text.clone()).collect();
+        assert!(
+            pieces.iter().all(|piece| piece.len() <= TEXT_PIECE),
+            "a piece is too long"
+        );
+        assert_eq!(pieces.join("\n"), text.trim_end());
     }
 }

@@ -22,7 +22,9 @@ use krilla::{blend, color::rgb};
 use parley::{GlyphRun, Layout, PositionedLayoutItem, Run};
 use peniko::color::Srgb;
 use peniko::kurbo::{Affine, PathEl, Rect, Shape, Stroke, Vec2};
-use peniko::{BlendMode, Color, Extend, Fill, FontData, Gradient, GradientKind, ImageBrushRef, Mix, StyleRef};
+use peniko::{
+    BlendMode, Color, Extend, Fill, FontData, Gradient, GradientKind, ImageBrushRef, Mix, StyleRef,
+};
 
 use crate::print::{Slice, Span};
 
@@ -122,13 +124,7 @@ impl Runs {
 
     /// Notes the marker of the list item `node`, whose content starts at `origin`: Blitz lays it
     /// out apart from the item's text.
-    pub(crate) fn add_marker(
-        &mut self,
-        doc: &BaseDocument,
-        node: NodeId,
-        origin: (f32, f32),
-        slice: &Slice,
-    ) {
+    pub(crate) fn add_marker(&mut self, doc: &BaseDocument, node: NodeId, origin: (f32, f32), slice: &Slice) {
         let item = doc
             .get_node(node)
             .and_then(|node| node.element_data()?.list_item_data.as_deref());
@@ -224,15 +220,15 @@ pub(crate) struct PdfPainter<'a, 'page> {
 
 impl PdfPainter<'_, '_> {
     /// Fills or strokes `path` with `brush`, whose own space `brush_transform` puts on the page.
-    fn draw(&mut self, path: &Path, brush: PaintRef<'_>, brush_transform: Affine, paint: Painting) {
+    fn draw(&mut self, path: &Path, brush: &PaintRef<'_>, brush_transform: Affine, paint: Painting) {
         let (brush, opacity) = match brush {
-            Paint::Solid(color) => (krilla_color(color).into(), color.components[3]),
+            Paint::Solid(color) => (krilla_color(*color).into(), color.components[3]),
             Paint::Gradient(gradient) => match krilla_gradient(gradient, brush_transform) {
                 Some(gradient) => (gradient, 1.),
                 None => return,
             },
             Paint::Image(image) => {
-                if let Some(pattern) = self.pattern(image, brush_transform) {
+                if let Some(pattern) = self.pattern(*image, brush_transform) {
                     (pattern.into(), image.sampler.alpha)
                 } else {
                     return;
@@ -303,6 +299,7 @@ impl PdfPainter<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Painting {
     Fill(FillRule),
     Stroke(f32),
@@ -341,7 +338,12 @@ impl PaintScene for PdfPainter<'_, '_> {
 
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
         // An empty clip shows nothing, but PDF has no empty path to clip to.
-        let nothing = || krilla_path(&Rect::new(-1., -1., -1., -1.).to_path(TOLERANCE), Affine::IDENTITY);
+        let nothing = || {
+            krilla_path(
+                &Rect::new(-1., -1., -1., -1.).to_path(TOLERANCE),
+                Affine::IDENTITY,
+            )
+        };
         let path = krilla_path(clip, transform).or_else(nothing);
         if let Some(path) = &path {
             self.surface.push_clip_path(path, &fill_rule(fill));
@@ -386,7 +388,7 @@ impl PaintScene for PdfPainter<'_, '_> {
         if let Some(path) = path {
             self.draw(
                 &path,
-                brush.into(),
+                &brush.into(),
                 transform * brush_transform.unwrap_or_default(),
                 Painting::Stroke(width as f32),
             );
@@ -428,7 +430,7 @@ impl PaintScene for PdfPainter<'_, '_> {
                 return;
             }
         }
-        self.draw(&path, brush, brush_transform, Painting::Fill(fill_rule(style)));
+        self.draw(&path, &brush, brush_transform, Painting::Fill(fill_rule(style)));
     }
 
     fn draw_glyphs<'a, 's: 'a>(
@@ -648,8 +650,6 @@ fn krilla_gradient(gradient: &Gradient, transform: Affine) -> Option<krilla::pai
             anti_alias: true,
         }
         .into(),
-        GradientKind::Sweep(_) => {
-            krilla_color(gradient.stops.first()?.color.to_alpha_color::<Srgb>()).into()
-        }
+        GradientKind::Sweep(_) => krilla_color(gradient.stops.first()?.color.to_alpha_color::<Srgb>()).into(),
     })
 }
