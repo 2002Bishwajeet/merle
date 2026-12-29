@@ -760,7 +760,7 @@ fn open_row(cx: &mut TestAppContext, opened: &Opened, index: usize) -> bool {
 }
 
 #[gpui_kit::test]
-async fn opening_a_message_shows_it_beside_the_new_one_being_written(cx: &mut TestAppContext) {
+async fn opening_a_message_keeps_the_new_one_beside_it_and_closes_an_answer(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
     // The panel lies over every row but the first.
     for key in ["j", "c"] {
@@ -774,27 +774,25 @@ async fn opening_a_message_shows_it_beside_the_new_one_being_written(cx: &mut Te
         Some(compose.read(cx).draft(cx).to[0].email.clone())
     });
     assert_eq!((shown, to.as_deref()), (true, Some("grace@example.org")));
-}
 
-#[gpui_kit::test]
-async fn opening_a_message_while_answering_another_shows_it_and_keeps_the_draft(cx: &mut TestAppContext) {
-    let opened = &replying(cx).await;
     let answered = shown_message(cx, &opened.inbox).unwrap();
+    press(cx, opened.window, "r");
+    settle(cx, opened.window);
     type_text(cx, opened.window, "Thanks, Ada.");
     let shown = open_row(cx, opened, 1);
-    let (writing, kept) = cx.update(|cx| {
+    let (writing, new, answer) = cx.update(|cx| {
         let inbox = opened.inbox.read(cx);
         let mail = inbox.mail().read(cx);
-        let account = mail.accounts()[0].account.id;
-        let kept = mail.draft_for(account, Some((answered, Answer::Reply)));
+        let kept = |answers| mail.draft_for(mail.accounts()[0].account.id, answers);
         (
             inbox.compose().is_some(),
-            kept.map(|draft| draft.text.trim().to_owned()),
+            kept(None).map(|draft| draft.to[0].email.clone()),
+            kept(Some((answered, Answer::Reply))).map(|draft| draft.text.trim().to_owned()),
         )
     });
     assert_eq!(
-        (writing, shown, kept.as_deref()),
-        (false, true, Some("Thanks, Ada."))
+        (writing, shown, new.as_deref(), answer.as_deref()),
+        (false, true, Some("grace@example.org"), Some("Thanks, Ada."))
     );
 }
 

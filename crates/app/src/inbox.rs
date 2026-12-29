@@ -478,6 +478,8 @@ pub struct Inbox {
     agent_scroll: ScrollHandle,
     /// The send `agent_scroll` belongs to, so a different card starts at the top, unseen.
     agent_scroll_for: Option<u64>,
+    /// A new message's panel has lain over the card since it was last taken back to its top.
+    agent_card_covered: bool,
     compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
@@ -639,6 +641,7 @@ impl Inbox {
             panel_place: None,
             agent_scroll: ScrollHandle::new(),
             agent_scroll_for: None,
+            agent_card_covered: false,
             compose_events: Vec::new(),
             opening: None,
             printing: None,
@@ -5351,8 +5354,8 @@ impl Inbox {
             .test_support()
     }
 
-    /// Draws the card again once laying it out has changed whether its whole text is on screen,
-    /// which the scroll ranges only tell afterwards.
+    /// Draws the card again once laying it out has changed whether its whole text is on screen or
+    /// the panel lies over it, which only the laid out frame tells.
     fn agent_seen_probe(&self, cx: &Context<Self>) -> impl IntoElement {
         let (inbox, seen) = (cx.entity().downgrade(), self.agent_body_seen(cx));
         canvas(
@@ -5360,7 +5363,9 @@ impl Inbox {
                 cx.defer(move |cx| {
                     inbox
                         .update(cx, |inbox, cx| {
-                            if inbox.agent_body_seen(cx) != seen {
+                            if inbox.agent_body_seen(cx) != seen
+                                || inbox.agent_card_covered != inbox.agent_card_under_panel()
+                            {
                                 cx.notify();
                             }
                         })
@@ -5446,11 +5451,22 @@ impl Inbox {
 
     /// Gives each card its own scroll state, and asks for another frame until the card has been
     /// laid out: before that the scroll range is unknown, and a long body must not count as seen.
+    /// A card the panel lay over goes back to its top, as what was scrolled past under it wasn't seen.
     fn sync_agent_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shown_agent_send(cx);
         if shown != self.agent_scroll_for {
             self.agent_scroll = ScrollHandle::new();
             self.agent_scroll_for = shown;
+        }
+        if shown.is_some() && self.agent_card_laid_out() {
+            let covered = self.agent_card_under_panel();
+            if self.agent_card_covered && !covered {
+                self.agent_scroll = ScrollHandle::new();
+                if let Some(preview) = &self.agent_preview {
+                    preview.reader.update(cx, Reader::scroll_to_top);
+                }
+            }
+            self.agent_card_covered = covered;
         }
         if shown.is_some() && !self.agent_card_laid_out() {
             let inbox = cx.entity();
@@ -5470,6 +5486,7 @@ impl Inbox {
 
     fn agent_body_seen(&self, cx: &App) -> bool {
         self.agent_card_laid_out()
+            && !self.agent_card_covered
             && !self.agent_card_under_panel()
             && agents::seen_whole_body(
                 f32::from(self.agent_scroll.offset().y),

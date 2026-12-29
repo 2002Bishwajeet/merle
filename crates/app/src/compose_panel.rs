@@ -567,7 +567,8 @@ mod tests {
             opened.inbox.update(cx, |inbox, cx| {
                 inbox.focus_main(window, cx);
                 inbox.mail().clone().update(cx, |mail, cx| {
-                    let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+                    let long = "<p>A line of the agent's text.</p>".repeat(200);
+                    let send = crate::agents::ask_for_demo_send_quoting(mail.store_mut(), &long).unwrap();
                     mail.check_agents(cx);
                     send
                 })
@@ -580,20 +581,31 @@ mod tests {
         // At 1000 px the panel lies over part of the card, whose email must be seen whole.
         let approvable = |cx: &mut TestAppContext| {
             opened.settle(cx);
-            opened.act(cx, |window, cx| {
-                let to_the_end = ScrollDelta::Pixels(at(0., -9999.));
-                window.scroll(("message-body", send), to_the_end, cx);
-            });
-            opened.settle(cx);
             opened.act(cx, |window, _| {
                 window.find("approve-agent-send").disabled() != Some(true)
             })
         };
-        let beside = approvable(cx);
+        let read = |cx: &mut TestAppContext| {
+            // The email first, then the card around it.
+            for _ in 0..2 {
+                opened.act(cx, |window, cx| {
+                    let to_the_end = ScrollDelta::Pixels(at(0., -99999.));
+                    window.scroll(("message-body", send), to_the_end, cx);
+                });
+                opened.settle(cx);
+            }
+            approvable(cx)
+        };
+        let beside = (approvable(cx), read(cx));
         cx.simulate_window_resize(opened.window, area(SIZES[1].0, SIZES[1].1));
-        let under = approvable(cx);
+        let under = read(cx);
         opened.click(cx, "compose-close");
-        assert_eq!((beside, under, approvable(cx)), (true, false, true));
+        let closed = (approvable(cx), read(cx));
+        assert_eq!(
+            (beside, under, closed),
+            ((false, true), false, (false, true)),
+            "what was scrolled past under the panel wasn't seen"
+        );
     }
 
     #[gpui_kit::test]
