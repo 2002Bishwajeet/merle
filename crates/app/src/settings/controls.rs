@@ -74,15 +74,15 @@ impl SettingsScreen {
     /// key, its name and what it does.
     pub(super) fn radio_setting<T: Copy + PartialEq + 'static>(
         &self,
-        (id, title): (&'static str, &'static str),
+        (id, title): (&'static str, SharedString),
         current: T,
-        options: &[(T, &'static str, &'static str, &'static str)],
+        options: &[(T, &'static str, SharedString, SharedString)],
         set: fn(&mut Settings, T),
         cx: &Context<Self>,
     ) -> Group {
         let choices = options
             .iter()
-            .map(|&(_, key, name, line)| Choice::new(format!("{id}-{key}"), name, line));
+            .map(|(_, key, name, line)| Choice::new(format!("{id}-{key}"), name.clone(), line.clone()));
         let chosen = options.iter().position(|&(value, ..)| value == current);
         let values = options.iter().map(|&(value, ..)| value).collect();
         Group::new(title)
@@ -94,7 +94,7 @@ impl SettingsScreen {
     /// name. Its button says `shown`.
     pub(super) fn menu_setting<T: Clone + PartialEq + 'static>(
         &self,
-        (id, name): (impl Into<SharedString>, &'static str),
+        (id, name): (impl Into<SharedString>, SharedString),
         (current, shown): (T, SharedString),
         options: &[(T, String, SharedString)],
         set: impl Fn(&mut Settings, T) + 'static,
@@ -109,7 +109,7 @@ impl SettingsScreen {
     /// [`Self::menu_setting`] where `choose` decides what a pick does.
     pub(super) fn menu_row<T: PartialEq>(
         &self,
-        (id, name): (SharedString, &'static str),
+        (id, name): (SharedString, SharedString),
         (current, shown): (T, SharedString),
         options: &[(T, String, SharedString)],
         choose: Choose,
@@ -120,12 +120,14 @@ impl SettingsScreen {
             .map(|(_, key, name)| (format!("{id}-{key}").into(), name.clone()))
             .collect();
         let chosen = options.iter().position(|(value, ..)| *value == current);
-        Row::new(name).failed(self.failed(&id, cx)).control(choice_menu(
-            menu_button(id, name, shown, cx),
-            choices,
-            chosen,
-            choose,
-        ))
+        Row::new(name.clone())
+            .failed(self.failed(&id, cx))
+            .control(choice_menu(
+                menu_button(id, &name, shown, cx),
+                choices,
+                chosen,
+                choose,
+            ))
     }
 
     /// Saves the one of `values` picked, for the control `id`.
@@ -161,7 +163,7 @@ impl SettingsScreen {
 }
 
 /// A view's title, with "Saved" beside it for a while after a change.
-pub(crate) fn view_title(title: &'static str, saved: bool, cx: &App) -> Div {
+pub(crate) fn view_title(title: SharedString, saved: bool, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .gap(theme.spacing_tokens().md)
@@ -169,7 +171,7 @@ pub(crate) fn view_title(title: &'static str, saved: bool, cx: &App) -> Div {
             div()
                 .id("settings-title")
                 .test_support()
-                .aria_label(title)
+                .aria_label(title.clone())
                 .text_role(TextRole::ViewTitle)
                 .child(title),
         )
@@ -178,15 +180,15 @@ pub(crate) fn view_title(title: &'static str, saved: bool, cx: &App) -> Div {
 
 /// What a view says for a while after a control of it saved.
 pub(super) fn saved_stamp(cx: &App) -> impl IntoElement + use<> {
-    done("settings-saved", "Saved", cx)
+    done("settings-saved", text!("settings.saved"), cx)
 }
 
 /// `word` in `ok`, for something just done.
-pub(super) fn done(id: &'static str, word: &'static str, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn done(id: &'static str, word: SharedString, cx: &App) -> impl IntoElement + use<> {
     div()
         .id(id)
         .test_support()
-        .aria_label(word)
+        .aria_label(word.clone())
         .text_role(TextRole::Chrome)
         .text_color(cx.theme().success)
         .child(word)
@@ -696,7 +698,7 @@ impl RenderOnce for Tile {
 /// The 32 px button that shows what a setting `name` is; [`choice_menu`] gives it its menu.
 pub(crate) fn menu_button(
     id: impl Into<SharedString>,
-    name: &'static str,
+    name: &SharedString,
     value: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
@@ -734,7 +736,7 @@ pub(crate) fn choice_menu(
 
 /// One option of a segmented control: the chosen one on `selected` in `ink`, the others on
 /// `sheet` in `mute`.
-pub(crate) fn segment(id: impl Into<SharedString>, label: &'static str, chosen: bool, cx: &App) -> Button {
+pub(crate) fn segment(id: impl Into<SharedString>, label: SharedString, chosen: bool, cx: &App) -> Button {
     let theme = cx.theme();
     let (fill, text) = if chosen {
         (theme::selected_fill(theme), theme.foreground)
@@ -805,27 +807,28 @@ pub(super) fn labelled(label: impl Into<SharedString>, control: impl IntoElement
 
 /// The Cancel and confirm buttons that end an inline form.
 pub(super) fn form_buttons(
-    (id, confirm): (&'static str, &'static str),
-    busy: Option<&'static str>,
+    (id, confirm): (&'static str, SharedString),
+    busy: Option<SharedString>,
     on_cancel: impl Fn(&mut SettingsScreen, &mut Window, &mut Context<SettingsScreen>) + 'static,
     on_confirm: impl Fn(&mut SettingsScreen, &mut Window, &mut Context<SettingsScreen>) + 'static,
     cx: &Context<SettingsScreen>,
 ) -> Div {
+    let working = busy.is_some();
     h_flex()
         .justify_end()
         .gap(cx.theme().spacing_tokens().sm)
         .child(
             Button::new(SharedString::from(format!("cancel-{id}")))
                 .ghost()
-                .label("Cancel")
-                .disabled(busy.is_some())
+                .label(text!("dialog.cancel"))
+                .disabled(working)
                 .on_click(cx.listener(move |this, _, window, cx| on_cancel(this, window, cx))),
         )
         .child(
             Button::new(SharedString::from(format!("finish-{id}")))
                 .primary()
                 .label(busy.unwrap_or(confirm))
-                .disabled(busy.is_some())
+                .disabled(working)
                 .on_click(cx.listener(move |this, _, window, cx| on_confirm(this, window, cx))),
         )
 }

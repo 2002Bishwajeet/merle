@@ -14,6 +14,8 @@ use objc2_foundation::{
     NSTextCheckingType,
 };
 
+use gpui_kit::SharedString;
+
 use super::SUGGESTIONS;
 use super::words::{from_utf16, to_utf16};
 
@@ -46,8 +48,8 @@ pub(super) fn system_language() -> Option<String> {
     None
 }
 
-pub(super) fn how_to_install(_: &str) -> String {
-    "Add the language in System Settings, under Keyboard".to_owned()
+pub(super) fn missing(_: &str, name: &str) -> SharedString {
+    text!("spelling.missing_macos", language = name)
 }
 
 #[derive(Clone)]

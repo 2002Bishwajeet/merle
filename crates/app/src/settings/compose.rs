@@ -17,13 +17,13 @@ impl SettingsScreen {
         let plain = self
             .switch_row(
                 "plain-text-default",
-                "Plain text",
+                text!("compose_settings.plain"),
                 plain,
                 true,
                 |settings, on| settings.compose_plain = on,
                 cx,
             )
-            .note("New messages start without formatting. Each one can still switch.");
+            .note(text!("compose_settings.plain_note"));
         vec![
             Group::default().child(plain).child(self.spell_check(cx)),
             self.identities(cx),
@@ -40,11 +40,9 @@ impl SettingsScreen {
             .map(|(choice, name)| (choice.clone(), choice.key().to_owned(), name))
             .collect();
         let missing = self.languages.missing(current);
-        let note = missing.unwrap_or_else(|| {
-            "Underlines misspelt words while you write. Each message can still switch.".to_owned()
-        });
+        let note = missing.unwrap_or_else(|| text!("spelling.note"));
         self.menu_setting(
-            ("spell-check", "Spelling"),
+            ("spell-check", text!("spelling.title")),
             (current.clone(), self.languages.name_of(current)),
             &choices,
             |settings, choice: SpellCheck| settings.spell_check = choice,

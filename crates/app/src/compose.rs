@@ -32,6 +32,7 @@ use gpui_kit::{
 };
 
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
+use crate::format;
 use crate::keys;
 use crate::labels;
 use crate::mail::{Mail, MailEvent};
@@ -389,23 +390,12 @@ fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
     if total > LARGE_ATTACHMENTS {
         let note = format!(
             "{files}, {} in total. Many mail servers refuse messages over {}.",
-            format_size(total),
-            format_size(LARGE_ATTACHMENTS)
+            format::size(total),
+            format::size(LARGE_ATTACHMENTS)
         );
         (note, true)
     } else {
-        (format!("{files}, {}", format_size(total)), false)
-    }
-}
-
-// Adapted from Aviary's `src/ui/attachments.rs` (`format_size`, Apache-2.0), see
-// THIRD_PARTY_NOTICES.md.
-pub(crate) fn format_size(size: u64) -> String {
-    match size {
-        1 => "1 byte".to_owned(),
-        0..1_000 => format!("{size} bytes"),
-        1_000..1_000_000 => format!("{:.0} KB", size as f64 / 1e3),
-        _ => format!("{:.1} MB", size as f64 / 1e6),
+        (format!("{files}, {}", format::size(total)), false)
     }
 }
 
@@ -1119,7 +1109,7 @@ impl Compose {
                     window.push_notification(
                         format!(
                             "The pasted image is over {}. Save it to a file and attach that instead.",
-                            format_size(INLINE_MAX)
+                            format::size(INLINE_MAX)
                         ),
                         cx,
                     );
@@ -1156,7 +1146,7 @@ impl Compose {
             window.push_notification(
                 format!(
                     "{name} is over {}, so it is attached rather than shown in the text.",
-                    format_size(INLINE_MAX)
+                    format::size(INLINE_MAX)
                 ),
                 cx,
             );
@@ -1732,7 +1722,7 @@ impl Compose {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(file.name.clone()))
-                        .description(AttachmentDescription::new(format_size(file.size)).tabular_figures()),
+                        .description(AttachmentDescription::new(format::size(file.size)).tabular_figures()),
                 )
                 .tooltip(file.path.clone())
                 .on_remove(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))
@@ -3241,14 +3231,6 @@ mod tests {
         assert_eq!(
             (handled, draft.text.as_str(), draft.inline.len()),
             (true, "See ", 0)
-        );
-    }
-
-    #[test]
-    fn sizes_read_in_bytes_kilobytes_and_megabytes() {
-        assert_eq!(
-            [1, 999, 1_500, 20_000_001].map(format_size),
-            ["1 byte", "999 bytes", "2 KB", "20.0 MB"]
         );
     }
 

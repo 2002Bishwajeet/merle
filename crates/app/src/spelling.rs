@@ -27,7 +27,7 @@ use macos as system;
 use windows as system;
 
 use crate::mail::Mail;
-use crate::memory;
+use crate::{memory, texts};
 use system::Dictionary;
 use words::{changed_lines, line_of, lines, script_of, words, written};
 
@@ -111,7 +111,7 @@ impl Languages {
     pub(crate) fn name_of(&self, choice: &SpellCheck) -> SharedString {
         let named = self.short_name_of(choice);
         match (choice, &self.system) {
-            (SpellCheck::System, Some(_)) => format!("System \u{b7} {named}").into(),
+            (SpellCheck::System, Some(_)) => text!("spelling.system_in", language = named),
             _ => named,
         }
     }
@@ -119,15 +119,15 @@ impl Languages {
     /// The language of `choice`, without saying that it is the system's.
     pub(crate) fn short_name_of(&self, choice: &SpellCheck) -> SharedString {
         match (choice, &self.system) {
-            (SpellCheck::Off, _) => "Off".into(),
-            (SpellCheck::Language(language), _) => name(language).into(),
-            (SpellCheck::System, None) => "System".into(),
-            (SpellCheck::System, Some(language)) => name(self.nearest(language).unwrap_or(language)).into(),
+            (SpellCheck::Off, _) => text!("spelling.off"),
+            (SpellCheck::Language(language), _) => name(language),
+            (SpellCheck::System, None) => text!("spelling.system"),
+            (SpellCheck::System, Some(language)) => name(self.nearest(language).unwrap_or(language)),
         }
     }
 
     /// Which dictionary `choice` lacks and how to get it, if it does; nothing before they are loaded.
-    pub(crate) fn missing(&self, choice: &SpellCheck) -> Option<String> {
+    pub(crate) fn missing(&self, choice: &SpellCheck) -> Option<SharedString> {
         if *self == Self::default() {
             return None;
         }
@@ -142,11 +142,7 @@ impl Languages {
         if self.checked_in(choice).is_some() {
             return None;
         }
-        Some(format!(
-            "Spelling isn't checked: this computer has no {} dictionary. {}, or choose another language.",
-            name(lacking),
-            system::how_to_install(wanted)
-        ))
+        Some(system::missing(wanted, &name(lacking)))
     }
 }
 
@@ -156,92 +152,18 @@ fn primary(code: &str) -> &str {
 }
 
 /// What people call the language with `code`, and its region.
-fn name(code: &str) -> String {
+fn name(code: &str) -> SharedString {
     let mut parts = code.split(['_', '-']);
     let language = parts.next().unwrap_or(code);
-    let known = NAMES.iter().find(|(known, _)| *known == language);
-    let language = known.map_or(language, |(_, name)| *name);
+    let language =
+        texts::known(&format!("spelling.language.{language}")).unwrap_or_else(|| language.to_owned().into());
     let region = parts.collect::<Vec<_>>().join(" ");
     if region.is_empty() {
-        language.to_owned()
+        language
     } else {
-        format!("{language} ({region})")
+        text!("spelling.region", language = language, region = region)
     }
 }
-
-const NAMES: &[(&str, &str)] = &[
-    ("af", "Afrikaans"),
-    ("an", "Aragonese"),
-    ("ar", "Arabic"),
-    ("as", "Assamese"),
-    ("be", "Belarusian"),
-    ("bg", "Bulgarian"),
-    ("bn", "Bengali"),
-    ("br", "Breton"),
-    ("bs", "Bosnian"),
-    ("ca", "Catalan"),
-    ("cs", "Czech"),
-    ("cy", "Welsh"),
-    ("da", "Danish"),
-    ("de", "German"),
-    ("el", "Greek"),
-    ("en", "English"),
-    ("eo", "Esperanto"),
-    ("es", "Spanish"),
-    ("et", "Estonian"),
-    ("eu", "Basque"),
-    ("fa", "Persian"),
-    ("fi", "Finnish"),
-    ("fo", "Faroese"),
-    ("fr", "French"),
-    ("ga", "Irish"),
-    ("gd", "Scottish Gaelic"),
-    ("gl", "Galician"),
-    ("gu", "Gujarati"),
-    ("he", "Hebrew"),
-    ("hi", "Hindi"),
-    ("hr", "Croatian"),
-    ("hu", "Hungarian"),
-    ("hy", "Armenian"),
-    ("id", "Indonesian"),
-    ("is", "Icelandic"),
-    ("it", "Italian"),
-    ("ka", "Georgian"),
-    ("kk", "Kazakh"),
-    ("kn", "Kannada"),
-    ("ko", "Korean"),
-    ("lb", "Luxembourgish"),
-    ("lt", "Lithuanian"),
-    ("lv", "Latvian"),
-    ("mk", "Macedonian"),
-    ("ml", "Malayalam"),
-    ("mr", "Marathi"),
-    ("ms", "Malay"),
-    ("nb", "Norwegian Bokmål"),
-    ("ne", "Nepali"),
-    ("nl", "Dutch"),
-    ("nn", "Norwegian Nynorsk"),
-    ("no", "Norwegian"),
-    ("pa", "Punjabi"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("ro", "Romanian"),
-    ("ru", "Russian"),
-    ("si", "Sinhala"),
-    ("sk", "Slovak"),
-    ("sl", "Slovenian"),
-    ("sq", "Albanian"),
-    ("sr", "Serbian"),
-    ("sv", "Swedish"),
-    ("sw", "Swahili"),
-    ("ta", "Tamil"),
-    ("te", "Telugu"),
-    ("th", "Thai"),
-    ("tr", "Turkish"),
-    ("uk", "Ukrainian"),
-    ("ur", "Urdu"),
-    ("vi", "Vietnamese"),
-];
 
 /// A dictionary, and the script it has words in unless the system chooses the language.
 type Open = (Dictionary, Option<Script>);

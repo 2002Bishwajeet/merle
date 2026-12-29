@@ -37,13 +37,17 @@ use mail_smime::Certificate;
 use crate::account_trouble::Fix;
 use crate::mail::Mail;
 use crate::openpgp::ContactKey;
+use crate::reasons::said;
 use crate::spelling::Languages;
+use crate::texts;
 use crate::theme;
 
 pub(crate) use accounts::item;
 pub(crate) use controls::{fingerprint, segment};
+pub(crate) use inbox::category_name;
 
 use controls::view_title;
+use inbox::category_label;
 
 actions!(settings, [CloseSettings]);
 
@@ -64,6 +68,7 @@ impl Global for Current {}
 /// Makes `settings` the ones in effect and redraws every window with them.
 pub(crate) fn publish(settings: &Settings, cx: &mut App) {
     cx.set_global(Current(settings.clone()));
+    texts::speak(settings.language.as_deref());
     theme::apply(settings, cx);
     cx.refresh_windows();
 }
@@ -136,7 +141,22 @@ impl Area {
     ];
 
     /// The area's name, in the sidebar and as its view's title.
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> SharedString {
+        match self {
+            Self::Accounts => text!("accounts.title"),
+            Self::Appearance => text!("appearance.title"),
+            Self::Inbox => text!("mailbox.inbox"),
+            Self::Rules => text!("rules.title"),
+            Self::Notifications => text!("notifications.title"),
+            Self::Compose => text!("sidebar.compose"),
+            Self::Encryption => text!("encryption.title"),
+            Self::Agents => text!("agents.title"),
+            Self::About => text!("about.title"),
+        }
+    }
+
+    /// What the ids of its row and its view name it by, in every language.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Accounts => "Accounts",
             Self::Appearance => "Appearance",
@@ -222,6 +242,8 @@ pub struct SettingsScreen {
     category_names: Vec<(Category, Entity<InputState>)>,
     /// What spelling can be checked in.
     languages: Languages,
+    /// The language the names were last written in.
+    language: Option<String>,
     /// What About shows, while it does.
     about: Option<about::About>,
 }
@@ -251,8 +273,8 @@ impl SettingsScreen {
         for category in Category::BUILT_IN {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(category.label())
-                    .default_value(categories.name(category).to_owned())
+                    .placeholder(category_label(category))
+                    .default_value(category_name(&categories, category))
             });
             cx.subscribe_in(
                 &input,
@@ -266,7 +288,16 @@ impl SettingsScreen {
             .detach();
             category_names.push((category, input));
         }
+        cx.observe_in(&mail, window, |this, mail, window, cx| {
+            let settings = mail.read(cx).settings();
+            if this.language != settings.language {
+                this.language.clone_from(&settings.language);
+                this.name_categories(window, cx);
+            }
+        })
+        .detach();
         let mut screen = Self {
+            language: mail.read(cx).settings().language.clone(),
             mail,
             focus,
             area: Area::default(),
@@ -344,7 +375,7 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) -> bool {
         let saved = self.mail.update(cx, |mail, cx| mail.change_settings(change, cx));
-        self.report(id, saved, cx)
+        self.report(id, saved.map_err(said), cx)
     }
 
     /// Stamps a change made with the control `id` "Saved", or says under it why it isn't.
@@ -359,7 +390,7 @@ impl SettingsScreen {
             Ok(()) => self.stamp(cx),
             Err(error) => {
                 self.saved = None;
-                self.failed = Some((id.into(), format!("Not saved: {error}").into()));
+                self.failed = Some((id.into(), text!("settings.not_saved", error = error)));
                 cx.notify();
             }
         }
@@ -400,7 +431,7 @@ impl SettingsScreen {
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
         match self.mail.update(cx, |mail, _| mail.public_keys()) {
             Ok(keys) => self.keys = keys,
-            Err(error) => self.note(own_keys::OWN_KEYS, Err(error), cx),
+            Err(error) => self.note(own_keys::OWN_KEYS, Err(said(error)), cx),
         }
         let mail = self.mail.read(cx);
         let fingerprints = self.keys.iter().map(PublicKey::fingerprint);
@@ -459,11 +490,11 @@ impl SettingsScreen {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Remove \u{201c}{label}\u{201d}?"))
-                .description("Its mail is deleted from this computer and its password from the keychain. The mail on the server stays.")
-                .ok_text("Remove")
+                .title(text!("settings.remove_account", label = label))
+                .description(text!("settings.remove_account_note"))
+                .ok_text(text!("dialog.remove"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
+                .cancel_text(text!("dialog.cancel"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| this.remove(account, cx)).ok();
@@ -487,7 +518,7 @@ impl SettingsScreen {
 impl Render for SettingsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = v_flex()
-            .id(SharedString::from(format!("settings-view/{}", self.area.label())))
+            .id(SharedString::from(format!("settings-view/{}", self.area.key())))
             .test_support()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
@@ -1381,6 +1412,47 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_language_is_picked_by_its_own_name_and_shows_at_once(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Appearance, cx);
+        let shown = |opened: &Opened, cx: &mut TestAppContext| {
+            let title = opened
+                .find("settings-title", cx)
+                .unwrap()
+                .label()
+                .map(str::to_owned);
+            let names = &opened
+                .screen
+                .read_with(cx, |screen, _| screen.category_names[1].1.clone());
+            let updates = names.read_with(cx, |input, _| input.value().to_string());
+            (title.unwrap(), updates, opened.stored(cx).language)
+        };
+        let english = ("Appearance".to_owned(), "Updates".to_owned(), None);
+        assert_eq!(shown(&opened, cx), english);
+
+        let mut picked = Vec::new();
+        for language in ["language-system", "language-en", "language-en-XA"] {
+            opened.click("language", cx);
+            opened.click(language, cx);
+            let said = opened.says("language", cx).unwrap();
+            picked.push(said.split_once(": ").unwrap().1.to_owned());
+        }
+        assert_eq!(picked, ["System default", "English", texts::TEST_LANGUAGE.name]);
+        assert_eq!(
+            shown(&opened, cx),
+            (
+                "[Åppééååŕååñçéé]".to_owned(),
+                "[Ûpðååţééš]".to_owned(),
+                Some("en-XA".to_owned())
+            )
+        );
+
+        opened.click("language", cx);
+        opened.click("language-system", cx);
+        assert_eq!(shown(&opened, cx), english);
+    }
+
+    #[gpui_kit::test]
     async fn a_change_of_any_kind_shows_saved(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         let mut stamped = Vec::new();
@@ -2176,7 +2248,7 @@ mod tests {
             let (opened, key) = open_with_key(cx, backed_up, |key| key).await;
             let backup = cx.update(|cx| opened.mail.read(cx).key_backup(&key.fingerprint()));
             if let Some(at) = backup {
-                written = crate::dates::date(at, SystemTime::now(), &jiff::tz::TimeZone::system());
+                written = crate::format::date(at, SystemTime::now(), &jiff::tz::TimeZone::system());
             }
             said.push((
                 opened.says(&format!("key-row-{ADA}"), cx),
@@ -2321,7 +2393,7 @@ mod tests {
             TestKey::with_signing_subkey(&[ADA]).bind(Subkey::Signing, 1, Some(10))
         })
         .await;
-        let on = crate::dates::full_date(day(10), &jiff::tz::TimeZone::system());
+        let on = crate::format::full_date(day(10), &jiff::tz::TimeZone::system());
         assert_eq!(
             (
                 opened.says(&format!("key-row-{ADA}"), cx),

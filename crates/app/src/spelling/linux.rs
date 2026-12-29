@@ -6,6 +6,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
+use gpui_kit::SharedString;
+
 use super::words::{script_of, words};
 use super::{SUGGESTIONS, primary};
 
@@ -89,11 +91,12 @@ pub(super) fn system_language() -> Option<String> {
         .map(str::to_owned)
 }
 
-/// What to do about a missing dictionary for `language`, as this distribution names its package.
-pub(super) fn how_to_install(language: &str) -> String {
+/// Says that the dictionary for `language`, called `name`, is missing, and its package as this distribution
+/// names it.
+pub(super) fn missing(language: &str, name: &str) -> SharedString {
     match package(language, &RELEASE) {
-        Some(package) => format!("Install the package {package}"),
-        None => format!("Install the Hunspell dictionary {language}"),
+        Some(package) => text!("spelling.missing_package", language = name, package = package),
+        None => text!("spelling.missing", language = name, code = language),
     }
 }
 

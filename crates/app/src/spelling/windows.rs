@@ -5,21 +5,19 @@ use std::ops::Range;
 use std::sync::Once;
 
 use ::windows::Win32::Globalization::{
-    CORRECTIVE_ACTION_DELETE, GetUserDefaultLocaleName, GetUserPreferredUILanguages, ISpellChecker,
-    ISpellCheckerFactory, MUI_LANGUAGE_NAME, SpellCheckerFactory,
+    CORRECTIVE_ACTION_DELETE, ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory,
 };
 use ::windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree, IEnumString,
 };
 use ::windows::core::{AgileReference, HSTRING, PWSTR, Result};
 
+use gpui_kit::SharedString;
+
 use super::SUGGESTIONS;
 use super::words::from_utf16;
 
 pub(super) const KEEPS_WORDS: bool = true;
-
-/// `LOCALE_NAME_MAX_LENGTH`.
-const LOCALE_NAME: usize = 85;
 
 static APARTMENT: Once = Once::new();
 
@@ -71,39 +69,11 @@ pub(super) async fn languages() -> Vec<String> {
 
 /// The language Windows shows itself in, which need not be the one of its region's formats.
 pub(super) fn system_language() -> Option<String> {
-    preferred_language().or_else(region_language)
+    sys_locale::get_locale()
 }
 
-/// The first of the languages the user wants programs to be in.
-fn preferred_language() -> Option<String> {
-    let (mut count, mut length) = (0, 0);
-    let ask = |names: Option<PWSTR>, count: &mut u32, length: &mut u32| {
-        #[allow(unsafe_code)]
-        // SAFETY: the numbers are written during the call only, and `names` has room for `length` units,
-        // or is null to be told how many there are.
-        unsafe {
-            GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, count, names, length)
-        }
-    };
-    ask(None, &mut count, &mut length).ok()?;
-    let mut names = vec![0; usize::try_from(length).ok()?];
-    ask(Some(PWSTR(names.as_mut_ptr())), &mut count, &mut length).ok()?;
-    let first = String::from_utf16(names.split(|&unit| unit == 0).next()?).ok();
-    first.filter(|name| !name.is_empty())
-}
-
-/// The language of the region whose formats the user chose.
-fn region_language() -> Option<String> {
-    let mut name = [0; LOCALE_NAME];
-    #[allow(unsafe_code)]
-    // SAFETY: the buffer goes with its length, and gets a name that ends in a null.
-    let length = unsafe { GetUserDefaultLocaleName(&mut name) };
-    let length = usize::try_from(length).ok()?.checked_sub(1)?;
-    String::from_utf16(&name[..length]).ok()
-}
-
-pub(super) fn how_to_install(_: &str) -> String {
-    "Add the language in Windows Settings, under Time & language".to_owned()
+pub(super) fn missing(_: &str, name: &str) -> SharedString {
+    text!("spelling.missing_windows", language = name)
 }
 
 #[derive(Clone)]

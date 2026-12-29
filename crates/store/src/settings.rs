@@ -28,6 +28,7 @@ const OWN_WORDS: &str = "own_words";
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const UPDATE_CHANNEL: &str = "update_channel";
+const LANGUAGE: &str = "language";
 const LIST_WIDTH: &str = "list_width";
 const SHOW_KEYS: &str = "show_keys";
 const TEXT_SIZE: &str = "text_size";
@@ -201,6 +202,7 @@ impl Store {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(defaults.max_body),
             check_updates: flag(CHECK_UPDATES, defaults.check_updates),
+            language: value(LANGUAGE).filter(|tag| !tag.is_empty()).map(str::to_owned),
             update_channel: value(UPDATE_CHANNEL).and_then(UpdateChannel::from_key),
             list_width: value(LIST_WIDTH)
                 .and_then(|value| value.parse().ok())
@@ -312,6 +314,7 @@ impl Store {
                 UPDATE_CHANNEL,
                 settings.update_channel.map_or("", UpdateChannel::key),
             ),
+            (LANGUAGE, settings.language.as_deref().unwrap_or_default()),
             (LIST_WIDTH, list_width.as_str()),
             (SHOW_KEYS, flag(settings.show_keys)),
             (TEXT_SIZE, settings.text_size.key()),

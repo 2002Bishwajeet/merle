@@ -12,12 +12,13 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity,
     Window, div,
 };
+use jiff::tz::TimeZone;
 use mail_smime::Certificate;
 
 use super::SettingsScreen;
 use super::contacts::contacts_list;
 use super::controls::{Group, Row, form_buttons, labelled, rows};
-use crate::theme;
+use crate::{format, theme};
 
 /// Where what came of an action on a certificate is said.
 const CERTIFICATES: &str = "certificates";
@@ -36,24 +37,24 @@ impl SettingsScreen {
         let encrypt = self
             .switch_row(
                 "auto-encrypt",
-                "Encrypt automatically",
+                text!("encryption.automatic"),
                 settings.auto_encrypt,
                 true,
                 |settings, on| settings.auto_encrypt = on,
                 cx,
             )
-            .note("Encrypts and signs a message when every recipient's key is known.");
+            .note(text!("encryption.automatic_note"));
         let find = self
             .switch_row(
                 "find-keys",
-                "Find recipients' keys",
+                text!("encryption.find_keys"),
                 settings.find_keys,
                 true,
                 |settings, on| settings.find_keys = on,
                 cx,
             )
-            .note("Asks their domain, then keys.openpgp.org, at most once a day. Only the address is sent.");
-        let sending = Group::new("Sending").child(rows([encrypt, find], cx));
+            .note(text!("encryption.find_keys_note"));
+        let sending = Group::new(text!("encryption.sending")).child(rows([encrypt, find], cx));
         vec![
             self.own_keys(cx),
             self.contacts(cx),
@@ -67,10 +68,7 @@ impl SettingsScreen {
     /// correspondents' certificates.
     fn smime_groups(&self, cx: &Context<Self>) -> (Group, Group) {
         let this = cx.entity().downgrade();
-        let own = Group::new("S/MIME certificates").note(
-            "Your certificates' private keys stay in the encrypted mail store on this computer. \
-             With a certificate and no OpenPGP key for an address, Sign and Encrypt use S/MIME.",
-        );
+        let own = Group::new(text!("smime.title")).note(text!("smime.note"));
         let listed = self.certificates.iter().map(|cert| {
             Row::new(cert.emails().join(", "))
                 .note(certificate_description(cert))
@@ -87,16 +85,14 @@ impl SettingsScreen {
                 .child(
                     Button::new("import-pkcs12")
                         .outline()
-                        .label("Import certificate (.p12)\u{2026}")
+                        .label(text!("smime.import"))
                         .on_click(cx.listener(|this, _, window, cx| this.choose_pkcs12(window, cx))),
                 )
                 .into_any_element(),
         });
         let own = own.children(self.said(CERTIFICATES, cx));
-        let contacts = Group::new("Contacts' certificates")
-            .note(
-                "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
-            )
+        let contacts = Group::new(text!("smime.contacts"))
+            .note(text!("smime.contacts_note"))
             .child(contact_certificate_list(
                 self.contact_certificates.clone(),
                 self.loading_contacts.is_some(),
@@ -111,7 +107,7 @@ impl SettingsScreen {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import".into()),
+            prompt: Some(text!("smime.import_button")),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = picked
@@ -124,7 +120,7 @@ impl SettingsScreen {
                 let password = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
-                        .placeholder("Empty if it has none")
+                        .placeholder(text!("keys.empty_if_none"))
                 });
                 password.update(cx, |password, cx| password.focus(window, cx));
                 this.pkcs12 = Some(Pkcs12Import {
@@ -181,14 +177,15 @@ impl SettingsScreen {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, removed) = (this.clone(), removed.clone());
             alert
-                .title("Remove this certificate?")
-                .description("Its private key is deleted from this computer. Without another copy, mail encrypted to it can't be read again.")
-                .ok_text("Remove")
+                .title(text!("smime.remove_question"))
+                .description(text!("smime.remove_note"))
+                .ok_text(text!("dialog.remove"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
+                .cancel_text(text!("dialog.cancel"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx)).ok();
+                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx))
+                        .ok();
                     true
                 })
         });
@@ -202,7 +199,7 @@ impl SettingsScreen {
         if done.is_ok() {
             self.stamp(cx);
         }
-        let said = done.map(|()| "Removed the certificate.".to_owned());
+        let said = done.map(|()| text!("smime.removed").to_string());
         self.note(CERTIFICATES, said, cx);
         self.reload_keys(cx);
         cx.notify();
@@ -220,13 +217,14 @@ enum Removed {
 
 /// Who `cert` is for, who issued it and until when.
 fn certificate_description(cert: &Certificate) -> String {
-    let expires = jiff::Timestamp::try_from(cert.not_after())
-        .map_or_default(|time| time.strftime("%-d %b %Y").to_string());
-    format!(
-        "{} · issued by {} · expires {expires}",
-        cert.name(),
-        cert.issuer()
+    let expires = format::full_date(cert.not_after(), &TimeZone::system());
+    text!(
+        "smime.description",
+        name = cert.name(),
+        issuer = cert.issuer(),
+        expires = expires
     )
+    .into()
 }
 
 fn remove_certificate_button(
@@ -240,7 +238,7 @@ fn remove_certificate_button(
     )))
     .outline()
     .small()
-    .label("Remove")
+    .label(text!("dialog.remove"))
     .on_click(move |_, window, cx| {
         this.update(cx, |this, cx| match removed {
             Removed::Own(_) => this.confirm_remove_certificate(removed.clone(), window, cx),
@@ -262,7 +260,7 @@ fn contact_certificate_list(
         "contact-certificates",
         certificates,
         loading,
-        "No contacts' certificates yet.",
+        text!("smime.no_contacts"),
         move |(email, cert), _| {
             (
                 email.clone(),
@@ -284,7 +282,7 @@ fn pkcs12_form(import: &Pkcs12Import, cx: &Context<SettingsScreen>) -> Div {
         .w_full()
         .gap(cx.theme().spacing_tokens().lg)
         .child(labelled(
-            format!("Password of {file}"),
+            text!("smime.password_of", file = file),
             div().id("pkcs12-password").test_support().w_full().child(
                 Input::new(&import.password)
                     .mask_toggle()
@@ -293,8 +291,8 @@ fn pkcs12_form(import: &Pkcs12Import, cx: &Context<SettingsScreen>) -> Div {
             cx,
         ))
         .child(form_buttons(
-            ("pkcs12", "Import"),
-            import.importing.is_some().then_some("Importing\u{2026}"),
+            ("pkcs12", text!("smime.import_button")),
+            import.importing.is_some().then_some(text!("keys.importing")),
             |this, window, cx| {
                 this.pkcs12 = None;
                 this.focus.focus(window, cx);

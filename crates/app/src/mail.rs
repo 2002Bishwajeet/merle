@@ -18,13 +18,15 @@ use engine::{
     Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
     TlsMode, UidValidity, Undo, Wake, is_valid_email,
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, Subscription, Task};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
+};
 use image::RgbaImage;
 use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Worker, draft_save, kept, put_in_place, run_rules_now, runtime,
-    staged, wait_for, wait_for_rounds, write_kept,
+    BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
+    runtime, staged, wait_for, wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
@@ -33,10 +35,13 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
+use crate::format;
+use crate::inbox::role_name;
 use crate::memory;
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
 use crate::profile::Profile;
+use crate::reasons::{self, Said, said};
 use crate::smime;
 
 mod google_photo;
@@ -78,22 +83,67 @@ pub struct SyncProgress {
 impl SyncProgress {
     /// "Fetching Inbox · 3,120 of 5,040".
     pub fn line(&self) -> String {
-        format!("Fetching {}", self.counts())
+        text!(
+            "sync.fetching",
+            mailbox = self.mailbox_name(),
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
     }
 
     /// "3,120 of 5,040, you can start reading", over the mail that is already here.
     pub(crate) fn readable(&self) -> String {
-        format!("{}, you can start reading", self.amount())
+        text!(
+            "sync.readable",
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
     }
 
     /// "2,000 of 5,040, getting Archive first", while the sync fetches `other`.
     pub(crate) fn waiting_for(&self, other: &str) -> String {
-        format!("{}, getting {other} first", self.amount())
+        text!(
+            "sync.other_first",
+            done = format::number(self.done),
+            total = format::number(self.total),
+            other = other
+        )
+        .into()
+    }
+
+    /// "Inbox · 3,120 of 5,040", while the sync rests before the last of it.
+    pub fn counts(&self) -> String {
+        text!(
+            "sync.counts",
+            mailbox = self.mailbox_name(),
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
+    }
+
+    /// "Inbox · 3,120 of 5,040 · you can start reading now", as the first sync says it.
+    pub fn first_line(&self) -> String {
+        text!(
+            "sync.first",
+            mailbox = self.mailbox_name(),
+            done = format::number(self.done),
+            total = format::number(self.total)
+        )
+        .into()
     }
 
     /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
     pub fn arrived_line(&self) -> String {
-        format!("{} messages in {} are here", self.amount(), self.mailbox_name())
+        plural!(
+            "sync.arrived",
+            self.total,
+            done = format::number(self.done),
+            mailbox = self.mailbox_name()
+        )
+        .into()
     }
 
     /// How much of the fetch is stored, from 0 to 100 in tenths, as a progress bar takes it.
@@ -105,34 +155,12 @@ impl SyncProgress {
         f32::from(u16::try_from(permille).unwrap_or(1000)) / 10.
     }
 
-    /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
-    pub fn counts(&self) -> String {
-        format!("{} · {}", self.mailbox_name(), self.amount())
-    }
-
-    fn amount(&self) -> String {
-        format!("{} of {}", grouped_digits(self.done), grouped_digits(self.total))
-    }
-
-    fn mailbox_name(&self) -> &str {
+    fn mailbox_name(&self) -> SharedString {
         match self.mailbox.eq_ignore_ascii_case("INBOX") {
-            true => "Inbox",
-            false => &self.mailbox,
+            true => role_name(MailboxRole::Inbox),
+            false => self.mailbox.as_str().into(),
         }
     }
-}
-
-/// `count` with its thousands grouped by commas, as in 5,040.
-fn grouped_digits(count: usize) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
 }
 
 pub struct AccountState {
@@ -211,7 +239,7 @@ impl AccountState {
         if self.status != Status::Syncing {
             return None;
         }
-        let checking = || self.checking.then(|| "Checking for new mail…".to_owned());
+        let checking = || self.checking.then(|| text!("sync.checking").into());
         self.progress.as_ref().map(SyncProgress::line).or_else(checking)
     }
 
@@ -221,32 +249,20 @@ impl AccountState {
             Status::UpToDate => None,
             Status::Syncing => Some(
                 self.sync_line()
-                    .unwrap_or_else(|| format!("Connecting to {}…", self.account.host)),
+                    .unwrap_or_else(|| text!("sync.connecting", host = self.account.host).into()),
             ),
             Status::NoPassword => Some(match self.account.oauth {
-                Some(provider) => format!("Not signed in at {}, so nothing syncs.", provider.name()),
-                None => "No password saved, so nothing syncs.".into(),
+                Some(provider) => text!("sync.not_signed_in", provider = provider.name()).into(),
+                None => text!("sync.no_password").into(),
             }),
-            Status::Offline => Some(format!(
-                "Can't reach {}. Working offline; changes will sync when it's back.",
-                self.account.host
-            )),
-            Status::InUse => Some(format!(
-                "The mailbox at {} is in use elsewhere. Merle tries again by itself.",
-                self.account.host
-            )),
-            Status::Untrusted => Some(format!(
-                "Can't verify the certificate of {}, so nothing syncs.",
-                self.account.host
-            )),
+            Status::Offline => Some(text!("sync.offline", host = self.account.host).into()),
+            Status::InUse => Some(text!("sync.in_use", host = self.account.host).into()),
+            Status::Untrusted => Some(text!("sync.untrusted", host = self.account.host).into()),
             Status::LoginRefused => Some(match self.account.oauth {
-                Some(provider) => format!(
-                    "{} refused the sign-in. Sign in again to go on syncing.",
-                    provider.name()
-                ),
-                None => "The server refused the password. Enter a new one to go on syncing.".into(),
+                Some(provider) => text!("sync.sign_in_refused", provider = provider.name()).into(),
+                None => text!("sync.password_refused").into(),
             }),
-            Status::Stopped(error) => Some(format!("Sync stopped: {error}")),
+            Status::Stopped(error) => Some(text!("sync.stopped", why = said(error)).into()),
         }
     }
 }
@@ -304,20 +320,17 @@ pub struct Bodies {
 impl Bodies {
     /// The raw message, if its body is stored. Waits on the database: call it off the UI thread.
     pub fn read(&self, message: MessageId) -> Result<Option<Vec<u8>>, String> {
-        self.with_store(|store| store.body(message).map_err(|error| error.to_string()))
+        self.with_store(|store| store.body(message)).map_err(said)
     }
 
     /// The message as the reader shows it, decrypted and checked with the keys in the store
     /// ([`openpgp::read`]), if its body is stored. Call it off the UI thread.
     pub fn open(&self, message: MessageId) -> Result<Option<Readable>, String> {
         self.with_store(|store| {
-            let Some(raw) = store.body(message).map_err(|error| error.to_string())? else {
+            let Some(raw) = store.body(message)? else {
                 return Ok(None);
             };
-            let envelope = store
-                .message(message)
-                .map_err(|error| error.to_string())?
-                .map_or_default(|stored| stored.envelope);
+            let envelope = store.message(message)?.map_or_default(|stored| stored.envelope);
             Ok(Some(openpgp::read(
                 raw,
                 envelope.from.first(),
@@ -325,12 +338,13 @@ impl Bodies {
                 store,
             )))
         })
+        .map_err(said)
     }
 
     /// A store connection of its own, for work that streams to a file and must not hold the
     /// shared one meanwhile.
-    fn own_store(&self) -> Result<Store, String> {
-        Store::open(&self.database, &self.key).map_err(|error| error.to_string())
+    fn own_store(&self) -> mail_store::Result<Store> {
+        Store::open(&self.database, &self.key)
     }
 
     /// Frees the pages the shared connection caches. Waits on what reads there: call it off the UI
@@ -342,11 +356,11 @@ impl Bodies {
         }
     }
 
-    fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+    fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> mail_store::Result<T>) -> mail_store::Result<T> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
             Some(store) => store,
-            None => guard.insert(Store::open(&self.database, &self.key).map_err(|error| error.to_string())?),
+            None => guard.insert(Store::open(&self.database, &self.key)?),
         };
         work(store)
     }
@@ -431,6 +445,12 @@ impl From<String> for AccountError {
     }
 }
 
+impl Said for AccountError {
+    fn said(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl std::fmt::Display for AccountError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.detail {
@@ -438,6 +458,23 @@ impl std::fmt::Display for AccountError {
             None => f.write_str(&self.message),
         }
     }
+}
+
+/// Why a change to an account wasn't kept.
+#[derive(Debug, thiserror::Error)]
+pub enum NotKept {
+    #[error("The account was removed.")]
+    Removed,
+    #[error("Enter an email address, such as name@example.org.")]
+    NoAddress,
+    #[error("The account already sends from {0}.")]
+    AlreadySends(String),
+    #[error("The account no longer sends from {0}.")]
+    NoLongerSends(String),
+    #[error("An account needs an address to send from.")]
+    LastIdentity,
+    #[error(transparent)]
+    Store(#[from] mail_store::Error),
 }
 
 pub struct Mail {
@@ -500,10 +537,9 @@ impl Mail {
     /// Opens the profile's store and starts syncing every account that has a password. Fails
     /// while another process syncs the profile.
     pub fn open(profile: Profile, cx: &mut App) -> Result<Entity<Mail>, String> {
-        let syncing = SyncLock::take(&profile.database, Holder::App).map_err(|error| error.to_string())?;
-        let store = Store::open_with_large_cache(&profile.database, &profile.key)
-            .map_err(|error| error.to_string())?;
-        let settings = store.settings().map_err(|error| error.to_string())?;
+        let syncing = SyncLock::take(&profile.database, Holder::App).map_err(said)?;
+        let store = Store::open_with_large_cache(&profile.database, &profile.key).map_err(said)?;
+        let settings = store.settings().map_err(said)?;
         crate::settings::publish(&settings, cx);
         Ok(cx.new(|cx| {
             let (reports, mut incoming) = unbounded_channel();
@@ -603,17 +639,15 @@ impl Mail {
         &mut self,
         change: impl FnOnce(&mut Settings),
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let settings = self
-            .store
-            .change_settings(change)
-            .map_err(|error| error.to_string())?;
+    ) -> mail_store::Result<()> {
+        let settings = self.store.change_settings(change)?;
         if settings.max_body != self.settings.max_body {
             self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
         }
         if settings.categories != self.settings.categories
             || settings.icon_number != self.settings.icon_number
             || settings.load_pictures != self.settings.load_pictures
+            || settings.language != self.settings.language
         {
             cx.emit(MailEvent::Changed);
         }
@@ -666,7 +700,7 @@ impl Mail {
         };
         let sign_in = match SignIn::start(client, email) {
             Ok(sign_in) => sign_in,
-            Err(error) => return Task::ready(Err(error.to_string())),
+            Err(error) => return Task::ready(Err(said(error))),
         };
         cx.open_url(sign_in.url());
         let cancel = CancelOnDrop(sign_in.canceller());
@@ -674,7 +708,7 @@ impl Mail {
         std::thread::spawn(move || drop(done.try_send(sign_in.finish(oauth::SIGN_IN_TIMEOUT))));
         cx.background_spawn(async move {
             let _cancel = cancel;
-            let grant = received.recv().await.map_err(|error| error.to_string())?;
+            let grant = received.recv().await.map_err(said)?;
             match grant {
                 Ok(grant) => Ok(grant.refresh_token().expose().to_owned()),
                 Err(Error::Auth(detail)) => {
@@ -686,18 +720,17 @@ impl Mail {
     }
 
     /// How `account` signs in with `secret`: as its password, or as its OAuth refresh token.
-    fn credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
+    fn credential(&self, account: &Account, secret: Secret) -> Result<Credential, Stopped> {
         let Some(provider) = account.oauth else {
             return Ok(Credential::Password(secret));
         };
-        let client = (self.profile.oauth)(provider)
-            .ok_or_else(|| format!("This build of Merle can't sign in with {}.", provider.name()))?;
+        let client = (self.profile.oauth)(provider).ok_or(Stopped::NoSignIn(provider))?;
         Ok(Credential::OAuth(Grant::new(client, secret)))
     }
 
     /// [`Mail::credential`] for the `secret` the keyring keeps for `account`, where a refresh
     /// token the provider rotates replaces it.
-    fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, String> {
+    fn saved_credential(&self, account: &Account, secret: Secret) -> Result<Credential, Stopped> {
         Ok(match self.credential(account, secret)? {
             Credential::OAuth(grant) => {
                 Credential::OAuth(self.profile.passwords.clone().keep_rotated(account, grant))
@@ -707,8 +740,8 @@ impl Mail {
     }
 
     /// The public keys of the secret keys in the store.
-    pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, String> {
-        openpgp::own_keys(&self.store).map_err(|error| error.to_string())
+    pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, mail_pgp::Error> {
+        openpgp::own_keys(&self.store)
     }
 
     /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
@@ -717,7 +750,7 @@ impl Mail {
     pub fn contact_keys(&self, cx: &App) -> Task<Result<Vec<ContactKey>, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let store = Store::open(&database, &key).map_err(said)?;
             openpgp::contact_keys(&store)
         })
     }
@@ -784,7 +817,7 @@ impl Mail {
         let (found, received) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let result = Store::open(&database, &key)
-                .map_err(|error| error.to_string())
+                .map_err(said)
                 .and_then(|mut store| lookup(&mut store, &*client));
             drop(found.try_send(result));
         });
@@ -792,15 +825,13 @@ impl Mail {
             received
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("The key lookup stopped.".into()))
+                .unwrap_or_else(|_| Err(text!("keys.lookup_stopped").into()))
         })
     }
 
     /// Records what the user decided about the key kept for `email`.
     pub fn set_acceptance(&mut self, email: &str, acceptance: Acceptance) -> Result<(), String> {
-        self.store
-            .set_acceptance(email, acceptance)
-            .map_err(|error| error.to_string())
+        self.store.set_acceptance(email, acceptance).map_err(said)
     }
 
     /// Uses the key pending for `email` in place of the one kept, or drops it, as the user chose.
@@ -810,7 +841,7 @@ impl Mail {
         } else {
             self.store.dismiss_pending_key(email)
         };
-        decided.map_err(|error| error.to_string())
+        decided.map_err(said)
     }
 
     /// When the last backup of the secret key with `fingerprint` was written.
@@ -833,24 +864,20 @@ impl Mail {
     ) -> Task<Result<(), String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            let own = openpgp::own_keys(&store).map_err(|error| error.to_string())?;
+            let mut store = Store::open(&database, &key).map_err(said)?;
+            let own = openpgp::own_keys(&store).map_err(said)?;
             if !openpgp::mail_uses(&own, &fingerprint, SystemTime::now()) {
-                store
-                    .put_secret_key_last(&fingerprint.0)
-                    .map_err(|error| error.to_string())?;
+                store.put_secret_key_last(&fingerprint.0).map_err(said)?;
             }
             mail_pgp::set_expiry(&fingerprint, until, &mut Keys(&mut store))
                 .map(drop)
-                .map_err(|error| error.to_string())
+                .map_err(said)
         })
     }
 
     /// Has mail use the user's key with `fingerprint` before the others for the same address.
     pub fn put_key_first(&mut self, fingerprint: &Fingerprint) -> Result<(), String> {
-        self.store
-            .put_secret_key_first(&fingerprint.0)
-            .map_err(|error| error.to_string())
+        self.store.put_secret_key_first(&fingerprint.0).map_err(said)
     }
 
     /// [`openpgp::back_up`], off the UI thread on a store connection of its own.
@@ -863,7 +890,7 @@ impl Mail {
     ) -> Task<Result<(), String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let mut store = Store::open(&database, &key).map_err(said)?;
             openpgp::back_up(&mut store, &fingerprint, &passphrase, &to)
         })
     }
@@ -871,8 +898,7 @@ impl Mail {
     /// Generates a key for `owner`, keeping its secret key in the store. Their mail uses it from now
     /// on, even when an older key that can't be used is extended later.
     pub fn generate_key(&mut self, owner: &Address) -> Result<PublicKey, String> {
-        let key =
-            mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(|error| error.to_string())?;
+        let key = mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(said)?;
         self.put_key_first(&key.fingerprint())?;
         Ok(key)
     }
@@ -884,14 +910,14 @@ impl Mail {
             let importing = self.import_secret_key(armored, passphrase, cx);
             return cx.background_spawn(async move {
                 let key = importing.await?;
-                Ok(format!("Imported the key for {}.", key.emails().join(", ")))
+                Ok(text!("keys.imported", addresses = key.emails().join(", ")).into())
             });
         }
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let importing = self.importing.clone();
         cx.background_spawn(async move {
             let _importing = importing;
-            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let mut store = Store::open(&database, &key).map_err(said)?;
             openpgp::import_public_key(&mut store, &armored)
         })
     }
@@ -909,11 +935,9 @@ impl Mail {
         let importing = self.importing.clone();
         cx.background_spawn(async move {
             let _importing = importing;
-            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
-                "Couldn't import the key. Check its passphrase, and that it is an armored secret key."
-                    .to_owned()
-            })
+            let mut store = Store::open(&database, &key).map_err(said)?;
+            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store))
+                .map_err(|_| text!("keys.secret_not_imported").into())
         })
     }
 
@@ -923,7 +947,7 @@ impl Mail {
     pub fn smime_certificates(&self, cx: &App) -> Task<Result<smime::Certificates, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let store = Store::open(&database, &key).map_err(said)?;
             smime::listed(&store)
         })
     }
@@ -936,22 +960,19 @@ impl Mail {
         let importing = self.importing.clone();
         cx.background_spawn(async move {
             let _importing = importing;
-            let pkcs12 = std::fs::read(&path).map_err(|error| format!("Couldn't read the file: {error}."))?;
-            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let pkcs12 = std::fs::read(&path)
+                .map_err(|error| text!("smime.file_unread", error = error).to_string())?;
+            let mut store = Store::open(&database, &key).map_err(said)?;
             smime::import_pkcs12(&mut store, &pkcs12, &password)
         })
     }
 
     pub fn remove_smime_identity(&mut self, fingerprint: &str) -> Result<(), String> {
-        self.store
-            .remove_smime_identity(fingerprint)
-            .map_err(|error| error.to_string())
+        self.store.remove_smime_identity(fingerprint).map_err(said)
     }
 
     pub fn remove_smime_certificate(&mut self, email: &str) -> Result<(), String> {
-        self.store
-            .remove_smime_certificate(email)
-            .map_err(|error| error.to_string())
+        self.store.remove_smime_certificate(email).map_err(said)
     }
 
     /// The number on the app's icon: the unread messages in every account's Inbox, or only those
@@ -1040,7 +1061,7 @@ impl Mail {
             match password {
                 Ok(Some(password)) => self.start(self.accounts.len() - 1, password),
                 Ok(None) => {}
-                Err(error) => self.set_status(id, Status::Stopped(error.to_string())),
+                Err(error) => self.set_status(id, Status::Stopped(error.into())),
             }
         }
     }
@@ -1078,16 +1099,12 @@ impl Mail {
         account: AccountId,
         action: &Action,
         cx: &mut Context<Self>,
-    ) -> Result<Undo, String> {
-        let undo = self
-            .store
-            .queue(account, action)
-            .map_err(|error| error.to_string())?;
+    ) -> mail_store::Result<Undo> {
+        let undo = self.store.queue(account, action)?;
         if matches!(action, Action::Junk { .. }) {
             let bodies = self.bodies();
             cx.background_spawn(async move {
-                let learned = bodies
-                    .with_store(|store| store.learn_junk_marks(account).map_err(|error| error.to_string()));
+                let learned = bodies.with_store(|store| store.learn_junk_marks(account));
                 if let Err(error) = learned {
                     log::warn!("the junk filter didn't learn from a mark yet: {error}");
                 }
@@ -1112,7 +1129,7 @@ impl Mail {
         let undo = self
             .store
             .trash_drafts(account, messages, trash, open)
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
         self.changed(account, cx);
         Ok(undo)
     }
@@ -1126,7 +1143,7 @@ impl Mail {
     /// Takes back a change made with [`Mail::queue`] or [`Mail::trash_drafts`], on the server too
     /// if it got there.
     pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
-        self.store.undo(undo).map_err(|error| error.to_string())?;
+        self.store.undo(undo).map_err(said)?;
         self.save_drafts_back_from_trash(cx);
         self.changed(undo.account, cx);
         Ok(())
@@ -1138,7 +1155,7 @@ impl Mail {
         change: impl FnOnce(&mut Store) -> mail_store::Result<()>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        change(&mut self.store).map_err(|error| error.to_string())?;
+        change(&mut self.store).map_err(said)?;
         cx.notify();
         Ok(())
     }
@@ -1163,8 +1180,8 @@ impl Mail {
         let running = runtime.spawn(running);
         self.ruling = Some(cx.spawn(async move |this, cx| {
             let (run, stopped) = match running.await {
-                Ok((run, ended)) => (run, ended.err().map(|error| error.to_string())),
-                Err(error) => (RuleRun::default(), Some(error.to_string())),
+                Ok((run, ended)) => (run, ended.err().map(said)),
+                Err(error) => (RuleRun::default(), Some(said(error))),
             };
             this.update(cx, |mail, cx| {
                 mail.ruling = None;
@@ -1181,12 +1198,12 @@ impl Mail {
         let accounts: HashSet<AccountId> = undos.iter().map(|undo| undo.account).collect();
         let bodies = self.bodies();
         let undoing = cx.background_spawn(async move {
-            bodies.with_store(|store| {
-                let undone = undos.iter().map(|undo| store.undo(undo));
-                undone
-                    .fold(Ok(()), Result::and)
-                    .map_err(|error| error.to_string())
-            })
+            bodies
+                .with_store(|store| {
+                    let undone = undos.iter().map(|undo| store.undo(undo));
+                    undone.fold(Ok(()), Result::and)
+                })
+                .map_err(said)
         });
         cx.spawn(async move |this, cx| {
             let undone = undoing.await;
@@ -1216,10 +1233,8 @@ impl Mail {
     }
 
     /// Stops suggesting `email` until it is written to again.
-    pub fn forget_contact(&mut self, email: &str) -> Result<(), String> {
-        self.store
-            .forget_contact(email)
-            .map_err(|error| error.to_string())
+    pub fn forget_contact(&mut self, email: &str) -> mail_store::Result<()> {
+        self.store.forget_contact(email)
     }
 
     /// An id for a new draft, above any the store tracks.
@@ -1268,14 +1283,12 @@ impl Mail {
     /// Takes over `draft`, written from `copy` in the Drafts mailbox: keeps it here, and its
     /// next save to the server replaces `copy`.
     pub fn adopt_draft(&mut self, draft: &LocalDraft, copy: engine::SavedDraft) -> Result<(), String> {
-        self.store
-            .adopt_draft(draft, copy)
-            .map_err(|error| error.to_string())
+        self.store.adopt_draft(draft, copy).map_err(said)
     }
 
     /// Keeps `draft` in the store, in place of its earlier version.
     pub fn keep_draft(&mut self, draft: &LocalDraft) -> Result<(), String> {
-        self.store.put_draft(draft).map_err(|error| error.to_string())
+        self.store.put_draft(draft).map_err(said)
     }
 
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
@@ -1316,9 +1329,8 @@ impl Mail {
                 let still_written = mail.store.draft_state(draft.id).ok().flatten() == Some((false, false));
                 let save = save?;
                 if still_written {
-                    mail.queue(draft.account, &save, cx)?;
-                    mail.store
-                        .draft_queued_for_server(&draft)
+                    mail.queue(draft.account, &save, cx)
+                        .and_then(|_| mail.store.draft_queued_for_server(&draft))
                         .map_err(|error| error.to_string())?;
                 }
                 Ok::<_, String>(())
@@ -1419,7 +1431,7 @@ impl Mail {
         );
         self.store
             .hand_over(draft.id, Some(SystemTime::now() + hold))
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
         if let Some(worker) = self.worker(draft.account) {
             worker.send_due();
             self.sending.insert(draft.id);
@@ -1439,9 +1451,7 @@ impl Mail {
     ) -> Result<(), String> {
         draft.sending = false;
         self.keep_draft(&draft)?;
-        self.store
-            .schedule(draft.id, at)
-            .map_err(|error| error.to_string())?;
+        self.store.schedule(draft.id, at).map_err(said)?;
         if let Some(worker) = self.worker(draft.account) {
             worker.send_due();
         }
@@ -1459,10 +1469,7 @@ impl Mail {
         category: Category,
         cx: &mut Context<Self>,
     ) -> Result<Vec<FormerCategory>, String> {
-        let former = self
-            .store
-            .move_to_category(messages, category)
-            .map_err(|error| error.to_string())?;
+        let former = self.store.move_to_category(messages, category).map_err(said)?;
         self.changed(account, cx);
         Ok(former)
     }
@@ -1474,9 +1481,7 @@ impl Mail {
         former: &[FormerCategory],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.store
-            .undo_category_move(former)
-            .map_err(|error| error.to_string())?;
+        self.store.undo_category_move(former).map_err(said)?;
         self.changed(account, cx);
         Ok(())
     }
@@ -1488,9 +1493,7 @@ impl Mail {
         email: &str,
         category: Option<Category>,
     ) -> Result<Option<Category>, String> {
-        self.store
-            .always_file(email, category)
-            .map_err(|error| error.to_string())
+        self.store.always_file(email, category).map_err(said)
     }
 
     /// Snoozes `thread`'s messages in `mailbox`, of `account`, until `until`, when they come back
@@ -1503,9 +1506,7 @@ impl Mail {
         until: SystemTime,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.store
-            .snooze(mailbox, thread, until)
-            .map_err(|error| error.to_string())?;
+        self.store.snooze(mailbox, thread, until).map_err(said)?;
         self.changed(account, cx);
         self.wake_snoozed_later(cx);
         Ok(())
@@ -1519,9 +1520,7 @@ impl Mail {
         thread: ThreadId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.store
-            .unsnooze(mailbox, thread)
-            .map_err(|error| error.to_string())?;
+        self.store.unsnooze(mailbox, thread).map_err(said)?;
         self.changed(account, cx);
         self.wake_snoozed_later(cx);
         Ok(())
@@ -1752,12 +1751,12 @@ impl Mail {
         let asked = self
             .store
             .agent_send(send)
-            .map_err(|error| error.to_string())?
+            .map_err(said)?
             .ok_or("the agent's send is gone")?;
         let draft = self
             .store
             .draft(asked.draft)
-            .map_err(|error| error.to_string())?
+            .map_err(said)?
             .ok_or("the agent's message is gone")?;
         let listed = self
             .pending_send
@@ -1773,11 +1772,7 @@ impl Mail {
             cx.notify();
             return Err("its keys changed, check them again".into());
         }
-        if !self
-            .store
-            .decide_agent_send(send, true)
-            .map_err(|error| error.to_string())?
-        {
+        if !self.store.decide_agent_send(send, true).map_err(said)? {
             return Err("it was decided already".into());
         }
         self.pending_send = self.store.pending_agent_send().ok().flatten();
@@ -1790,9 +1785,7 @@ impl Mail {
 
     /// Drops the message of agent send `send`, and tells the agent it was rejected.
     pub fn reject_agent_send(&mut self, send: u64, cx: &mut Context<Self>) -> Result<(), String> {
-        self.store
-            .decide_agent_send(send, false)
-            .map_err(|error| error.to_string())?;
+        self.store.decide_agent_send(send, false).map_err(said)?;
         self.pending_send = self.store.pending_agent_send().ok().flatten();
         self.load_pending_files(cx);
         cx.emit(MailEvent::Changed);
@@ -1802,16 +1795,12 @@ impl Mail {
 
     /// Loads remote content in mail from `sender` from now on, or with `load` false blocks it.
     pub fn set_loads_remote_content(&mut self, sender: &str, load: bool) -> Result<(), String> {
-        self.store
-            .set_loads_remote_content(sender, load)
-            .map_err(|error| error.to_string())
+        self.store.set_loads_remote_content(sender, load).map_err(said)
     }
 
     /// Holds mail sent from now on for `seconds` before it goes, 5 to 30.
     pub fn set_undo_send(&mut self, seconds: u32) -> Result<(), String> {
-        self.store
-            .set_undo_send_seconds(seconds)
-            .map_err(|error| error.to_string())
+        self.store.set_undo_send_seconds(seconds).map_err(said)
     }
 
     /// What is known of the meeting that `invitation`, which message `id` holds, is to.
@@ -1842,7 +1831,7 @@ impl Mail {
         let kept = self
             .store
             .keep_file(&calendar.content_type, calendar.data.as_slice())
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
         draft.attachments = vec![AttachedFile {
             path: String::new(),
             name: calendar.name.clone(),
@@ -1851,21 +1840,21 @@ impl Mail {
         }];
         self.store
             .answer_meeting(id, invitation, answer, draft.id)
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
         self.send(draft, cx)
     }
 
     /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or
     /// `None` once it is on its way.
     pub fn unsend(&mut self, draft: u64, cx: &mut Context<Self>) -> Result<Option<LocalDraft>, String> {
-        if !self.store.unsend(draft).map_err(|error| error.to_string())? {
+        if !self.store.unsend(draft).map_err(said)? {
             return Ok(None);
         }
         self.sending.remove(&draft);
         self.announced_waiting.remove(&draft);
         cx.emit(MailEvent::Changed);
         cx.notify();
-        self.store.draft(draft).map_err(|error| error.to_string())
+        self.store.draft(draft).map_err(said)
     }
 
     /// Cancels the scheduled or waiting `draft` of `account` and discards it, unless it is on its
@@ -1979,14 +1968,14 @@ impl Mail {
                     .raw;
                 let content = mail_mime::part_content(&raw, &download.attachment.part)
                     .ok_or("the downloaded copy doesn't hold it")?;
-                let mut file = staged(&download.to).map_err(|error| error.to_string())?;
-                file.write_all(&content).map_err(|error| error.to_string())?;
-                put_in_place(file, &download.to).map_err(|error| error.to_string())?;
+                let mut file = staged(&download.to).map_err(said)?;
+                file.write_all(&content).map_err(said)?;
+                put_in_place(file, &download.to).map_err(said)?;
                 download.transfer.wrote(content.len());
                 return Ok(());
             }
-            let mut own = bodies.own_store()?;
-            if write_kept(&mut own, &download).map_err(|error| error.to_string())? {
+            let mut own = bodies.own_store().map_err(said)?;
+            if write_kept(&mut own, &download).map_err(said)? {
                 return Ok(());
             }
             drop(own);
@@ -1995,7 +1984,7 @@ impl Mail {
                 .file(download)
                 .await
                 .ok_or("the connection closed")?
-                .map_err(|error| error.to_string())
+                .map_err(said)
         })
     }
 
@@ -2134,7 +2123,7 @@ impl Mail {
                         }
                     }
                     Ok(None) => this.set_status(id, Status::NoPassword),
-                    Err(error) => this.set_status(id, Status::Stopped(error.to_string())),
+                    Err(error) => this.set_status(id, Status::Stopped(error.into())),
                 }
                 cx.emit(MailEvent::Changed);
                 cx.notify();
@@ -2264,7 +2253,7 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
         let Some(previous) = self.account(account).cloned() else {
-            return Task::ready(Err(String::from("The account was removed.").into()));
+            return Task::ready(Err(said(NotKept::Removed).into()));
         };
         let smtp = smtp_server(&edited);
         let signed_in = !edited.password.is_empty();
@@ -2281,13 +2270,13 @@ impl Mail {
                     "Enter the app password.",
                 )));
             }
-            Err(error) => return Task::ready(Err(error.to_string().into())),
+            Err(error) => return Task::ready(Err(said(error).into())),
         };
         let mut identities = previous.identities.clone();
         if !move_default(&mut identities, edited.email) {
             return Task::ready(Err(AccountError::new(
                 AccountField::Email,
-                "The account already sends from this address. Remove it in Settings \u{203a} Compose first.",
+                text!("identities.used"),
             )));
         }
         let account = Account {
@@ -2318,7 +2307,7 @@ impl Mail {
     ) -> Task<Result<(), AccountError>> {
         let credential = match self.credential(&account, password) {
             Ok(credential) => credential,
-            Err(error) => return Task::ready(Err(error.into())),
+            Err(error) => return Task::ready(Err(said(error).into())),
         };
         let login = Login::new(&account, credential, self.profile.tls.clone());
         let logging_in = self.log_in(login.clone(), smtp_anyway);
@@ -2343,7 +2332,7 @@ impl Mail {
         let cancel = AbortOnDrop(check.abort_handle());
         cx.spawn(async move |this, cx| {
             let _cancel = cancel;
-            check.await.map_err(|error| error.to_string())??;
+            check.await.map_err(said)??;
             let closed = |_| "The window closed.".to_owned();
             // Leaving through Settings detaches the check, and the account can be removed there.
             let keeping = this
@@ -2352,11 +2341,8 @@ impl Mail {
                         .then(|| mail.runtime.get_or_insert_with(runtime).spawn_blocking(keep))
                 })
                 .map_err(closed)?
-                .ok_or_else(|| "The account was removed.".to_owned())?;
-            let password = keeping
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())?;
+                .ok_or_else(|| said(NotKept::Removed))?;
+            let password = keeping.await.map_err(said)?.map_err(said)?;
             if moved && let Some(worker) = this.update(cx, |mail, _| mail.stop(account.id)).map_err(closed)? {
                 worker.stop().await;
             }
@@ -2379,7 +2365,7 @@ impl Mail {
         account: AccountId,
         name: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         self.change_account(
             account,
             |account| {
@@ -2403,10 +2389,10 @@ impl Mail {
         replacing: Option<&str>,
         identity: Identity,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         let email = identity.email.clone();
         if !is_valid_email(&email) {
-            return Err("Enter an email address, such as name@example.org.".into());
+            return Err(NotKept::NoAddress);
         }
         self.change_account(
             account,
@@ -2415,9 +2401,7 @@ impl Mail {
                     Some(replaced) => account.identities.replace(replaced, identity),
                     None => account.identities.add(identity),
                 };
-                saved
-                    .then_some(())
-                    .ok_or_else(|| format!("The account already sends from {email}."))
+                saved.then_some(()).ok_or(NotKept::AlreadySends(email))
             },
             cx,
         )
@@ -2429,13 +2413,13 @@ impl Mail {
         account: AccountId,
         email: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         self.change_account(
             account,
             |account| {
                 let set = account.identities.set_default(email);
                 set.then_some(())
-                    .ok_or_else(|| format!("The account no longer sends from {email}."))
+                    .ok_or_else(|| NotKept::NoLongerSends(email.to_owned()))
             },
             cx,
         )
@@ -2447,14 +2431,12 @@ impl Mail {
         account: AccountId,
         email: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         self.change_account(
             account,
             |account| {
                 let removed = account.identities.remove(email);
-                removed
-                    .then_some(())
-                    .ok_or_else(|| "An account needs an address to send from.".into())
+                removed.then_some(()).ok_or(NotKept::LastIdentity)
             },
             cx,
         )
@@ -2464,19 +2446,17 @@ impl Mail {
     fn change_account(
         &mut self,
         account: AccountId,
-        change: impl FnOnce(&mut Account) -> Result<(), String>,
+        change: impl FnOnce(&mut Account) -> Result<(), NotKept>,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotKept> {
         let state = self
             .accounts
             .iter_mut()
             .find(|state| state.account.id == account)
-            .ok_or("The account was removed.")?;
+            .ok_or(NotKept::Removed)?;
         let mut changed = state.account.clone();
         change(&mut changed)?;
-        self.store
-            .save_account(&changed)
-            .map_err(|error| error.to_string())?;
+        self.store.save_account(&changed)?;
         state.account = changed;
         cx.emit(MailEvent::Changed);
         cx.notify();
@@ -2493,11 +2473,9 @@ impl Mail {
         let store = self.bodies();
         let keeping = cx.background_spawn(async move {
             let png = photo::encode(&square)?;
-            store.with_store(|store| {
-                store
-                    .set_account_photo(account, Some(&png))
-                    .map_err(|error| error.to_string())
-            })?;
+            store
+                .with_store(|store| store.set_account_photo(account, Some(&png)))
+                .map_err(said)?;
             Ok::<_, String>(Photo::decode(&png))
         });
         cx.spawn(async move |this, cx| {
@@ -2509,9 +2487,7 @@ impl Mail {
     }
 
     pub fn remove_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
-        self.store
-            .set_account_photo(account, None)
-            .map_err(|error| error.to_string())?;
+        self.store.set_account_photo(account, None).map_err(said)?;
         self.show_photo(account, None, cx);
         Ok(())
     }
@@ -2543,26 +2519,21 @@ impl Mail {
     /// again.
     pub fn test_account(&mut self, account: AccountId, cx: &App) -> Task<Result<(), String>> {
         let Some(account) = self.account(account).cloned() else {
-            return Task::ready(Err("The account was removed.".into()));
+            return Task::ready(Err(said(NotKept::Removed)));
         };
         let password = match self.profile.passwords.get(&account.host, &account.username) {
             Ok(Some(password)) => password,
-            Ok(None) => return Task::ready(Err("No password saved. Edit the account to enter it.".into())),
-            Err(error) => return Task::ready(Err(error.to_string())),
+            Ok(None) => return Task::ready(Err(text!("accounts.no_password").into())),
+            Err(error) => return Task::ready(Err(said(error))),
         };
         let credential = match self.saved_credential(&account, password) {
             Ok(credential) => credential,
-            Err(error) => return Task::ready(Err(error)),
+            Err(error) => return Task::ready(Err(said(error))),
         };
         let login = Login::new(&account, credential, self.profile.tls.clone());
         let logging_in = self.log_in(login, false);
         let checking = self.runtime.get_or_insert_with(runtime).spawn(logging_in);
-        cx.background_spawn(async move {
-            checking
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())
-        })
+        cx.background_spawn(async move { checking.await.map_err(said)?.map_err(said) })
     }
 
     /// Stops syncing `account` and takes it away at once, then removes it with all its mail
@@ -2603,8 +2574,8 @@ impl Mail {
         });
         cx.spawn(async move |this, cx| {
             let removed = match removing.await {
-                Ok(removed) => removed.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(removed) => removed.map_err(said),
+                Err(error) => Err(said(error)),
             };
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
@@ -2691,9 +2662,7 @@ impl Mail {
             account.protocol = self.accounts[index].account.protocol;
             let store_mirrors_server = account.protocol == Protocol::Imap;
             if store_mirrors_server && !self.accounts[index].account.same_login(&account) {
-                self.store
-                    .forget_server(account.id)
-                    .map_err(|error| error.to_string())?;
+                self.store.forget_server(account.id).map_err(said)?;
             }
             // Another user's maildrop may give new mail the UIDLs of mail downloaded from this one.
             if !store_mirrors_server && self.accounts[index].account.username != account.username {
@@ -2703,12 +2672,10 @@ impl Mail {
                         let uidls: Vec<_> = known.into_iter().map(|download| download.uidl).collect();
                         self.store.forget_downloads(account.id, &uidls)
                     })
-                    .map_err(|error| error.to_string())?;
+                    .map_err(said)?;
             }
         }
-        self.store
-            .save_account(&account)
-            .map_err(|error| error.to_string())?;
+        self.store.save_account(&account).map_err(said)?;
         let id = account.id;
         let index = match existing {
             Some(index) => {
@@ -2773,26 +2740,25 @@ impl Mail {
                         }
                         SyncEvent::Live => self.set_failing_since(account, None),
                         SyncEvent::Watching | SyncEvent::Retrying { .. } => {}
-                        SyncEvent::Refused { summary, .. } => {
-                            cx.emit(MailEvent::Problem(summary));
+                        SyncEvent::Refused { action, error } => {
+                            cx.emit(MailEvent::Problem(reasons::refused(&action, &error).into()));
                             continue;
                         }
                         SyncEvent::Failed { mailbox, error } => {
                             if self.announced_failures.insert((account, mailbox.clone())) {
                                 let email = self.email(account).unwrap_or_default();
-                                let problem = format!("Couldn't sync {mailbox} for {email}: {error}");
-                                cx.emit(MailEvent::Problem(problem));
+                                let problem =
+                                    text!("sync.failed", mailbox = mailbox, email = email, why = said(error));
+                                cx.emit(MailEvent::Problem(problem.into()));
                             }
                             continue;
                         }
                         SyncEvent::TooLarge { uidl, size } => {
                             if self.announced_failures.insert((account, uidl)) {
                                 let email = self.email(account).unwrap_or_default();
-                                let size = crate::compose::format_size(size);
-                                cx.emit(MailEvent::Problem(format!(
-                                    "A message of {size} for {email} is too large to download, so it stays \
-                                     on the server."
-                                )));
+                                let size = format::size(size);
+                                let problem = text!("sync.too_large", size = size, email = email);
+                                cx.emit(MailEvent::Problem(problem.into()));
                             }
                             continue;
                         }
@@ -2837,7 +2803,7 @@ impl Mail {
                             self.fetches.insert(message, Fetch::Offline)
                         }
                         Err(Error::TooLarge) => self.fetches.insert(message, Fetch::TooLarge),
-                        Err(error) => self.fetches.insert(message, Fetch::Failed(error.to_string())),
+                        Err(error) => self.fetches.insert(message, Fetch::Failed(said(error))),
                     };
                     cx.emit(MailEvent::Body(message));
                 }
@@ -3096,12 +3062,12 @@ fn explain(error: &Error, account: &Account) -> AccountError {
     let (field, message, detail) = match (error, account.oauth) {
         (Error::Auth(_), Some(provider)) => (
             AccountField::Form,
-            format!("{} refused the sign-in. Sign in again.", provider.name()),
+            text!("login.sign_in_refused", provider = provider.name()),
             None,
         ),
         (Error::Auth(reason), None) => (
             AccountField::Password,
-            "The server refused the login. Check the username and app password.".to_owned(),
+            text!("login.password_refused"),
             // Without response codes, a POP3 server says only here that the mailbox is in use.
             (account.protocol != Protocol::Imap).then(|| reason.clone()),
         ),
@@ -3110,40 +3076,29 @@ fn explain(error: &Error, account: &Account) -> AccountError {
         {
             (
                 AccountField::Form,
-                format!(
-                    "The mailbox at {} is in use. Close other mail apps that read it, or try again in a few \
-                 minutes.",
-                    account.host
-                ),
+                text!("login.in_use", host = account.host),
                 Some(reason.clone()),
             )
         }
         (Error::Network(detail), _) => (
             AccountField::ImapHost,
-            format!(
-                "Can't reach {}:{}. Check the server and port.",
-                account.host, account.port
-            ),
+            text!("login.unreachable", host = account.host, port = account.port),
             Some(detail.clone()),
         ),
         (Error::Certificate(detail), _) => (
             AccountField::Certificate,
-            format!(
-                "{} can't prove who it is: its certificate didn't pass the check, so Merle stopped before \
-                 signing in.",
-                account.host
-            ),
+            text!("login.untrusted", host = account.host),
             Some(detail.clone()),
         ),
         (other, _) => (
             AccountField::ImapHost,
-            format!("{} answered in a way Merle doesn't understand.", account.host),
-            Some(other.to_string()),
+            text!("login.not_understood", host = account.host),
+            Some(said(other)),
         ),
     };
     AccountError {
         field,
-        message,
+        message: message.into(),
         detail,
     }
 }
@@ -3153,35 +3108,31 @@ fn explain_smtp(error: &Error, account: &Account) -> AccountError {
     let SmtpServer { host, port, .. } = &account.smtp;
     let (field, message, detail) = match error {
         Error::Auth(detail) => {
-            let then = match account.oauth {
-                Some(_) => "then sign in again",
-                None => "and that the app password may send mail",
+            let message = match account.oauth {
+                Some(_) => text!("login.smtp_sign_in_refused", host = host),
+                None => text!("login.smtp_password_refused", host = host),
             };
-            (
-                AccountField::SmtpUsername,
-                format!("{host} refused the login for sending mail. Check the SMTP username, {then}."),
-                detail.clone(),
-            )
+            (AccountField::SmtpUsername, message, detail.clone())
         }
         Error::Network(detail) => (
             AccountField::SmtpUnreachable,
-            format!("Can't reach {host}:{port}, so mail can't be sent for now. Check the server and port."),
+            text!("login.smtp_unreachable", host = host, port = port),
             detail.clone(),
         ),
         Error::Busy { reason, .. } | Error::TooManyConnections(reason) | Error::Deferred(reason) => (
             AccountField::SmtpUnreachable,
-            format!("{host}:{port} is busy, so mail can't be sent for now. Try again in a few minutes."),
+            text!("login.smtp_busy", host = host, port = port),
             reason.clone(),
         ),
         other => (
             AccountField::SmtpHost,
-            format!("Merle can't sign in securely at {host}:{port}. Check the server, port and security."),
-            other.to_string(),
+            text!("login.smtp_insecure", host = host, port = port),
+            said(other),
         ),
     };
     AccountError {
         field,
-        message,
+        message: message.into(),
         detail: Some(detail),
     }
 }
@@ -3294,6 +3245,7 @@ pub(crate) mod tests {
     use gpui_kit::{TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::texts::tests::{in_russian, in_the_test_language, is_put_together};
     use engine::StoreMode;
 
     thread_local! {
@@ -3330,6 +3282,43 @@ pub(crate) mod tests {
             attachments,
             ..LocalDraft::new(41, account, from)
         }
+    }
+
+    fn progress_of(done: usize, total: usize) -> SyncProgress {
+        SyncProgress {
+            mailbox: "Archive".into(),
+            done,
+            total,
+        }
+    }
+
+    #[test]
+    fn no_line_on_a_sync_is_put_together() {
+        in_the_test_language();
+        let progress = progress_of(20, 25);
+        for line in [
+            progress.line(),
+            progress.counts(),
+            progress.first_line(),
+            progress.readable(),
+            progress.waiting_for("Sent"),
+            progress.arrived_line(),
+        ] {
+            assert!(!is_put_together(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn how_much_mail_is_here_takes_the_form_of_the_total() {
+        in_russian();
+        assert_eq!(
+            [21, 22, 25].map(|total| progress_of(20, total).arrived_line()),
+            [
+                "20 из 21 письма уже в папке «Archive»",
+                "20 из 22 писем уже в папке «Archive»",
+                "20 из 25 писем уже в папке «Archive»",
+            ]
+        );
     }
 
     #[test]
@@ -4101,6 +4090,34 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn why_an_account_is_not_changed_is_told_in_the_language_in_use_and_logged_in_english(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        in_the_test_language();
+        let gone = AccountId(404);
+        let identity = Identity {
+            name: None,
+            email: "ada@example.org".into(),
+            reply_to: None,
+            signature: String::new(),
+        };
+        let refused = mail.update(cx, |mail, cx| {
+            [
+                mail.rename_account(gone, "Ada", cx),
+                mail.save_identity(gone, None, identity, cx),
+                mail.set_default_identity(gone, "ada@example.org", cx),
+                mail.remove_identity(gone, "ada@example.org", cx),
+            ]
+        });
+        for refused in refused.map(Result::unwrap_err) {
+            assert_eq!(refused.to_string(), "The account was removed.");
+            assert_eq!(said(refused), text!("accounts.removed").to_string());
+        }
+        assert!(text!("accounts.removed").starts_with('['));
+    }
+
+    #[gpui_kit::test]
     async fn an_accounts_address_cannot_be_changed_to_one_of_its_others(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4167,7 +4184,10 @@ pub(crate) mod tests {
         let account = silent_account(&server);
         let pressed = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-            mail.set_status(account.id, Status::Stopped("disk full".into()));
+            mail.set_status(
+                account.id,
+                Status::Stopped(Error::Store("disk full".into()).into()),
+            );
             mail.profile
                 .passwords
                 .set(&account.host, &account.username, "secret")
@@ -4197,7 +4217,7 @@ pub(crate) mod tests {
             (
                 (Status::Syncing, true),
                 (
-                    Status::Stopped("The keyring didn't read the password: Platform failure: locked".into()),
+                    Status::Stopped(PasswordError::Read("Platform failure: locked".into()).into()),
                     true
                 ),
                 (Some("Checking for new mail…".to_owned()), true)
@@ -4215,7 +4235,10 @@ pub(crate) mod tests {
         let account = silent_account(&server);
         let removing = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
-            mail.set_status(account.id, Status::Stopped("disk full".into()));
+            mail.set_status(
+                account.id,
+                Status::Stopped(Error::Store("disk full".into()).into()),
+            );
             mail.profile
                 .passwords
                 .set(&account.host, &account.username, "secret")
@@ -4331,7 +4354,7 @@ pub(crate) mod tests {
         assert_eq!(
             (status, testing.await, editing.await),
             (
-                Status::Stopped(failed.clone()),
+                Status::Stopped(PasswordError::Read("Platform failure: locked".into()).into()),
                 Err(failed.clone()),
                 Err(failed.into())
             )
@@ -4422,7 +4445,7 @@ pub(crate) mod tests {
         assert_eq!(
             edited,
             (
-                Err("The server refused the login. Check the username and app password.".into()),
+                Err(text!("login.password_refused").into()),
                 Some("secret".into()),
                 None,
                 true
@@ -4484,7 +4507,7 @@ pub(crate) mod tests {
             (mail.accounts().len(), exposed(kept))
         });
         drop(server);
-        assert_eq!(edited, Err("The account was removed.".into()));
+        assert_eq!(edited, Err(said(NotKept::Removed)));
         assert_eq!((accounts, kept), (0, None));
     }
 
@@ -4758,10 +4781,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             imap_refusal,
-            AccountError::new(
-                AccountField::Password,
-                "The server refused the login. Check the username and app password."
-            )
+            AccountError::new(AccountField::Password, text!("login.password_refused"))
         );
         assert!(
             unexpected.contains("Merle") && !unexpected.contains(concat!("rust", "-mail")),
@@ -5103,7 +5123,6 @@ pub(crate) mod tests {
         };
         let error = Error::Protocol("NO [OVERQUOTA] mailbox is full".into());
         let refused = SyncEvent::Refused {
-            summary: to_trash.refusal(&error),
             action: to_trash,
             error,
         };
@@ -5158,7 +5177,6 @@ pub(crate) mod tests {
     async fn a_refused_flag_change_says_what_it_would_have_done(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let heard = problems(&mail, cx);
-        let error = Error::Protocol("NO".into());
         let flag = |mode, flags| Action::Flag {
             messages: messages(2),
             mode,
@@ -5174,7 +5192,6 @@ pub(crate) mod tests {
         };
         let refused =
             [flag(StoreMode::Remove, seen), flag(StoreMode::Add, flagged)].map(|action| SyncEvent::Refused {
-                summary: action.refusal(&error),
                 action,
                 error: Error::Protocol("NO".into()),
             });

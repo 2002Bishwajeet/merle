@@ -22,6 +22,7 @@ fn changed() -> Settings {
         max_body: 10 * 1024 * 1024,
         check_updates: false,
         update_channel: Some(UpdateChannel::Stable),
+        language: Some("pt-BR".into()),
         list_width: 400,
         show_keys: true,
         text_size: TextSize::Largest,
@@ -1106,6 +1107,19 @@ fn a_new_and_an_updated_profile_ask_before_loading_pictures() {
         .execute("DELETE FROM settings WHERE name = 'load_pictures'", [])
         .unwrap();
     assert_eq!((new, fixture.store.settings().unwrap()), (false, used));
+}
+
+#[test]
+fn the_language_chosen_is_kept_until_the_system_default_is_chosen_again() {
+    let store = &mut open().store;
+    let kept = [Some("pt-BR"), None].map(|tag| {
+        let chosen = tag.map(str::to_owned);
+        store
+            .change_settings(|settings| settings.language = chosen)
+            .unwrap();
+        store.settings().unwrap().language
+    });
+    assert_eq!(kept, [Some("pt-BR".to_owned()), None]);
 }
 
 #[test]

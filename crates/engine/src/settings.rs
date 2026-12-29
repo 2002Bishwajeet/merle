@@ -284,6 +284,9 @@ pub enum KeyOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    /// The tag of the language the user chose, such as "de" or "pt-BR"; until they do, Merle follows the
+    /// system's.
+    pub language: Option<String>,
     pub appearance: Appearance,
     pub density: Density,
     pub accent: Accent,
@@ -352,6 +355,7 @@ pub const MAX_LIST_WIDTH: u32 = 504;
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: None,
             appearance: Appearance::default(),
             density: Density::default(),
             accent: Accent::default(),

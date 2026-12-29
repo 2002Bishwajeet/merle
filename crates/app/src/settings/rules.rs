@@ -27,44 +27,69 @@ use super::accounts::item;
 use super::controls::{
     Choose, Group, Row, Standing, choice_menu, form_buttons, labelled, menu_button, on_screen, reveal, rows,
 };
-use crate::agents::folder_label;
+use crate::agents::{folder_label, listed};
 use crate::components::{Hint, Hinted as _, error_line, small_button};
+use crate::format;
 use crate::mail::AccountState;
+use crate::reasons::said;
 use crate::theme;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
 
-const FIELDS: [(Field, &str); 6] = [
-    (Field::From, "From"),
-    (Field::Recipients, "To or Cc"),
-    (Field::Subject, "Subject"),
-    (Field::Header, "Header"),
-    (Field::Size, "Size"),
-    (Field::Attachment, "Attachment"),
-];
-const OPERATORS: [(Operator, &str); 5] = [
-    (Operator::Contains, "contains"),
-    (Operator::ContainsNot, "does not contain"),
-    (Operator::Is, "is"),
-    (Operator::BeginsWith, "begins with"),
-    (Operator::EndsWith, "ends with"),
-];
-const MATCHES: [(Matches, &str); 2] = [
-    (Matches::All, "All conditions are met"),
-    (Matches::Any, "Any condition is met"),
-];
-const SIZES: [(bool, &str); 2] = [(true, "over"), (false, "under")];
-const ATTACHED: [(bool, &str); 2] = [(true, "is there"), (false, "is not there")];
-const DEEDS: [(Deed, &str); 7] = [
-    (Deed::Move, "Move to"),
-    (Deed::Copy, "Copy to"),
-    (Deed::MarkRead, "Mark as read"),
-    (Deed::Flag, "Flag"),
-    (Deed::Tag, "Add the tag"),
-    (Deed::Delete, "Delete"),
-    (Deed::Stop, "Run no further rules"),
-];
+fn fields() -> [(Field, SharedString); 6] {
+    [
+        (Field::From, text!("rules.field.from")),
+        (Field::Recipients, text!("rules.field.recipients")),
+        (Field::Subject, text!("rules.field.subject")),
+        (Field::Header, text!("rules.field.header")),
+        (Field::Size, text!("rules.field.size")),
+        (Field::Attachment, text!("rules.field.attachment")),
+    ]
+}
+
+fn operators() -> [(Operator, SharedString); 5] {
+    [
+        (Operator::Contains, text!("rules.compare.contains")),
+        (Operator::ContainsNot, text!("rules.compare.contains_not")),
+        (Operator::Is, text!("rules.compare.is")),
+        (Operator::BeginsWith, text!("rules.compare.begins_with")),
+        (Operator::EndsWith, text!("rules.compare.ends_with")),
+    ]
+}
+
+fn matches() -> [(Matches, SharedString); 2] {
+    [
+        (Matches::All, text!("rules.matches.all")),
+        (Matches::Any, text!("rules.matches.any")),
+    ]
+}
+
+fn sizes() -> [(bool, SharedString); 2] {
+    [
+        (true, text!("rules.size.over")),
+        (false, text!("rules.size.under")),
+    ]
+}
+
+fn attached() -> [(bool, SharedString); 2] {
+    [
+        (true, text!("rules.attached.there")),
+        (false, text!("rules.attached.not_there")),
+    ]
+}
+
+fn deeds() -> [(Deed, SharedString); 7] {
+    [
+        (Deed::Move, text!("rules.action.move")),
+        (Deed::Copy, text!("rules.action.copy")),
+        (Deed::MarkRead, text!("rules.action.mark_read")),
+        (Deed::Flag, text!("rules.action.flag")),
+        (Deed::Tag, text!("rules.action.tag")),
+        (Deed::Delete, text!("rules.action.delete")),
+        (Deed::Stop, text!("rules.action.stop")),
+    ]
+}
 
 /// What a condition is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +171,7 @@ impl RuleForm {
                 Field::Subject => TextField::Subject,
                 Field::Header => TextField::Header(typed(&row.header)),
                 Field::Size => {
-                    let bytes = size_of(&value).ok_or("Write a size as 500 KB or 5 MB.")?;
+                    let bytes = size_of(&value).ok_or_else(|| text!("rules.bad_size").to_string())?;
                     conditions.push(match row.over {
                         true => Condition::LargerThan(bytes),
                         false => Condition::SmallerThan(bytes),
@@ -192,8 +217,7 @@ impl SettingsScreen {
     pub(super) fn rules(&self, cx: &Context<Self>) -> Vec<Group> {
         let accounts = self.mail.read(cx).accounts();
         let several = accounts.len() > 1;
-        let intro = Group::default()
-            .note("New Inbox mail goes through these from the top down, while Merle is running.");
+        let intro = Group::default().note(text!("rules.note"));
         let lists = accounts.iter().map(|state| {
             let group = match several {
                 true => Group::new(state.label()),
@@ -211,7 +235,7 @@ impl SettingsScreen {
         let folders = store.mailboxes(account).unwrap_or_default();
         let rules = match store.rules(account) {
             Ok(rules) => rules,
-            Err(error) => return error_line(error.to_string(), cx),
+            Err(error) => return error_line(said(error), cx),
         };
         let form = self.rule.as_ref().filter(|form| form.stands_in() == account);
         let last = rules.len().saturating_sub(1);
@@ -235,7 +259,7 @@ impl SettingsScreen {
             _ => h_flex()
                 .gap(space.sm)
                 .child(
-                    small_button(format!("add-rule-{}", account.0), "Add rule", cx).on_click(
+                    small_button(format!("add-rule-{}", account.0), text!("rules.add"), cx).on_click(
                         cx.listener(move |this, _, window, cx| this.edit_rule(account, None, window, cx)),
                     ),
                 )
@@ -292,7 +316,7 @@ impl SettingsScreen {
         match gone {
             true => row.state(Standing {
                 icon: Some(IconName::CircleAlert),
-                words: "Its folder is gone".into(),
+                words: text!("rules.folder_gone"),
                 needs: true,
             }),
             false => row,
@@ -328,15 +352,17 @@ impl SettingsScreen {
             })
             .ok();
         });
-        let button = small_button(id, if running { "Running\u{2026}" } else { "Run now on" }, cx)
-            .dropdown_caret(true)
-            .disabled(running);
+        let label = match running {
+            true => text!("rules.running"),
+            false => text!("rules.run_now"),
+        };
+        let button = small_button(id, label, cx).dropdown_caret(true).disabled(running);
         choice_menu(button, choices, None, run)
     }
 
     fn typed(
         &self,
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         value: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -411,7 +437,7 @@ impl SettingsScreen {
         ActionRow {
             deed,
             folder,
-            tag: self.typed("work", tag.to_owned(), window, cx),
+            tag: self.typed(text!("rules.tag_example"), tag.to_owned(), window, cx),
         }
     }
 
@@ -425,7 +451,7 @@ impl SettingsScreen {
     ) {
         let rule = editing.as_ref().map(|(_, rule)| rule);
         let name = rule.map_or_default(|rule| rule.name.clone());
-        let name = self.typed("Invoices", name, window, cx);
+        let name = self.typed(text!("rules.name_example"), name, window, cx);
         let (conditions, actions) = match rule {
             Some(rule) => (
                 rule.conditions
@@ -497,11 +523,11 @@ impl SettingsScreen {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Delete \u{201c}{name}\u{201d}?"))
-                .description("Mail it already moved or changed stays as it is.")
-                .ok_text("Delete")
+                .title(text!("rules.delete_question", name = name))
+                .description(text!("rules.delete_note"))
+                .ok_text(text!("rules.delete"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
+                .cancel_text(text!("dialog.cancel"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
@@ -533,23 +559,23 @@ impl SettingsScreen {
             .gap(space.lg)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_rule(window, cx)))
             .child(labelled(
-                "Name",
-                text_field("rule-name".into(), "Name", &form.name),
+                text!("rules.name"),
+                text_field("rule-name".into(), text!("rules.name"), &form.name),
                 cx,
             ))
             .when(accounts.len() > 1, |fields| {
                 fields.child(labelled(
-                    "Account",
+                    text!("rules.account"),
                     h_flex().child(rule_account(form, accounts, cx)),
                     cx,
                 ))
             })
             .child(
                 labelled(
-                    "When",
+                    text!("rules.when"),
                     h_flex().child(pick(
-                        ("rule-matches".into(), "When"),
-                        &MATCHES,
+                        ("rule-matches".into(), text!("rules.when")),
+                        matches(),
                         form.matches,
                         |form, matches| form.matches = matches,
                         cx,
@@ -559,27 +585,29 @@ impl SettingsScreen {
                 .children(
                     conditions.map(|(at, row)| condition_fields(at, row, form.conditions.len() > 1, cx)),
                 )
-                .child(
-                    h_flex().child(more("add-condition", "Add condition").on_click(cx.listener(
+                .child(h_flex().child(
+                    more("add-condition", text!("rules.add_condition")).on_click(cx.listener(
                         |this, _, window, cx| {
                             let row = this.condition_row(None, window, cx);
                             this.change_form(|form| form.conditions.push(row), cx);
                         },
-                    ))),
-                ),
+                    )),
+                )),
             )
             .child(
-                labelled("Do this", div(), cx)
+                labelled(text!("rules.do_this"), div(), cx)
                     .children(
                         actions.map(|(at, row)| action_fields(at, row, &folders, form.actions.len() > 1, cx)),
                     )
                     .child(
-                        h_flex().child(more("add-action", "Add action").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                let row = this.action_row(None, window, cx);
-                                this.change_form(|form| form.actions.push(row), cx);
-                            },
-                        ))),
+                        h_flex().child(
+                            more("add-action", text!("rules.add_action")).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    let row = this.action_row(None, window, cx);
+                                    this.change_form(|form| form.actions.push(row), cx);
+                                },
+                            )),
+                        ),
                     ),
             )
             .children(form.error.clone().map(|error| {
@@ -589,7 +617,7 @@ impl SettingsScreen {
                     .aria_label(error)
             }))
             .child(form_buttons(
-                ("rule", "Save"),
+                ("rule", text!("dialog.save")),
                 None,
                 SettingsScreen::close_rule,
                 SettingsScreen::save_rule,
@@ -618,28 +646,30 @@ fn rule_menu(
         .size(theme::control_height())
         .rounded(theme::accounts::small_radius())
         .icon(Icon::new(IconName::Ellipsis))
-        .accessibility_label(format!("{} actions", rule.name))
-        .hint(Hint::new("Rule actions"), cx)
+        .accessibility_label(text!("rules.actions_of", name = rule.name))
+        .hint(Hint::new(text!("rules.actions")), cx)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let item = |action: &str, icon, label, destroys| {
                 item(format!("{action}-rule-{}", id.0), icon, label, destroys)
             };
             let (edited, name) = (rule.clone(), rule.name.clone());
-            menu.item(item("edit", IconName::Pencil, "Edit", false).on_click(on_screen(
-                &this,
-                move |this, window, cx| {
-                    this.edit_rule(edited.account, Some((id, edited.clone())), window, cx);
-                },
-            )))
+            menu.item(
+                item("edit", IconName::Pencil, text!("rules.edit"), false).on_click(on_screen(
+                    &this,
+                    move |this, window, cx| {
+                        this.edit_rule(edited.account, Some((id, edited.clone())), window, cx);
+                    },
+                )),
+            )
             .item(
-                item("raise", IconName::ArrowUp, "Move up", false)
+                item("raise", IconName::ArrowUp, text!("rules.move_up"), false)
                     .disabled(place == 0)
                     .on_click(on_screen(&this, move |this, _, cx| {
                         this.move_rule(id, place.saturating_sub(1), cx);
                     })),
             )
             .item(
-                item("lower", IconName::ArrowDown, "Move down", false)
+                item("lower", IconName::ArrowDown, text!("rules.move_down"), false)
                     .disabled(place == last)
                     .on_click(on_screen(&this, move |this, _, cx| {
                         this.move_rule(id, place + 1, cx);
@@ -647,7 +677,7 @@ fn rule_menu(
             )
             .separator()
             .item(
-                item("delete", IconName::Trash, "Delete\u{2026}", true).on_click(on_screen(
+                item("delete", IconName::Trash, text!("rules.delete_menu"), true).on_click(on_screen(
                     &this,
                     move |this, window, cx| {
                         this.confirm_delete_rule(id, name.clone(), window, cx);
@@ -658,29 +688,30 @@ fn rule_menu(
 }
 
 /// A button that shows which of `options` is `chosen`, with a menu to pick another.
-fn pick<T: Copy + PartialEq + 'static, F: Fn(&mut RuleForm, T) + 'static>(
-    (id, name): (SharedString, &'static str),
-    options: &'static [(T, &'static str)],
+fn pick<T: Copy + PartialEq + 'static, F: Fn(&mut RuleForm, T) + 'static, const N: usize>(
+    (id, name): (SharedString, SharedString),
+    options: [(T, SharedString); N],
     chosen: T,
     set: F,
     cx: &Context<SettingsScreen>,
-) -> impl IntoElement + use<T, F> {
+) -> impl IntoElement + use<T, F, N> {
     let at = options.iter().position(|(option, _)| *option == chosen);
-    let shown = at.map_or("", |at| options[at].1);
+    let shown = at.map_or_default(|at| options[at].1.clone());
     let choices = options.iter().enumerate().map(|(at, (_, label))| {
         let id = SharedString::from(format!("{id}-{at}"));
-        (id, SharedString::from(*label))
-    });
-    let this = cx.weak_entity();
-    let choose: Choose = Rc::new(move |at, _, cx| {
-        let Some((option, _)) = options.get(at) else {
-            return;
-        };
-        this.update(cx, |this, cx| this.change_form(|form| set(form, *option), cx))
-            .ok();
+        (id, label.clone())
     });
     let choices = choices.collect();
-    choice_menu(menu_button(id, name, shown, cx), choices, at, choose)
+    let options = options.map(|(option, _)| option);
+    let this = cx.weak_entity();
+    let choose: Choose = Rc::new(move |at, _, cx| {
+        let Some(&option) = options.get(at) else {
+            return;
+        };
+        this.update(cx, |this, cx| this.change_form(|form| set(form, option), cx))
+            .ok();
+    });
+    choice_menu(menu_button(id, &name, shown, cx), choices, at, choose)
 }
 
 fn rule_account(
@@ -704,7 +735,7 @@ fn rule_account(
             .ok();
     });
     choice_menu(
-        menu_button("rule-account", "Account", shown, cx),
+        menu_button("rule-account", &text!("rules.account"), shown, cx),
         choices,
         at,
         choose,
@@ -726,23 +757,23 @@ fn condition_fields(
     let text = !matches!(row.field, Field::Size | Field::Attachment);
     line(cx)
         .child(pick(
-            (id("field"), "Condition on"),
-            &FIELDS,
+            (id("field"), text!("rules.condition_on")),
+            fields(),
             row.field,
             move |form, field| set(form, &|row| row.field = field),
             cx,
         ))
         .when(row.field == Field::Header, |line| {
             line.child(
-                text_field(id("header"), "Name of the header", &row.header)
+                text_field(id("header"), text!("rules.header_name"), &row.header)
                     .flex_1()
                     .min_w(theme::rule_value_width()),
             )
         })
         .when(text, |line| {
             line.child(pick(
-                (id("operator"), "How it compares"),
-                &OPERATORS,
+                (id("operator"), text!("rules.how_it_compares")),
+                operators(),
                 row.operator,
                 move |form, operator| set(form, &|row| row.operator = operator),
                 cx,
@@ -750,8 +781,8 @@ fn condition_fields(
         })
         .when(row.field == Field::Size, |line| {
             line.child(pick(
-                (id("over"), "How it compares"),
-                &SIZES,
+                (id("over"), text!("rules.how_it_compares")),
+                sizes(),
                 row.over,
                 move |form, over| set(form, &|row| row.over = over),
                 cx,
@@ -759,8 +790,8 @@ fn condition_fields(
         })
         .when(row.field == Field::Attachment, |line| {
             line.child(pick(
-                (id("attached"), "Attachment"),
-                &ATTACHED,
+                (id("attached"), text!("rules.field.attachment")),
+                attached(),
                 row.attached,
                 move |form, attached| set(form, &|row| row.attached = attached),
                 cx,
@@ -770,8 +801,8 @@ fn condition_fields(
             Field::Attachment => line.child(div().flex_1()),
             _ => {
                 let name = match row.field {
-                    Field::Size => "Size, such as 5 MB",
-                    _ => "What to look for",
+                    Field::Size => text!("rules.size_example"),
+                    _ => text!("rules.look_for"),
                 };
                 line.child(
                     text_field(id("value"), name, &row.value)
@@ -781,7 +812,7 @@ fn condition_fields(
             }
         })
         .child(
-            less(id("remove"), "Remove condition", removable, cx).on_click(cx.listener(
+            less(id("remove"), text!("rules.remove_condition"), removable, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.change_form(
                         |form| {
@@ -807,8 +838,8 @@ fn action_fields(
     let to_folder = matches!(row.deed, Deed::Move | Deed::Copy);
     line(cx)
         .child(pick(
-            (id("deed"), "Action"),
-            &DEEDS,
+            (id("deed"), text!("rules.action")),
+            deeds(),
             row.deed,
             move |form, deed| {
                 if let Some(row) = form.actions.get_mut(at) {
@@ -821,7 +852,7 @@ fn action_fields(
             let chosen = folders
                 .iter()
                 .position(|(_, name)| row.folder.as_ref() == Some(name));
-            let shown = chosen.map_or("Choose a folder".into(), |at| folders[at].0.clone());
+            let shown = chosen.map_or_else(|| text!("rules.choose_folder"), |at| folders[at].0.clone());
             let choices = folders.iter().map(|(label, name)| {
                 (
                     SharedString::from(format!("{}-{name}", id("folder"))),
@@ -846,19 +877,19 @@ fn action_fields(
                 })
                 .ok();
             });
-            let button = menu_button(id("folder"), "Folder", shown, cx);
+            let button = menu_button(id("folder"), &text!("rules.folder"), shown, cx);
             line.child(choice_menu(button, choices, chosen, choose))
         })
         .map(|line| match row.deed {
             Deed::Tag => line.child(
-                text_field(id("tag"), "Tag", &row.tag)
+                text_field(id("tag"), text!("rules.tag"), &row.tag)
                     .flex_1()
                     .min_w(theme::rule_value_width()),
             ),
             _ => line.child(div().flex_1()),
         })
         .child(
-            less(id("remove"), "Remove action", removable, cx).on_click(cx.listener(
+            less(id("remove"), text!("rules.remove_action"), removable, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.change_form(
                         |form| {
@@ -878,7 +909,7 @@ fn line(cx: &Context<SettingsScreen>) -> Div {
     h_flex().w_full().flex_wrap().gap(cx.theme().spacing_tokens().sm)
 }
 
-fn text_field(id: SharedString, label: &'static str, typed: &Typed) -> impl IntoElement + Styled + use<> {
+fn text_field(id: SharedString, label: SharedString, typed: &Typed) -> impl IntoElement + Styled + use<> {
     div().id(id).test_support().w_full().child(
         Input::new(&typed.input)
             .min_h(theme::form_control_height())
@@ -886,20 +917,20 @@ fn text_field(id: SharedString, label: &'static str, typed: &Typed) -> impl Into
     )
 }
 
-fn more(id: &'static str, label: &'static str) -> Button {
+fn more(id: &'static str, label: SharedString) -> Button {
     Button::new(id)
         .ghost()
         .icon(Icon::new(IconName::Plus))
         .label(label)
 }
 
-fn less(id: SharedString, label: &'static str, enabled: bool, cx: &Context<SettingsScreen>) -> Button {
+fn less(id: SharedString, label: SharedString, enabled: bool, cx: &Context<SettingsScreen>) -> Button {
     Button::new(id)
         .ghost()
         .size(theme::control_height())
         .rounded(theme::accounts::small_radius())
         .icon(Icon::new(IconName::Close))
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .disabled(!enabled)
         .hint(Hint::new(label), cx)
 }
@@ -913,52 +944,70 @@ fn field_of(field: &TextField) -> Field {
     }
 }
 
-fn label_of<T: PartialEq>(options: &[(T, &'static str)], value: &T) -> &'static str {
-    let option = options.iter().find(|(option, _)| option == value);
-    option.map_or("", |(_, label)| label)
-}
-
 /// A rule in one line: what it looks for, then what it does.
-fn summary(rule: &Rule, folders: &[(MailboxId, Mailbox)]) -> String {
-    let conditions = rule.conditions.iter().map(|condition| match condition {
-        Condition::Text {
-            field,
-            operator,
-            value,
-        } => {
-            let field = match field {
-                TextField::Header(name) => name,
-                field => label_of(&FIELDS, &field_of(field)),
-            };
-            format!(
-                "{field} {} \u{201c}{value}\u{201d}",
-                label_of(&OPERATORS, operator)
-            )
-        }
-        Condition::LargerThan(bytes) => format!("Over {}", shown_size(*bytes)),
-        Condition::SmallerThan(bytes) => format!("Under {}", shown_size(*bytes)),
-        Condition::Attachment(true) => "Has an attachment".to_owned(),
-        Condition::Attachment(false) => "Has no attachment".to_owned(),
+fn summary(rule: &Rule, folders: &[(MailboxId, Mailbox)]) -> SharedString {
+    let conditions = rule.conditions.iter().map(condition_words);
+    let conditions = conditions.reduce(|list, item| match rule.matches {
+        Matches::All => text!("rules.if.both", list = list, item = item),
+        Matches::Any => text!("rules.if.either", list = list, item = item),
     });
     let place = |name: &String| {
         let folder = folders.iter().find(|(_, folder)| folder.name == *name);
         folder.map_or(name.clone(), |(_, folder)| folder_label(folder))
     };
     let actions = rule.actions.iter().map(|action| match action {
-        RuleAction::Move(folder) => format!("move to {}", place(folder)),
-        RuleAction::Copy(folder) => format!("copy to {}", place(folder)),
-        RuleAction::MarkRead => "mark as read".to_owned(),
-        RuleAction::Flag => "flag".to_owned(),
-        RuleAction::Tag(tag) => format!("tag {tag}"),
-        RuleAction::Delete => "delete".to_owned(),
-        RuleAction::Stop => "stop".to_owned(),
+        RuleAction::Move(folder) => text!("rules.then.move", folder = place(folder)),
+        RuleAction::Copy(folder) => text!("rules.then.copy", folder = place(folder)),
+        RuleAction::MarkRead => text!("rules.then.mark_read"),
+        RuleAction::Flag => text!("rules.then.flag"),
+        RuleAction::Tag(tag) => text!("rules.then.tag", tag = tag),
+        RuleAction::Delete => text!("rules.then.delete"),
+        RuleAction::Stop => text!("rules.then.stop"),
     });
-    let between = match rule.matches {
-        Matches::All => " and ",
-        Matches::Any => " or ",
-    };
-    let (conditions, actions): (Vec<_>, Vec<_>) = (conditions.collect(), actions.collect());
-    format!("{} \u{b7} {}", conditions.join(between), actions.join(", "))
+    let actions = listed(actions).unwrap_or_default();
+    text!(
+        "rules.summary",
+        conditions = conditions.unwrap_or_default(),
+        actions = actions
+    )
+}
+
+fn condition_words(condition: &Condition) -> SharedString {
+    match condition {
+        Condition::Text {
+            field,
+            operator,
+            value,
+        } => {
+            let field = match field {
+                TextField::From => text!("rules.field.from"),
+                TextField::Recipients => text!("rules.field.recipients"),
+                TextField::Subject => text!("rules.field.subject"),
+                TextField::Header(name) => name.into(),
+            };
+            match operator {
+                Operator::Contains => text!("rules.if.contains", field = field, value = value),
+                Operator::ContainsNot => text!("rules.if.contains_not", field = field, value = value),
+                Operator::Is => text!("rules.if.is", field = field, value = value),
+                Operator::BeginsWith => text!("rules.if.begins_with", field = field, value = value),
+                Operator::EndsWith => text!("rules.if.ends_with", field = field, value = value),
+            }
+        }
+        Condition::LargerThan(bytes) => text!("rules.if.over", size = told_size(*bytes)),
+        Condition::SmallerThan(bytes) => text!("rules.if.under", size = told_size(*bytes)),
+        Condition::Attachment(true) => text!("rules.if.attached"),
+        Condition::Attachment(false) => text!("rules.if.not_attached"),
+    }
+}
+
+/// `bytes` in the unit they were typed in, in the language in use.
+fn told_size(bytes: u64) -> SharedString {
+    let count = |bytes| format::number(usize::try_from(bytes).unwrap_or(usize::MAX));
+    match bytes {
+        bytes if bytes > 0 && bytes % MIB == 0 => text!("size.mb", size = count(bytes / MIB)),
+        bytes if bytes > 0 && bytes % KIB == 0 => text!("size.kb", size = count(bytes / KIB)),
+        bytes => plural!("size.bytes", usize::try_from(bytes).unwrap_or(usize::MAX)),
+    }
 }
 
 /// The bytes of a size typed as `500 KB` or `5 MB`; a number alone is in megabytes.
@@ -975,7 +1024,7 @@ fn size_of(typed: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// `bytes` as [`size_of`] reads it back.
+/// `bytes` as [`size_of`] reads it back, in every language.
 fn shown_size(bytes: u64) -> String {
     match bytes {
         bytes if bytes > 0 && bytes % MIB == 0 => format!("{} MB", bytes / MIB),
@@ -987,6 +1036,40 @@ fn shown_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::tests::in_the_test_language;
+
+    #[test]
+    fn a_rule_is_told_in_one_line_in_the_language_in_use() {
+        let from = |operator, value: &str| Condition::Text {
+            field: TextField::From,
+            operator,
+            value: value.into(),
+        };
+        let rule = Rule {
+            account: AccountId(1),
+            name: "1".into(),
+            enabled: true,
+            matches: Matches::Any,
+            conditions: vec![
+                from(Operator::Is, "5"),
+                Condition::SmallerThan(1500),
+                Condition::Attachment(false),
+            ],
+            actions: vec![
+                RuleAction::Copy("7".into()),
+                RuleAction::Tag("8".into()),
+                RuleAction::Stop,
+            ],
+        };
+        assert_eq!(
+            summary(&rule, &[]),
+            "From is “5” or Under 1,500 bytes or Has no attachment · copy to 7, tag 8, stop"
+        );
+        in_the_test_language();
+        let told = summary(&rule, &[]);
+        let plain = |letter: char| letter.is_ascii_alphabetic() && "aeiouycdgklnrstz".contains(letter);
+        assert!(!told.contains(plain), "{told}");
+    }
 
     #[test]
     fn a_size_is_read_as_it_is_shown() {
