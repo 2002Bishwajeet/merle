@@ -101,13 +101,13 @@ impl MailStore {
     /// Opens the store at `path`, or makes an empty one there, encrypted with the 32 bytes of `key`. The
     /// app keeps the key in the iOS Keychain or under the Android Keystore, never in a plain file.
     #[uniffi::constructor]
-    pub fn open(path: String, key: Vec<u8>) -> Result<Self, MailError> {
+    pub fn open(path: &str, key: Vec<u8>) -> Result<Self, MailError> {
         let key = Zeroizing::new(key);
         let bytes = <[u8; 32]>::try_from(key.as_slice()).map(Zeroizing::new);
         let bytes = bytes.map_err(|_| MailError::KeyLength {
             length: u64::try_from(key.len()).unwrap_or(u64::MAX),
         })?;
-        let store = Store::open(Path::new(&path), &Key::from_bytes(*bytes))?;
+        let store = Store::open(Path::new(path), &Key::from_bytes(*bytes))?;
         Ok(Self {
             store: Mutex::new(store),
         })
@@ -148,7 +148,7 @@ impl MailStore {
             .into_iter()
             .map(|row| ThreadSummary {
                 id: row.thread.0,
-                sender: row.from.into_iter().next().map(shown).unwrap_or_default(),
+                sender: row.from.into_iter().next().map_or_default(shown),
                 subject: row.subject,
                 date: row.date,
                 snippet: row.snippet,

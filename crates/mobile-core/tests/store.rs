@@ -6,8 +6,8 @@ use tempfile::TempDir;
 const KEY: [u8; 32] = [0x11; 32];
 
 fn open(directory: &Path) -> MailStore {
-    let path = directory.join("mail.db").to_string_lossy().into_owned();
-    MailStore::open(path, KEY.to_vec()).unwrap()
+    let path = directory.join("mail.db");
+    MailStore::open(&path.to_string_lossy(), KEY.to_vec()).unwrap()
 }
 
 #[test]
@@ -61,8 +61,8 @@ fn mail_is_there_after_opening_again_and_sample_mail_is_added_once() {
 fn another_key_does_not_open_the_store() {
     let directory = TempDir::new().unwrap();
     drop(open(directory.path()));
-    let path = directory.path().join("mail.db").to_string_lossy().into_owned();
-    let opened = |key: Vec<u8>| MailStore::open(path.clone(), key).err();
+    let path = directory.path().join("mail.db");
+    let opened = |key: Vec<u8>| MailStore::open(&path.to_string_lossy(), key).err();
     assert!(matches!(opened(vec![0x22; 32]), Some(MailError::WrongKey)));
     assert!(matches!(
         opened(vec![0x11; 16]),
