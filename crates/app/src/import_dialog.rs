@@ -629,12 +629,10 @@ mod tests {
         assert_eq!(done.as_deref(), Some("Imported 9 messages"));
         demo.click(cx, "import-close");
         demo.import(cx);
-        let again = (demo.label(cx, "import-done"), demo.label(cx, "import-there"));
-        let expected = ("Nothing new to import", "9 messages were imported before");
-        assert_eq!(
-            (again.0.as_deref(), again.1.as_deref()),
-            (Some(expected.0), Some(expected.1))
-        );
+        let done = demo.label(cx, "import-done");
+        assert_eq!(done.as_deref(), Some("Nothing new to import"));
+        let there = demo.label(cx, "import-there");
+        assert_eq!(there.as_deref(), Some("9 messages were imported before"));
     }
 
     #[gpui_kit::test]
