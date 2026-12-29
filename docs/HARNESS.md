@@ -90,6 +90,7 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 
 On the G14, builds next to it push Merle into swap. Run it there in the build queue, on a build made before: `HEAVY_EXCLUSIVE=1 HEAVY_ALONE=1 HEAVY_TIMEOUT=2h MERLE=<path> scripts/harness/serial.sh scripts/bench/rss.sh`.
 
+- Make that build with `HEAVY_EXCLUSIVE=1 CARGO_PROFILE_RELEASE_LTO=thin scripts/harness/serial.sh cargo build --release -p app --features driver --locked`. Without `HEAVY_EXCLUSIVE` the queue may cap it at 3 GB, which kills it.
 - `HEAVY_ALONE` keeps nearly all free memory for the job, so another one starts next to it only when more memory comes free. Jobs that started earlier still run on, so the script can fail for swap all the same. Run it again then.
 - Without `HEAVY_TIMEOUT` the queue stops a job after 45 minutes. Both clients take about an hour and a half, and the table comes only at the end. Merle alone (`scripts/bench/rss.sh merle`) takes about 35 minutes.
 - Run it outside a harness lane: a lane stops every job after 45 minutes, whatever `HEAVY_TIMEOUT` says.
