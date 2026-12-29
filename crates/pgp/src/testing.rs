@@ -9,9 +9,10 @@ use pgp::composed::{
 };
 use pgp::crypto::ecc_curve::ECCCurve;
 use pgp::packet::{
-    KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserId,
+    KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserAttribute,
+    UserId,
 };
-use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, Timestamp};
+use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, SignedUserAttribute, Timestamp};
 
 use crate::{PublicKey, SecretKeyStore};
 
@@ -297,6 +298,39 @@ impl TestKey {
     #[must_use]
     pub fn revoke_user(mut self, index: usize, on: u32) -> TestKey {
         self.sign_user(index, SignatureType::CertRevocation, on, Vec::new());
+        self
+    }
+
+    /// Signed on day 0: a photo that holds `image`.
+    #[must_use]
+    pub fn with_photo(mut self, image: &[u8]) -> TestKey {
+        self.0.details.user_attributes.push(SignedUserAttribute {
+            attr: UserAttribute::new_image(image.to_vec().into()).expect("an image attribute"),
+            signatures: Vec::new(),
+        });
+        self.sign_photo(SignatureType::CertPositive, 0)
+    }
+
+    /// Revoked on day `on`: the photo alone.
+    #[must_use]
+    pub fn revoke_photo(self, on: u32) -> TestKey {
+        self.sign_photo(SignatureType::CertRevocation, on)
+    }
+
+    fn sign_photo(mut self, typ: SignatureType, on: u32) -> TestKey {
+        let config = self.config(typ, on, Vec::new());
+        let primary = &self.0.primary_key;
+        let photo = &mut self.0.details.user_attributes[0];
+        let signature = config
+            .sign_certification(
+                primary,
+                primary.public_key(),
+                &Password::empty(),
+                photo.attr.tag(),
+                &photo.attr,
+            )
+            .expect("a signature over a photo");
+        photo.signatures.push(signature);
         self
     }
 

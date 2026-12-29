@@ -9,7 +9,7 @@ use pgp::composed::{
 use pgp::crypto::ecc_curve::ECCCurve;
 use pgp::packet::{
     KeyFlags, PacketTrait as _, SecretKey, Signature, SignatureConfig, SignatureType, Subpacket,
-    SubpacketData,
+    SubpacketData, UserAttribute,
 };
 use pgp::ser::Serialize;
 use pgp::types::{ExpirationDuration, KeyDetails, Password, PublicParams, SigningKey, Timestamp};
@@ -134,6 +134,23 @@ impl PublicKey {
 
     pub fn has_email(&self, email: &str) -> bool {
         self.emails().contains(&email.to_lowercase())
+    }
+
+    /// The bytes of the key's photo at `at`, the one certified last, while the key stands for `email` and
+    /// neither is revoked. Whoever made the key chose them, and nothing here says they are an image.
+    pub fn photo(&self, email: &str, at: SystemTime) -> Option<&[u8]> {
+        let PublicKey(key) = self;
+        stands_for(&key.primary_key, &key.details, email, at).ok()?;
+        let images = key.details.user_attributes.iter().filter_map(|photo| {
+            let UserAttribute::Image { data, .. } = &photo.attr else {
+                return None;
+            };
+            let certified = newest(&photo.signatures, at)
+                .filter(|sig| sig.typ() != Some(SignatureType::CertRevocation))?;
+            Some((certified.created(), data))
+        });
+        let (_, data) = images.max_by_key(|(certified, _)| *certified)?;
+        Some(data)
     }
 
     /// Whether the key can sign mail from `email` at `at`: the key, its user ID for `email` and

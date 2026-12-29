@@ -232,17 +232,22 @@ fn junk_copy(conn: &Connection, message: MessageId) -> Result<Option<Messages>> 
     Ok(None)
 }
 
-/// Whether the user ever wrote to the sender. Being in the contacts isn't enough: whoever writes
-/// to the user is.
+/// Whether the user ever wrote to the sender.
 pub(crate) fn wrote_to_sender(conn: &Connection, envelope: &Envelope) -> Result<bool> {
-    let mut written_to =
-        conn.prepare_cached("SELECT 1 FROM contacts WHERE address = ?1 AND sent_count > 0")?;
     for sender in &envelope.from {
-        if written_to.exists([sender.email.trim().to_lowercase()])? {
+        if wrote_to(conn, &sender.email.trim().to_lowercase())? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether the user ever wrote to `address`, in lower case. Being in the contacts isn't enough:
+/// whoever writes to the user is.
+pub(crate) fn wrote_to(conn: &Connection, address: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM contacts WHERE address = ?1 AND sent_count > 0")?
+        .exists([address])?)
 }
 
 /// Notes that the user marked `message` junk or good, for [`Store::learn_junk_marks`] to learn
