@@ -952,7 +952,8 @@ pub fn url_encode(text: &str) -> String {
     out
 }
 
-pub(crate) fn url_decode(text: &str) -> String {
+/// A value of a URL's query as it was before [`url_encode`].
+pub fn url_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
