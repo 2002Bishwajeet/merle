@@ -32,6 +32,8 @@ cargo-packager-updater = "0.2"
 dirs = "6"
 engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
+# What a Homebase identity lists this computer as; the version x11rb already builds.
+gethostname = "1.1"
 # Default features: GPUI (gpui-pre), components, icons, X11; Wayland is always on for Linux.
 gpui-kit = "=0.13.0"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with

@@ -412,6 +412,7 @@ dependencies = [
  "encoding_rs",
  "engine",
  "fixture",
+ "gethostname",
  "gpui-kit",
  "gpui-pre-apple",
  "gpui-pre-d3d11",

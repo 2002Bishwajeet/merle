@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
+    FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
     ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, Role, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
     Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative,
@@ -26,10 +26,14 @@ use gpui_kit::{
 use mail_pgp::{PublicKey, own_encryption_key};
 
 use crate::assets::Print;
-use crate::components::{FetchBar, first_sync, mark, muted_line, step_button, step_heading, wordmark};
+use crate::components::{
+    FetchBar, address_lines, first_sync, mark, muted_line, step_button, step_heading, wordmark,
+};
+use crate::mail::homebase::HomebaseAccount;
 use crate::mail::{Mail, SyncProgress};
 use crate::openpgp::{holds_secret_key, usable};
 use crate::settings::{fingerprint, segment};
+use crate::setup::homebase::summary;
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, Swatch, TextRole};
 
@@ -202,7 +206,9 @@ impl Focusable for Onboarding {
                 .setup
                 .as_ref()
                 .map_or_else(|| self.welcome.clone(), |setup| setup.focus_handle(cx)),
-            Stage::Seal if self.seal.ready.is_some() => self.button.clone(),
+            Stage::Seal if self.seal.ready.is_some() || self.homebase_added(cx).is_some() => {
+                self.button.clone()
+            }
             Stage::Seal => self.seal.choices.clone(),
             Stage::Sync => self
                 .first_sync
@@ -248,12 +254,16 @@ impl Onboarding {
         match self.stage {
             Stage::Welcome => Step::Welcome,
             Stage::Account => match self.setup.as_ref().and_then(|setup| setup.read(cx).stage()) {
-                Some(SetupStage::SignIn) => Step::SignIn,
+                Some(SetupStage::SignIn | SetupStage::Homebase) => Step::SignIn,
                 _ => Step::Address,
             },
             Stage::Seal => Step::Seal,
             Stage::Sync => Step::Sync,
         }
+    }
+
+    fn homebase_added(&self, cx: &App) -> Option<HomebaseAccount> {
+        self.setup.as_ref()?.read(cx).homebase_added()
     }
 
     fn importing(&self) -> bool {
@@ -310,7 +320,7 @@ impl Onboarding {
         self.enter(Stage::Account, window, cx);
     }
 
-    /// The account is in: on to sealing letters, for its address.
+    /// The account is in: on to sealing letters, for its address, or to what Homebase set up.
     fn added(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.owner = self
             .mail
@@ -486,7 +496,7 @@ impl Onboarding {
 
     /// The seal step's primary button: as the choice says, or Continue once a key is ready.
     fn seal_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.seal.ready.is_some() {
+        if self.seal.ready.is_some() || self.homebase_added(cx).is_some() {
             return self.enter(Stage::Sync, window, cx);
         }
         if self.seal.import.is_some() {
@@ -829,6 +839,29 @@ impl Onboarding {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let email = self.owner_email();
+        if let Some(added) = self.homebase_added(cx) {
+            return v_flex()
+                .id("homebase-ready")
+                .test_support()
+                .gap(space.xl)
+                .child(step_heading(text!("homebase.added_title"), None, cx))
+                .child(
+                    v_flex()
+                        .gap(space.sm)
+                        .child(
+                            address_lines(&email)
+                                .text_role(TextRole::List)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(summary(&added, cx)),
+                )
+                .child(
+                    step_button("homebase-done", "Continue")
+                        .track_focus(&self.button)
+                        .on_click(cx.listener(|this, _, window, cx| this.seal_go(window, cx))),
+                )
+                .into_any_element();
+        }
         let error = self.seal.error.clone().map(|error| {
             div()
                 .id("seal-error")
@@ -1352,6 +1385,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::fake_homebase::{FRODO, FakeHomebase};
     use crate::mail::Status;
     use crate::memory::{QUIET, given_back};
 
@@ -1395,6 +1429,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut profile = crate::Profile::scratch(directory.path());
         profile.autoconfig = Arc::new(GmailNet);
+        profile.homebase = Arc::new(FakeHomebase::new("ada@gmail.com", "secret"));
         profile.oauth = Arc::new(move |_| oauth.clone());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         mail.update(cx, |mail, _| {
@@ -1490,6 +1525,33 @@ mod tests {
             self.type_in(cx, "setup-password", "secret");
             self.click(cx, "add-account");
         }
+    }
+
+    #[gpui_kit::test]
+    async fn the_first_launch_adds_a_homebase_account_too(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(FakeServer::new("ada@gmail.com", "secret"));
+        });
+        opened.press(cx, "enter");
+        opened.click(cx, "setup-homebase");
+        let asked = (opened.step(cx), opened.shows(cx, "setup-identity"));
+        opened.click(cx, "onboarding-back");
+        let back = opened.step(cx);
+        opened.click(cx, "setup-homebase");
+        opened.with_window(cx, |window, cx| window.input(FRODO, cx));
+        opened.press(cx, "enter");
+        let ready = (opened.step(cx), opened.shows(cx, "homebase-ready"));
+        opened.press(cx, "enter");
+        assert_eq!(
+            (asked, back, ready, opened.step(cx)),
+            (
+                (Step::SignIn, true),
+                Step::Address,
+                (Step::Seal, true),
+                Step::Sync
+            )
+        );
     }
 
     /// Ada's secret keys that expired long ago and that she revoked.

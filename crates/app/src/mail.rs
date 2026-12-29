@@ -25,6 +25,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_service::homebase::Kept;
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
     runtime, staged, wait_for, wait_for_rounds, write_kept,
@@ -49,6 +50,7 @@ use crate::reasons::{self, Said, said};
 use crate::smime;
 
 mod google_photo;
+pub(crate) mod homebase;
 mod on_gravatar;
 
 use google_photo::Ask;
@@ -445,6 +447,8 @@ pub enum AccountField {
     SmtpUsername,
     /// The confirmation that untrusted servers were checked.
     Trust,
+    /// The name of a Homebase identity.
+    Identity,
     /// The form as a whole, such as the keyring refusing the password.
     Form,
 }
@@ -2419,6 +2423,10 @@ impl Mail {
             match previous {
                 Some(previous) if !previous.same_login(&checked) => {
                     passwords.delete(&previous.host, &previous.username)?;
+                    if let Some(kept) = Kept::of(&passwords, &previous)? {
+                        kept.keep(&passwords, &checked)?;
+                        Kept::forget(&passwords, &previous)?;
+                    }
                 }
                 _ => {}
             }
@@ -2663,10 +2671,18 @@ impl Mail {
         let email = removed.identities.default_identity().email;
         let removing = self.runtime.get_or_insert_with(runtime).spawn_blocking(move || {
             Store::open(&database, &key)?.remove_account(account)?;
-            if let Err(error) = passwords.delete(&removed.host, &removed.username) {
-                log::warn!("{error}");
+            let homebase = Kept::of(&passwords, &removed)
+                .inspect_err(|error| log::warn!("{error}"))
+                .unwrap_or_default();
+            for deleted in [
+                passwords.delete(&removed.host, &removed.username),
+                Kept::forget(&passwords, &removed),
+            ] {
+                if let Err(error) = deleted {
+                    log::warn!("{error}");
+                }
             }
-            Ok::<_, mail_store::Error>(())
+            Ok::<_, mail_store::Error>(homebase)
         });
         cx.spawn(async move |this, cx| {
             let removed = match removing.await {
@@ -2675,10 +2691,12 @@ impl Mail {
             };
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
-                if let Err(error) = removed {
-                    cx.emit(MailEvent::Problem(format!(
+                match removed {
+                    Ok(Some(kept)) => mail.revoke_homebase(email, kept, cx),
+                    Ok(None) => {}
+                    Err(error) => cx.emit(MailEvent::Problem(format!(
                         "Couldn't delete the mail of {email}: {error}"
-                    )));
+                    ))),
                 }
                 cx.emit(MailEvent::Changed);
                 cx.notify();

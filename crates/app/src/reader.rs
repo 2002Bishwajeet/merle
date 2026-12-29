@@ -386,6 +386,8 @@ pub enum ReaderEvent {
     NotJunk(MailKey),
     /// The user asked to review the sender's key, which they haven't verified.
     ReviewKey,
+    /// The user asked Homebase for the key that opens the shown message, or asked anew while it waits.
+    GetKey(AccountId),
     /// The user asked for the setting that loads remote content in all mail.
     PicturesSetting,
     /// The user asked to leave the mailing list the shown message came from.
@@ -549,6 +551,8 @@ pub struct Reader {
     staging: Option<tempfile::TempDir>,
     /// Whether it shows an email that waits to be sent, which can't be answered.
     preview: bool,
+    /// Whether Homebase is being asked for a key.
+    asking_homebase: bool,
     _quitting: Subscription,
     _theme: Subscription,
 }
@@ -596,6 +600,7 @@ impl Reader {
             showing_progress: false,
             staging: None,
             preview: false,
+            asking_homebase: false,
             _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
                 reader.staging.take();
                 async {}
@@ -810,6 +815,23 @@ impl Reader {
     }
 
     /// Whether the shown message's body is still on its way.
+    /// Whether the key that is missing is being asked for.
+    pub(crate) fn set_asking_homebase(&mut self, asking: bool, cx: &mut Context<Self>) {
+        self.asking_homebase = asking;
+        cx.notify();
+    }
+
+    /// Has the shown message wait for its body again if no key opened it, now that there is another.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        let closed =
+            |message: &&mut OpenMessage| message.trust.as_ref().is_some_and(|trust| trust.missing_key);
+        if let Some(message) = self.message.as_mut().filter(closed) {
+            message.body = Body::Preparing;
+            message.trust = None;
+            self.update_body(cx);
+        }
+    }
+
     pub fn waits_for_body(&self) -> bool {
         self.message
             .as_ref()
@@ -1891,6 +1913,7 @@ impl Reader {
 
     fn render_header(&self, message: &OpenMessage, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
+        let account = message.key.account;
         let star = self.flagged.map(|flagged| {
             let (icon, label) = match flagged {
                 true => (IconName::StarFill, "Unflag"),
@@ -1917,6 +1940,13 @@ impl Reader {
         .address(message.sender_email.clone().unwrap_or_default())
         .recipients(message.recipients.clone())
         .on_review_key(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::ReviewKey)))
+        .on_get_key(
+            match self.asking_homebase {
+                true => text!("homebase.getting_key"),
+                false => text!("homebase.get_key"),
+            },
+            cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::GetKey(account))),
+        )
         .when(!message.folder.is_empty(), |header| {
             header.folder(message.folder.clone())
         })

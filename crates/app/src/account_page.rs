@@ -21,10 +21,12 @@ use crate::assets::Etching;
 use crate::components::{
     Avatar, address_lines, error_line, first_sync, muted_line, page_button, page_heading, small_button,
 };
+use crate::mail::homebase::HomebaseAccount;
 use crate::mail::{Mail, NotKept, SyncProgress};
 use crate::quiet::{Print, printed};
 use crate::reasons::said;
 use crate::settings::fingerprint;
+use crate::setup::homebase::summary;
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -64,6 +66,8 @@ struct Added {
     /// The fingerprint of the key others encrypt to, once there is one.
     key: Option<String>,
     error: Option<SharedString>,
+    /// What Homebase set up, when the account came from there.
+    homebase: Option<HomebaseAccount>,
 }
 
 pub struct AccountPage {
@@ -154,7 +158,13 @@ impl AccountPage {
     /// The account is in: its first mail, and the key others encrypt to, if the store has one for
     /// its address.
     fn show_added(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let newest = self.mail.read(cx).accounts().last();
+        let homebase = self.setup.read(cx).homebase_added();
+        let accounts = self.mail.read(cx).accounts();
+        let newest = match homebase {
+            // It may have been here already, with a password that Homebase now replaced.
+            Some(added) => accounts.iter().find(|state| state.account.id == added.account),
+            None => accounts.last(),
+        };
         let Some((account, email)) = newest.map(|state| (state.account.id, state.email())) else {
             return cx.emit(AccountPageEvent::Closed);
         };
@@ -167,6 +177,7 @@ impl AccountPage {
             account,
             key: own_encryption_key(&keys, &email, SystemTime::now()).map(|key| key.fingerprint().0),
             error: None,
+            homebase,
         });
         self._subscriptions[1] = cx.observe(&self.mail, |_, _, cx| cx.notify());
         self.button.focus(window, cx);
@@ -207,7 +218,7 @@ impl AccountPage {
             return;
         }
         match self.setup.read(cx).stage() {
-            Some(SetupStage::SignIn) => self
+            Some(SetupStage::SignIn | SetupStage::Homebase) => self
                 .setup
                 .update(cx, |setup, cx| setup.back_to_address(window, cx)),
             _ => cx.emit(AccountPageEvent::Closed),
@@ -221,7 +232,7 @@ impl AccountPage {
 
     fn back_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let label = match self.setup.read(cx).stage() {
-            Some(SetupStage::SignIn) => "Address",
+            Some(SetupStage::SignIn | SetupStage::Homebase) => "Address",
             _ => self.from,
         };
         let (left, top) = theme::accounts::page_back();
@@ -334,7 +345,7 @@ impl AccountPage {
     fn encryption(&self, added: &Added, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let heading = |text: &'static str| {
+        let heading = |text: SharedString| {
             div()
                 .text_role(TextRole::List)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -346,9 +357,12 @@ impl AccountPage {
             .border_t_1()
             .border_color(theme.border)
             .gap(space.xs)
-            .map(|section| match &added.key {
-                Some(key) => section
-                    .child(heading("The encryption key is ready"))
+            .map(|section| match (&added.key, &added.homebase) {
+                (_, Some(homebase)) => section
+                    .child(heading(text!("homebase.added_title")))
+                    .child(summary(homebase, cx)),
+                (Some(key), None) => section
+                    .child(heading("The encryption key is ready".into()))
                     .child(
                         div()
                             .id("added-key")
@@ -358,8 +372,8 @@ impl AccountPage {
                             .child(fingerprint(key, cx)),
                     )
                     .child(muted_line("Back it up in Settings › Encryption.", cx)),
-                None => section
-                    .child(heading("Encrypted mail"))
+                (None, None) => section
+                    .child(heading("Encrypted mail".into()))
                     .child(muted_line(
                         "People can only encrypt to this address once it has a key. You can add one later in \
                          Settings.",
