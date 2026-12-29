@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use engine::{AccountId, AgentAccess, AgentTool, Mailbox, ToolAccess, is_valid_email};
 use gpui_kit::assets::IconName;
@@ -10,20 +11,23 @@ use gpui_kit::base::{Table, TableCell, TableHead, TableRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, ClipboardItem, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use super::SettingsScreen;
-use super::controls::{Choice, Group, Row, labelled, radios, reveal, rows};
-use crate::agents::{self, folder_label, in_a_row};
-use crate::components::{Avatar, muted_line};
+use super::controls::{Choice, Group, Row, done, labelled, radios, reveal, rows};
+use super::{Area, SettingsEvent, SettingsScreen};
+use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label, in_a_row};
+use crate::components::{Avatar, muted_line, small_button};
 use crate::mail::AccountState;
 use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
+use crate::update::Install;
 
 /// The control that keeps the addresses agents may write to.
 const RECIPIENTS: &str = "agents-recipients";
@@ -36,6 +40,22 @@ fn columns() -> [(&'static str, SharedString); 4] {
         ("send", text!("agents.column.send")),
         ("change", text!("agents.column.change")),
     ]
+}
+
+/// The activity log as Agents shows it: `Lately`, or a page of `Show everything`.
+#[derive(Default)]
+pub(super) struct Log {
+    /// The page shown, once read.
+    lines: Option<Vec<Activity>>,
+    /// Where the calls older than the page start, if there are any.
+    older: Option<u64>,
+    /// `Show everything`: where each page from the newest to the one shown starts. Empty: `Lately`.
+    pages: Vec<Option<u64>>,
+    /// The state of the log when it was last read.
+    stamp: (u64, Option<u64>),
+    reading: Option<Task<()>>,
+    /// The last read failed, so there is no page to show.
+    failed: bool,
 }
 
 /// A higher level picked for an account, which counts only once the user allows it.
@@ -54,48 +74,55 @@ impl SettingsScreen {
                 .entry(state.account.id)
                 .or_insert_with(|| cx.focus_handle());
         }
-        let agents = &mail.settings().agents;
-        let attach = self
-            .switch_row(
-                "agents-executables",
-                text!("agents.attach_switch"),
-                agents.executable_attachments,
-                agents.enabled,
-                |settings, on| settings.agents.executable_attachments = on,
-                cx,
-            )
-            .note(text!("agents.attach_note"));
+        let enabled = mail.settings().agents.enabled;
+        let card = Group::default()
+            .child(self.agents_now(cx))
+            .children(self.waiting_strip(cx))
+            .children((!enabled).then(|| sample_card(cx)));
         vec![
-            Group::default().child(self.agents_now(cx)),
+            card,
             self.agents_accounts(cx),
             self.allowlist(cx),
-            self.activity(cx),
-            Group::default().child(attach),
+            self.lately(cx),
+            self.connect_group(cx),
         ]
     }
 
-    /// The card that says what agents can do, with the switch that lets them in.
+    /// The card that says what agents can do, with the switch that lets them in, or while they are
+    /// out the button that does.
     fn agents_now(&self, cx: &Context<Self>) -> Div {
         const SWITCH: &str = "agents-enabled";
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let mail = self.mail.read(cx);
         let agents = &mail.settings().agents;
+        let enabled = agents.enabled;
         let accounts: Vec<_> = mail.accounts().iter().map(|state| state.account.id).collect();
         let now = agents::what_agents_can_do(agents, &accounts);
         let strong = now
             .strong
             .into_iter()
             .map(|part| (part, FontWeight::SEMIBOLD.into()));
-        let switch = self
-            .toggle(
+        let switch = enabled.then(|| {
+            self.toggle(
                 SWITCH,
-                agents.enabled,
+                true,
                 true,
                 |settings, on| settings.agents.enabled = on,
                 cx,
             )
-            .accessibility_label(text!("agents.let_in"));
+            .accessibility_label(text!("agents.let_in"))
+        });
+        let let_in = (!enabled).then(|| {
+            h_flex().pt(space.md).child(
+                Button::new(SWITCH)
+                    .primary()
+                    .label(text!("agents.let_in"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save(SWITCH, |settings| settings.agents.enabled = true, cx);
+                    })),
+            )
+        });
         h_flex()
             .w_full()
             .items_start()
@@ -116,14 +143,48 @@ impl SettingsScreen {
                             .text_role(TextRole::Lead)
                             .child(StyledText::new(now.text).with_highlights(strong)),
                     )
+                    .children(let_in)
                     .children(self.failed(SWITCH, cx)),
             )
-            .child(
+            .children(switch.map(|switch| {
                 h_flex()
                     .flex_shrink_0()
                     .h(TextRole::Lead.line_height())
-                    .child(switch),
-            )
+                    .child(switch)
+            }))
+    }
+
+    /// The message an agent waits to send, said under the card; only its approval card, which
+    /// `Read it` opens, can send it.
+    fn waiting_strip(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let mail = self.mail.read(cx);
+        let (send, draft) = mail.pending_agent_send()?;
+        let waiting = mail.store().agent_sends_waiting().unwrap_or(1);
+        let words = SharedString::from(agents::waiting_words(send, draft, waiting));
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Some(
+            h_flex()
+                .id("agents-waiting")
+                .role(Role::Status)
+                .aria_label(words.clone())
+                .test_support()
+                .w_full()
+                .px(space.md)
+                .py(space.sm)
+                .gap(space.md)
+                .rounded(theme::accounts::note_radius())
+                .bg(theme::selected_fill(theme))
+                .child(Icon::new(IconName::Bot).flex_shrink_0().text_color(theme.primary))
+                .child(div().flex_1().min_w_0().text_role(TextRole::List).child(words))
+                .child(
+                    Button::new("agents-read-send")
+                        .primary()
+                        .flex_shrink_0()
+                        .label(text!("agents.read_it"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReadAgentSend))),
+                ),
+        )
     }
 
     /// Where what they read goes, and a row for each account with how far agents may go.
@@ -675,53 +736,363 @@ impl SettingsScreen {
         }
     }
 
-    fn activity(&self, cx: &Context<Self>) -> Group {
+    /// Reads the log again if Agents shows and the log or the send that waits has changed.
+    pub(super) fn follow_log(&mut self, cx: &mut Context<Self>) {
+        let read = self.log.lines.is_some() || self.log.reading.is_some();
+        if self.area == Area::Agents && !(read && self.log.stamp == self.mail.read(cx).agent_stamp()) {
+            self.read_log(cx);
+        }
+    }
+
+    /// Reads the page of the log to show, off the UI thread.
+    fn read_log(&mut self, cx: &mut Context<Self>) {
+        let mail = self.mail.read(cx);
+        self.log.stamp = mail.agent_stamp();
+        let before = self.log.pages.last().copied().flatten();
+        let limit = match self.log.pages.is_empty() {
+            true => LATELY,
+            false => LOG_PAGE,
+        };
+        let reading = mail.read_agent_activity(before, limit, cx);
+        self.log.reading = Some(cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            this.update(cx, |this, cx| {
+                this.log.reading = None;
+                match read {
+                    Ok((lines, older)) => (this.log.lines, this.log.older) = (Some(lines), older),
+                    Err(error) => {
+                        log::warn!("the agents' log wasn't read: {error}");
+                        (this.log.lines, this.log.older) = (None, None);
+                    }
+                }
+                this.log.failed = this.log.lines.is_none();
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Turns `Lately` into `Show everything` and back, or goes a page on or back in it.
+    fn turn_log(&mut self, turn: impl FnOnce(&mut Vec<Option<u64>>), cx: &mut Context<Self>) {
+        turn(&mut self.log.pages);
+        self.read_log(cx);
+    }
+
+    fn lately(&self, cx: &Context<Self>) -> Group {
         let theme = cx.theme();
         let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
-        let lines = agents::activity(self.mail.read(cx).store());
-        let (now, zone) = (std::time::SystemTime::now(), jiff::tz::TimeZone::system());
+        let everything = !self.log.pages.is_empty();
+        let lines = self.log.lines.as_deref().unwrap_or_default();
+        let (now, zone) = (SystemTime::now(), jiff::tz::TimeZone::system());
         let rows = lines.iter().enumerate().map(|(index, line)| {
+            let date = crate::format::short(line.at, now, &zone);
+            let shown: Vec<String> = match everything {
+                true => [
+                    format!("{date} \u{b7} {} \u{b7} {}", line.client, line.tool),
+                    line.summary.clone(),
+                ]
+                .into_iter()
+                .chain(line.linked.clone())
+                .collect(),
+                false => {
+                    let what = line
+                        .linked
+                        .clone()
+                        .unwrap_or_else(|| format!("{} {}", line.tool, line.summary));
+                    vec![format!("{date} \u{b7} {} \u{b7} {what}", line.client)]
+                }
+            };
             v_flex()
-                .id(("agent-call", index))
+                .id(SharedString::from(format!("agent-call-{index}")))
+                .aria_label(shown.join(" \u{b7} "))
+                .w_full()
+                .min_w_0()
                 .gap(space.xs)
-                .child(div().text_role(TextRole::Chrome).text_color(muted).child(format!(
-                    "{} \u{b7} {} \u{b7} {}",
-                    crate::format::short(line.at, now, &zone),
-                    line.client,
-                    line.tool
-                )))
-                .child(
+                .children(shown.into_iter().enumerate().map(|(at, text)| {
                     div()
                         .w_full()
                         .min_w_0()
                         .truncate()
                         .text_role(TextRole::Chrome)
-                        .child(line.summary.clone()),
+                        .when(everything && at == 0, |line| line.text_color(muted))
+                        .child(text)
+                }))
+                .test_support()
+        });
+        let empty = self.log.lines.as_ref().is_some_and(Vec::is_empty) && !everything;
+        let failed = self.log.failed.then(|| {
+            v_flex()
+                .gap(space.sm)
+                .child(
+                    div()
+                        .id("agents-log-failed")
+                        .aria_label(text!("agents.log.unread"))
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.danger)
+                        .child(text!("agents.log.unread"))
+                        .test_support(),
                 )
-                .children(
-                    line.linked
-                        .clone()
-                        .map(|linked| div().text_role(TextRole::Chrome).child(linked)),
+                .child(
+                    h_flex().child(
+                        small_button("agents-log-retry", text!("trouble.try_again"), cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.read_log(cx))),
+                    ),
                 )
         });
-        Group::new(text!("agents.activity"))
-            .note(text!("agents.activity_note"))
+        let reading = self.log.reading.is_some();
+        let older = self.log.older;
+        let controls = (!lines.is_empty() || everything).then(|| {
+            let all = small_button(
+                "agents-log-all",
+                if everything {
+                    text!("agents.log.less")
+                } else {
+                    text!("agents.log.everything")
+                },
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.turn_log(
+                    |pages| match everything {
+                        true => pages.clear(),
+                        false => pages.push(None),
+                    },
+                    cx,
+                );
+            }));
+            let turns = everything.then(|| {
+                [
+                    small_button("agents-log-newer", text!("agents.log.newer"), cx)
+                        .disabled(reading || self.log.pages.len() < 2)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.turn_log(
+                                |pages| {
+                                    pages.pop();
+                                },
+                                cx,
+                            );
+                        })),
+                    small_button("agents-log-older", text!("agents.log.older"), cx)
+                        .disabled(reading || older.is_none())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.turn_log(|pages| pages.push(older), cx);
+                        })),
+                ]
+            });
+            h_flex()
+                .w_full()
+                .gap(space.sm)
+                .child(all)
+                .children(turns.into_iter().flatten())
+        });
+        let (above, below) = match everything {
+            true => (controls, None),
+            false => (None, controls),
+        };
+        Group::new(text!("agents.log.lately"))
+            .note(text!("agents.log.note"))
+            .children(above)
             .child(
                 v_flex()
                     .id("agent-activity")
                     .w_full()
                     .gap(space.md)
-                    .when(lines.is_empty(), |list| {
+                    .when(empty, |list| {
                         list.child(
                             div()
+                                .id("agents-log-empty")
+                                .aria_label(text!("agents.no_calls"))
                                 .text_role(TextRole::Chrome)
                                 .text_color(muted)
-                                .child(text!("agents.no_calls")),
+                                .child(text!("agents.no_calls"))
+                                .test_support(),
                         )
                     })
+                    .children(failed)
                     .children(rows),
             )
+            .children(below)
     }
+
+    /// The last switch, and how to connect an agent.
+    fn connect_group(&self, cx: &Context<Self>) -> Group {
+        let agents = &self.mail.read(cx).settings().agents;
+        let attach = self
+            .switch_row(
+                "agents-executables",
+                text!("agents.attach_switch"),
+                agents.executable_attachments,
+                agents.enabled,
+                |settings, on| settings.agents.executable_attachments = on,
+                cx,
+            )
+            .note(text!("agents.attach_note"));
+        let connect = Row::new(text!("agents.connect.title"))
+            .note(text!("agents.connect.note"))
+            .control(
+                small_button("agents-connect", text!("agents.connect.show"), cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_how(cx))),
+            );
+        Group::default()
+            .child(rows([attach.into_any_element(), connect.into_any_element()], cx))
+            .children(
+                self.connect
+                    .as_ref()
+                    .map(|command| connect_block(command.as_ref(), cx)),
+            )
+    }
+
+    /// Shows the command that starts Merle's MCP server here, and copies it.
+    fn show_how(&mut self, cx: &mut Context<Self>) {
+        let command = std::env::current_exe()
+            .ok()
+            .and_then(|exe| agents::connect_command(Install::detect(), &exe))
+            .map(SharedString::from);
+        if let Some(command) = &command {
+            cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
+        }
+        self.connect = Some(command);
+        cx.notify();
+    }
+}
+
+/// What `Show how…` shows: the command, which is on the clipboard by now, or why there is none.
+fn connect_block(command: Option<&SharedString>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let Some(command) = command else {
+        return v_flex().child(muted_line(text!("agents.connect.appimage"), cx));
+    };
+    let other = |id: &'static str, copy: &'static str, said: SharedString, form: String| {
+        let form = SharedString::from(form);
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .child(muted_line(said, cx))
+            .child(command_line(id, form.clone(), cx))
+            .child(
+                h_flex().child(small_button(copy, text!("agents.connect.copy"), cx).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(form.to_string()));
+                    },
+                )),
+            )
+    };
+    v_flex()
+        .w_full()
+        .gap(space.sm)
+        .child(muted_line(text!("agents.connect.give"), cx))
+        .child(command_line("agents-command", command.clone(), cx))
+        .child(h_flex().child(done("agents-copied", text!("agents.connect.copied"), cx)))
+        .children(agents::in_a_shell(command).map(|form| {
+            other(
+                "agents-command-shell",
+                "agents-copy-shell",
+                text!("agents.connect.shell"),
+                form,
+            )
+        }))
+        .children(agents::in_json(command).map(|form| {
+            other(
+                "agents-command-json",
+                "agents-copy-json",
+                text!("agents.connect.json"),
+                form,
+            )
+        }))
+}
+
+/// A line to copy, as code.
+fn command_line(id: &'static str, line: SharedString, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    div()
+        .id(id)
+        .aria_label(line.clone())
+        .w_full()
+        .px(space.md)
+        .py(space.sm)
+        .rounded(theme::accounts::note_radius())
+        .bg(theme.muted)
+        .font_family(theme.mono_font_family.clone())
+        .text_role(TextRole::Chrome)
+        .child(line)
+        .test_support()
+}
+
+/// What turning agents on brings: the approval card every send waits on, with nothing on it that
+/// works.
+fn sample_card(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let muted = theme.muted_foreground;
+    let field = |name: SharedString, value: SharedString| {
+        h_flex()
+            .gap(space.sm)
+            .text_role(TextRole::Chrome)
+            .child(div().flex_shrink_0().text_color(muted).child(name))
+            .child(div().min_w_0().truncate().child(value))
+    };
+    v_flex()
+        .id("agents-sample")
+        .role(Role::Group)
+        .aria_label(text!("agents.sample.about"))
+        .w_full()
+        .p(space.xl)
+        .gap(space.md)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme::sheet_radius())
+        .child(
+            h_flex().child(
+                h_flex()
+                    .h(theme::chip_height())
+                    .px(space.sm)
+                    .rounded(theme::chip_radius())
+                    .bg(theme.secondary)
+                    .text_role(TextRole::Chip)
+                    .child(text!("agents.sample.chip")),
+            ),
+        )
+        .child(
+            div()
+                .text_role(TextRole::SectionTitle)
+                .child(text!("agents.sample.title", agent = "my-agent")),
+        )
+        .child(
+            v_flex()
+                .gap(space.xs)
+                .child(field(text!("agents.sample.to"), "grace@example.org".into()))
+                .child(field(
+                    text!("agents.sample.subject"),
+                    text!("agents.sample.subject_line"),
+                )),
+        )
+        .child(
+            div()
+                .text_role(TextRole::Chrome)
+                .child(text!("agents.sample.body")),
+        )
+        .child(
+            h_flex()
+                .gap(space.sm)
+                .child(
+                    Button::new("agents-sample-approve")
+                        .primary()
+                        .small()
+                        .label(text!("agents.sample.approve"))
+                        .disabled(true),
+                )
+                .child(
+                    Button::new("agents-sample-reject")
+                        .outline()
+                        .small()
+                        .label(text!("agents.sample.reject"))
+                        .disabled(true),
+                ),
+        )
+        .test_support()
 }
 
 /// `boxes` in three columns under their name and a `note` on them.

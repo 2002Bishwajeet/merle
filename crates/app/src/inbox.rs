@@ -57,6 +57,7 @@ use crate::components::{
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::import_dialog;
+use crate::inbox_tabs::EditTabs;
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::meeting::{self, Card};
 use crate::memory;
@@ -267,7 +268,7 @@ fn sidebar_count(role: Option<MailboxRole>, unread: usize, total: usize) -> Coun
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Listing {
+pub(crate) enum Listing {
     Nothing,
     /// With the category shown of an Inbox whose mail has several.
     Place(Place, Option<Category>),
@@ -423,10 +424,12 @@ pub struct Inbox {
     local_drafts: usize,
     current: Option<Place>,
     /// The tab chosen over an Inbox's list.
-    category: Category,
+    pub(crate) category: Category,
+    /// The focus of the tab shown, whichever it is.
+    pub(crate) tabs_focus: FocusHandle,
     /// Shown instead of the current mailbox.
     local: Option<LocalView>,
-    listing: Listing,
+    pub(crate) listing: Listing,
     /// No message matched every word of the search, so it lists those with any of them.
     any_word: bool,
     /// The last letter of the folder shown left while it was shown.
@@ -601,6 +604,7 @@ impl Inbox {
             local_drafts: 0,
             current: None,
             category: Category::default(),
+            tabs_focus: cx.focus_handle().tab_stop(true),
             local: None,
             listing: Listing::Nothing,
             any_word: false,
@@ -770,7 +774,7 @@ impl Inbox {
     }
 
     /// The mailboxes `place` lists.
-    fn listed_mailboxes(&self, place: Place) -> Vec<MailboxId> {
+    pub(crate) fn listed_mailboxes(&self, place: Place) -> Vec<MailboxId> {
         self.mailboxes
             .iter()
             .filter(|mailbox| place.lists(mailbox))
@@ -778,35 +782,9 @@ impl Inbox {
             .collect()
     }
 
-    fn is_inbox(&self, mailbox: MailboxId) -> bool {
+    pub(crate) fn is_inbox(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
             .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
-    }
-
-    /// The categories with a tab over the list of `place`: none outside an Inbox, or when only
-    /// Primary is on.
-    fn categories(&self, place: Place, cx: &App) -> Vec<Category> {
-        let sorted = match place {
-            Place::Unified(role) => role == MailboxRole::Inbox,
-            Place::Mailbox(mailbox) => self.is_inbox(mailbox),
-        };
-        let shown = self.mail.read(cx).settings().categories.shown();
-        match sorted && shown.len() > 1 {
-            true => shown,
-            false => Vec::new(),
-        }
-    }
-
-    fn shown_category(&self, place: Place, cx: &App) -> Option<Category> {
-        let categories = self.categories(place, cx);
-        let chosen = categories.iter().find(|&&category| category == self.category);
-        chosen.or(categories.first()).copied()
-    }
-
-    /// Lists the mail of `category` in the Inbox shown.
-    pub(crate) fn show_category(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
-        self.category = category;
-        self.show_local(None, window, cx);
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1827,7 +1805,7 @@ impl Inbox {
     }
 
     /// Focuses the account page or the settings when they are open, else the message list.
-    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.setup() {
             return page.focus_handle(cx).focus(window, cx);
         }
@@ -1861,6 +1839,11 @@ impl Inbox {
                 }
                 SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
+                SettingsEvent::ReadAgentSend => {
+                    this.close_settings(window, cx);
+                    this.compose_events.clear();
+                    this.close_compose(cx);
+                }
             },
         ));
         self.settings = Some(settings);
@@ -3752,7 +3735,11 @@ impl Inbox {
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
                 this.compose_events.clear();
-                this.list.update(cx, |list, cx| list.focus(window, cx));
+                if this.one_pane && this.reading {
+                    this.reader.focus_handle(cx).focus(window, cx);
+                } else {
+                    this.list.update(cx, |list, cx| list.focus(window, cx));
+                }
                 cx.notify();
             }),
         ];
@@ -4099,13 +4086,9 @@ impl Inbox {
                 run: Run::UndoSend(seconds),
             }
         }));
-        if let Listing::Place(place, Some(shown)) = self.listing {
+        if let Listing::Place(place, _) = self.listing {
             let categories = &self.mail.read(cx).settings().categories;
-            let others = self
-                .categories(place, cx)
-                .into_iter()
-                .filter(|&category| category != shown);
-            entries.extend(others.map(|category| Entry {
+            entries.extend(self.categories(place, cx).into_iter().map(|category| Entry {
                 label: format!("Go to {}", category_name(categories, category)).into(),
                 run: Run::Show(category),
             }));
@@ -4381,8 +4364,10 @@ impl Inbox {
             .collapsed(compact)
             .render("settings-menu", window, cx)
             .into_any_element();
+        // The list keeps its groups' heights while its width stays, so each rem has its own.
+        let key = SharedString::from(format!("folders/{compact}/{}", window.rem_size()));
         let folders = window
-            .use_keyed_state(("folders", usize::from(compact)), cx, |window, _| {
+            .use_keyed_state(key, cx, |window, _| {
                 let overdraw = window.viewport_size().height;
                 gpui_kit::ListState::new(groups.len(), ListAlignment::Top, overdraw).measure_all()
             })
@@ -4534,42 +4519,6 @@ impl Inbox {
             )
     }
 
-    /// The tabs over an Inbox's list, one for each category shown.
-    fn render_categories(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let Listing::Place(place, Some(shown)) = self.listing else {
-            return None;
-        };
-        let categories = self.categories(place, cx);
-        let selected = categories.iter().position(|&category| category == shown)?;
-        let names = &self.mail.read(cx).settings().categories;
-        let tabs = categories.iter().map(|&category| {
-            let name = category_name(names, category);
-            let tab = div()
-                .id(SharedString::from(format!("category-{}", category.key())))
-                .test_support()
-                .max_w(theme::category_tab_max_width())
-                .truncate()
-                .when(category == shown, |tab| tab.font_weight(FontWeight::SEMIBOLD))
-                .child(name.clone());
-            Tab::new().aria_label(name).child(tab)
-        });
-        let tabs = TabBar::new("categories")
-            .underline()
-            .selected_index(selected)
-            .children(tabs)
-            .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                if let Some(&category) = categories.get(*index) {
-                    this.show_category(category, window, cx);
-                }
-            }));
-        Some(
-            div()
-                .pl(theme::list_text_inset())
-                .pr(cx.theme().spacing_tokens().md)
-                .child(tabs),
-        )
-    }
-
     /// The name of what the list shows.
     fn list_title(&self, cx: &App) -> String {
         match (self.local, self.current) {
@@ -4633,6 +4582,7 @@ impl Inbox {
     /// The menu behind the list header's `⋯`: how rows are drawn, and what acts on all of them.
     fn render_list_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let inbox = cx.weak_entity();
+        let tabs = matches!(self.listing, Listing::Place(place, _) if self.has_tabs(place));
         Button::new("list-options")
             .ghost()
             .size(theme::control_height())
@@ -4658,6 +4608,9 @@ impl Inbox {
                     )
                 });
                 menu.separator()
+                    .when(tabs, |menu| {
+                        menu.item(PopupMenuItem::new(text!("tabs.open")).action(Box::new(EditTabs)))
+                    })
                     .item(PopupMenuItem::new("Select all").action(Box::new(SelectAll)))
                     .item(PopupMenuItem::new("Mark all as read").action(Box::new(MarkAllRead)))
                     .item(PopupMenuItem::new("Check for new mail").action(Box::new(CheckForMail)))
@@ -4748,12 +4701,25 @@ impl Inbox {
             .child(h_flex().flex_shrink_0().mt(-space.xs).children(actions))
     }
 
-    fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list_column(
+        &self,
+        one_pane: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let strip = self.render_sync_strip(cx);
         let fetch = self.first_fetch(cx).filter(|_| strip.is_none());
         let searching = self.list.read(cx).delegate().searching();
         let rows = self.list.read(cx).delegate().len();
-        let width = self.list_width(cx);
+        let width = theme::message_list_width(self.list_width(cx));
+        let tabs = self.render_tabs(
+            match one_pane {
+                true => window.viewport_size().width - theme::rail_width(),
+                false => width.to_pixels(window.rem_size()),
+            },
+            window,
+            cx,
+        );
         let header = self.render_list_header(one_pane, cx).into_any_element();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
@@ -4764,7 +4730,7 @@ impl Inbox {
             .when(one_pane, |column| column.flex_1().min_w_0())
             .when(!one_pane, |column| {
                 column
-                    .w(theme::message_list_width(width))
+                    .w(width)
                     .flex_shrink_0()
                     .relative()
                     .child(
@@ -4803,7 +4769,7 @@ impl Inbox {
                         .child(self.render_server_search(cx)),
                 )
             })
-            .children(self.render_categories(cx))
+            .children(tabs)
             .children(fetch.map(|(line, bar)| FetchLine::new(line, bar)))
             .children(strip)
             .child(
@@ -5590,10 +5556,15 @@ impl Inbox {
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
     /// rules, down to their icons beside a list in a window narrower than
-    /// [`theme::toolbar_labels_from`].
+    /// [`theme::toolbar_labels_from`], and in one pane narrower than
+    /// [`theme::one_pane_toolbar_labels_from`].
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = !self.shows_draft(cx);
-        let narrow = window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
+        let labels_from = match self.one_pane {
+            true => theme::one_pane_toolbar_labels_from(),
+            false => theme::toolbar_labels_from(),
+        };
+        let icon_only = window.viewport_size().width < labels_from.to_pixels(window.rem_size());
         let back = (self.one_pane && self.reading).then(|| {
             let list = self.list_title(cx);
             ToolbarButton::new(
@@ -5605,7 +5576,7 @@ impl Inbox {
             )
         });
         let mut buttons = match on_threads {
-            true => self.toolbar_buttons(narrow && !self.one_pane, cx),
+            true => self.toolbar_buttons(icon_only, cx),
             false => Vec::new(),
         };
         if on_threads && !self.lists_marked(cx) {
@@ -5988,6 +5959,9 @@ impl Render for Inbox {
                     .on_action(cx.listener(Self::check_all))
                     .on_action(cx.listener(Self::open_move_picker))
                     .on_action(cx.listener(Self::mark_all_read))
+                    .on_action(cx.listener(|this, _: &EditTabs, window, cx| {
+                        this.show_settings_at(Area::Inbox, window, cx);
+                    }))
                     .on_action(cx.listener(Self::new_folder))
                     .on_action(cx.listener(Self::rename_folder))
                     .on_action(cx.listener(Self::delete_folder))
@@ -6065,7 +6039,7 @@ impl Render for Inbox {
                                 }
                                 (None, None) => content
                                     .when(!one_pane || !work_open, |content| {
-                                        content.child(self.render_list_column(one_pane, cx))
+                                        content.child(self.render_list_column(one_pane, window, cx))
                                     })
                                     .when(!one_pane || work_open, |content| {
                                         content.child(
@@ -7079,6 +7053,141 @@ pub(crate) mod tests {
         assert_eq!(plain_text(cx), None, "the preview goes once the send is decided");
     }
 
+    /// Opens Settings at Agents over the window `view` is in.
+    fn open_agents(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, view: &Entity<Inbox>) {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| inbox.show_settings_at(Area::Agents, window, cx));
+        })
+        .unwrap();
+        settle_html(cx, window);
+    }
+
+    fn click_in(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str) {
+        cx.update_window(window, |_, window, cx| window.click(id, cx))
+            .unwrap();
+        settle_html(cx, window);
+    }
+
+    #[gpui_kit::test]
+    async fn read_it_goes_to_the_approval_card_and_settings_cannot_approve(cx: &mut TestAppContext) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                let account = inbox.mail.read(cx).accounts()[0].account.clone();
+                let address = account.identities.default_identity().address();
+                inbox.open_compose(engine::LocalDraft::new(0, account.id, address), window, cx);
+            });
+        })
+        .unwrap();
+        open_agents(cx, window, &view);
+        let on_the_page = cx
+            .update_window(window, |_, window, cx| {
+                let approve = window.try_find("approve-agent-send").is_some();
+                view.update(cx, |inbox, cx| {
+                    inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+                    (approve, agent_send_state(inbox, send, cx))
+                })
+            })
+            .unwrap();
+        assert_eq!(on_the_page, (false, Some(mail_store::AgentSendState::Pending)));
+
+        click_in(cx, window, "agents-read-send");
+        let read = cx.update(|cx| {
+            let inbox = view.read(cx);
+            (
+                inbox.settings.is_some(),
+                inbox.compose.is_some(),
+                inbox.shown_agent_send(cx),
+                agent_send_state(inbox, send, cx),
+            )
+        });
+        assert_eq!(
+            read,
+            (
+                false,
+                false,
+                Some(send),
+                Some(mail_store::AgentSendState::Pending)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn read_it_closes_a_reply_to_the_message_shown_and_keeps_its_draft(cx: &mut TestAppContext) {
+        let (_directory, window, view, send) = inbox_with_agent_send(cx, "").await;
+        let (account, answered) = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    select_first(inbox, window, cx);
+                    inbox.show_selected(cx);
+                    let (key, message) = inbox.reader.read(cx).shown().expect("a message is shown");
+                    let mail = inbox.mail.read(cx);
+                    let state = mail
+                        .accounts()
+                        .iter()
+                        .find(|state| state.account.id == key.account);
+                    let address = state.unwrap().account.identities.default_identity().address();
+                    let draft = engine::LocalDraft {
+                        answers: Some((message, Answer::Reply)),
+                        to: vec![address.clone()],
+                        ..engine::LocalDraft::new(0, key.account, address)
+                    };
+                    inbox.open_compose(draft, window, cx);
+                    (key.account, message)
+                })
+            })
+            .unwrap();
+        settle_html(cx, window);
+        cx.update_window(window, |_, window, cx| window.input("Kept", cx))
+            .unwrap();
+        settle_html(cx, window);
+        open_agents(cx, window, &view);
+        click_in(cx, window, "agents-read-send");
+
+        let read = cx.update(|cx| {
+            let inbox = view.read(cx);
+            let draft = inbox
+                .mail
+                .read(cx)
+                .draft_for(account, Some((answered, Answer::Reply)));
+            (
+                inbox.compose.is_some(),
+                inbox.shown_agent_send(cx),
+                draft.map(|draft| draft.text),
+            )
+        });
+        assert_eq!(read, (false, Some(send), Some("Kept".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    async fn several_waiting_messages_say_how_many_and_read_it_opens_the_first(cx: &mut TestAppContext) {
+        let (_directory, window, view, first) = inbox_with_agent_send(cx, "").await;
+        cx.update(|cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.mail.update(cx, |mail, _| {
+                    let account = mail.accounts()[0].account.clone();
+                    let address = account.identities.default_identity().address();
+                    let mut draft = engine::LocalDraft::new(0, account.id, address);
+                    mail.store_mut()
+                        .keep_waiting_send(&mut draft, "second-agent")
+                        .unwrap();
+                });
+            });
+        });
+        open_agents(cx, window, &view);
+        let said = cx
+            .update_window(window, |_, window, _| {
+                window.find("agents-waiting").label().map(str::to_owned)
+            })
+            .unwrap();
+        assert_eq!(
+            said.as_deref(),
+            Some("my-agent asks to send a message to grace@example.org and 1 other \u{b7} 2 messages wait")
+        );
+        click_in(cx, window, "agents-read-send");
+        assert_eq!(cx.update(|cx| view.read(cx).shown_agent_send(cx)), Some(first));
+    }
+
     /// Draws the window until its HTML is built, laid out and painted.
     fn settle_html(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
         for _ in 0..4 {
@@ -7847,7 +7956,8 @@ pub(crate) mod tests {
             .map(|category| listed_in(&demo, cx, category))
             .collect();
         let [all] = demo.held(cx, [MailboxRole::Inbox]);
-        click(&demo, cx, "category-promotions");
+        click(&demo, cx, "more-tabs");
+        click(&demo, cx, "more-promotions");
         let shown = listed(&demo, cx);
         demo.run(cx, &|inbox, window, cx| {
             inbox.mark_all_read(&MarkAllRead, window, cx);
@@ -7877,6 +7987,270 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!((tabs, listed(&demo, cx)), (false, all), "every category off");
+    }
+
+    /// A window on the demo mail of `accounts` accounts, filed under categories.
+    async fn sorted_demo(cx: &mut TestAppContext, accounts: usize) -> Demo {
+        Demo::open_on(cx, |store| {
+            for _ in 0..accounts {
+                crate::demo::seed(store, 3).unwrap();
+            }
+            crate::demo::categorise(store).unwrap();
+        })
+        .await
+    }
+
+    /// The tabs in the strip, the one shown in brackets.
+    fn tabs(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let tabs = window.find_all_by_role(gpui_kit::Role::Tab);
+            tabs.iter()
+                .filter_map(|tab| match (tab.label()?, tab.selected()) {
+                    (name, Some(true)) => Some(format!("[{name}]")),
+                    (name, _) => Some(name.to_owned()),
+                })
+                .collect()
+        })
+        .unwrap()
+    }
+
+    /// What the open menu offers.
+    fn menu_items(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+            items
+                .iter()
+                .filter_map(|item| item.label().map(str::to_owned))
+                .collect()
+        })
+        .unwrap()
+    }
+
+    /// The menu "n more" opens over `place`, for the tabs `without_room`.
+    fn more_menu(demo: &Demo, cx: &App, place: Place, without_room: &[Category]) -> Vec<String> {
+        let store = demo.mail.read(cx).store();
+        let listed = demo.inbox.read(cx).listed_mailboxes(place);
+        let tabs = without_room.iter().map(|&category| {
+            let unread = listed.iter().map(|&mailbox| {
+                let unread = store.unread_uids_filed(mailbox, category).unwrap();
+                unread.len()
+            });
+            match unread.sum() {
+                0_usize => category.label().to_owned(),
+                unread => format!("{}, {unread} unread", category.label()),
+            }
+        });
+        tabs.chain(["Edit tabs\u{2026}".to_owned()]).collect()
+    }
+
+    fn settings_area(demo: &Demo, cx: &mut TestAppContext) -> Option<Area> {
+        cx.update(|cx| {
+            let settings = demo.inbox.read(cx).settings()?;
+            Some(settings.read(cx).area())
+        })
+    }
+
+    fn right_click(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
+        cx.update_window(demo.window, |_, window, cx| window.right_click(id, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn the_more_menu_counts_the_tabs_without_room_and_takes_arrows_and_return(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 1).await;
+        let inbox = Place::Mailbox(demo.mailbox(cx, MailboxRole::Inbox));
+        let strip = tabs(&demo, cx);
+        click(&demo, cx, "more-tabs");
+        let offered = menu_items(&demo, cx);
+        let without_room = [Category::Promotions, Category::Social, Category::Forums];
+        let expected = cx.update(|cx| more_menu(&demo, cx, inbox, &without_room));
+        assert!(expected.contains(&"Social, 1 unread".to_owned()), "{expected:?}");
+        assert_eq!(
+            (strip, offered),
+            (["[Primary]", "Updates"].map(str::to_owned).to_vec(), expected)
+        );
+        demo.press(cx, "down");
+        demo.press(cx, "down");
+        demo.press(cx, "enter");
+        assert_eq!(
+            (tabs(&demo, cx), listed(&demo, cx)),
+            (["Primary", "Updates", "[Social]"].map(str::to_owned).to_vec(), 1),
+            "Social, in the strip"
+        );
+        click(&demo, cx, "more-tabs");
+        menu_items(&demo, cx);
+        demo.press(cx, "up");
+        demo.press(cx, "enter");
+        assert_eq!(settings_area(&demo, cx), Some(Area::Inbox), "Edit tabs");
+    }
+
+    #[gpui_kit::test]
+    async fn a_right_click_and_the_menu_key_open_a_tabs_menu_and_primary_cannot_be_hidden(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = sorted_demo(cx, 1).await;
+        let mut offered = Vec::new();
+        for tab in ["category-primary", "category-updates"] {
+            right_click(&demo, cx, tab);
+            offered.push(menu_items(&demo, cx));
+            demo.press(cx, "escape");
+        }
+        for category in [Category::Primary, Category::Updates] {
+            for key in ["menu", "shift-f10"] {
+                demo.run(cx, &move |inbox, window, cx| {
+                    inbox.show_category(category, window, cx);
+                    inbox.tabs_focus.focus(window, cx);
+                });
+                demo.press(cx, key);
+                offered.push(menu_items(&demo, cx));
+                demo.press(cx, "escape");
+            }
+        }
+        let primary = ["Rename and rules\u{2026}", "All tabs\u{2026}"]
+            .map(str::to_owned)
+            .to_vec();
+        let updates = ["Rename and rules\u{2026}", "Hide", "All tabs\u{2026}"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            offered,
+            [&primary, &updates, &primary, &primary, &updates, &updates].map(Clone::clone)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn hiding_the_tab_shown_goes_to_primary_with_its_mail(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 1).await;
+        let primary = listed_in(&demo, cx, Category::Primary);
+        let social = listed_in(&demo, cx, Category::Social);
+        right_click(&demo, cx, "category-social");
+        menu_items(&demo, cx);
+        demo.press(cx, "down");
+        demo.press(cx, "down");
+        demo.press(cx, "enter");
+        assert_eq!(
+            (social, tabs(&demo, cx), listed(&demo, cx)),
+            (
+                1,
+                ["[Primary]", "Updates", "Promotions", "Forums"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                primary + social
+            )
+        );
+        demo.press(cx, "x");
+        let marked = cx.update(|cx| demo.inbox.read(cx).list.read(cx).delegate().checked_count());
+        assert_eq!(marked, 1, "the list has the keys");
+    }
+
+    #[gpui_kit::test]
+    async fn with_only_primary_left_the_list_options_still_open_the_inbox_tabs(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 1).await;
+        demo.mail.update(cx, |mail, cx| {
+            let hide = |settings: &mut engine::Settings| {
+                for category in Category::BUILT_IN {
+                    settings.categories.turn_on(category, false);
+                }
+            };
+            mail.change_settings(hide, cx).unwrap();
+        });
+        cx.run_until_parked();
+        let add = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("new-tab").is_some()
+            })
+            .unwrap();
+        assert_eq!((tabs(&demo, cx), add), (Vec::new(), false));
+        click(&demo, cx, "list-options");
+        let offered = menu_items(&demo, cx);
+        let at = offered.iter().position(|item| item == "Inbox tabs\u{2026}");
+        for _ in 0..=at.unwrap() {
+            demo.press(cx, "down");
+        }
+        demo.press(cx, "enter");
+        assert_eq!(settings_area(&demo, cx), Some(Area::Inbox));
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(role_place(inbox, MailboxRole::Junk), window, cx);
+        });
+        click(&demo, cx, "list-options");
+        let offered = menu_items(&demo, cx);
+        assert!(offered.contains(&"Select all".to_owned()), "{offered:?}");
+        assert!(!offered.contains(&"Inbox tabs\u{2026}".to_owned()), "{offered:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn arrows_move_between_tabs_at_once_and_the_palette_names_each(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 3).unwrap();
+            store.add_tab("Choir").unwrap();
+            crate::demo::categorise(store).unwrap();
+        })
+        .await;
+        let order = cx.update(|cx| demo.mail.read(cx).settings().categories.shown());
+        let rows: Vec<_> = order
+            .iter()
+            .map(|&category| listed_in(&demo, cx, category))
+            .collect();
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_category(Category::Primary, window, cx);
+            inbox.tabs_focus.focus(window, cx);
+        });
+        let mut press = |key: &str| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.press(key, cx);
+                let inbox = demo.inbox.read(cx);
+                (inbox.category, inbox.row_count(cx))
+            })
+            .unwrap()
+        };
+        let forward: Vec<_> = order.iter().map(|_| press("right")).collect();
+        let back: Vec<_> = order.iter().map(|_| press("left")).collect();
+        let tab = |at: usize| (order[at], rows[at]);
+        assert!(matches!(order[1], Category::Own(_)), "{order:?}");
+        assert_eq!(forward, [1, 2, 3, 4, 5, 0].map(tab));
+        assert_eq!(back, [5, 4, 3, 2, 1, 0].map(tab));
+
+        for category in order {
+            let name = cx.update(|cx| demo.inbox.read(cx).category_name(category, cx));
+            demo.press(cx, crate::keys::PALETTE);
+            cx.update_window(demo.window, |_, window, cx| {
+                window.input(&format!("Go to {name}"), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            demo.press(cx, "enter");
+            let shown = cx.update(|cx| demo.inbox.read(cx).category);
+            assert_eq!(shown, category, "{name}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_strip_is_the_same_over_one_inbox_and_over_all_of_them(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 2).await;
+        let one = Place::Mailbox(demo.mailbox(cx, MailboxRole::Inbox));
+        let without_room = [Category::Promotions, Category::Social, Category::Forums];
+        let menus = [one, Place::Unified(MailboxRole::Inbox)].map(|place| {
+            demo.run(cx, &move |inbox, window, cx| inbox.select(place, window, cx));
+            let strip = tabs(&demo, cx);
+            click(&demo, cx, "more-tabs");
+            let offered = menu_items(&demo, cx);
+            demo.press(cx, "escape");
+            let expected = cx.update(|cx| more_menu(&demo, cx, place, &without_room));
+            assert_eq!(
+                (strip, &offered),
+                (["[Primary]", "Updates"].map(str::to_owned).to_vec(), &expected),
+                "{place:?}"
+            );
+            offered
+        });
+        assert_ne!(
+            menus[0], menus[1],
+            "all of them count every account's unread mail"
+        );
     }
 
     #[gpui_kit::test]

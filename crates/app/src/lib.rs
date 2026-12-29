@@ -27,6 +27,7 @@ mod google;
 mod gravatar;
 mod import_dialog;
 mod inbox;
+mod inbox_tabs;
 mod keys;
 mod labels;
 mod later;
@@ -90,6 +91,7 @@ pub fn init(cx: &mut App) {
     }
     theme::init(cx);
     inbox::init(cx);
+    inbox_tabs::init(cx);
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);

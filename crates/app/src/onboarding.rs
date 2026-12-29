@@ -704,6 +704,7 @@ impl Onboarding {
         let (left, top) = theme::welcome_inset();
         let (side, radius) = theme::welcome_mark_size();
         let viewport = window.viewport_size();
+        let ink = theme::welcome_art_opacity(window.rem_size());
         let return_key = if cfg!(target_os = "macos") {
             "Return"
         } else {
@@ -734,7 +735,7 @@ impl Onboarding {
                     .with_animation(
                         ("welcome-art", self.art.fades),
                         Animation::new(theme::art_fade()).with_easing(ease_out_quint()),
-                        gpui_kit::Styled::opacity,
+                        move |art, shown| art.opacity(shown * ink),
                     )
             }))
             .child(
@@ -1080,6 +1081,7 @@ impl Onboarding {
                     .child(
                         div()
                             .id("onboarding-scroll")
+                            .test_support()
                             .flex_1()
                             .min_h_0()
                             .w_full()

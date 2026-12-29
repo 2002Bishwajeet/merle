@@ -26,8 +26,6 @@ appearance light
 screenshot settings-01b-account-open-light.png
 click settings/Appearance
 click density-compact
-click accent
-wait 300
 click accent-green
 wait 400
 expect settings-saved
@@ -187,8 +185,6 @@ key escape
 expect settings-add-account
 click settings/Appearance
 click density-comfortable
-click accent
-wait 300
 click accent-blue
 wait 400
 key escape

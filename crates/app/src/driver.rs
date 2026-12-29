@@ -16,6 +16,7 @@
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! deliver encrypted    put a message encrypted with the key `own-key` gave atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
+//! tab Choir           add a tab of the user's own with that name
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! update-ready 0.4.0  show that version as downloaded and ready to install on restart
 //! update-checked      show a check for updates that just found none (or that `failed`)
@@ -35,6 +36,7 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light, dark or dusk
+//! text-size largest   set the text size (smaller, default, larger, large or largest)
 //! language en-XA      show the app in that language (en-XA is the made-up one that finds untranslated texts)
 //! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
@@ -66,7 +68,8 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
 use engine::{
-    AccountId, Address, Appearance, Identity, LocalDraft, MailKey, MailboxRole, Settings, SyncEvent, Uid,
+    AccountId, Address, Appearance, Identity, LocalDraft, MailKey, MailboxRole, Settings, SyncEvent,
+    TextSize, Uid,
 };
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
@@ -262,6 +265,7 @@ enum Command {
     Deliver(&'static [u8]),
     Announce(&'static [u8]),
     Categorise,
+    Tab(String),
     AgentSend,
     UpdateReady(String),
     UpdateChecked {
@@ -302,6 +306,7 @@ enum Command {
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(Appearance),
+    TextSize(TextSize),
     Language(&'static str),
     OwnKey(OwnKey),
     DeliverEncrypted,
@@ -423,6 +428,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
         "categorise" => Command::Categorise,
+        "tab" if !argument.is_empty() => Command::Tab(argument.into()),
+        "tab" => return Err("tab: missing name".into()),
         "agent-send" => Command::AgentSend,
         "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
         "update-ready" => return Err("update-ready: missing version".into()),
@@ -522,6 +529,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         },
+        "text-size" => Command::TextSize(
+            TextSize::from_key(argument)
+                .ok_or_else(|| format!("text-size: expected a size's key, got {argument:?}"))?,
+        ),
         "language" => match LANGUAGES.iter().find(|language| language.tag == argument) {
             Some(language) => Command::Language(language.tag),
             None => return Err(format!("language: Merle has no texts in {argument:?}")),
@@ -960,6 +971,19 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
+            Command::Tab(name) => {
+                let mail = self.mail.clone();
+                self.cx
+                    .update(|cx| {
+                        mail.update(cx, |mail, cx| {
+                            mail.store_mut().add_tab(&name)?;
+                            mail.change_settings(|_| {}, cx)
+                        })
+                    })
+                    .map_err(|error| error.to_string())?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
             Command::AgentSend => {
                 let mail = self.mail.clone();
                 let send = self.cx.update(|cx| {
@@ -1244,17 +1268,9 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
+            Command::TextSize(size) => self.change_settings(|settings| settings.text_size = size),
             Command::Language(tag) => {
-                let mail = self.mail.clone();
-                self.cx
-                    .update(|cx| {
-                        mail.update(cx, |mail, cx| {
-                            mail.change_settings(|settings| settings.language = Some(tag.to_owned()), cx)
-                        })
-                    })
-                    .map_err(|error| error.to_string())?;
-                self.cx.run_until_parked();
-                Ok(String::new())
+                self.change_settings(|settings| settings.language = Some(tag.to_owned()))
             }
             Command::OwnKey(own) => {
                 let mail = self.mail.clone();
@@ -1298,6 +1314,15 @@ impl Driver {
                 ))
             }
         }
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<String, String> {
+        let mail = self.mail.clone();
+        self.cx
+            .update(|cx| mail.update(cx, |mail, cx| mail.change_settings(change, cx)))
+            .map_err(|error| error.to_string())?;
+        self.cx.run_until_parked();
+        Ok(String::new())
     }
 
     /// `spec`, with `row:N` as the message in that row of the list.
