@@ -108,12 +108,14 @@ impl Compose {
 
     /// Underlines the words known to be misspelt, but for one still being typed.
     pub(super) fn underline_misspelt(&mut self, cx: &mut Context<Self>) {
-        let misspelt = |field| {
-            let mut misspelt = self.spelling.read(cx).misspelt(&self.text_of(field, cx));
-            misspelt.retain(|word| self.typing != Some((field, word.end)));
-            misspelt
-        };
-        let (subject, body) = (misspelt(TextField::Subject), misspelt(TextField::Body));
+        let misspelt = self.spelling.read(cx).misspelt();
+        let [subject, body] = [TextField::Subject, TextField::Body].map(|field| {
+            let words = misspelt[field as usize].iter();
+            words
+                .filter(|word| self.typing != Some((field, word.end)))
+                .cloned()
+                .collect()
+        });
         underline(&self.subject, subject, cx);
         underline(&self.body, body, cx);
         cx.notify();
@@ -123,8 +125,13 @@ impl Compose {
     pub(super) fn caret_moved(&mut self, window: &Window, cx: &mut Context<Self>) {
         let subject = caret(&self.subject, window, cx).map(|at| (TextField::Subject, at));
         let typing = subject.or_else(|| caret(&self.body, window, cx).map(|at| (TextField::Body, at)));
-        if self.typing != typing {
-            self.typing = typing;
+        let before = std::mem::replace(&mut self.typing, typing);
+        let misspelt = self.spelling.read(cx).misspelt();
+        let ends_a_word = |(field, at): (TextField, usize)| {
+            let words = misspelt[field as usize];
+            words.binary_search_by_key(&at, |word| word.end).is_ok()
+        };
+        if before != typing && (before.is_some_and(ends_a_word) || typing.is_some_and(ends_a_word)) {
             self.underline_misspelt(cx);
         }
     }
@@ -180,17 +187,14 @@ impl Compose {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.text_of(field, cx);
-        let spelling = self.spelling.read(cx);
-        let Some(range) = spelling.misspelt_at(&text, offset) else {
+        let Some((range, word)) = self.spelling.read(cx).misspelt_at(field as usize, offset) else {
             self.with_edit_items(field, NativeMenu::new(), cx)
                 .show(position, window, cx);
             return;
         };
-        let word = SharedString::from(text[range.clone()].to_owned());
-        let suggestions = self
-            .spelling
-            .update(cx, |spelling, cx| spelling.suggestions(word.clone(), cx));
+        let suggestions = self.spelling.update(cx, |spelling, cx| {
+            spelling.suggestions(field as usize, range.clone(), cx)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let suggestions = suggestions.await;
             this.update_in(cx, |this, window, cx| {
@@ -532,12 +536,11 @@ mod tests {
         let mut seen = vec![marked(cx)];
         choose(&mail, SpellCheck::Off, cx);
         seen.push(marked(cx));
-        press(window, &[], cx);
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("compose-spelling", cx);
-        })
-        .unwrap();
+        for button in ["compose-formatting", "compose-spelling"] {
+            cx.update_window(window, |_, window, cx| window.click(button, cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
         pick(window, "English (US)", cx);
         seen.push(marked(cx));
         choose(&mail, SpellCheck::System, cx);

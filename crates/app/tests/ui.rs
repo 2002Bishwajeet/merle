@@ -2153,6 +2153,14 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Element
     settle(cx, window);
 }
 
+/// Scrolls `id` down to its end.
+fn to_the_end(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    let far = ScrollDelta::Pixels(point(px(0.), px(-10_000.)));
+    cx.update_window(window, |_, window, cx| window.scroll(id, far, cx))
+        .unwrap();
+    settle(cx, window);
+}
+
 #[gpui_kit::test]
 async fn settings_extends_an_expired_key_and_exports_it(cx: &mut TestAppContext) {
     let mut expired = None;
@@ -2457,6 +2465,7 @@ async fn identities_are_added_once_edited_made_default_and_removed_in_settings(c
 
     click(cx, *window, "add-identity-1");
     type_text(cx, *window, "ada@work.example");
+    to_the_end(cx, *window, "settings-view/Compose");
     click(cx, *window, "identity-signature");
     type_text(cx, *window, "Ada");
     click(cx, *window, "finish-identity");
@@ -2467,6 +2476,7 @@ async fn identities_are_added_once_edited_made_default_and_removed_in_settings(c
 
     click(cx, *window, "identity-menu-ada@work.example");
     click(cx, *window, "edit-identity-ada@work.example");
+    to_the_end(cx, *window, "settings-view/Compose");
     click(cx, *window, "identity-signature");
     press(cx, *window, "ctrl-a");
     type_text(cx, *window, "Ada, at work");

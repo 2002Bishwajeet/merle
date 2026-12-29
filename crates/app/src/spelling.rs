@@ -29,7 +29,7 @@ use windows as system;
 use crate::mail::Mail;
 use crate::memory;
 use system::Dictionary;
-use words::{lines, script_of, words};
+use words::{changed_lines, line_of, lines, script_of, words, written};
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::tests::DICTIONARIES;
@@ -246,6 +246,37 @@ const NAMES: &[(&str, &str)] = &[
 /// A dictionary, and the script it has words in unless the system chooses the language.
 type Open = (Dictionary, Option<Script>);
 
+/// A text, and where its words known to be misspelt are, in bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Marked {
+    text: SharedString,
+    misspelt: Vec<Range<usize>>,
+}
+
+impl Marked {
+    /// Puts `text` in place of the one there is, and looks for words `is_wrong` only in the lines that
+    /// differ.
+    fn update(&mut self, text: SharedString, script: Option<Script>, is_wrong: impl Fn(&str) -> bool) {
+        if text == self.text {
+            return;
+        }
+        let (old, new) = changed_lines(written(&self.text), written(&text));
+        let first = self.misspelt.partition_point(|word| word.start < old.start);
+        let after = self.misspelt.partition_point(|word| word.start < old.end);
+        for word in &mut self.misspelt[after..] {
+            *word = word.start - old.end + new.end..word.end - old.end + new.end;
+        }
+        let found = lines(&text[new.clone()]).flat_map(|(line_start, line)| {
+            let start = new.start + line_start;
+            words(line, script)
+                .filter(|word| is_wrong(word.text))
+                .map(move |word| start + word.range.start..start + word.range.end)
+        });
+        self.misspelt.splice(first..after, found);
+        self.text = text;
+    }
+}
+
 /// The spelling of one message. The dictionary is held from when it is made until it goes.
 pub(crate) struct Spelling {
     mail: Entity<Mail>,
@@ -258,7 +289,7 @@ pub(crate) struct Spelling {
     loads: u32,
     _loading: Task<()>,
     /// The message's subject and text as they were last given to be checked.
-    texts: [SharedString; 2],
+    marked: [Marked; 2],
     /// They changed since the last check started.
     changed: bool,
     checking: bool,
@@ -297,7 +328,7 @@ impl Spelling {
             open: None,
             loads: 0,
             _loading: Task::ready(()),
-            texts: Default::default(),
+            marked: Default::default(),
             changed: false,
             checking: false,
             verdicts: Arc::default(),
@@ -332,6 +363,9 @@ impl Spelling {
         self.open = None;
         self.loads += 1;
         self.verdicts = Arc::default();
+        for marked in &mut self.marked {
+            marked.misspelt.clear();
+        }
         let choice = self.choice().clone();
         self._loading = cx.spawn(async move |this, cx| {
             let loading = cx.background_spawn(async move {
@@ -347,8 +381,7 @@ impl Spelling {
             let loaded = loading.await;
             this.update(cx, |this, cx| {
                 (this.languages, this.open) = loaded;
-                let texts = std::mem::take(&mut this.texts);
-                this.check(texts, cx);
+                this.check_soon(cx);
                 cx.notify();
             })
             .ok();
@@ -356,9 +389,25 @@ impl Spelling {
         cx.notify();
     }
 
-    /// Checks `texts`, off the UI thread and soon rather than now.
+    /// Takes `texts` for the message's subject and text, and checks what is new in them.
     pub(crate) fn check(&mut self, texts: [SharedString; 2], cx: &mut Context<Self>) {
-        self.texts = texts;
+        let mut changed = false;
+        for (marked, text) in self.marked.iter_mut().zip(texts) {
+            changed |= marked.text != text;
+            if let Some((_, script)) = self.open {
+                let is_wrong = |word: &str| is_wrong(word, &self.verdicts, &self.right);
+                marked.update(text, script, is_wrong);
+            } else {
+                marked.text = text;
+            }
+        }
+        if changed {
+            self.check_soon(cx);
+        }
+    }
+
+    /// Checks the texts off the UI thread, and soon rather than now.
+    fn check_soon(&mut self, cx: &mut Context<Self>) {
         self.changed = true;
         if self.checking || self.open.is_none() {
             return;
@@ -370,13 +419,8 @@ impl Spelling {
                 let Ok(Some(check)) = this.update(cx, Self::start_check) else {
                     break;
                 };
-                let (load, verdicts) = check.await;
-                let shown = this.update(cx, |this, cx| {
-                    if this.loads == load && *this.verdicts != verdicts {
-                        this.verdicts = Arc::new(verdicts);
-                        cx.notify();
-                    }
-                });
+                let checked = check.await;
+                let shown = this.update(cx, |this, cx| this.show(checked, cx));
                 if shown.is_err() {
                     break;
                 }
@@ -385,13 +429,17 @@ impl Spelling {
         .detach();
     }
 
-    fn start_check(&mut self, cx: &mut Context<Self>) -> Option<Task<(u32, Verdicts)>> {
+    fn start_check(&mut self, cx: &mut Context<Self>) -> Option<Task<Checked>> {
         let open = self.open.clone().filter(|_| std::mem::take(&mut self.changed));
         let Some((dictionary, script)) = open else {
             self.checking = false;
             return None;
         };
-        let (load, texts, before) = (self.loads, self.texts.clone(), self.verdicts.clone());
+        let (load, texts, before) = (
+            self.loads,
+            self.marked.each_ref().map(|marked| marked.text.clone()),
+            self.verdicts.clone(),
+        );
         Some(cx.background_spawn(async move {
             let (mut verdicts, unjudged) = judged(&texts, &before, script);
             for line in unjudged {
@@ -403,46 +451,77 @@ impl Spelling {
                     verdicts.insert(word.text.into(), wrong);
                 }
             }
-            (load, verdicts)
+            let marked = texts.map(|text| {
+                let mut marked = Marked::default();
+                marked.update(text, script, |word| verdicts.get(word) == Some(&true));
+                marked
+            });
+            Checked {
+                load,
+                verdicts,
+                marked,
+            }
         }))
     }
 
-    /// Where the words of `text` known to be misspelt are, in bytes. A word not checked yet isn't among
-    /// them.
-    pub(crate) fn misspelt(&self, text: &str) -> Vec<Range<usize>> {
-        let Some((_, script)) = self.open else {
-            return Vec::new();
+    /// Marks what a check found, in the texts as they are by now.
+    fn show(&mut self, checked: Checked, cx: &mut Context<Self>) {
+        let Some((_, script)) = self.open.as_ref().filter(|_| self.loads == checked.load) else {
+            return;
         };
-        lines(text)
-            .flat_map(|(start, line)| {
-                words(line, script)
-                    .filter(|word| self.verdicts.get(word.text) == Some(&true) && !self.is_right(word.text))
-                    .map(move |word| start + word.range.start..start + word.range.end)
-            })
-            .collect()
+        self.verdicts = Arc::new(checked.verdicts);
+        for (shown, mut marked) in self.marked.iter_mut().zip(checked.marked) {
+            let text = &marked.text;
+            marked
+                .misspelt
+                .retain(|word| !is_right(&text[word.clone()], &self.right));
+            let is_wrong = |word: &str| is_wrong(word, &self.verdicts, &self.right);
+            marked.update(shown.text.clone(), *script, is_wrong);
+            if *shown != marked {
+                *shown = marked;
+                cx.notify();
+            }
+        }
     }
 
-    /// The misspelt word of `text` at the byte `offset`.
-    pub(crate) fn misspelt_at(&self, text: &str, offset: usize) -> Option<Range<usize>> {
-        let mut misspelt = self.misspelt(text).into_iter();
-        misspelt.find(|range| range.start <= offset && offset <= range.end)
+    /// Where the words known to be misspelt are, in bytes, in the message's subject and in its text. A word
+    /// not checked yet isn't among them.
+    pub(crate) fn misspelt(&self) -> [&[Range<usize>]; 2] {
+        self.marked.each_ref().map(|marked| marked.misspelt.as_slice())
     }
 
-    fn is_right(&self, word: &str) -> bool {
-        self.right.contains(word) || self.right.contains(&word.to_lowercase())
+    /// The misspelt word at the byte `offset` of the message's text, or of its subject when `text` is 0.
+    pub(crate) fn misspelt_at(&self, text: usize, offset: usize) -> Option<(Range<usize>, SharedString)> {
+        let Marked { text, misspelt } = &self.marked[text];
+        let range = misspelt
+            .iter()
+            .find(|range| range.start <= offset && offset <= range.end)?;
+        Some((range.clone(), text[range.clone()].to_owned().into()))
     }
 
-    /// What `word` may have been meant to be, best first.
-    pub(crate) fn suggestions(&self, word: SharedString, cx: &Context<Self>) -> Task<Vec<String>> {
+    /// What the word at `range` of the same may have been meant to be, best first.
+    pub(crate) fn suggestions(
+        &self,
+        text: usize,
+        range: Range<usize>,
+        cx: &Context<Self>,
+    ) -> Task<Vec<String>> {
         let Some((dictionary, _)) = self.open.clone() else {
             return Task::ready(Vec::new());
         };
-        cx.background_spawn(async move { dictionary.suggestions(&word).await })
+        let text = self.marked[text].text.clone();
+        cx.background_spawn(async move {
+            let (line, word) = line_of(&text, &range);
+            dictionary.suggestions(line, word).await
+        })
     }
 
     /// Takes `word` for right in this message.
     pub(crate) fn ignore(&mut self, word: &str, cx: &mut Context<Self>) {
         self.right.insert(word.to_owned());
+        for Marked { text, misspelt } in &mut self.marked {
+            misspelt.retain(|word| !is_right(&text[word.clone()], &self.right));
+        }
         cx.notify();
     }
 
@@ -458,6 +537,22 @@ impl Spelling {
         }
         self.mail.update(cx, |mail, cx| mail.add_own_word(&word, cx));
     }
+}
+
+/// What a check found.
+struct Checked {
+    /// The dictionary it was made with, as [`Spelling::loads`] counts them.
+    load: u32,
+    verdicts: Verdicts,
+    marked: [Marked; 2],
+}
+
+fn is_right(word: &str, right: &HashSet<String>) -> bool {
+    right.contains(word) || right.contains(&word.to_lowercase())
+}
+
+fn is_wrong(word: &str, verdicts: &Verdicts, right: &HashSet<String>) -> bool {
+    verdicts.get(word) == Some(&true) && !is_right(word, right)
 }
 
 /// What `before` says of the words of `texts`, and the lines that hold a word it says nothing of.
@@ -556,5 +651,35 @@ mod tests {
             verdicts,
             Verdicts::from([("one".into(), false), ("tow".into(), true)])
         );
+    }
+
+    #[test]
+    fn an_edit_is_marked_by_looking_only_at_the_lines_it_changed() {
+        let script = Some(Script::Latin);
+        let marked = |mut marked: Marked, text: &str| {
+            let looked_at = std::cell::RefCell::new(Vec::new());
+            marked.update(text.to_owned().into(), script, |word| {
+                looked_at.borrow_mut().push(word.to_owned());
+                word.starts_with("wr")
+            });
+            (marked, looked_at.into_inner().join(" "))
+        };
+        for (old, new, looked_at) in [
+            ("one wrng\nto\nwrd é", "one wrng\ntwo\nwrd é", "two"),
+            ("one\ntwo\nwrd", "one\ntwo\nwrd wrng", "wrd wrng"),
+            ("wrd\nwrng\n", "wrd wrng\n", "wrd wrng"),
+            ("wrd wrng\none", "wrd\nwrng\none", "wrd wrng"),
+            ("wrd\nwrd\none", "wrd\none", "one"),
+            ("wrd é\none", "wrd è\none", "wrd"),
+            ("wrd\r\n> wrng", "wrd\r\nwrng", "wrng"),
+            ("wrd\n--\nwrng", "wrd\n-- \nwrng", ""),
+            ("wrd\n-- \nwrng\nwrd", "wrd\n--\nwrng\nwrd", "wrng wrd"),
+            ("one\n-- \nwrd", "two\n-- \nwrng", "two"),
+            ("wrd\nwrng", "", ""),
+        ] {
+            let (all, _) = marked(Marked::default(), new);
+            let (edited, looked) = marked(marked(Marked::default(), old).0, new);
+            assert_eq!((edited, looked.as_str()), (all, looked_at), "{old:?} to {new:?}");
+        }
     }
 }

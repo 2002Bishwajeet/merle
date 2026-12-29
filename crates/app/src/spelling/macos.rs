@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::AnyThread as _;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSSpellChecker, NSTextCheckingOrthographyKey};
 use objc2_foundation::{
     NSArray, NSDictionary, NSInteger, NSOrthography, NSRange, NSString, NSTextCheckingResult,
@@ -14,9 +15,12 @@ use objc2_foundation::{
 };
 
 use super::SUGGESTIONS;
-use super::words::from_utf16;
+use super::words::{from_utf16, to_utf16};
 
 pub(super) const KEEPS_WORDS: bool = true;
+
+/// What the system calls a language it can't tell.
+const UNKNOWN: &str = "und";
 
 /// Asks the spell checker something on the main thread.
 async fn ask<T: Send + 'static>(question: impl FnOnce(&NSSpellChecker) -> T + Send + 'static) -> Option<T> {
@@ -76,14 +80,19 @@ impl Dictionary {
             .collect()
     }
 
-    pub(super) async fn suggestions(&self, word: &str) -> Vec<String> {
-        let (word, language) = (word.to_owned(), self.language.clone());
+    /// Corrections for the word at `word` of `line`, in the language the line is in when none is set.
+    pub(super) async fn suggestions(&self, line: &str, word: Range<usize>) -> Vec<String> {
+        let (start, length) = to_utf16(line, word);
+        let (line, language) = (line.to_owned(), self.language.clone());
         let found = ask(move |checker| {
-            let word = NSString::from_str(&word);
+            let (line, word) = (NSString::from_str(&line), NSRange::new(start, length));
+            let language = set_language(checker, language)
+                .map(|language| NSString::from_str(&language))
+                .or_else(|| identified_language(checker, &line, word));
             let guesses = checker.guessesForWordRange_inString_language_inSpellDocumentWithTag(
-                NSRange::new(0, word.length()),
-                &word,
-                language.as_deref().map(NSString::from_str).as_deref(),
+                word,
+                &line,
+                language.as_deref(),
                 0,
             );
             guesses.map(|guesses| strings(&guesses))
@@ -100,11 +109,40 @@ impl Dictionary {
     }
 }
 
+/// `language`, else the one the user set the checker to, unless that is to tell each text's by itself.
+fn set_language(checker: &NSSpellChecker, language: Option<String>) -> Option<String> {
+    language.or_else(|| (!checker.automaticallyIdentifiesLanguages()).then(|| checker.language().to_string()))
+}
+
+/// The language the checker takes the word at `word` of `line` to be in, if it can tell.
+fn identified_language(
+    checker: &NSSpellChecker,
+    line: &NSString,
+    word: NSRange,
+) -> Option<Retained<NSString>> {
+    let mut orthography = None;
+    #[allow(unsafe_code)]
+    // SAFETY: the range is all of `line`, there are no options, and no count of words is asked for.
+    unsafe {
+        checker.checkString_range_types_options_inSpellDocumentWithTag_orthography_wordCount(
+            line,
+            NSRange::new(0, line.length()),
+            NSTextCheckingType::Orthography.0,
+            None,
+            0,
+            Some(&mut orthography),
+            std::ptr::null_mut(),
+        );
+    }
+    checker
+        .languageForWordRange_inString_orthography(word, line, orthography.as_deref())
+        .filter(|language| language.to_string() != UNKNOWN)
+}
+
 /// Has the system check `text` and send where its misspelt words are to `answers`.
 fn request(text: &str, language: Option<String>, answers: async_channel::Sender<Vec<NSRange>>) {
     let checker = NSSpellChecker::sharedSpellChecker();
-    let language = language
-        .or_else(|| (!checker.automaticallyIdentifiesLanguages()).then(|| checker.language().to_string()));
+    let language = set_language(&checker, language);
     let mut kinds = NSTextCheckingType::Spelling;
     let options = if let Some(language) = language {
         let language = NSString::from_str(&language.replace('_', "-"));

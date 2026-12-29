@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::sync::Once;
 
 use ::windows::Win32::Globalization::{
-    CORRECTIVE_ACTION_DELETE, GetUserDefaultLocaleName, ISpellChecker, ISpellCheckerFactory,
-    SpellCheckerFactory,
+    CORRECTIVE_ACTION_DELETE, GetUserDefaultLocaleName, GetUserPreferredUILanguages, ISpellChecker,
+    ISpellCheckerFactory, MUI_LANGUAGE_NAME, SpellCheckerFactory,
 };
 use ::windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree, IEnumString,
@@ -69,7 +69,31 @@ pub(super) async fn languages() -> Vec<String> {
     }
 }
 
+/// The language Windows shows itself in, which need not be the one of its region's formats.
 pub(super) fn system_language() -> Option<String> {
+    preferred_language().or_else(region_language)
+}
+
+/// The first of the languages the user wants programs to be in.
+fn preferred_language() -> Option<String> {
+    let (mut count, mut length) = (0, 0);
+    let ask = |names: Option<PWSTR>, count: &mut u32, length: &mut u32| {
+        #[allow(unsafe_code)]
+        // SAFETY: the numbers are written during the call only, and `names` has room for `length` units,
+        // or is null to be told how many there are.
+        unsafe {
+            GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, count, names, length)
+        }
+    };
+    ask(None, &mut count, &mut length).ok()?;
+    let mut names = vec![0; usize::try_from(length).ok()?];
+    ask(Some(PWSTR(names.as_mut_ptr())), &mut count, &mut length).ok()?;
+    let first = String::from_utf16(names.split(|&unit| unit == 0).next()?).ok();
+    first.filter(|name| !name.is_empty())
+}
+
+/// The language of the region whose formats the user chose.
+fn region_language() -> Option<String> {
     let mut name = [0; LOCALE_NAME];
     #[allow(unsafe_code)]
     // SAFETY: the buffer goes with its length, and gets a name that ends in a null.
@@ -136,13 +160,14 @@ impl Dictionary {
         }
     }
 
-    pub(super) async fn suggestions(&self, word: &str) -> Vec<String> {
+    /// Corrections for the word at `word` of `line`.
+    pub(super) async fn suggestions(&self, line: &str, word: Range<usize>) -> Vec<String> {
         #[allow(unsafe_code)]
         // SAFETY: a call on a live object with a string that outlives it.
         let list = self
             .checker
             .resolve()
-            .and_then(|checker| unsafe { checker.Suggest(&HSTRING::from(word)) });
+            .and_then(|checker| unsafe { checker.Suggest(&HSTRING::from(&line[word])) });
         let mut found = list.map_or_else(|_| Vec::new(), |list| strings(&list));
         found.truncate(SUGGESTIONS);
         found

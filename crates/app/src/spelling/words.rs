@@ -15,18 +15,58 @@ pub(super) struct Word<'a> {
     pub text: &'a str,
 }
 
+fn without_end(line: &str) -> &str {
+    line.trim_end_matches(['\n', '\r'])
+}
+
+/// `text` down to its signature.
+pub(super) fn written(text: &str) -> &str {
+    let lines = text.split_inclusive('\n');
+    let end = lines
+        .take_while(|line| without_end(line) != "-- ")
+        .map(str::len)
+        .sum();
+    &text[..end]
+}
+
 /// The lines of `text` the user wrote, each with where it starts: not those they quote, nor the
 /// signature.
 pub(super) fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut end = 0;
-    text.split_inclusive('\n')
+    written(text)
+        .split_inclusive('\n')
         .map(move |line| {
             let start = end;
             end += line.len();
-            (start, line.trim_end_matches(['\n', '\r']))
+            (start, without_end(line))
         })
-        .take_while(|(_, line)| *line != "-- ")
         .filter(|(_, line)| !line.trim_start().starts_with('>'))
+}
+
+/// Where the lines are that differ between `old` and `new`, in bytes of each.
+pub(super) fn changed_lines(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let same_start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    let (before, old_rest) = old.as_bytes().split_at(same_start);
+    let new_rest = &new.as_bytes()[same_start..];
+    let from_end = old_rest.iter().rev().zip(new_rest.iter().rev());
+    let same_end = from_end.take_while(|(a, b)| a == b).count();
+    let after = &old_rest[old_rest.len() - same_end..];
+    let start = before
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let same_lines = after
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map_or(0, |at| same_end - at - 1);
+    (start..old.len() - same_lines, start..new.len() - same_lines)
+}
+
+/// The line of `text` the word at `range` is on, and where in it the word is.
+pub(super) fn line_of<'a>(text: &'a str, range: &Range<usize>) -> (&'a str, Range<usize>) {
+    let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let line = text[start..].split('\n').next().unwrap_or_default();
+    (without_end(line), range.start - start..range.end - start)
 }
 
 /// The words of `line` to check against a dictionary in `script`, or in any when it is `None`.
@@ -104,6 +144,13 @@ pub(super) fn from_utf16(text: &str, start: usize, length: usize) -> Range<usize
         found.map_or(text.len(), |(at, _)| at)
     };
     at(start)..at(start.saturating_add(length))
+}
+
+/// Where `range` of `text` starts and how long it is, as a system counts it in UTF-16 units.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn to_utf16(text: &str, range: Range<usize>) -> (usize, usize) {
+    let units = |text: &str| text.encode_utf16().count();
+    (units(&text[..range.start]), units(&text[range]))
 }
 
 /// The script most text in `language` is in, by the code a dictionary has for it.
@@ -198,7 +245,23 @@ mod tests {
             (11, 3, "дом"),
             (11, 9, "дом"),
         ] {
-            assert_eq!(&text[from_utf16(text, start, length)], word);
+            let range = from_utf16(text, start, length);
+            assert_eq!(&text[range.clone()], word);
+            assert_eq!(to_utf16(text, range), (start, word.encode_utf16().count()));
+        }
+    }
+
+    #[test]
+    fn a_word_is_told_with_its_line() {
+        let text = "Hello\r\nder Tisch ist grün, wrod\r\nBye";
+        for (word, line) in [
+            ("Hello", "Hello"),
+            ("wrod", "der Tisch ist grün, wrod"),
+            ("Bye", "Bye"),
+        ] {
+            let start = text.find(word).unwrap();
+            let (found, range) = line_of(text, &(start..start + word.len()));
+            assert_eq!((found, &found[range]), (line, word));
         }
     }
 

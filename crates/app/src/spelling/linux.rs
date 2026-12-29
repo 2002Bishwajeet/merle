@@ -166,9 +166,10 @@ impl Dictionary {
             .collect()
     }
 
-    pub(super) async fn suggestions(&self, word: &str) -> Vec<String> {
+    /// Corrections for the word at `word` of `line`.
+    pub(super) async fn suggestions(&self, line: &str, word: Range<usize>) -> Vec<String> {
         let mut found = Vec::new();
-        self.words.suggest(&straight(word), &mut found);
+        self.words.suggest(&straight(&line[word]), &mut found);
         found.truncate(SUGGESTIONS);
         found
     }
@@ -250,9 +251,10 @@ pub(crate) mod tests {
         dictionary(directory.path(), "en_US", b"SET UTF-8\n", b"1\ndoesn't\n");
         DICTIONARIES.set(directory.path().to_owned()).unwrap();
         let english = Dictionary::open(Some("en_US")).await.unwrap();
-        let misspelt = english.misspelt("doesn\u{2019}t dosen\u{2019}t").await;
+        let line = "doesn\u{2019}t dosen\u{2019}t";
+        let misspelt = english.misspelt(line).await;
         assert_eq!(misspelt, vec![10..19]);
-        assert_eq!(english.suggestions("dosen\u{2019}t").await, ["doesn't"]);
+        assert_eq!(english.suggestions(line, 10..19).await, ["doesn't"]);
     }
 
     #[test]
