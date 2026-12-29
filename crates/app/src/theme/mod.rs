@@ -341,8 +341,8 @@ pub fn top_bar_wordmark_height() -> Pixels {
 }
 
 /// Where the list's title, day headings and avatars start in its column.
-pub fn list_text_inset() -> Pixels {
-    px(32.)
+pub fn list_text_inset() -> Rems {
+    rems(32. / REM_SIZE)
 }
 
 /// The padding beside the reader's toolbar, so its first icon stands over the subject.

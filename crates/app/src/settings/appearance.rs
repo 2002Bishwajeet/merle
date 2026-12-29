@@ -205,7 +205,8 @@ impl SettingsScreen {
             .child(
                 h_flex()
                     .w_full()
-                    .gap(space.md)
+                    // Room for the thumb, which stands half past either end.
+                    .gap(space.lg)
                     .child(letter(TextRole::Meta))
                     .child(
                         h_flex()

@@ -95,8 +95,8 @@ fn panel(set: Swatch, split: bool) -> Div {
         .border_color(set.line)
         .bg(set.sheet)
         .child(mark(8., 10., 32., 4., set.ink))
-        .child(mark(8., 20., 48., 4., set.mute))
-        .child(mark(8., 30., 48., 4., set.mute))
+        .child(mark(8., 20., 40., 4., set.mute))
+        .child(mark(8., 30., 40., 4., set.mute))
         .child(mark(8., 44., 24., 8., set.cta))
 }
 
