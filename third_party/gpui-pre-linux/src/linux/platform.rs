@@ -966,12 +966,9 @@ impl Platform for LinuxPlatform {
                 if let Some(environment) = environment {
                     environment.apply_to(&mut command);
                 }
-                super::launch::prepare(&mut command); // Modified by Merle (#848).
-                #[allow( // guard: as published
-                    clippy::disallowed_methods,
-                    reason = "running on a background thread, so blocking is fine"
-                )]
-                command.status().context("invoking xdg-open").log_err();
+                // Modified by Merle (#848).
+                super::launch::prepare(&mut command);
+                super::launch::status(command).await.context("invoking xdg-open").log_err();
             })
             .detach();
     }

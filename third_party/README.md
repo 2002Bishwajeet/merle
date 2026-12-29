@@ -93,7 +93,7 @@ Why: as in gpui-pre-wgpu, whose functions this calls.
 Why: Merle runs without transparent huge pages (#787), and the programs it starts inherit that. Setting them back takes a change between fork and exec. Starting `xdg-open` from the app instead lost the xdg-activation token, which only GPUI can ask for, so on Wayland the browser could stay behind Merle.
 
 - `src/linux/launch.rs` (new): `before_launch`, which Merle calls, and `run_open_commands`, moved from `platform.rs` to apply it, with a test.
-- `src/linux/platform.rs`: `open_with_system` applies it.
+- `src/linux/platform.rs`: `open_with_system` applies it, and waits for `xdg-open` without holding a background thread, which some desktops keep until the viewer is closed.
 - `src/linux.rs`, `src/gpui_linux.rs`: the new module.
 - `Cargo.toml`: a test target for `launch.rs`.
 

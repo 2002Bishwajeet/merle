@@ -1,5 +1,9 @@
 // Modified by Merle: new file, what Merle asks of the programs GPUI starts (third_party/README.md, #848).
-use std::{process::Command, sync::OnceLock};
+use std::{
+    io,
+    process::{Command, ExitStatus},
+    sync::OnceLock,
+};
 
 static PREPARE: OnceLock<fn(&mut Command)> = OnceLock::new();
 
@@ -13,6 +17,12 @@ pub(crate) fn prepare(command: &mut Command) {
     if let Some(prepare) = PREPARE.get() {
         prepare(command);
     }
+}
+
+/// Runs `command` without holding a thread while it runs: some desktops' `xdg-open` stays until the
+/// program that shows the file is closed, and the background executor has few threads.
+pub(crate) async fn status(command: Command) -> io::Result<ExitStatus> {
+    smol::process::Command::from(command).spawn()?.status().await
 }
 
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
@@ -30,12 +40,9 @@ pub(crate) async fn run_open_commands(
         }
         prepare(&mut command);
         let program = format!("{:?}", command.get_program());
-        match smol::process::Command::from(command).spawn() {
-            Ok(mut child) => match child.status().await {
-                Ok(status) if status.success() => return true,
-                Ok(status) => log::error!("Command {} exited with status: {}", program, status),
-                Err(error) => log::error!("Failed to get status from {}: {}", program, error),
-            },
+        match status(command).await {
+            Ok(status) if status.success() => return true,
+            Ok(status) => log::error!("Command {} exited with status: {}", program, status),
             Err(error) => log::error!("Failed to open with {}: {}", program, error),
         }
     }
@@ -77,5 +84,17 @@ mod tests {
         let log = fs::read_to_string(directory.join("log")).unwrap();
         fs::remove_dir_all(&directory).unwrap();
         assert_eq!((opened, log.as_str()), (true, "xdg-open token prepared\ngio token prepared\n"));
+    }
+
+    #[test]
+    fn waiting_for_a_program_holds_no_thread() {
+        let mut command = Command::new("sleep");
+        command.arg("0.5");
+
+        smol::block_on(async {
+            let mut running = std::pin::pin!(status(command));
+            assert!(smol::future::poll_once(&mut running).await.is_none());
+            assert!(running.await.unwrap().success());
+        });
     }
 }
