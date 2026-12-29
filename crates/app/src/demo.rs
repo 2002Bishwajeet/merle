@@ -10,6 +10,7 @@ use engine::{
     Account, AccountId, Address, CategoryStore as _, Envelope, Filed, Flags, Identities, Identity, Lacking,
     Mailbox, MailboxRole, MessageId, MessageSummary, SyncState, TlsMode, Uid, UidValidity,
 };
+use jiff::civil::{Date, date};
 use mail_store::Store;
 
 const SENDERS: [&str; 16] = [
@@ -54,6 +55,214 @@ pub(crate) const BODIES: [&str; 7] = [
     "Your receipt and the delivery details are below.",
     "Quick reminder about the change to the schedule.",
     "I think we can ship this once the tests pass.",
+];
+
+/// A letter of the mail window beside Appearance's choices.
+pub(crate) struct Letter {
+    pub(crate) sender: &'static str,
+    pub(crate) address: &'static str,
+    /// How many messages its thread holds.
+    pub(crate) count: usize,
+    pub(crate) subject: &'static str,
+    pub(crate) snippet: &'static str,
+    pub(crate) time: &'static str,
+    pub(crate) unread: bool,
+    pub(crate) flagged: bool,
+}
+
+const fn letter(
+    [sender, address, subject, snippet, time]: [&'static str; 5],
+    count: usize,
+    unread: bool,
+    flagged: bool,
+) -> Letter {
+    Letter {
+        sender,
+        address,
+        count,
+        subject,
+        snippet,
+        time,
+        unread,
+        flagged,
+    }
+}
+
+/// The day the mail window beside Appearance's choices is read on.
+pub(crate) const LETTERS_READ: Date = date(2026, 12, 24);
+
+/// Made-up letters under the day each came, newest first. The first is the open one, whose text is
+/// [`OPEN_LETTER`].
+pub(crate) const LETTERS: [(Date, &[Letter]); 3] = [
+    (
+        LETTERS_READ,
+        &[
+            letter(
+                [
+                    "Inès Laurent",
+                    "ines@example.org",
+                    "Keys to the flat on rue Lepic",
+                    "The spare keys are with Madame Roy",
+                    "08:49",
+                ],
+                1,
+                true,
+                false,
+            ),
+            letter(
+                [
+                    "Atelier Vasseur",
+                    "atelier@example.org",
+                    "Proofs of the winter poster",
+                    "Both blues are on the table by the window",
+                    "08:31",
+                ],
+                1,
+                true,
+                true,
+            ),
+            letter(
+                [
+                    "Marek Dvořák",
+                    "marek@example.org",
+                    "Minutes from Thursday",
+                    "Short this time. Who does what is at the end",
+                    "07:58",
+                ],
+                1,
+                false,
+                false,
+            ),
+            letter(
+                [
+                    "Nora Lindqvist",
+                    "nora@example.org",
+                    "Lisbon in March",
+                    "The night train is back, so we could skip the flight",
+                    "06:55",
+                ],
+                6,
+                true,
+                false,
+            ),
+        ],
+    ),
+    (
+        date(2026, 12, 23),
+        &[
+            letter(
+                [
+                    "Théo Marchand",
+                    "theo@example.org",
+                    "Rehearsal moved to Tuesday",
+                    "Same room, an hour later",
+                    "18:05",
+                ],
+                1,
+                false,
+                false,
+            ),
+            letter(
+                [
+                    "Carol Jones",
+                    "carol@example.org",
+                    "Signed copy for your records",
+                    "Nothing changed since the draft",
+                    "17:20",
+                ],
+                1,
+                true,
+                false,
+            ),
+            letter(
+                [
+                    "Δήμητρα Κάλλας",
+                    "dimitra@example.org",
+                    "Τα εισιτήρια του πλοίου για τον Απρίλιο",
+                    "Τα πήρα σήμερα το πρωί",
+                    "14:37",
+                ],
+                1,
+                true,
+                false,
+            ),
+            letter(
+                [
+                    "Paola Conti",
+                    "paola@example.org",
+                    "Invoice 218",
+                    "Attached, with the travel split out",
+                    "11:09",
+                ],
+                1,
+                false,
+                false,
+            ),
+            letter(
+                [
+                    "Hugo Brandt",
+                    "hugo@example.org",
+                    "A date for the roof repair",
+                    "They need the ladder from your side",
+                    "09:30",
+                ],
+                2,
+                true,
+                false,
+            ),
+        ],
+    ),
+    (
+        date(2026, 12, 22),
+        &[
+            letter(
+                [
+                    "Maison Keller",
+                    "maison@example.org",
+                    "The piano tuner can come on the 29th",
+                    "Before noon, if that suits you",
+                    "17:48",
+                ],
+                1,
+                true,
+                false,
+            ),
+            letter(
+                [
+                    "Samuel Okafor",
+                    "samuel@example.org",
+                    "Photos from the lighthouse walk",
+                    "The last one is my favourite",
+                    "12:15",
+                ],
+                1,
+                false,
+                false,
+            ),
+            letter(
+                [
+                    "Librairie Morel",
+                    "librairie@example.org",
+                    "Your book has arrived",
+                    "We keep it for you until the 10th",
+                    "10:02",
+                ],
+                1,
+                false,
+                false,
+            ),
+        ],
+    ),
+];
+
+/// The paragraphs of the first of [`LETTERS`].
+pub(crate) const OPEN_LETTER: [&str; 5] = [
+    "Hello Bea,",
+    "The spare keys are with Madame Roy on the second floor. She is in until eleven, then again after \
+     four. The street door sticks when it rains, so give it a push.",
+    "The heating takes an hour to warm up. If the balcony door won't close, lift it first and then pull.",
+    "See you on the 28th,",
+    "Inès",
 ];
 
 /// The corpus newsletters the reader renders (#12), newest first.

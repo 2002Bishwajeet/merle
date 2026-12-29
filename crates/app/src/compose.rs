@@ -5,6 +5,8 @@
 //! the store every few seconds and saved to the server's Drafts once typing pauses and when the pane
 //! closes.
 
+mod spelling;
+
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -21,7 +23,9 @@ use gpui_kit::component::attachment::{
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{
+    ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, FocusTrapElement as _, Icon, Sizable as _, WindowExt as _, h_flex,
     v_flex,
@@ -44,7 +48,9 @@ use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
+use crate::spelling::Spelling;
 use crate::theme::{self, StyledText as _, TextRole};
+use spelling::{TextField, Typing};
 
 actions!(
     compose,
@@ -128,6 +134,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(keys::ENCRYPT, ToggleEncrypt, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::SIGN, ToggleSign, Some(KEY_CONTEXT)),
         KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, Some(KEY_CONTEXT)),
+        KeyBinding::new("menu", ShowContextMenu, Some(KEY_CONTEXT)),
     ]);
     cx.bind_keys(FORMATS.map(|(format, key, ..)| match format {
         Format::Bold => KeyBinding::new(key, Bold, Some(BODY_CONTEXT)),
@@ -443,6 +450,9 @@ pub struct Compose {
     bcc: Entity<RecipientInput>,
     subject: Entity<InputState>,
     body: Entity<TextareaState>,
+    spelling: Entity<Spelling>,
+    /// Where the user is typing: the word there isn't finished.
+    typing: Option<Typing>,
     /// To, Cc, Bcc and Subject are open for editing rather than summed up in one line.
     expanded: bool,
     /// Cc and Bcc have their rows, once asked for or holding addresses.
@@ -543,27 +553,40 @@ impl Compose {
                 ),
             );
         }
-        subscriptions.push(cx.subscribe_in(
-            &subject,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => this.changed(cx),
-                InputEvent::Focus => this.expand(cx),
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {}
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &body,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => this.changed(cx),
-                InputEvent::Focus => {
-                    this.expanded = this.floats();
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {}
-            },
-        ));
+        subscriptions.push(
+            cx.subscribe_in(
+                &subject,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.typed(window, cx),
+                    InputEvent::Focus => this.expand(cx),
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {}
+                },
+            ),
+        );
+        subscriptions.push(
+            cx.subscribe_in(
+                &body,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.typed(window, cx),
+                    InputEvent::Focus => {
+                        this.expanded = this.floats();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {}
+                },
+            ),
+        );
+        let spelling = cx.new(|cx| Spelling::new(mail.clone(), cx));
+        subscriptions.push(cx.observe(&spelling, |this, _, cx| this.underline_misspelt(cx)));
+        subscriptions.push(cx.observe_in(&subject, window, |this, _, window, cx| {
+            this.caret_moved(window, cx);
+        }));
+        subscriptions.push(cx.observe_in(&body, window, |this, _, window, cx| {
+            this.caret_moved(window, cx);
+        }));
+        subscriptions.push(cx.observe_global::<gpui_kit::component::Theme>(Self::underline_misspelt));
         subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
         subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
@@ -591,6 +614,8 @@ impl Compose {
             bcc,
             subject,
             body,
+            spelling,
+            typing: None,
             expanded: !answering,
             cc_shown,
             bcc_shown,
@@ -613,6 +638,7 @@ impl Compose {
             _autosave: autosave,
             _subscriptions: subscriptions,
         };
+        compose.check_spelling(cx);
         compose.check_keys(cx);
         if !kept && !compose.keys.own {
             compose.draft.sign = false;
@@ -704,6 +730,8 @@ impl Compose {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.unkept = true;
+        self.check_spelling(cx);
+        self.underline_misspelt(cx);
         cx.notify();
     }
 
@@ -1664,7 +1692,11 @@ impl Compose {
                 div()
                     .id("compose-subject")
                     .test_support()
-                    .child(Input::new(&self.subject).appearance(false))
+                    .child(
+                        Input::new(&self.subject)
+                            .appearance(false)
+                            .context_menu(Self::text_menu(TextField::Subject, cx)),
+                    )
                     .into_any_element(),
             ))
             .into_any_element()
@@ -1760,6 +1792,7 @@ impl Compose {
                 .gap(space.xs)
                 .when(!plain, |row| row.children(formats))
                 .child(div().flex_1())
+                .children(self.render_spelling(cx))
                 .child(
                     Button::new("compose-plain")
                         .ghost()
@@ -2012,12 +2045,16 @@ impl Render for Compose {
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
                         this.over_text = event.bounds.contains(&event.event.position);
                     }))
-                    .child(Textarea::new(&self.body).appearance(false).h_full().on_paste(
-                        move |item, window, cx| {
-                            this.update(cx, |this, cx| this.paste(item, window, cx))
-                                .unwrap_or(false)
-                        },
-                    )),
+                    .child(
+                        Textarea::new(&self.body)
+                            .appearance(false)
+                            .h_full()
+                            .context_menu(Self::text_menu(TextField::Body, cx))
+                            .on_paste(move |item, window, cx| {
+                                this.update(cx, |this, cx| this.paste(item, window, cx))
+                                    .unwrap_or(false)
+                            }),
+                    ),
             )
             .children(self.render_signature(cx))
             .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
@@ -2057,6 +2094,10 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &NumberedList, window, cx| {
                 this.format(Format::Numbers, window, cx);
             }))
+            .on_action(cx.listener(Self::show_text_menu))
+            .on_action(cx.listener(Self::correct_word))
+            .on_action(cx.listener(Self::add_to_dictionary))
+            .on_action(cx.listener(Self::ignore_word))
             .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .child(self.render_title(cx))
@@ -2161,7 +2202,7 @@ mod tests {
         assert_eq!(reported, [0, 1]);
     }
 
-    fn draft() -> LocalDraft {
+    pub(super) fn draft() -> LocalDraft {
         let ada = Address {
             name: None,
             email: "ada@example.org".into(),
@@ -2734,7 +2775,7 @@ mod tests {
     }
 
     /// A compose window on the draft `prepare` makes for the demo account.
-    async fn opened(
+    pub(super) async fn opened(
         cx: &mut TestAppContext,
         prepare: impl FnOnce(&mut Mail, AccountId, &mut Context<Mail>) -> LocalDraft,
     ) -> (
@@ -3140,7 +3181,7 @@ mod tests {
     }
 
     /// A compose window on a new rich draft with `text` typed into its body, which has focus.
-    async fn written(
+    pub(super) async fn written(
         text: &str,
         cx: &mut TestAppContext,
     ) -> (
@@ -3169,7 +3210,7 @@ mod tests {
         opened
     }
 
-    fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
+    pub(super) fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| {
             for key in keys {
                 window.press(key, cx);
@@ -3180,7 +3221,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn written_text(compose: &Entity<Compose>, cx: &mut TestAppContext) -> String {
+    pub(super) fn written_text(compose: &Entity<Compose>, cx: &mut TestAppContext) -> String {
         cx.update(|cx| compose.read(cx).draft(cx).text)
     }
 

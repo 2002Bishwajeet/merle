@@ -1,5 +1,12 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
+use std::ops::Range;
+use std::time::SystemTime;
+
+use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan as _};
+
 use crate::{AccountId, Category, DEFAULT_MAX_BODY, MailboxRole, TabRefused, holds_junk};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
@@ -30,6 +37,35 @@ pub enum Accent {
     Blue,
     Green,
     Orange,
+}
+
+/// The language a message's spelling is checked in while it is written, if it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SpellCheck {
+    #[default]
+    System,
+    Off,
+    /// The system's name for one of its dictionaries, such as `en_GB`.
+    Language(String),
+}
+
+impl SpellCheck {
+    /// The name it is stored under.
+    pub fn key(&self) -> &str {
+        match self {
+            SpellCheck::System => "system",
+            SpellCheck::Off => "off",
+            SpellCheck::Language(language) => language,
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "system" => SpellCheck::System,
+            "off" => SpellCheck::Off,
+            language => SpellCheck::Language(language.to_owned()),
+        }
+    }
 }
 
 /// Which releases Merle updates to (docs/RELEASING.md, "Channels and versions"), from the most
@@ -267,6 +303,7 @@ pub struct Settings {
     pub find_keys: bool,
     /// New messages are written in plain text, without formatting.
     pub compose_plain: bool,
+    pub spell_check: SpellCheck,
     /// The reader downloads a message up to this many bytes; a larger one waits until asked for.
     pub max_body: u64,
     /// Check for a new release once a day, and download it to install on restart.
@@ -313,6 +350,42 @@ impl Settings {
             NotifyMail::Nothing => false,
         }
     }
+
+    /// Whether quiet hours, or a quiet Saturday or Sunday, hold at `now` in `zone`. Quiet hours that
+    /// end at the minute they start hold all day.
+    pub fn quiet_at(&self, now: SystemTime, zone: &TimeZone) -> bool {
+        let Ok(now) = Timestamp::try_from(now) else {
+            return false;
+        };
+        let today = zone.to_datetime(now).date();
+        let weekend = matches!(today.weekday(), Weekday::Saturday | Weekday::Sunday);
+        let yesterday = today.yesterday().ok();
+        (self.quiet_weekends && weekend)
+            || (self.quiet_hours
+                && yesterday.into_iter().chain([today]).any(|day| {
+                    self.quiet_hours_of(day, zone)
+                        .is_some_and(|hours| hours.contains(&now))
+                }))
+    }
+
+    /// The quiet hours that start on `day`. As moments rather than times of day, they end once on the
+    /// night the clock goes back over their end.
+    fn quiet_hours_of(&self, day: Date, zone: &TimeZone) -> Option<Range<Timestamp>> {
+        let overnight = self.quiet_to <= self.quiet_from;
+        let last_day = if overnight { day.tomorrow().ok()? } else { day };
+        Some(minute_of(day, self.quiet_from, zone)?..minute_of(last_day, self.quiet_to, zone)?)
+    }
+}
+
+/// The moment `day` is `minute` minutes old by the clock in `zone`.
+fn minute_of(day: Date, minute: u16, zone: &TimeZone) -> Option<Timestamp> {
+    zone.to_timestamp(time_of(day, minute)?).ok()
+}
+
+/// The time `minute` minutes after midnight on `day`.
+pub(crate) fn time_of(day: Date, minute: u16) -> Option<DateTime> {
+    let midnight = day.to_datetime(Time::midnight());
+    midnight.checked_add(i64::from(minute).minutes()).ok()
 }
 
 /// The narrowest the message list column goes, in pixels.
@@ -332,6 +405,7 @@ impl Default for Settings {
             auto_encrypt: true,
             find_keys: true,
             compose_plain: false,
+            spell_check: SpellCheck::default(),
             max_body: DEFAULT_MAX_BODY,
             check_updates: true,
             update_channel: None,

@@ -16,13 +16,13 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings, TextSize};
-use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::base::{Root, RootPlugin, SpacingTokens};
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
     App, BoxShadow, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Global, Hsla, IntoElement,
-    Pixels, Point, Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, point, px,
-    relative, rems, size,
+    Pixels, Point, Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, UnderlineStyle,
+    Window, point, px, relative, rems, size,
 };
 
 use crate::assets::Etching;
@@ -64,6 +64,31 @@ fn scale_in_effect(cx: &App) -> f32 {
 /// How much larger than usual `window` draws, for what isn't sized in rems.
 pub fn zoom(window: &Window) -> f32 {
     f32::from(window.rem_size()) / REM_SIZE
+}
+
+/// How large the element being drawn comes out beside the rest of its window: 1, or
+/// [`mail_picture_scale`] in the mail window Appearance shows. For what a component that is drawn
+/// there has in pixels.
+pub(crate) fn drawn_at(window: &Window, cx: &App) -> f32 {
+    zoom(window) / scale_in_effect(cx)
+}
+
+/// GPUI Kit's spacing for the element being drawn, at the scale of [`drawn_at`].
+pub(crate) fn spacing(window: &Window, cx: &App) -> SpacingTokens {
+    let scale = drawn_at(window, cx);
+    let mut space = Theme::global(cx).spacing_tokens();
+    for gap in [
+        &mut space.xxs,
+        &mut space.xs,
+        &mut space.sm,
+        &mut space.md,
+        &mut space.lg,
+        &mut space.xl,
+        &mut space.xxl,
+    ] {
+        *gap *= scale;
+    }
+    space
 }
 
 /// Keeps every window's rem at [`REM_SIZE`] and its text at [`BASE_FONT_SIZE`], both as large as
@@ -142,6 +167,15 @@ fn caret_blink(reduce_motion: bool) -> CursorBlink {
 /// The opaque fill of a checked row or a chosen option: the `selected` role.
 pub fn selected_fill(theme: &Theme) -> Hsla {
     theme.sidebar_accent
+}
+
+/// How a misspelt word is underlined: a wave in the `error` role, apart from a link's straight line.
+pub fn misspelt(theme: &Theme) -> UnderlineStyle {
+    UnderlineStyle {
+        thickness: px(1.),
+        color: Some(theme.danger),
+        wavy: true,
+    }
 }
 
 /// GPUI Kit's light, dark and Dusk themes for `palette` with `accent`.
@@ -1093,6 +1127,32 @@ pub fn appearance_width() -> Rems {
     rems(360. / REM_SIZE)
 }
 
+/// How large the mail window beside Appearance's choices is drawn.
+pub(crate) fn mail_picture_scale() -> f32 {
+    0.7
+}
+
+/// How far that window's left and top edges stand in from the sheet's: beside the choices, and level
+/// with the first of them.
+pub(crate) fn mail_picture_place() -> (Rems, Rems) {
+    let (side, top) = settings_inset(false);
+    let (gap, under_title) = (rems(64. / REM_SIZE), rems(24. / REM_SIZE));
+    (
+        side + appearance_width() + gap,
+        top + TextRole::ViewTitle.line_height() + under_title,
+    )
+}
+
+/// The height of that window over the choices, below [`one_pane_below`].
+pub(crate) fn mail_picture_band_height() -> Rems {
+    rems(236. / REM_SIZE)
+}
+
+/// The room beside the label of a toolbar button, as GPUI Kit pads it.
+pub(crate) fn toolbar_button_padding() -> Rems {
+    rems(10. / REM_SIZE)
+}
+
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
@@ -1453,6 +1513,23 @@ mod tests {
                 "{} {name}: {ratio:.2} < {minimum}",
                 theme.theme_name()
             );
+        }
+    }
+
+    #[test]
+    fn a_misspelt_words_underline_stands_out_in_every_theme() {
+        for &accent in Accent::ALL {
+            let (light, dark, dusk) = themes_with(accent);
+            for theme in [light, dark, dusk] {
+                let UnderlineStyle { color, wavy, .. } = misspelt(&theme);
+                let color = color.unwrap();
+                let ratio = contrast(color, theme.background, theme.background);
+                assert!(
+                    wavy && color != theme.link && ratio >= 3.,
+                    "{}, {accent:?}: {ratio:.2}",
+                    theme.theme_name()
+                );
+            }
         }
     }
 

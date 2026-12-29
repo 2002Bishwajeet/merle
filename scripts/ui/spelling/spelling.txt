@@ -1,0 +1,59 @@
+# Spell check while writing (#827), with the small dictionary beside this file (ui-check.sh sets
+# DICPATH to it). A new message with misspelt words in the subject and the text, and an address, a
+# link and a word still being typed that aren't marked; the menu key's corrections for the word at
+# the caret, and the first of them picked; the spelling menu of the message; the setting; and the
+# formatting bar at 900x700. Light and dark.
+seed 30
+wait-idle
+appearance light
+key c
+wait-idle
+click compose-subject
+type The plan for tomorow and the slydes
+wait 500
+wait-idle
+screenshot spelling-01-subject-light.png
+click compose-body
+type Hello, I dont have teh slides yet. See https://exampel.org/plann or write to ada@exampel.example
+key enter 2
+type The café is a good place to meet, we can recieve the notes ther
+wait 500
+wait-idle
+screenshot spelling-02-text-light.png
+appearance dark
+screenshot spelling-02-text-dark.png
+key ctrl-left 4
+wait 500
+key menu
+wait-idle
+screenshot spelling-03-menu-dark.png
+appearance light
+screenshot spelling-03-menu-light.png
+key down
+key enter
+wait 500
+click compose-formatting
+wait-idle
+screenshot spelling-04-corrected-light.png
+click compose-spelling
+wait-idle
+screenshot spelling-05-language-light.png
+appearance dark
+screenshot spelling-05-language-dark.png
+key escape
+key escape
+wait-idle
+key ctrl-,
+wait-idle
+click settings/Compose
+wait-idle
+expect-label spell-check-note Underlines
+screenshot spelling-06-settings-dark.png
+appearance light
+screenshot spelling-06-settings-light.png
+resize 900x700
+key c
+wait-idle
+click compose-formatting
+wait-idle
+screenshot spelling-07-narrow-light.png
