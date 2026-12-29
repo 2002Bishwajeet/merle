@@ -263,9 +263,17 @@ fn lacking(keys: &KeyStatus) -> String {
     lacking.join(" ")
 }
 
-/// The lines about encryption over the bottom bar, each with whether it stops the draft being sent.
-fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
+/// The lines over the bottom bar, each with whether it stops the draft being sent.
+struct Notes {
+    lines: Vec<(String, bool)>,
+    /// The line the Sign button stands beside.
+    about_sign: Option<usize>,
+}
+
+/// The lines about encryption and signing.
+fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
     let mut notes = Vec::new();
+    let mut about_sign = None;
     if keys.lapsed {
         let lapsed = format!(
             "No key that can be used now for {}: it has expired or was revoked.",
@@ -277,6 +285,7 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
             (false, true) => Some("Sign"),
             (false, false) => None,
         };
+        about_sign = draft.sign.then_some(notes.len());
         notes.push(match turn_off {
             Some(toggles) => (
                 format!(
@@ -308,6 +317,7 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
             ));
         }
         if draft.sign && !keys.own {
+            about_sign = Some(notes.len());
             notes.push((
                 format!(
                     "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
@@ -358,7 +368,10 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
         };
         notes.push((note, false));
     }
-    notes
+    Notes {
+        lines: notes,
+        about_sign,
+    }
 }
 
 /// A draft from what the mime crate prepared: a new message, or a reply or forward with its
@@ -954,6 +967,7 @@ impl Compose {
         };
         self.look_up_keys(&draft, cx);
         if let Some((problem, _)) = key_notes(&draft, &self.keys)
+            .lines
             .into_iter()
             .find(|(_, blocks)| *blocks)
         {
@@ -1620,23 +1634,27 @@ impl Compose {
 
     /// [`key_notes`], and a line where the signature differs from what the bar's word says: a
     /// signed message that isn't encrypted, or an encrypted one that a key could sign.
-    fn notes(&self, draft: &LocalDraft) -> Vec<(String, bool)> {
+    fn notes(&self, draft: &LocalDraft) -> Notes {
         let mut notes = key_notes(draft, &self.keys);
-        if draft.encrypt && !draft.sign && self.keys.own {
-            notes.push((
-                "Sign is off: this message goes out encrypted but not signed.".into(),
-                false,
-            ));
-        } else if draft.sign && !draft.encrypt && self.keys.own {
-            notes.push(("Signed, but not encrypted.".into(), false));
+        let differs = match (draft.encrypt, draft.sign) {
+            (true, false) => Some("Sign is off: this message goes out encrypted but not signed."),
+            (false, true) => Some("Signed, but not encrypted."),
+            _ => None,
+        };
+        if let Some(line) = differs.filter(|_| self.keys.own) {
+            notes.about_sign = Some(notes.lines.len());
+            notes.lines.push((line.into(), false));
         }
         notes
     }
 
     fn render_key_notes(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let mut notes = self.notes(&self.headers(cx));
-        notes.extend(self.problem.clone().map(|problem| (problem, true)));
-        if notes.is_empty() {
+        let Notes {
+            mut lines,
+            about_sign,
+        } = self.notes(&self.headers(cx));
+        lines.extend(self.problem.clone().map(|problem| (problem, true)));
+        if lines.is_empty() {
             return None;
         }
         let space = cx.theme().spacing_tokens();
@@ -1666,8 +1684,8 @@ impl Compose {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
         );
         let theme = cx.theme();
-        let rows = notes.into_iter().map(|(note, blocks)| {
-            let sign_toggle = note.contains("Sign").then(|| sign_toggle.take()).flatten();
+        let rows = lines.into_iter().enumerate().map(|(row, (note, blocks))| {
+            let sign_toggle = (about_sign == Some(row)).then(|| sign_toggle.take()).flatten();
             h_flex()
                 .gap(space.xs)
                 .items_start()
@@ -2026,7 +2044,7 @@ mod tests {
             ..keys(true, &["barbara@example.org"])
         };
         assert_eq!(
-            key_notes(&encrypted, &status),
+            key_notes(&encrypted, &status).lines,
             vec![
                 (
                     "No key for barbara@example.org. Import it in Settings or turn off Encrypt.".into(),
@@ -2048,7 +2066,7 @@ mod tests {
             ..keys(true, &["barbara@example.org"])
         };
         assert_eq!(
-            key_notes(&grace_alan_and_barbara(), &status),
+            key_notes(&grace_alan_and_barbara(), &status).lines,
             vec![
                 (
                     "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
@@ -2065,7 +2083,7 @@ mod tests {
 
     /// Every note `key_notes` gives, joined by newlines, and whether any blocks sending.
     fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
-        let notes = key_notes(draft, keys);
+        let notes = key_notes(draft, keys).lines;
         let blocks = notes.iter().any(|(_, blocks)| *blocks);
         let text = notes
             .into_iter()
@@ -2298,7 +2316,7 @@ mod tests {
                 sign,
                 ..draft()
             };
-            key_notes(&draft, &lapsed)
+            key_notes(&draft, &lapsed).lines
         });
         let note = |text: &str, blocks| {
             vec![(
@@ -2342,7 +2360,7 @@ mod tests {
     fn shown_notes(compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<(String, bool)> {
         cx.update(|cx| {
             let compose = compose.read(cx);
-            compose.notes(&compose.draft)
+            compose.notes(&compose.draft).lines
         })
     }
 
@@ -2406,15 +2424,39 @@ mod tests {
         );
         assert_eq!(
             (protection(&compose, cx), shown_notes(&compose, cx)),
-            ((true, false), vec![unsigned])
+            ((true, false), vec![unsigned.clone()])
         );
-        cx.update(|cx| {
-            compose.update(cx, |compose, cx| {
-                compose.toggle_sign(cx);
-                compose.toggle_sign(cx);
-            });
-        });
+        cx.update(|cx| compose.update(cx, Compose::toggle_sign));
         assert_eq!(shown_notes(&compose, cx), Vec::new());
+        cx.update(|cx| compose.update(cx, Compose::toggle_sign));
+        assert_eq!(shown_notes(&compose, cx), vec![unsigned]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_sign_button_is_not_placed_by_an_address_with_sign_in_it(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, false, cx);
+            LocalDraft {
+                to: vec![Address {
+                    name: None,
+                    email: "Signe@example.org".into(),
+                }],
+                encrypt: true,
+                ..to_ada(account)
+            }
+        })
+        .await;
+        let (first, beside_sign) = cx.update(|cx| {
+            let compose = compose.read(cx);
+            let notes = compose.notes(&compose.draft);
+            let beside_sign = notes.about_sign.map(|row| notes.lines[row].0.clone());
+            (notes.lines[0].0.clone(), beside_sign)
+        });
+        assert!(first.contains("Signe@example.org"), "{first}");
+        assert_eq!(
+            beside_sign.as_deref(),
+            Some("Sign is off: this message goes out encrypted but not signed.")
+        );
     }
 
     #[gpui_kit::test]
