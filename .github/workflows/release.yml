@@ -61,6 +61,10 @@ jobs:
           MERLE_GOOGLE_CLIENT_SECRET: ${{ secrets.MERLE_GOOGLE_CLIENT_SECRET }}
           MERLE_MICROSOFT_CLIENT_ID: ${{ secrets.MERLE_MICROSOFT_CLIENT_ID }}
         run: scripts/release/package.sh dist
+      # On a system without the build's own libraries, so a release never publishes an app that doesn't start.
+      - name: Start the installers on a clean Ubuntu 24.04
+        if: runner.os == 'Linux'
+        run: scripts/release/package-app-test.sh dist
       - name: Package, sign and notarise (macOS)
         if: runner.os == 'macOS' && env.RELEASE == 'true'
         env:

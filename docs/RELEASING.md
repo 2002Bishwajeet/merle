@@ -89,6 +89,8 @@ The packaging config is `[package.metadata.packager]` in `crates/app/Cargo.toml`
 
 On Linux, `merle` and `merle-mcp` are linked with packed relative relocations (`-z pack-relative-relocs`, DT_RELR, read by glibc 2.36 and later), and the script stops when they aren't.
 
+`scripts/release/package-app-test.sh <dir>` starts the app from the .deb and the AppImage in a clean Ubuntu 24.04 container (it needs podman). The release workflow runs it on the Linux installers.
+
 On first use, cargo-packager downloads the tools it packages with into the user's cache directory: linuxdeploy and AppRun for the AppImage, and NSIS on Windows. The AppImage builds without FUSE.
 
 ### The server
