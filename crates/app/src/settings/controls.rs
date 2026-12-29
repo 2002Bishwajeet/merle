@@ -195,11 +195,12 @@ pub(super) fn done(id: &'static str, word: SharedString, cx: &App) -> impl IntoE
 }
 
 /// A part of a settings view: its title at 16/500 and a `mute` note, both when it has them, over its
-/// content.
+/// content. A control for all of it stands at the title's end.
 #[derive(IntoElement, Default)]
 pub(crate) struct Group {
     title: Option<SharedString>,
     note: Option<SharedString>,
+    control: Option<AnyElement>,
     children: Vec<AnyElement>,
 }
 
@@ -213,6 +214,11 @@ impl Group {
 
     pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    pub(crate) fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
         self
     }
 
@@ -240,9 +246,15 @@ impl RenderOnce for Group {
                 group.child(
                     v_flex()
                         .gap(space.xs)
-                        .children(
-                            self.title
-                                .map(|title| div().text_role(TextRole::SectionTitle).child(title)),
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .gap(space.lg)
+                                .children(
+                                    self.title
+                                        .map(|title| div().text_role(TextRole::SectionTitle).child(title)),
+                                )
+                                .children(self.control),
                         )
                         .children(
                             self.note.map(|note| {

@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Alert, AlertId, AlertKind, Category, FILING_WAIT, IconNumber, InboxChange, MailKey, MailboxId,
-    NewMail, Notifier, NotifyShows, Settings,
+    AccountId, Address, Alert, AlertId, AlertKind, Category, FILING_WAIT, IconNumber, InboxChange, MailKey,
+    MailboxId, NewMail, Notifier, NotifyShows, Settings, Uid,
 };
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
@@ -44,6 +44,9 @@ const SENDERS_AMONG: usize = 50;
 /// How often a quiet time looks whether it is over. A timer stands still while the computer sleeps, so
 /// one set for the end would come late.
 const CLOCK_CHECK: Duration = Duration::from_secs(60);
+/// The bundle the installer makes (`package.metadata.packager` in crates/app/Cargo.toml): macOS shows
+/// its name and icon, and keeps its permission. A build run outside it shows no notifications.
+const BUNDLE: &str = "io.github.2002bishwajeet.merle";
 const STATE_FILE: &str = "rust-mail/notifications";
 /// The line the state file carries when closing the window quits the app.
 const QUIT_ON_CLOSE: &str = "keep-running 0";
@@ -505,12 +508,38 @@ pub fn set_notifies(notifies: bool, cx: &mut App) {
     }
 }
 
+/// Whether the system lets Merle show notifications, or `None` where it doesn't say. Only macOS does, and
+/// only once the user has answered it.
+pub(crate) fn allowed(cx: &App) -> Task<Option<bool>> {
+    #[cfg(target_os = "macos")]
+    if crate::update::Install::detect().in_app_bundle() {
+        let (answer, answered) = async_channel::bounded(1);
+        return cx.background_spawn(async move {
+            macos::allowed(answer);
+            answered.recv().await.ok().flatten()
+        });
+    }
+    let _ = cx;
+    Task::ready(None)
+}
+
+/// Opens the page of the system's settings that lets Merle show notifications.
+pub(crate) fn open_system_settings(cx: &App) {
+    cx.open_url(&format!(
+        "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={BUNDLE}"
+    ));
+}
+
 /// That notifications are paused and until when, or `None` when they aren't paused.
 pub fn paused(cx: &App) -> Option<SharedString> {
+    paused_until(cx).map(|when| text!("notifications.paused_until", when = when))
+}
+
+/// Until when notifications are paused, if they are: "Tomorrow, 08:00".
+pub(crate) fn paused_until(cx: &App) -> Option<String> {
     let zone = TimeZone::system();
     let until = cx.try_global::<Desktop>()?.notifier.paused_until(&zone)?;
-    let when = format::when(until, now(cx), &zone);
-    Some(text!("notifications.paused_until", when = when))
+    Some(format::when(until, now(cx), &zone))
 }
 
 /// Pauses the notifications until tomorrow morning, or resumes them.
@@ -573,6 +602,10 @@ fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, St
         let (notifier, keep_running) = load(&still);
         set_notifies(!notifier.quiet(), cx);
         set_keep_running(keep_running, cx);
+        let paused = notifier.paused_until(&TimeZone::system()).is_some();
+        if paused != paused_until(cx).is_some() {
+            set_paused(paused, cx);
+        }
         error
     });
     let _ = changed.try_send(kept);
@@ -944,6 +977,35 @@ fn state_file() -> Option<PathBuf> {
     Some(state_home.join(STATE_FILE))
 }
 
+/// The title and the body of the notification for a message `from` someone about `subject` in `account`,
+/// when it `shows` that much.
+pub(crate) fn sample(
+    shows: NotifyShows,
+    account: AccountId,
+    from: Address,
+    subject: String,
+    cx: &App,
+) -> (String, String) {
+    let key = MailKey {
+        account,
+        mailbox: MailboxId(0),
+        uid: const { Uid::new(1).expect("1 isn't zero") },
+    };
+    let alert = Alert {
+        id: AlertId(0),
+        kind: AlertKind::Message {
+            key,
+            from: Some(from),
+            subject: Some(subject),
+            encrypted: false,
+        },
+        shows,
+        sound: false,
+    };
+    let Notice { title, body, .. } = notice(alert, cx);
+    (title, body)
+}
+
 fn notice(alert: Alert, cx: &App) -> Notice {
     let names_senders = alert.shows != NotifyShows::OnlyThatMailCame;
     let kept = crate::kept_mail(cx).map(|kept| kept.read(cx));
@@ -1065,7 +1127,7 @@ fn unread_label(unread: Option<usize>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use engine::{Address, MailboxRole, NotifyMail, Uid};
+    use engine::{MailboxRole, NotifyMail};
 
     use super::*;
 
@@ -1131,6 +1193,41 @@ mod tests {
             shown,
             expected.map(|(title, body)| (title.to_owned(), body.to_owned()))
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_sample_says_what_a_real_notification_would(cx: &mut gpui_kit::TestAppContext) {
+        for shows in [
+            NotifyShows::SenderAndSubject,
+            NotifyShows::SenderOnly,
+            NotifyShows::OnlyThatMailCame,
+        ] {
+            let AlertKind::Message { key, .. } = message(None, None, false).kind else {
+                unreachable!("message() makes a message alert");
+            };
+            let mail = NewMail {
+                key,
+                from: Some(grace(Some("Grace Hopper"))),
+                subject: Some("Lunch?".into()),
+                encrypted: false,
+                seen: false,
+            };
+            let settings = Settings {
+                notify_shows: shows,
+                ..Settings::default()
+            };
+            let alerts = Notifier::default().arrived(&[mail], &[], &settings);
+            let [alert] = <[Alert; 1]>::try_from(alerts).expect("one message makes one alert");
+            let (real, sample) = cx.update(|cx| {
+                let real = notice(alert, cx);
+                let from = grace(Some("Grace Hopper"));
+                (
+                    (real.title, real.body),
+                    sample(shows, AccountId(1), from, "Lunch?".into(), cx),
+                )
+            });
+            assert_eq!(sample, real, "{shows:?}");
+        }
     }
 
     #[test]

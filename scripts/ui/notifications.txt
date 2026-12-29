@@ -75,3 +75,77 @@ wait-idle
 screenshot paused-900x700-light.png
 click paused
 expect-gone paused
+# The Notifications page (#678): the sample and its number follow the choices, the ends of quiet hours move
+# with the keyboard and the pointer, the pause stands at the title, and all of it goes off with the switch.
+seed 5
+resize 1280x800
+wait-idle
+appearance light
+key ctrl-,
+click settings/Notifications
+expect-label settings-title Notifications
+expect-label sample-notification Marek Dvořák, Minutes from Thursday
+expect-label sample-number 12
+click notify-mail-1
+wait 300
+click notify-mail-1-primary
+wait 300
+expect-label notify-mail-1 demo1@example.org: Primary only
+click quiet-hours
+expect-label quiet-from from 22:00
+expect-label quiet-until until 08:00
+wait 2500
+wait-idle
+wait 300
+screenshot notifications-page-1280x800-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot notifications-page-1280x800-dark.png
+click pause-notifications
+expect-label paused-until Paused until Tomorrow, 08:00
+click notify-shows-only_that_mail_came
+drag quiet-from quiet-until
+expect-label quiet-from from 07:30
+wait 300
+screenshot notifications-page-short-paused-dark.png
+key left 22
+expect-label quiet-from from 20:30
+scroll settings-view/Notifications 900
+wait 300
+click icon-number
+wait 300
+screenshot notifications-page-number-dark.png
+key escape
+wait 300
+appearance light
+screenshot notifications-page-end-light.png
+scroll settings-view/Notifications -900
+wait 300
+click pause-notifications
+expect-gone paused-until
+click notify-shows-sender_only
+click notify-new-mail
+wait 2500
+screenshot notifications-page-off-light.png
+appearance dark
+wait 300
+screenshot notifications-page-off-dark.png
+click notify-new-mail
+click notify-shows-sender_and_subject
+resize 900x700
+key ctrl-,
+click settings/Notifications
+wait-idle
+wait 300
+screenshot notifications-page-900x700-dark.png
+appearance light
+wait 300
+screenshot notifications-page-900x700-light.png
+text-size largest
+wait 300
+screenshot notifications-page-largest-light.png
+scroll settings-view/Notifications 500
+wait 300
+screenshot notifications-page-largest-quiet-light.png
+text-size default

@@ -18,15 +18,13 @@ use objc2_app_kit::{
 use objc2_foundation::{NSCopying as _, NSData, NSDictionary, NSError, NSString, ns_string};
 use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNNotificationSetting, UNNotificationSettings, UNUserNotificationCenter,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSetting, UNNotificationSettings,
+    UNUserNotificationCenter,
 };
 
-use super::{Notice, Request, denied};
+use super::{BUNDLE, Notice, Request, denied};
 use crate::menu::WindowCommand;
 
-/// The bundle the installer makes (`package.metadata.packager` in crates/app/Cargo.toml): the
-/// notification centre shows its name and icon. A build run outside it shows no notifications.
-const BUNDLE: &str = "io.github.2002bishwajeet.merle";
 /// What notify-rust reports for a click on the notification itself.
 const DEFAULT_ACTION: &str = "default";
 const DEFAULT_SOUND: &str = "NSUserNotificationDefaultSoundName";
@@ -106,6 +104,20 @@ pub(super) fn ask_permission(requests: Sender<Request>) {
         UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge,
         &answered,
     );
+}
+
+/// Answers whether the user lets Merle show notifications, or `None` before they were asked. As with
+/// [`ask_permission`], not for the UI thread nor outside an app bundle.
+#[allow(unsafe_code)]
+pub(super) fn allowed(answer: Sender<Option<bool>>) {
+    let settings = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the settings live as long as this call.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        let asked = status != UNAuthorizationStatus::NotDetermined;
+        let _ = answer.try_send(asked.then_some(status != UNAuthorizationStatus::Denied));
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&settings);
 }
 
 /// Shows `badge` on the Dock icon, or no badge without one. Does nothing off the main thread.

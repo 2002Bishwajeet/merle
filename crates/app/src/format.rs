@@ -19,6 +19,12 @@ pub use clock::follow_system_clock;
 /// Whether times are written as "6:00 PM", not "18:00".
 static TWELVE_HOURS: AtomicBool = AtomicBool::new(false);
 
+/// Has the tests read a 12 hour clock.
+#[cfg(test)]
+pub(crate) fn use_twelve_hours() {
+    TWELVE_HOURS.store(true, Ordering::Relaxed);
+}
+
 /// The hours of a field to type a time in.
 pub(crate) fn hour_cycle() -> HourCycle {
     match TWELVE_HOURS.load(Ordering::Relaxed) {
@@ -177,7 +183,7 @@ pub(crate) fn day(date: Date, now: SystemTime, zone: &TimeZone) -> String {
 }
 
 /// "Tuesday 8 December", and with the year unless `this_year`.
-fn heading(date: Date, this_year: bool) -> String {
+pub(crate) fn heading(date: Date, this_year: bool) -> String {
     let (weekday, month) = (
         weekday("date.weekday", date),
         numbered("date.month", date.month()),
@@ -422,7 +428,7 @@ mod tests {
                 HourCycle::H23
             )
         );
-        TWELVE_HOURS.store(true, Ordering::Relaxed);
+        use_twelve_hours();
         assert_eq!(
             (shown(), night(), hour_cycle()),
             (
