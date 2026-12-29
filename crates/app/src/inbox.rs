@@ -1792,7 +1792,6 @@ impl Inbox {
                 SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
                 SettingsEvent::ReadAgentSend => {
                     this.close_settings(window, cx);
-                    // The card takes the compose pane's place, even over a reply to the message shown.
                     this.compose_events.clear();
                     this.close_compose(cx);
                 }
@@ -6856,7 +6855,6 @@ mod tests {
                     let address = state.unwrap().account.identities.default_identity().address();
                     let draft = engine::LocalDraft {
                         answers: Some((message, Answer::Reply)),
-                        // A reply with someone to go to opens in its text.
                         to: vec![address.clone()],
                         ..engine::LocalDraft::new(0, key.account, address)
                     };
