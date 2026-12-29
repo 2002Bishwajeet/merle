@@ -126,8 +126,7 @@ struct Queued {
 /// [`Notifier::recovered`] then raises what came in it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Notifier {
-    /// Do not disturb.
-    quiet: bool,
+    do_not_disturb: bool,
     /// When the pause ends by the clock of wherever the computer is then.
     pause: Option<DateTime>,
     /// Whether a pause, quiet hours or a quiet weekend held when it last heard of the clock.
@@ -224,12 +223,12 @@ impl Notifier {
 
     /// Whether do not disturb is on.
     pub fn quiet(&self) -> bool {
-        self.quiet
+        self.do_not_disturb
     }
 
     /// Turns do not disturb on or off. Returns whether that ended a quiet time.
     pub fn set_quiet(&mut self, quiet: bool) -> bool {
-        self.change_quiet(|this| this.quiet = quiet)
+        self.change_quiet(|this| this.do_not_disturb = quiet)
     }
 
     /// Pauses until quiet hours end tomorrow, or until 08:00 when there are none.
@@ -274,7 +273,7 @@ impl Notifier {
     }
 
     fn is_quiet_time(&self) -> bool {
-        self.quiet || self.timed
+        self.do_not_disturb || self.timed
     }
 
     fn change_quiet(&mut self, change: impl FnOnce(&mut Self)) -> bool {
@@ -335,7 +334,7 @@ impl Notifier {
     /// The queue, do not disturb and the pause as text. It names mail by account, mailbox
     /// and UID only: senders and subjects stay in the encrypted store (ADR-0003).
     pub fn save(&self) -> String {
-        let mut text = format!("{FORMAT}\nquiet {}\n", u8::from(self.quiet));
+        let mut text = format!("{FORMAT}\nquiet {}\n", u8::from(self.do_not_disturb));
         if let Some(end) = self.pause {
             text += &format!("{PAUSE}{end}\n");
         }
@@ -357,7 +356,7 @@ impl Notifier {
         }
         for line in lines {
             if let Some(quiet) = line.strip_prefix("quiet ") {
-                notifier.quiet = quiet == "1";
+                notifier.do_not_disturb = quiet == "1";
             } else if let Some(end) = line.strip_prefix(PAUSE) {
                 notifier.pause = end.parse().ok();
             } else if let Some(waiting) = line.strip_prefix(WAITING) {
@@ -1031,7 +1030,7 @@ mod tests {
 
     fn quiet() -> Notifier {
         Notifier {
-            quiet: true,
+            do_not_disturb: true,
             ..Notifier::default()
         }
     }
@@ -1226,7 +1225,7 @@ mod tests {
 
     #[test]
     fn do_not_disturb_survives_a_restart() {
-        assert!(Notifier::load(&quiet().save()).quiet);
+        assert!(Notifier::load(&quiet().save()).quiet());
     }
 
     #[test]
