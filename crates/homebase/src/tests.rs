@@ -4,7 +4,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use engine::Secret;
-use identity::{ADDRESS, CURRENT, DOMAIN, Drive, Identity, OLD, Owner, PASSWORD, come_back, query};
+use identity::{ADDRESS, CURRENT, DOMAIN, Drive, IDENT, Identity, OLD, Owner, PASSWORD, come_back, query};
 use serde_json::{Value, json};
 use zeroize::ZeroizeOnDrop;
 
@@ -103,6 +103,28 @@ fn an_identity_is_a_bare_domain() {
             "{typed}"
         );
     }
+}
+
+#[test]
+fn a_name_is_an_identity_only_when_it_answers_as_one() {
+    let check = |failing: &[(&str, u16)], name: &str| {
+        let identity = Identity::failing(Drive::Private, failing);
+        SignIn::with(identity.agent(), name, DEVICE).unwrap().check()
+    };
+    assert_eq!(check(&[], DOMAIN), Ok(()));
+    // The same server under another name, and a website that has nothing there or shows a page.
+    assert_eq!(check(&[], "sam.example.com"), Err(Error::NotAnIdentity));
+    for status in [404, 403, 302, 200] {
+        assert_eq!(
+            check(&[(IDENT, status)], DOMAIN),
+            Err(Error::NotAnIdentity),
+            "{status}"
+        );
+    }
+    assert!(matches!(
+        check(&[(IDENT, 503)], DOMAIN),
+        Err(Error::Refused { status: 503, .. })
+    ));
 }
 
 #[test]
@@ -274,6 +296,19 @@ fn a_password_whose_record_fails_is_revoked_and_the_failure_reported() {
             cause,
             revoking: "the identity answered 503 when asked to revoke the app password".into(),
         })
+    );
+}
+
+#[test]
+fn an_app_password_is_revoked_by_its_id() {
+    let revoke = "DELETE /api/v2/mail/app-passwords/7%2Fa";
+    let identity = Identity::with(Drive::Private);
+    assert_eq!(identity.login().revoke_app_password("7/a"), Ok(()));
+    assert_eq!(identity.lines(), [revoke]);
+    let failing = Identity::failing(Drive::Private, &[(revoke, 401)]);
+    assert_eq!(
+        failing.login().revoke_app_password("7/a"),
+        Err(Error::SignInAgain)
     );
 }
 
