@@ -1,8 +1,8 @@
 //! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
 //! collapsed into one line until focused, the user's text above the quoted original, the
 //! attached files, the bar that says in words whether it goes encrypted, and the checks before
-//! sending. The draft is kept in the store
-//! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
+//! sending. The draft is kept in the store every few seconds and saved to the server's Drafts once
+//! typing pauses and when the pane closes.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -323,16 +323,13 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
             true,
         ));
     }
-    let missing = keys.missing.join(", ");
-    let key = key_word(keys);
-    let unaccepted = keys.unaccepted.join(", ");
     let lacking = lacking(keys);
     if draft.encrypt && !keys.missing.is_empty() {
         let fix = if keys.smime {
             "Ask them to send you signed mail, or turn off Encrypt."
         } else if !keys.unusable.is_empty() {
             "Import a new one in Settings or turn off Encrypt."
-        } else if unaccepted.is_empty() {
+        } else if keys.unaccepted.is_empty() {
             "Import it in Settings or turn off Encrypt."
         } else {
             "Accept it in Settings or turn off Encrypt."
@@ -350,8 +347,12 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     if !draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys {
-        let note = if unaccepted.is_empty() && keys.unusable.is_empty() {
-            format!("Won't be encrypted: there's no {key} for {missing}.")
+        let note = if keys.unaccepted.is_empty() && keys.unusable.is_empty() {
+            format!(
+                "Won't be encrypted: there's no {} for {}.",
+                key_word(keys),
+                keys.missing.join(", ")
+            )
         } else {
             format!("Won't be encrypted. {lacking}")
         };
@@ -1309,8 +1310,8 @@ impl Compose {
     /// Send with its split arrow for Send later, attach, formatting, the lock with whether the
     /// message goes encrypted, and at the far right when it was saved and Discard.
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let space = cx.theme().spacing_tokens();
         let theme = cx.theme();
+        let space = theme.spacing_tokens();
         let (word, lock, colour) = if self.draft.encrypt {
             ("Encrypted", IconName::Lock, theme.success)
         } else {
@@ -1641,8 +1642,7 @@ impl Compose {
         if notes.is_empty() {
             return None;
         }
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
+        let space = cx.theme().spacing_tokens();
         let mut open_settings = self.keys.lapsed.then(|| {
             Button::new("compose-key-settings")
                 .ghost()
