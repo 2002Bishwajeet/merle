@@ -306,6 +306,14 @@ mod tests {
         given_back()
     }
 
+    /// Reads every page of the store, and says how many bytes of them it then caches.
+    fn read_every_page(cx: &mut TestAppContext, mail: &Entity<Mail>) -> i32 {
+        mail.update(cx, |mail, _| {
+            assert_eq!(mail.store().damage().unwrap(), [""; 0]);
+            mail.store().page_cache_bytes()
+        })
+    }
+
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn a_threads_heap_gives_back_what_is_freed_after_a_large_buffer_was() {
@@ -400,10 +408,7 @@ mod tests {
         let (_directory, mail, account) = open(cx);
         mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
         let halfway = given_back_after(cx, QUIET / 2);
-        let read = mail.update(cx, |mail, _| {
-            assert_eq!(mail.store().damage().unwrap(), [""; 0], "reads every page");
-            mail.store().page_cache_bytes()
-        });
+        let read = read_every_page(cx, &mail);
         let quiet = given_back_after(cx, QUIET / 2);
         let kept = mail.update(cx, |mail, _| mail.store().page_cache_bytes());
         assert_eq!([halfway, quiet], [0, 1]);
@@ -439,10 +444,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_shortage_of_memory_gives_it_back_at_once_and_once_for_repeated_warnings(cx: &mut TestAppContext) {
         let (_directory, mail, _account) = in_tray(cx);
-        let read = mail.update(cx, |mail, _| {
-            assert_eq!(mail.store().damage().unwrap(), [""; 0], "reads every page");
-            mail.store().page_cache_bytes()
-        });
+        let read = read_every_page(cx, &mail);
         let (system, warnings) = async_channel::unbounded();
         cx.update(|cx| cx.spawn(async move |cx| heed(warnings, cx).await).detach());
         let mut warned_after = |time| {
@@ -563,10 +565,7 @@ mod tests {
     fn a_rested_window_gives_memory_and_the_page_cache_back(cx: &mut TestAppContext) {
         let (_directory, mail, _account) = in_tray(cx);
         open_window(cx);
-        let read = mail.update(cx, |mail, _| {
-            assert_eq!(mail.store().damage().unwrap(), [""; 0], "reads every page");
-            mail.store().page_cache_bytes()
-        });
+        let read = read_every_page(cx, &mail);
         let second = Duration::from_secs(1);
         let given = [
             given_back_after(cx, REST - second),

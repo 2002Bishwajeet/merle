@@ -143,6 +143,16 @@ pub fn median_under<T>(label: &str, budget: Duration, f: impl FnMut() -> T) -> D
     typical
 }
 
+/// The searches that cost the most, each with its name in `benches/search.rs`: a word in every message,
+/// filters alone, and the second search when no message has every word.
+pub const COSTLY_QUERIES: [(&str, &str); 5] = [
+    ("word_in_every_message", "example"),
+    ("filter_alone", "is:unread"),
+    ("negated_word", "-w1ord"),
+    ("sender_and_either_word", "from:sender42 (w2a OR w3) -is:starred"),
+    ("three_words", "w10ord w20ord w30ord"),
+];
+
 /// Deterministic xorshift so the corpus is the same on every run.
 fn next(state: &mut u64) -> u64 {
     *state ^= *state << 13;

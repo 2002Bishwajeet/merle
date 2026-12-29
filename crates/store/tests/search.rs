@@ -2,7 +2,9 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, address, fill_with_words, key, mailbox, median_under, message, open, search};
+use common::{
+    COSTLY_QUERIES, Fixture, address, fill_with_words, key, mailbox, median_under, message, open, search,
+};
 use engine::{
     AccountId, Day, Flags, MessageId, MessageSummary, Query, ServerHit, SyncState, Uid, UidValidity,
 };
@@ -386,20 +388,13 @@ fn message_in_two_mailboxes_is_one_hit_until_it_is_removed() {
     assert_eq!(found(&fixture, "invoice"), []);
 }
 
-/// The plans pinned in `src/search.rs` are what keeps other queries fast. These cost the most: a word in
-/// every message, filters alone, and the second search when no message has every word.
+/// The plans pinned in `src/search.rs` are what keeps other queries fast.
 #[test]
 fn perf_searches_ten_thousand_messages_in_under_50_ms() {
     let mut fixture = open();
     fixture.store = Store::open_with_large_cache(&fixture.path, &key()).unwrap();
     fill_with_words(&mut fixture, 10_000);
-    for query in [
-        "example",
-        "is:unread",
-        "-w1ord",
-        "from:sender42 (w2a OR w3) -is:starred",
-        "w10ord w20ord w30ord",
-    ] {
+    for (_, query) in COSTLY_QUERIES {
         assert!(!search(&fixture.store, query, 50).is_empty(), "{query}");
         let typical = median_under(query, Duration::from_millis(50), || {
             search(&fixture.store, query, 50)
