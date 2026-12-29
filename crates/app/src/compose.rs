@@ -3732,7 +3732,11 @@ mod tests {
     #[gpui_kit::test]
     async fn at_560_px_nothing_in_the_bar_wraps_or_is_cut_off(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, cx| {
-            theme::show_largest_text(true, cx);
+            let largest = engine::Settings {
+                text_size: engine::TextSize::Largest,
+                ..engine::Settings::default()
+            };
+            theme::apply(&largest, cx);
             ada_with_a_key(mail, false, cx);
             to_ada(account)
         })

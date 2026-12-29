@@ -377,6 +377,7 @@ impl Gallery {
                         .map(|choice| (choice, picture()))
                         .collect(),
                     Some(parts.tile),
+                    theme::settings_tile_height(),
                     &Self::choose(|parts, at| parts.tile = at, cx),
                     cx,
                 )),

@@ -8,20 +8,21 @@ pub mod accounts;
 #[cfg(test)]
 mod literals;
 mod palette;
+pub mod pictures;
 pub mod sign_in;
 
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings};
+use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings, TextSize};
 use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Point,
-    Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, point, px, relative,
-    rems, size,
+    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Global, Hsla, IntoElement, Pixels,
+    Point, Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, point, px,
+    relative, rems, size,
 };
 
 use crate::assets::Etching;
@@ -40,8 +41,34 @@ pub fn init(cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
-/// Keeps every window's rem at [`REM_SIZE`] and its text at [`BASE_FONT_SIZE`]. It is registered
-/// after Kit's own root plugin, so its `prepare` runs after Kit sets the rem to the font size.
+/// How much larger than usual the text size in effect draws everything.
+struct TextScale(f32);
+
+impl Global for TextScale {}
+
+/// What `size` makes of today's sizes (docs/DESIGN.md, "Settings").
+pub fn text_scale(size: TextSize) -> f32 {
+    match size {
+        TextSize::Smaller => 0.93,
+        TextSize::Default => 1.,
+        TextSize::Larger => 1.07,
+        TextSize::Large => 1.14,
+        TextSize::Largest => 1.25,
+    }
+}
+
+fn scale_in_effect(cx: &App) -> f32 {
+    cx.try_global::<TextScale>().map_or(1., |scale| scale.0)
+}
+
+/// How much larger than usual `window` draws, for what isn't sized in rems.
+pub fn zoom(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / REM_SIZE
+}
+
+/// Keeps every window's rem at [`REM_SIZE`] and its text at [`BASE_FONT_SIZE`], both as large as
+/// the chosen text size makes them. It is registered after Kit's own root plugin, so its `prepare`
+/// runs after Kit sets the rem to the font size.
 struct RemSize;
 
 impl Render for RemSize {
@@ -52,7 +79,7 @@ impl Render for RemSize {
 
 impl RootPlugin for RemSize {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_rem_size(rem_size(cx));
+        window.set_rem_size(px(REM_SIZE * scale_in_effect(cx)));
         // Changing reduced motion only redraws the windows, so a draw is where to see it.
         let blink = caret_blink(cx.reduce_motion());
         if Theme::global(cx).cursor_blink != blink {
@@ -61,40 +88,15 @@ impl RootPlugin for RemSize {
         }
     }
 
-    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
-        surface.style().text.font_size = Some(px(BASE_FONT_SIZE).into());
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, cx: &mut App) {
+        surface.style().text.font_size = Some(px(BASE_FONT_SIZE * scale_in_effect(cx)).into());
     }
 }
 
-/// Draws every window from its next frame with the rem the largest text size gives, 1.25 times
-/// the usual one (docs/DESIGN.md, "Settings"), or with the usual one again.
-#[cfg(any(test, feature = "driver"))]
-pub fn show_largest_text(largest: bool, cx: &mut App) {
-    cx.set_global(LargestText(largest));
-    cx.refresh_windows();
-}
-
-#[cfg(any(test, feature = "driver"))]
-struct LargestText(bool);
-
-#[cfg(any(test, feature = "driver"))]
-impl gpui_kit::Global for LargestText {}
-
-#[cfg_attr(
-    not(any(test, feature = "driver")),
-    expect(unused_variables, reason = "only tests and the driver ask for larger text")
-)]
-fn rem_size(cx: &App) -> Pixels {
-    #[cfg(any(test, feature = "driver"))]
-    if cx.try_global::<LargestText>().is_some_and(|largest| largest.0) {
-        return px(REM_SIZE * 1.25);
-    }
-    px(REM_SIZE)
-}
-
-/// Applies the appearance and accent the user chose, in every window. Does nothing before
+/// Applies the appearance, accent and text size the user chose, in every window. Does nothing before
 /// `gpui_kit::init`, as in tests that open the mail without any UI.
 pub fn apply(settings: &Settings, cx: &mut App) {
+    cx.set_global(TextScale(text_scale(settings.text_size)));
     if !cx.has_global::<ThemeRegistry>() {
         return;
     }
@@ -351,8 +353,8 @@ pub fn top_bar_wordmark_height() -> Pixels {
 }
 
 /// Where the list's title, day headings and avatars start in its column.
-pub fn list_text_inset() -> Pixels {
-    px(32.)
+pub fn list_text_inset() -> Rems {
+    rems(32. / REM_SIZE)
 }
 
 /// The padding beside the reader's toolbar, so its first icon stands over the subject.
@@ -470,6 +472,12 @@ pub fn wordmark_aspect() -> f32 {
 /// [`step_art_below`], shows it from halfway, which keeps the towers clear of the text.
 pub fn welcome_art_anchor(narrow: bool) -> (f32, f32) {
     (if narrow { 0.5 } else { 0.6 }, 1.)
+}
+
+/// How strongly the welcome's etching is inked: in full up to the usual text size, fainter as
+/// larger text runs further over the drawing, down to 0.4 at the largest.
+pub fn welcome_art_opacity(rem: Pixels) -> f32 {
+    (1. - (f32::from(rem) / REM_SIZE - 1.) * 2.4).clamp(0.4, 1.)
 }
 
 /// The height of onboarding's one primary button, a pill.
@@ -614,6 +622,8 @@ pub struct Swatch {
     pub sheet: Hsla,
     pub line: Hsla,
     pub cta: Hsla,
+    pub ink: Hsla,
+    pub mute: Hsla,
 }
 
 /// What `appearance` looks like with `accent`: its set, or for System light beside dark.
@@ -627,6 +637,8 @@ pub fn swatches(appearance: Appearance, accent: Accent) -> Vec<Swatch> {
             sheet: colour(roles.sheet),
             line: colour(roles.line),
             cta: colour(roles.cta),
+            ink: colour(roles.ink),
+            mute: colour(roles.mute),
         }
     };
     match appearance {
@@ -800,6 +812,12 @@ pub fn toolbar_labels_from() -> Rems {
     rems(1200. / REM_SIZE)
 }
 
+/// Below this window width, 768 px, the reader toolbar in one pane keeps only its icons too:
+/// its labels no longer fit.
+pub fn one_pane_toolbar_labels_from() -> Rems {
+    rems(768. / REM_SIZE)
+}
+
 /// The tallest each side of the open message its thread grows, three folded messages, before it
 /// scrolls and leaves the rest to the message.
 pub fn thread_list_height() -> Rems {
@@ -859,8 +877,8 @@ pub fn tab_strip_height() -> Rems {
 }
 
 /// The space on each side of a tab's name, which its click and its focus ring reach over.
-pub fn tab_padding() -> Pixels {
-    px(8.)
+pub fn tab_padding() -> Rems {
+    rems(8. / REM_SIZE)
 }
 
 /// The thickness of the line under the tab shown.
@@ -998,6 +1016,21 @@ pub fn agents_columns() -> [Rems; 4] {
 /// The height of the picture on a settings tile.
 pub fn settings_tile_height() -> Rems {
     rems(104. / REM_SIZE)
+}
+
+/// The height of a theme tile's picture.
+pub fn theme_tile_height() -> Rems {
+    rems(92. / REM_SIZE)
+}
+
+/// The height of a row tile's picture.
+pub fn row_tile_height() -> Rems {
+    rems(56. / REM_SIZE)
+}
+
+/// The widest Appearance's choices run.
+pub fn appearance_width() -> Rems {
+    rems(360. / REM_SIZE)
 }
 
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
@@ -1160,6 +1193,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_welcome_etching_fades_only_under_larger_text() {
+        let inked = |scale: f32| welcome_art_opacity(px(REM_SIZE * scale));
+        assert_eq!((inked(0.93), inked(1.), inked(1.25)), (1., 1., 0.4));
+        assert!(inked(1.14) < inked(1.07));
     }
 
     #[test]
@@ -1705,6 +1745,53 @@ mod tests {
                     assert_eq!(gpui_kit::base::Theme::global(cx).cursor_blink, policy);
                 });
             }
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn each_text_size_sets_the_rem_of_a_window(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+        });
+        let (window, _) = opening.await.expect("open a window");
+        let mut zooms = Vec::new();
+        for text_size in TextSize::ALL {
+            let settings = Settings {
+                text_size: *text_size,
+                ..Settings::default()
+            };
+            cx.update(|cx| {
+                apply(&settings, cx);
+                cx.refresh_windows();
+            });
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                zooms.push((zoom(window) * 100.).round());
+            })
+            .unwrap();
+        }
+        assert_eq!(zooms, [93., 100., 107., 114., 125.]);
+    }
+
+    #[test]
+    fn a_theme_swatch_draws_its_own_text_colours() {
+        let [light, dark, dusk, system] = [
+            Appearance::Light,
+            Appearance::Dark,
+            Appearance::Dusk,
+            Appearance::System,
+        ]
+        .map(|appearance| swatches(appearance, Accent::Blue));
+        assert_eq!(system, [light[0], dark[0]]);
+        assert!(light[0] != dark[0] && dark[0] != dusk[0] && light[0] != dusk[0]);
+        assert!(light[0].ink != dark[0].ink);
+        for set in [light[0], dark[0], dusk[0]] {
+            assert!(set.ink != set.sheet && set.mute != set.sheet && set.ink != set.mute);
         }
     }
 
