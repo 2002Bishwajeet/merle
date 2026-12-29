@@ -3390,11 +3390,7 @@ pub(crate) mod tests {
             })
         });
         let (window, reader) = opening.await.expect("open the reader window");
-        for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                .unwrap();
-        }
+        settle(cx, window);
         (window, reader)
     }
 
@@ -3482,7 +3478,6 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     async fn a_decrypted_message_makes_no_network_request(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
-        // The same message unencrypted is the control: it shows a request would be seen.
         let mut requested = Vec::new();
         for encrypted in [true, false] {
             let (url, requests) = missing_image_server();
@@ -3493,14 +3488,10 @@ pub(crate) mod tests {
             });
             let (window, reader) = open_reader(cx, shown).await;
             reader.update(cx, |reader, cx| reader.set_body(key(1), MessageId(1), parsed, cx));
-            for _ in 0..4 {
-                cx.run_until_parked();
-                cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
+            settle(cx, window);
             requested.push(requests.load(Ordering::SeqCst));
         }
-        assert_eq!(requested, [0, 1]);
+        assert_eq!(requested, [0, 1], "encrypted, then the unencrypted control");
     }
 
     #[gpui_kit::test]
@@ -4726,7 +4717,7 @@ pub(crate) mod tests {
     }
 
     fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
-        for _ in 0..3 {
+        for _ in 0..4 {
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| window.render_frame(cx))
                 .unwrap();

@@ -9682,13 +9682,12 @@ mod tests {
         let (url, requests) = crate::reader::tests::missing_image_server();
         let demo = Demo::open_on(cx, |store| {
             crate::demo::seed(store, 0).unwrap();
-            // Unencrypted, as the control: it shows a request would be seen.
-            let plain = format!(
+            let control = format!(
                 "From: ann@example.org\r\nSubject: Plans\r\nContent-Type: text/html\r\n\r\n\
                  <img src=\"{url}\" width=\"40\" height=\"40\">\r\n"
             );
             let [openpgp, smime] = crate::openpgp::tests::encrypted_with_picture(store, &url);
-            for raw in [plain.into_bytes(), openpgp, smime] {
+            for raw in [control.into_bytes(), openpgp, smime] {
                 crate::demo::deliver(store, &raw).unwrap();
             }
         })
@@ -9700,7 +9699,7 @@ mod tests {
             .unwrap();
         always_load_pictures(&demo, cx, true);
         let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
-        let [plain, openpgp, smime] = cx.update(|cx| {
+        let [control, openpgp, smime] = cx.update(|cx| {
             let mail = demo.mail.read(cx);
             let account = mail.accounts()[0].account.id;
             let uids = mail.store().uids(mailbox).unwrap();
@@ -9711,7 +9710,7 @@ mod tests {
                 uid,
             })
         });
-        let seen = [openpgp, smime, plain].map(|key| {
+        let seen = [openpgp, smime, control].map(|key| {
             demo.run(cx, &move |inbox, window, cx| inbox.open_message(key, window, cx));
             settle_html(cx, demo.window);
             cx.run_until_parked();
