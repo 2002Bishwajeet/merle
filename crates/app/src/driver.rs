@@ -1755,10 +1755,12 @@ mod tests {
             "click demo1@example.org/Trash\nwait-idle\nkey enter\nwait-idle\nexpect-label delete Delete forever",
         );
         assert!(toolbar_labels(&mut driver).0, "Trash");
-        for (width, labelled) in [(1280, false), (1600, true), (900, false)] {
+        play(&mut driver, "language en-XA\nwait-idle");
+        assert_eq!(toolbar_labels(&mut driver), (false, true), "a longer language");
+        for (width, labelled) in [(1600, true), (900, false)] {
             play(
                 &mut driver,
-                &format!("language en-XA\nresize {width}x800\nwait-idle"),
+                &format!("resize {width}x800\nclick all/Inbox\nwait-idle\nkey enter\nwait-idle"),
             );
             assert_eq!(toolbar_labels(&mut driver), (labelled, true), "{width}");
         }

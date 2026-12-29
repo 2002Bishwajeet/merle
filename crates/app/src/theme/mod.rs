@@ -978,7 +978,7 @@ pub fn tab_editor_width() -> Rems {
     rems(720. / REM_SIZE)
 }
 
-/// The room for the name of a kind of rule before its field.
+/// The least room for the name of a kind of rule before its field.
 pub fn rule_label_width() -> Rems {
     rems(92. / REM_SIZE)
 }

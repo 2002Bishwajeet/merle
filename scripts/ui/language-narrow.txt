@@ -1,11 +1,11 @@
 # Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the
 # least room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
 # before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
-# before printing, an empty folder, each area of Settings, an account being edited and added, an email an agent
-# asks to send, an invitation, the strips about an account's trouble and a first sync, and an import. The first
-# launch is in language-onboarding.txt and fixture/first-launch/language.txt. No text of our own may show in
-# English (`expect-translated`), which is also what a unit test plays this file for; look at the pictures for one
-# that is cut off.
+# before printing, an empty folder, each area of Settings, the editor of the tabs, an account being edited and
+# added, an email an agent asks to send, an invitation, the strips about an account's trouble and a first sync,
+# and an import. The first launch is in language-onboarding.txt and fixture/first-launch/language.txt. No text of
+# our own may show in English (`expect-translated`), which is also what a unit test plays this file for; look at
+# the pictures for one that is cut off.
 seed 30
 own-key backed-up
 wait-idle
@@ -147,6 +147,38 @@ click settings/Inbox
 wait 300
 expect-translated
 screenshot language-900x700-17-inbox-light.png
+# The editor of the tabs: a built-in one, then a new one with a rule that takes nothing.
+click category-row-updates
+wait-idle
+expect tab-editor
+expect-translated
+screenshot language-900x700-17b-tab-editor-light.png
+click add-tab
+wait-idle
+type Slides
+click rule-subject
+type nothing like it,
+wait 500
+wait-idle
+expect tab-summary
+expect-translated
+screenshot language-900x700-17c-new-tab-light.png
+click delete-tab
+wait 500
+expect dialog
+expect-translated
+screenshot language-900x700-17d-delete-tab-light.png
+key enter
+wait 500
+expect undo
+expect-translated
+screenshot language-900x700-17e-tab-deleted-light.png
+wait 12000
+expect-gone undo
+click open-settings
+wait-idle
+click settings/Inbox
+wait 300
 scroll settings-view/Inbox 2000
 wait 300
 expect-translated
