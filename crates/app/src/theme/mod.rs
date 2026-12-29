@@ -1739,7 +1739,7 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_swatch_keeps_its_own_colours() {
+    fn a_theme_swatch_draws_its_own_text_colours() {
         let [light, dark, dusk, system] = [
             Appearance::Light,
             Appearance::Dark,
@@ -1749,6 +1749,10 @@ mod tests {
         .map(|appearance| swatches(appearance, Accent::Blue));
         assert_eq!(system, [light[0], dark[0]]);
         assert!(light[0] != dark[0] && dark[0] != dusk[0] && light[0] != dusk[0]);
+        assert!(light[0].ink != dark[0].ink);
+        for set in [light[0], dark[0], dusk[0]] {
+            assert!(set.ink != set.sheet && set.mute != set.sheet && set.ink != set.mute);
+        }
     }
 
     #[gpui_kit::test]

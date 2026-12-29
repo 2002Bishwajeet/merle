@@ -399,7 +399,8 @@ struct Target {
     quoted: bool,
 }
 
-type Opened = Result<Option<(mail_render::Page, Document)>, mail_render::Error>;
+/// A page laid out, with the zoom it was laid out for.
+type Opened = Result<Option<(f32, mail_render::Page, Document)>, mail_render::Error>;
 
 struct Page {
     target: Target,
@@ -417,13 +418,9 @@ struct Page {
     /// The tiles the viewport shows.
     visible: Range<u32>,
     kept: Range<u32>,
-}
-
-impl Page {
-    /// Screen pixels per pixel of the layout.
-    fn zoom(&self) -> f32 {
-        self.target.viewport.zoom
-    }
+    /// Screen pixels per pixel of the layout: the text size's, or 1 where that would cut the
+    /// page off.
+    zoom: f32,
 }
 
 /// What changes the selection, done in order on the page's document.
@@ -1029,7 +1026,7 @@ impl Reader {
         let drawn = match &self.page {
             Some(page) if self.shows_page() => {
                 let last = page.layout.tiles().saturating_sub(1);
-                self.scroll_covers(page.layout.height * page.zoom())
+                self.scroll_covers(page.layout.height * page.zoom)
                     && self.target() == Some(page.target)
                     && page
                         .visible
@@ -1158,8 +1155,16 @@ impl Reader {
             .map_or_default(|message| message.attachments.images.clone());
         let render = cx.background_executor().spawn(async move {
             let Viewport { width, scale, zoom } = target.viewport;
-            let (width, scale) = (width / zoom, scale * zoom);
-            mail_render::open_on(&html, &images, width, scale, target.remote, paper, &session)
+            let open = |zoom: f32| {
+                let (width, scale, remote) = (width / zoom, scale * zoom, target.remote);
+                let opened = mail_render::open_on(&html, &images, width, scale, remote, paper, &session);
+                opened.map(|opened| opened.map(|(layout, document)| (zoom, layout, document)))
+            };
+            match open(zoom) {
+                // Nothing scrolls sideways, so larger text must not cut off more than usual.
+                Ok(Some((_, layout, _))) if zoom > 1. && layout.clipped => open(1.),
+                opened => opened,
+            }
         });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
@@ -1189,7 +1194,7 @@ impl Reader {
         });
         if shows_this_content {
             match opened {
-                Ok(Some((layout, document))) => {
+                Ok(Some((zoom, layout, document))) => {
                     self.drop_page(cx);
                     let handles = self.link_focus.len().max(layout.links.len());
                     self.link_focus
@@ -1205,6 +1210,7 @@ impl Reader {
                         asked: Vec::new(),
                         visible: 0..0,
                         kept: 0..0,
+                        zoom,
                     });
                     self.show_tiles(0..1, cx);
                 }
@@ -1243,7 +1249,7 @@ impl Reader {
                 .is_some_and(|item| f32::from(item.bottom() - bottom) <= 0.5);
         }
         let drawn = match &self.page {
-            Some(page) if self.shows_page() => self.scroll_covers(page.layout.height * page.zoom()),
+            Some(page) if self.shows_page() => self.scroll_covers(page.layout.height * page.zoom),
             _ => !matches!(message.body, Body::Html { .. }) || self.simplified_drawn(),
         };
         let range = self.scroll.max_offset().y;
@@ -1354,7 +1360,7 @@ impl Reader {
     }
 
     fn page_zoom(&self) -> f32 {
-        self.page.as_ref().map_or(1., Page::zoom)
+        self.page.as_ref().map_or(1., |page| page.zoom)
     }
 
     /// Scrolls `rect` of the page into view with `room` around it.
@@ -2184,7 +2190,7 @@ impl Reader {
             cx.entity().downgrade(),
         );
         // Physical pixels per logical one of the window, which the scroll is in.
-        let scale = page.layout.scale / page.zoom();
+        let scale = page.layout.scale / page.zoom;
         let (shown, tiles) = (page.visible.clone(), page.layout.tiles());
         canvas(
             move |bounds, _, cx| {
@@ -3006,7 +3012,7 @@ fn render_page_element(
     window: &Window,
     cx: &App,
 ) -> gpui_kit::Div {
-    let (layout, zoom) = (&page.layout, page.zoom());
+    let (layout, zoom) = (&page.layout, page.zoom);
     let hotspots = layout
         .links
         .iter()
@@ -4922,6 +4928,7 @@ pub(crate) mod tests {
             Remote::Allowed,
             &Session::default(),
         );
+        let opened = opened.map(|opened| opened.map(|(layout, document)| (1., layout, document)));
         reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
         assert_eq!(shown(cx, &reader), None);
     }
@@ -5169,6 +5176,28 @@ pub(crate) mod tests {
                 .all(|(from, to)| (to / from - 1.25).abs() < 0.05),
             "{sizes:?} to {larger:?}"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn html_that_larger_text_would_cut_off_is_laid_out_at_the_usual_size(cx: &mut TestAppContext) {
+        let body = r#"<div style="width:600px;height:40px;background:#eef">Hello</div>"#;
+        let reader = cx.new(|cx| {
+            let mut reader = Reader::new(cx);
+            reader.show(html(1, body, Vec::new()), cx);
+            reader
+        });
+        let viewport = Viewport {
+            width: 640.,
+            scale: 1.,
+            zoom: 1.25,
+        };
+        reader.update(cx, |reader, cx| reader.set_viewport(viewport, cx));
+        cx.run_until_parked();
+        let laid_out = cx.update(|cx| {
+            let page = reader.read(cx).page.as_ref();
+            page.map(|page| (page.zoom, page.layout.clipped))
+        });
+        assert_eq!(laid_out, Some((1., false)));
     }
 
     #[gpui_kit::test]
