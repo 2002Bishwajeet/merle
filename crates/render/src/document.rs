@@ -234,7 +234,7 @@ impl Live {
 }
 
 /// The elements of `doc` that hold lines of text, with those lines, in document order.
-fn text_blocks(doc: &BaseDocument) -> Vec<(&Node, &TextLayout)> {
+pub(crate) fn text_blocks(doc: &BaseDocument) -> Vec<(&Node, &TextLayout)> {
     let mut blocks = Vec::new();
     let mut stack = vec![doc.root_element().id];
     while let Some(id) = stack.pop() {
