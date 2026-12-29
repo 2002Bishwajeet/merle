@@ -73,6 +73,16 @@ pub(crate) fn small_button(id: impl Into<SharedString>, label: impl Into<SharedS
         .label(label.into())
 }
 
+/// The one filled button of a row, for what it asks of the user first.
+pub(crate) fn first_button(id: impl Into<SharedString>, label: impl Into<SharedString>, cx: &App) -> Button {
+    Button::new(id.into())
+        .primary()
+        .h(theme::control_height())
+        .px(cx.theme().spacing_tokens().md)
+        .rounded(theme::accounts::small_radius())
+        .label(label.into())
+}
+
 /// A page's text field on `field`, ringed in `cta` while it is typed in and in `error` while it is
 /// `wrong`. A `big` one is alone on its page.
 pub(crate) fn page_field(

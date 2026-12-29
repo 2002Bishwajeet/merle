@@ -2261,7 +2261,7 @@ async fn a_cancelled_export_stores_no_backup_date(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_lists_keys_and_certificates_and_removes_your_own_only_once_you_confirm(
+async fn settings_lists_keys_and_certificates_and_removes_them_only_once_you_confirm(
     cx: &mut TestAppContext,
 ) {
     use mail_pgp::testing::{Subkey, TestKey};
@@ -2292,38 +2292,57 @@ async fn settings_lists_keys_and_certificates_and_removes_your_own_only_once_you
     // Tall enough for every row to be on screen.
     resize(cx, *window, 1280., 3000.);
     click_area(cx, *window, "Encryption");
-    let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
-    for (row, what) in [
-        (
-            ElementId::Name("copy-key-carol@example.org".into()),
-            "a contact's key",
-        ),
-        (
-            ElementId::Name(format!("remove-certificate-{}", dave.certificate().fingerprint()).into()),
-            "a contact's certificate",
-        ),
-        (
-            ElementId::Name(format!("generate-key-{owner}").into()),
-            "a new key for an address whose key can't sign",
-        ),
-    ] {
-        let shown = find_in(cx, *window, row).is_some_and(|button| button.visible());
-        assert!(shown, "{what}");
-    }
-
-    click(cx, *window, remove);
+    let named = |id: String| ElementId::Name(id.into());
+    let certificate =
+        |of: &mail_smime::Identity| format!("remove-certificate-{}", of.certificate().fingerprint());
+    let shown = |cx: &mut TestAppContext, row: ElementId| {
+        find_in(cx, *window, row).is_some_and(|button| button.visible())
+    };
+    assert!(
+        shown(cx, named(format!("generate-key-{owner}"))),
+        "a new key for an address whose key can't sign"
+    );
     let kept = |cx: &mut TestAppContext| {
         cx.update(|cx| {
-            let mail = inbox.read(cx).mail().read(cx);
-            mail.store().smime_identities().unwrap().len()
+            let store = inbox.read(cx).mail().read(cx).store();
+            [
+                store.smime_identities().unwrap().len(),
+                store.smime_certificates().unwrap().len(),
+                store.public_keys().unwrap().len(),
+            ]
         })
     };
-    let asked = cx
-        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
-        .unwrap();
-    let before = kept(cx);
-    click(cx, *window, "ok");
-    assert_eq!((asked, before, kept(cx)), (true, 1, 0));
+    let mut removed = Vec::new();
+    let [carol, dave_row] = ["carol", "dave"].map(|who| format!("person-{who}@example.org"));
+    for (opens, remove) in [
+        (vec![], certificate(&ann)),
+        (vec![dave_row], certificate(&dave)),
+        (
+            vec![carol, "key-menu-carol@example.org".into()],
+            "remove-key-carol@example.org".into(),
+        ),
+    ] {
+        for id in opens {
+            click(cx, *window, named(id));
+        }
+        click(cx, *window, named(remove));
+        let asked = cx
+            .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        let before = kept(cx);
+        click(cx, *window, "ok");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx, *window);
+        removed.push((asked, before, kept(cx)));
+    }
+    assert_eq!(
+        removed,
+        [
+            (true, [1, 1, 1], [0, 1, 1]),
+            (true, [0, 1, 1], [0, 0, 1]),
+            (true, [0, 0, 1], [0, 0, 0]),
+        ]
+    );
 }
 
 /// Whether `element` is in the mail window beside Appearance's choices, whose frame cuts it off. The

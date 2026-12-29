@@ -223,6 +223,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0060_meetings.sql"),
     include_str!("../migrations/0061_rules.sql"),
     include_str!("../migrations/0062_imported.sql"),
+    include_str!("../migrations/0063_wrote_at.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -230,6 +231,8 @@ const MIGRATIONS: &[&str] = &[
 const CONTACTS_BACKFILLED: usize = 9;
 /// Stores older than this schema version hold bodies stored before messages had a snippet.
 const SNIPPETS_BACKFILLED: usize = 27;
+/// Stores older than this schema version don't say when a contact last wrote.
+const WROTE_AT_BACKFILLED: usize = 63;
 
 /// SQLite counts itself as ready before it runs SQLCipher's own set-up, so a second thread opening its
 /// first database in that gap would have its key refused. The first open of a process does both here.
@@ -388,6 +391,9 @@ impl Store {
         }
         if applied < CONTACTS_BACKFILLED {
             contacts::backfill(&tx)?;
+        }
+        if applied < WROTE_AT_BACKFILLED {
+            contacts::backfill_wrote_at(&tx)?;
         }
         if applied < SNIPPETS_BACKFILLED {
             messages::mark_snippets_owed(&tx)?;
@@ -1011,6 +1017,39 @@ mod tests {
             (before, suggested(&store, "rust")),
             (2, vec![(None, "rusty@example.org".into())])
         );
+    }
+
+    #[test]
+    fn an_upgraded_store_says_when_each_contact_wrote_not_when_they_were_answered() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = old_profile(&path, migrations_before("ADD COLUMN wrote_at"));
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO mailboxes (id, account_id, name, role)
+                 VALUES (1, 1, 'INBOX', 'inbox'), (2, 1, 'Junk', NULL);
+             INSERT INTO contacts (address, words, last_seen, sent_count, received_count) VALUES
+                 ('reader@example.com', '', 10, 0, 1),
+                 ('answered@example.com', '', 900, 1, 2),
+                 ('deleted@example.com', '', 900, 1, 1),
+                 ('silent@example.com', '', 900, 1, 0);
+             INSERT INTO messages (id, account_id, sender, recipients, cc, refs, date) VALUES
+                 (1, 1, 'Ann\u{1f}Answered@example.com', '', '', '', 20),
+                 (2, 1, 'Ann\u{1f}answered@example.com', '', '', '', 15),
+                 (3, 1, 'Ann\u{1f}answered@example.com', '', '', '', 800);
+             INSERT INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords)
+                 VALUES (1, 1, 1, 0, ''), (2, 1, 2, 0, ''), (3, 2, 1, 0, '');",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        let wrote = ["reader", "answered", "deleted", "silent"].map(|who| {
+            let contact = store.contact(&format!("{who}@example.com")).unwrap().unwrap();
+            contact
+                .wrote_at
+                .map(|at| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+        });
+        assert_eq!(wrote, [Some(10), Some(20), None, None]);
     }
 
     #[test]

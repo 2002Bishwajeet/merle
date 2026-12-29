@@ -40,6 +40,7 @@
 //! text-size largest   set the text size (smaller, default, larger, large or largest)
 //! language en-XA      show the app in that language (en-XA is the made-up one that finds untranslated texts)
 //! own-key expired     give the last account a key (not-backed-up, backed-up, expires, expired, cant-encrypt or other-address), or a certificate
+//! other-keys 210      keep keys and certificates for that many people who wrote to the last demo account, one of whom sent a new key
 //! status offline      show the last account offline (or syncing, in-use, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
@@ -69,8 +70,8 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
 use engine::{
-    AccountId, Address, Appearance, Identity, LocalDraft, MailKey, MailboxRole, Settings, SyncEvent,
-    TextSize, Uid,
+    Acceptance, AccountId, Address, Appearance, Envelope, Flags, Identity, LocalDraft, MailKey, MailboxRole,
+    MessageSummary, Settings, SyncEvent, TextSize, Uid,
 };
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::{snapshots, texts};
@@ -93,7 +94,7 @@ use crate::mail::{AccountState, Status};
 use crate::openpgp::{Keys, outgoing};
 use crate::profile::{HOME_VARIABLE, Profile};
 use crate::texts::{LANGUAGES, english_among};
-use crate::{Body, Inbox, Mail, demo, theme};
+use crate::{Body, Inbox, Mail, demo, smime, theme};
 
 /// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
 const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
@@ -334,6 +335,7 @@ enum Command {
     TextSize(TextSize),
     Language(&'static str),
     OwnKey(OwnKey),
+    OtherKeys(u32),
     DeliverEncrypted,
     Status(Status),
     FailingFor(Duration),
@@ -387,6 +389,78 @@ fn keep_own_key(own: OwnKey, email: &str, store: &mut Store) -> Result<(), Strin
         store
             .record_key_backup(&key.fingerprint().0, &held)
             .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Keeps keys and certificates of `people` in `store`, who wrote to its last account: the first sent a new
+/// key since the user accepted theirs, the second's is checked, the third has only a certificate and the
+/// fourth both.
+fn keep_other_keys(people: u32, store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
+    const NAMED: [(&str, &str); 4] = [
+        ("Hugo Brandt", "hugo@example.org"),
+        ("Inès Laurent", "ines@example.org"),
+        ("Marek Novák", "marek@example.org"),
+        ("Théo Marchand", "theo@example.org"),
+    ];
+    let account = store.accounts()?.pop().ok_or("seed a demo account first")?.id;
+    let inbox = store
+        .mailboxes(account)?
+        .into_iter()
+        .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+        .ok_or("the account has no Inbox")?
+        .0;
+    let offer = |store: &mut Store, email: &str, sent| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let key = TestKey::new(&[email]).public_key().to_bytes()?;
+        store.collect_autocrypt_key(email, &key, sent)?;
+        Ok(key)
+    };
+    let ca = Ca::new("Example CA");
+    for (at, before) in (0..people).zip((0..people).rev()) {
+        let (name, email) = usize::try_from(at).ok().and_then(|at| NAMED.get(at)).map_or_else(
+            || {
+                (
+                    format!("Person {}", at + 1),
+                    format!("person{}@example.org", at + 1),
+                )
+            },
+            |&(name, email)| (name.to_owned(), email.to_owned()),
+        );
+        let sent = day(2_000) + Duration::from_secs(60 * 60) * before;
+        let message = MessageSummary {
+            uid: Uid::new(1_000_000 + at).ok_or("no such UID")?,
+            flags: Flags::default(),
+            envelope: Envelope {
+                from: vec![Address {
+                    name: Some(name),
+                    email: email.clone(),
+                }],
+                date: Some(sent),
+                subject: Some("My key".into()),
+                ..Envelope::default()
+            },
+            modseq: None,
+        };
+        store.add_messages(inbox, &[message])?;
+        match at {
+            0 => {
+                let accepted = offer(store, &email, sent)?;
+                store.set_acceptance(&email, &accepted, Acceptance::Accepted)?;
+                offer(store, &email, sent + Duration::from_secs(60))?;
+            }
+            1 => {
+                let checked = offer(store, &email, sent)?;
+                store.set_acceptance(&email, &checked, Acceptance::Verified)?;
+            }
+            2 => smime::keep(store, &email, ca.issue(&email).certificate())?,
+            3 => {
+                offer(store, &email, sent)?;
+                smime::keep(store, &email, ca.issue(&email).certificate())?;
+            }
+            _ => {
+                offer(store, &email, sent)?;
+            }
+        }
     }
     Ok(())
 }
@@ -600,6 +674,11 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "certificate" => OwnKey::Certificate,
             _ => return Err(format!("own-key: no such state {argument:?}")),
         }),
+        "other-keys" => Command::OtherKeys(
+            argument
+                .parse()
+                .map_err(|_| format!("other-keys: expected how many, got {argument:?}"))?,
+        ),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
             "failed" => Waiting::Failed,
@@ -1316,6 +1395,19 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(String::new())
             }
+            Command::OtherKeys(people) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        keep_other_keys(people, mail.store_mut())
+                            .map_err(|error| format!("other-keys: {error}"))?;
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
             Command::Screenshot(path) => {
                 self.on_window(|_, cx| {
                     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -1511,6 +1603,7 @@ mod tests {
             "label:Save",
             "notification-click latest",
             "open settings",
+            "other-keys many",
             "photo /home/ada.png",
             "progress INBOX 3120",
             "progress INBOX many 5040",

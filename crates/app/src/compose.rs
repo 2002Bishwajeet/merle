@@ -302,7 +302,7 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
         } else if keys.unaccepted.is_empty() {
             text!("compose.key.import")
         } else {
-            text!("compose.key.accept")
+            text!("compose.key.check")
         };
         let sentences: Vec<_> = lacking.iter().cloned().chain([fix]).collect();
         notes.push((paragraph(&sentences).into(), true));
@@ -2219,7 +2219,7 @@ mod tests {
                 encrypted(grace_and_alan()),
                 unaccepted(&[ALAN], &[ALAN]),
                 Some((
-                    "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off \
+                    "The key found for alan@example.org isn't in use yet. Check it in Settings or turn off \
                      Encrypt.",
                     true,
                 )),
@@ -2228,7 +2228,7 @@ mod tests {
                 grace_and_alan(),
                 unaccepted(&[ALAN], &[ALAN]),
                 Some((
-                    "Won't be encrypted. The key found for alan@example.org isn't accepted yet.",
+                    "Won't be encrypted. The key found for alan@example.org isn't in use yet.",
                     false,
                 )),
             ),

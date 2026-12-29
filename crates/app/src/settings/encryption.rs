@@ -1,23 +1,22 @@
 //! Settings › Encryption: the user's S/MIME certificates, and what a message is encrypted with as it goes.
-//! `own_keys` has the user's own keys, `contacts` other people's.
+//! `own_keys` has the user's own keys, `contacts` other people's keys and certificates.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity,
-    Window, div,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use jiff::tz::TimeZone;
 use mail_smime::Certificate;
 
 use super::SettingsScreen;
-use super::contacts::contacts_list;
 use super::controls::{Group, Row, form_buttons, labelled, rows};
+use crate::components::small_button;
 use crate::{format, theme};
 
 /// Where what came of an action on a certificate is said.
@@ -31,8 +30,8 @@ pub(super) struct Pkcs12Import {
 }
 
 impl SettingsScreen {
-    pub(super) fn encryption(&self, cx: &Context<Self>) -> Vec<Group> {
-        let (certificates, contact_certificates) = self.smime_groups(cx);
+    pub(super) fn encryption(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Group> {
+        let contacts = self.contacts(window, cx);
         let settings = self.mail.read(cx).settings();
         let encrypt = self
             .switch_row(
@@ -55,28 +54,23 @@ impl SettingsScreen {
             )
             .note(text!("encryption.find_keys_note"));
         let sending = Group::new(text!("encryption.sending")).child(rows([encrypt, find], cx));
-        vec![
-            self.own_keys(cx),
-            self.contacts(cx),
-            certificates,
-            contact_certificates,
-            sending,
-        ]
+        vec![self.own_keys(cx), contacts, self.own_certificates(cx), sending]
     }
 
-    /// The S/MIME groups of the Encryption view: the user's certificates and their import, and
-    /// correspondents' certificates.
-    fn smime_groups(&self, cx: &Context<Self>) -> (Group, Group) {
-        let this = cx.entity().downgrade();
+    /// The user's own S/MIME certificates, and their import.
+    fn own_certificates(&self, cx: &Context<Self>) -> Group {
         let own = Group::new(text!("smime.title")).note(text!("smime.note"));
         let listed = self.certificates.iter().map(|cert| {
+            let fingerprint = cert.fingerprint();
             Row::new(cert.emails().join(", "))
                 .note(certificate_description(cert))
-                .control(remove_certificate_button(
-                    cert,
-                    Removed::Own(cert.fingerprint()),
-                    this.clone(),
-                ))
+                .control(
+                    remove_certificate_button(cert, text!("dialog.remove"), cx).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.confirm_remove_certificate(fingerprint.clone(), window, cx);
+                        },
+                    )),
+                )
         });
         let own = own.children((!self.certificates.is_empty()).then(|| rows(listed, cx)));
         let own = own.child(match &self.pkcs12 {
@@ -90,16 +84,7 @@ impl SettingsScreen {
                 )
                 .into_any_element(),
         });
-        let own = own.children(self.said(CERTIFICATES, cx));
-        let contacts = Group::new(text!("smime.contacts"))
-            .note(text!("smime.contacts_note"))
-            .child(contact_certificate_list(
-                self.contact_certificates.clone(),
-                self.loading_contacts.is_some(),
-                this,
-                cx,
-            ));
-        (own, contacts)
+        own.children(self.said(CERTIFICATES, cx))
     }
 
     fn choose_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,51 +157,70 @@ impl SettingsScreen {
     }
 
     /// Asks before removing one of the user's own certificates: its private key goes with it.
-    fn confirm_remove_certificate(&mut self, removed: Removed, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
+    fn confirm_remove_certificate(
+        &mut self,
+        fingerprint: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_remove_key(
+            (text!("smime.remove_question"), text!("smime.remove_note")),
+            move |this, cx| {
+                let removed = this
+                    .mail
+                    .update(cx, |mail, _| mail.remove_smime_identity(&fingerprint));
+                this.removed(CERTIFICATES, removed, text!("smime.removed"), cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Asks `question`, with a note under it, and does `remove` once the user confirms.
+    pub(super) fn confirm_remove_key(
+        &mut self,
+        (question, note): (SharedString, SharedString),
+        remove: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The button that asked goes with what it removes.
+        self.focus.focus(window, cx);
+        let (this, remove) = (cx.weak_entity(), Rc::new(remove));
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, removed) = (this.clone(), removed.clone());
+            let (this, remove) = (this.clone(), remove.clone());
             alert
-                .title(text!("smime.remove_question"))
-                .description(text!("smime.remove_note"))
+                .title(question.clone())
+                .description(note.clone())
                 .ok_text(text!("dialog.remove"))
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text(text!("dialog.cancel"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx))
-                        .ok();
+                    this.update(cx, |this, cx| remove(this, cx)).ok();
                     true
                 })
         });
     }
 
-    fn remove_certificate(&mut self, removed: &Removed, cx: &mut Context<Self>) {
-        let done = self.mail.update(cx, |mail, _| match removed {
-            Removed::Own(fingerprint) => mail.remove_smime_identity(fingerprint),
-            Removed::Contact(email) => mail.remove_smime_certificate(email),
-        });
-        if done.is_ok() {
+    /// Says `done` in `place` once a key or certificate is `removed`, or why it isn't.
+    pub(super) fn removed(
+        &mut self,
+        place: &'static str,
+        removed: Result<(), String>,
+        done: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if removed.is_ok() {
             self.stamp(cx);
         }
-        let said = done.map(|()| text!("smime.removed").to_string());
-        self.note(CERTIFICATES, said, cx);
+        self.note(place, removed.map(|()| done.into()), cx);
         self.reload_keys(cx);
-        cx.notify();
     }
 }
 
-/// A certificate to remove.
-#[derive(Clone)]
-enum Removed {
-    /// One of the user's own, by fingerprint.
-    Own(String),
-    /// A correspondent's, by address.
-    Contact(String),
-}
-
 /// Who `cert` is for, who issued it and until when.
-fn certificate_description(cert: &Certificate) -> String {
+pub(super) fn certificate_description(cert: &Certificate) -> String {
     let expires = format::full_date(cert.not_after(), &TimeZone::system());
     text!(
         "smime.description",
@@ -227,50 +231,8 @@ fn certificate_description(cert: &Certificate) -> String {
     .into()
 }
 
-fn remove_certificate_button(
-    cert: &Certificate,
-    removed: Removed,
-    this: WeakEntity<SettingsScreen>,
-) -> Button {
-    Button::new(SharedString::from(format!(
-        "remove-certificate-{}",
-        cert.fingerprint()
-    )))
-    .outline()
-    .small()
-    .label(text!("dialog.remove"))
-    .on_click(move |_, window, cx| {
-        this.update(cx, |this, cx| match removed {
-            Removed::Own(_) => this.confirm_remove_certificate(removed.clone(), window, cx),
-            Removed::Contact(_) => this.remove_certificate(&removed, cx),
-        })
-        .ok();
-    })
-}
-
-/// Contacts' certificates, listed virtually: one is kept for every sender whose signed mail
-/// checks out.
-fn contact_certificate_list(
-    certificates: Rc<[(String, Certificate)]>,
-    loading: bool,
-    this: WeakEntity<SettingsScreen>,
-    cx: &App,
-) -> AnyElement {
-    contacts_list(
-        "contact-certificates",
-        certificates,
-        loading,
-        text!("smime.no_contacts"),
-        move |(email, cert), _| {
-            (
-                email.clone(),
-                certificate_description(cert).into_any_element(),
-                remove_certificate_button(cert, Removed::Contact(email.clone()), this.clone())
-                    .into_any_element(),
-            )
-        },
-        cx,
-    )
+pub(super) fn remove_certificate_button(cert: &Certificate, label: SharedString, cx: &App) -> Button {
+    small_button(format!("remove-certificate-{}", cert.fingerprint()), label, cx)
 }
 
 fn pkcs12_form(import: &Pkcs12Import, cx: &Context<SettingsScreen>) -> Div {

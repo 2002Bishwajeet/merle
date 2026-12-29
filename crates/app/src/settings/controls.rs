@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use engine::{Settings, is_valid_email};
 use gpui_kit::assets::IconName;
-use gpui_kit::base;
+use gpui_kit::base::{self, SelectableText};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
@@ -195,11 +195,12 @@ pub(super) fn done(id: &'static str, word: SharedString, cx: &App) -> impl IntoE
 }
 
 /// A part of a settings view: its title at 16/500 and a `mute` note, both when it has them, over its
-/// content.
+/// content, with a control beside them at the end.
 #[derive(IntoElement, Default)]
 pub(crate) struct Group {
     title: Option<SharedString>,
     note: Option<SharedString>,
+    aside: Option<AnyElement>,
     children: Vec<AnyElement>,
 }
 
@@ -213,6 +214,12 @@ impl Group {
 
     pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// Puts `aside` at the end of the line with the title.
+    pub(crate) fn aside(mut self, aside: impl IntoElement) -> Self {
+        self.aside = Some(aside.into_any_element());
         self
     }
 
@@ -238,17 +245,23 @@ impl RenderOnce for Group {
             .gap(space.md)
             .when(headed, |group| {
                 group.child(
-                    v_flex()
-                        .gap(space.xs)
-                        .children(
-                            self.title
-                                .map(|title| div().text_role(TextRole::SectionTitle).child(title)),
+                    h_flex()
+                        .items_end()
+                        .gap(space.lg)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(space.xs)
+                                .children(
+                                    self.title
+                                        .map(|title| div().text_role(TextRole::SectionTitle).child(title)),
+                                )
+                                .children(self.note.map(|note| {
+                                    muted_line(note, cx).max_w(theme::accounts::settings_note_width())
+                                })),
                         )
-                        .children(
-                            self.note.map(|note| {
-                                muted_line(note, cx).max_w(theme::accounts::settings_note_width())
-                            }),
-                        ),
+                        .children(self.aside),
                 )
             })
             .child(v_flex().w_full().gap(space.lg).children(self.children))
@@ -274,6 +287,7 @@ pub(crate) fn rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -
 pub(crate) struct Row {
     lead: Option<AnyElement>,
     name: SharedString,
+    beside: Option<SharedString>,
     note: Option<AnyElement>,
     state: Option<Standing>,
     control: Option<AnyElement>,
@@ -305,6 +319,7 @@ impl Row {
         Self {
             lead: None,
             name: name.into(),
+            beside: None,
             note: None,
             state: None,
             control: None,
@@ -333,6 +348,12 @@ impl Row {
     /// Whose row it is, drawn before its name.
     pub(crate) fn lead(mut self, lead: impl IntoElement) -> Self {
         self.lead = Some(lead.into_any_element());
+        self
+    }
+
+    /// The address of the person the row is named after, in `mute` on the line of the name.
+    pub(crate) fn beside(mut self, address: Option<SharedString>) -> Self {
+        self.beside = address;
         self
     }
 
@@ -454,8 +475,18 @@ impl RenderOnce for Row {
             .flex_1()
             .min_w_0()
             .child(
-                name.text_role(TextRole::Label)
-                    .when(self.disabled, |name| name.text_color(theme.muted_foreground)),
+                h_flex()
+                    .gap(space.sm)
+                    .child(
+                        name.min_w_0()
+                            .text_role(TextRole::Label)
+                            .when(self.disabled, |name| name.text_color(theme.muted_foreground)),
+                    )
+                    .children(self.beside.map(|address| {
+                        address_line(&address)
+                            .text_role(TextRole::List)
+                            .text_color(theme.muted_foreground)
+                    })),
             )
             .children(self.note.map(|note| {
                 div()
@@ -856,8 +887,36 @@ pub(crate) fn fingerprint(fingerprint: &str, cx: &App) -> Div {
     )
 }
 
+/// A key's `fingerprint` at 16/26, to read out and to select. `id` is the element's, and `name` what a
+/// screen reader says before it.
+pub(super) fn key_fingerprint(
+    id: &'static str,
+    name: Option<&SharedString>,
+    fingerprint: &str,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let spoken = text!("keys.fingerprint", fingerprint = spaced(fingerprint));
+    h_flex().child(
+        div()
+            .id(id)
+            .role(Role::Group)
+            .aria_label(match name {
+                Some(name) => format!("{name}. {spoken}").into(),
+                None => spoken,
+            })
+            .test_support()
+            .cursor_text()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_role(TextRole::Fingerprint)
+            .child(SelectableText::new(
+                SharedString::from(format!("{id}-text")),
+                fingerprint_lines(fingerprint).join("\n"),
+            )),
+    )
+}
+
 /// The lines [`fingerprint`] shows one on.
-pub(super) fn fingerprint_lines(fingerprint: &str) -> Vec<String> {
+fn fingerprint_lines(fingerprint: &str) -> Vec<String> {
     let spaced = spaced(fingerprint);
     let groups: Vec<&str> = spaced.split(' ').collect();
     groups.chunks(5).map(|line| line.join(" ")).collect()

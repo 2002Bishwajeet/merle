@@ -19,7 +19,6 @@ mod preview;
 mod rules;
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{AccountId, Appearance, Category, Density, Settings, TextSize, UpdateChannel};
@@ -39,7 +38,6 @@ use mail_smime::Certificate;
 
 use crate::account_trouble::Fix;
 use crate::mail::Mail;
-use crate::openpgp::ContactKey;
 use crate::reasons::said;
 use crate::spelling::Languages;
 use crate::texts;
@@ -235,11 +233,10 @@ pub struct SettingsScreen {
     backups: HashMap<Fingerprint, SystemTime>,
     /// The user's own S/MIME certificates.
     certificates: Vec<Certificate>,
-    /// Correspondents' S/MIME certificates, by address.
-    contact_certificates: Rc<[(String, Certificate)]>,
     pkcs12: Option<encryption::Pkcs12Import>,
-    contact_keys: Rc<[ContactKey]>,
-    /// Contacts' keys and S/MIME certificates being read off the UI thread.
+    /// Everyone else whose key or certificate is kept.
+    people: contacts::People,
+    /// The keys and certificates being read off the UI thread.
     loading_contacts: Option<Task<()>>,
     keys_note: Option<own_keys::KeysNote>,
     key_form: Option<own_keys::KeyForm>,
@@ -249,7 +246,7 @@ pub struct SettingsScreen {
     key_focus: FocusHandle,
     /// Whether `opened` is what the user chose in Encryption, rather than the row it opens on.
     key_opened: bool,
-    /// The address whose key Find key looks up online.
+    /// The name or address typed to find a person among `people`, or the address to look for a key of.
     find: Entity<InputState>,
     finding: Option<Task<()>>,
     /// The address to add to the agents' recipient allowlist.
@@ -286,7 +283,16 @@ impl SettingsScreen {
     pub fn new(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(text!("contacts.find_by")));
+        cx.subscribe(&find, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        })
+        .detach();
+        // A person's row isn't drawn, nor holds the focus, once it is scrolled out of view.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
+            .detach();
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let categories = mail.read(cx).settings().categories.clone();
         cx.on_release(|this, cx| {
@@ -322,6 +328,9 @@ impl SettingsScreen {
             if this.language != settings.language {
                 this.language.clone_from(&settings.language);
                 this.name_categories(window, cx);
+                this.find.update(cx, |find, cx| {
+                    find.set_placeholder(text!("contacts.find_by"), window, cx);
+                });
             }
         })
         .detach();
@@ -343,9 +352,8 @@ impl SettingsScreen {
             keys: Vec::new(),
             backups: HashMap::new(),
             certificates: Vec::new(),
-            contact_certificates: Rc::from([]),
             pkcs12: None,
-            contact_keys: Rc::from([]),
+            people: contacts::People::default(),
             loading_contacts: None,
             keys_note: None,
             key_form: None,
@@ -391,6 +399,8 @@ impl SettingsScreen {
         self.identity = None;
         self.rule = None;
         self.key_opened = false;
+        self.people.close();
+        self.find.update(cx, |find, cx| find.set_value("", window, cx));
         self.key_form = None;
         self.keys_note = None;
         self.about = match area {
@@ -476,18 +486,14 @@ impl SettingsScreen {
         self.backups = fingerprints
             .filter_map(|key| mail.key_backup(&key).map(|at| (key, at)))
             .collect();
-        let (keys, certificates) = (mail.contact_keys(cx), mail.smime_certificates(cx));
+        let reading = mail.kept_keys(cx);
         self.loading_contacts = Some(cx.spawn(async move |this, cx| {
-            let (keys, certificates) = (keys.await, certificates.await);
+            let read = reading.await;
             this.update(cx, |this, cx| {
-                match keys {
-                    Ok(contact_keys) => this.contact_keys = contact_keys.into(),
-                    Err(error) => this.note(contacts::CONTACT_KEYS, Err(error), cx),
-                }
-                match certificates {
-                    Ok(certificates) => {
-                        this.certificates = certificates.own;
-                        this.contact_certificates = certificates.contacts.into();
+                match read {
+                    Ok(kept) => {
+                        this.certificates = kept.own;
+                        this.people.list(kept.others);
                     }
                     Err(error) => this.note(contacts::CONTACT_KEYS, Err(error), cx),
                 }
@@ -576,7 +582,7 @@ impl Render for SettingsScreen {
             Area::Rules => self.rules(cx),
             Area::Notifications => self.notifications(cx),
             Area::Compose => self.compose(cx),
-            Area::Encryption => self.encryption(cx),
+            Area::Encryption => self.encryption(window, cx),
             Area::Agents => self.agents(cx),
             Area::About => return self.about(view, window, cx).into_any_element(),
         };
@@ -620,6 +626,7 @@ impl Render for SettingsScreen {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
@@ -635,47 +642,6 @@ mod tests {
 
     use super::controls::spaced;
     use super::*;
-
-    #[gpui_kit::test]
-    async fn deciding_on_a_contacts_key_shows_saved(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::init(cx);
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let profile = crate::Profile::scratch(directory.path());
-        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, 0).unwrap();
-        drop(store);
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| SettingsScreen::new(mail, window, cx))
-            })
-        });
-        let (_, screen) = opening.await.expect("open the settings window");
-        let saved_after =
-            |cx: &mut TestAppContext, decide: &dyn Fn(&mut SettingsScreen, &mut Context<SettingsScreen>)| {
-                cx.executor().advance_clock(SAVED_FOR * 2);
-                cx.run_until_parked();
-                let before = cx.update(|cx| screen.read(cx).saved.is_some());
-                screen.update(cx, |screen, cx| decide(screen, cx));
-                (before, cx.update(|cx| screen.read(cx).saved.is_some()))
-            };
-        let accepted = saved_after(cx, &|screen, cx| {
-            screen.set_acceptance("bob@example.org", Acceptance::Accepted, cx);
-        });
-        let used = saved_after(cx, &|screen, cx| {
-            screen.decide_pending_key("bob@example.org", true, cx);
-        });
-        let kept = saved_after(cx, &|screen, cx| {
-            screen.decide_pending_key("bob@example.org", false, cx);
-        });
-        assert_eq!(
-            (accepted, used, kept),
-            ((false, true), (false, true), (false, true))
-        );
-    }
 
     #[test]
     fn a_fingerprint_reads_in_groups_of_four() {
@@ -2725,5 +2691,414 @@ mod tests {
                 (Some(format!("{ADA}, {state}")), Some(advice.into()), false)
             );
         }
+    }
+
+    /// Settings on Encryption, with keys of other people as `prepare` keeps them.
+    async fn on_keys(cx: &mut TestAppContext, prepare: impl FnOnce(&mut mail_store::Store)) -> Opened {
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            prepare(store);
+        })
+        .await;
+        opened.show(Area::Encryption, cx);
+        opened
+    }
+
+    const HUGO: &str = "hugo@example.org";
+
+    /// Has mail of `email` offer a key made now, `secs` after 1970, and answers with it.
+    fn offer(store: &mut mail_store::Store, email: &str, secs: u64) -> PublicKey {
+        let key = mail_pgp::testing::TestKey::new(&[email]).public_key();
+        let sent = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        store
+            .collect_autocrypt_key(email, &key.to_bytes().unwrap(), sent)
+            .unwrap();
+        key
+    }
+
+    /// Hugo's key that the user accepted, and the one his mail offered since.
+    fn a_new_key(store: &mut mail_store::Store) -> [PublicKey; 2] {
+        let old = offer(store, HUGO, 100);
+        let kept = old.to_bytes().unwrap();
+        store.set_acceptance(HUGO, &kept, Acceptance::Accepted).unwrap();
+        [old, offer(store, HUGO, 200)]
+    }
+
+    fn kept(opened: &Opened, email: &str, cx: &mut TestAppContext) -> Option<mail_store::KeptKey> {
+        cx.update(|cx| opened.mail.read(cx).store().public_key(email).unwrap())
+    }
+
+    fn named(name: &str, email: String) -> crate::correspondents::Correspondent {
+        crate::correspondents::Correspondent {
+            name: Some(name.to_owned()),
+            wrote_at: None,
+            key: Some(crate::openpgp::ContactKey {
+                email: email.clone(),
+                fingerprint: Fingerprint("ABCD".repeat(10)),
+                origin: engine::KeyOrigin::Autocrypt,
+                acceptance: Acceptance::Undecided,
+                checked_at: None,
+                pending: None,
+                encrypts: true,
+            }),
+            certificate: None,
+            encrypts: true,
+            email,
+        }
+    }
+
+    /// Settings on Encryption, listing `count` people, each called after a number.
+    async fn on_many(cx: &mut TestAppContext, count: usize) -> Opened {
+        let opened = on_keys(cx, |_| {}).await;
+        let people = (0..count).map(|at| named(&format!("Person {at}"), format!("p{at}@example.org")));
+        let people = people.collect();
+        opened.screen.update(cx, |screen, cx| {
+            screen.people.list(people);
+            cx.notify();
+        });
+        opened.act(cx, |_, _| {});
+        opened
+    }
+
+    /// Which of `count` people have a row drawn.
+    fn drawn(opened: &Opened, count: usize, cx: &mut TestAppContext) -> Vec<usize> {
+        for _ in 0..3 {
+            opened.act(cx, |_, _| {});
+        }
+        (0..count)
+            .filter(|at| opened.find(&format!("person-p{at}@example.org"), cx).is_some())
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    async fn each_person_has_one_row_that_says_how_their_key_stands(cx: &mut TestAppContext) {
+        let ca = Ca::new("Test CA");
+        let certify = |store: &mut mail_store::Store, email: &str| {
+            crate::smime::keep(store, email, ca.issue(email).certificate()).unwrap();
+        };
+        let opened = on_keys(cx, |store| {
+            a_new_key(store);
+            let checked = offer(store, "checked@example.org", 100).to_bytes().unwrap();
+            store
+                .set_acceptance("checked@example.org", &checked, Acceptance::Verified)
+                .unwrap();
+            offer(store, "open@example.org", 100);
+            certify(store, "certified@example.org");
+            offer(store, "both@example.org", 100);
+            certify(store, "both@example.org");
+        })
+        .await;
+        for (who, state) in [
+            ("hugo", "Sent a new key"),
+            ("checked", "Checked"),
+            ("open", "Not checked"),
+            ("certified", "Certificate"),
+            ("both", "Not checked, certificate"),
+        ] {
+            let email = format!("{who}@example.org");
+            assert_eq!(
+                opened.says(&format!("person-{email}"), cx),
+                Some(format!("{email}, {state}"))
+            );
+        }
+        opened.click("person-both@example.org", cx);
+        assert!(opened.find("kept-key", cx).is_some());
+        assert!(opened.find("contact-certificate", cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    async fn six_people_show_until_show_all_and_only_rows_in_view_are_drawn(cx: &mut TestAppContext) {
+        const PEOPLE: usize = 2_000;
+        let opened = on_many(cx, PEOPLE).await;
+        cx.simulate_window_resize(opened.window, crate::theme::window_size());
+        assert_eq!(drawn(&opened, PEOPLE, cx), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            opened.says("show-all-keys", cx).as_deref(),
+            Some("Show all 2,000")
+        );
+        opened.click("show-all-keys", cx);
+        let at_first = drawn(&opened, PEOPLE, cx);
+        let scroll_to = |down: f32, cx: &mut TestAppContext| {
+            opened.act(cx, |window, cx| {
+                opened.screen.update(cx, |screen, cx| {
+                    screen.scroll.set_offset(gpui_kit::point(Pixels::ZERO, -px(down)));
+                    cx.notify();
+                });
+                window.refresh();
+            });
+            drawn(&opened, PEOPLE, cx)
+        };
+        let middle = scroll_to(57_000., cx);
+        let end = scroll_to(1_000_000., cx);
+        for (what, rows) in [("at first", &at_first), ("middle", &middle), ("end", &end)] {
+            assert!((1..60).contains(&rows.len()), "{what}: {} rows", rows.len());
+        }
+        assert_eq!(at_first.first(), Some(&0));
+        assert!(middle[0] > 900 && middle[0] < 1_100, "{middle:?}");
+        assert_eq!(end.last(), Some(&(PEOPLE - 1)));
+        assert!(opened.find("show-all-keys", cx).is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn tab_brings_the_next_person_into_view(cx: &mut TestAppContext) {
+        const PEOPLE: usize = 100;
+        let opened = on_many(cx, PEOPLE).await;
+        cx.simulate_window_resize(opened.window, crate::theme::window_size());
+        opened.click("show-all-keys", cx);
+        for _ in 0..40 {
+            opened.press("tab", cx);
+            opened.act(cx, |_, _| {});
+        }
+        let view = opened.find("settings-view/Encryption", cx).unwrap().bounds();
+        let focused = (0..PEOPLE).find_map(|at| {
+            let row = opened.find(&format!("person-p{at}@example.org"), cx)?;
+            (row.focused() == Some(true)).then(|| (at, row.bounds()))
+        });
+        let (at, row) = focused.expect("a person has the focus");
+        assert!(at > 20, "{at}");
+        assert!(
+            row.top() >= view.top() && row.bottom() <= view.bottom(),
+            "{row:?} in {view:?}"
+        );
+
+        let closed = Rc::new(Cell::new(false));
+        let seen = closed.clone();
+        cx.update(|cx| {
+            cx.subscribe(&opened.screen, move |_, event, _| {
+                seen.set(*event == SettingsEvent::Close);
+            })
+            .detach();
+        });
+        opened.screen.update(cx, |screen, cx| {
+            screen.scroll.set_offset(gpui_kit::Point::default());
+            cx.notify();
+        });
+        assert!(!drawn(&opened, PEOPLE, cx).contains(&at));
+        opened.press("escape", cx);
+        assert!(closed.get(), "the keys still work once that row is out of view");
+    }
+
+    #[gpui_kit::test]
+    async fn other_peoples_keys_are_read_off_the_ui_thread(cx: &mut TestAppContext) {
+        let opened = on_keys(cx, |store| {
+            offer(store, HUGO, 100);
+        })
+        .await;
+        let reading = opened.screen.update(cx, |screen, cx| {
+            screen.people.list(Vec::new());
+            screen.reload_keys(cx);
+            (screen.checking(cx), screen.people.count())
+        });
+        opened.act(cx, |_, _| {});
+        let read = opened
+            .screen
+            .update(cx, |screen, cx| (screen.checking(cx), screen.people.count()));
+        assert_eq!((reading, read), ((true, 0), (false, 1)));
+    }
+
+    #[gpui_kit::test]
+    async fn find_matches_names_and_addresses_offers_a_lookup_and_escape_clears_it(cx: &mut TestAppContext) {
+        let opened = on_many(cx, 12).await;
+        let closed = Rc::new(Cell::new(0));
+        let counted = closed.clone();
+        cx.update(|cx| {
+            cx.subscribe(&opened.screen, move |_, event, _| {
+                counted.set(counted.get() + usize::from(*event == SettingsEvent::Close));
+            })
+            .detach();
+        });
+        let mut found = Vec::new();
+        for typed in ["PERSON 1", "p11@EXAMPLE", "nobody"] {
+            opened.click("find-key-address", cx);
+            opened.input(typed, cx);
+            let lacks = opened.says("no-key-for", cx);
+            assert_eq!(opened.find("find-key", cx).is_some(), lacks.is_some());
+            found.push((drawn(&opened, 12, cx), lacks));
+            opened.press("escape", cx);
+        }
+        assert_eq!(
+            found,
+            [
+                (vec![1, 10, 11], None),
+                (vec![11], None),
+                (vec![], Some("No key for “nobody”".to_owned())),
+            ]
+        );
+        assert_eq!(drawn(&opened, 12, cx), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(closed.get(), 0, "Esc only clears the field");
+        opened.press("escape", cx);
+        assert_eq!(closed.get(), 1, "a second Esc leaves");
+
+        opened.click("find-key-address", cx);
+        opened.input("p1@example.or", cx);
+        assert!(opened.find("no-key-for", cx).is_some(), "an address no one has");
+        cx.executor().allow_parking();
+        opened.click("find-key", cx);
+        if let Some(finding) = opened.screen.update(cx, |screen, _| screen.finding.take()) {
+            finding.await;
+        }
+        opened.act(cx, |_, _| {});
+        let note = opened.says("keys-note", cx).expect("what came of it");
+        assert!(note.contains("p1@example.or"), "{note}");
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_key_stands_beside_the_old_one_and_only_it_matches_takes_it(cx: &mut TestAppContext) {
+        let mut keys = None;
+        let opened = on_keys(cx, |store| keys = Some(a_new_key(store))).await;
+        let [old, new] = keys.unwrap();
+        opened.click(&format!("person-{HUGO}"), cx);
+        let bounds = |id: &str, cx: &mut TestAppContext| opened.find(id, cx).expect("it shows").bounds();
+        let (kept_card, new_card) = (bounds("kept-key", cx), bounds("new-key", cx));
+        assert_eq!(kept_card.top(), new_card.top());
+        assert!(kept_card.right() <= new_card.left());
+        let says = |name: &str, key: &PublicKey| {
+            Some(format!("{name}. Fingerprint {}", spaced(&key.fingerprint().0)))
+        };
+        assert_eq!(
+            (
+                opened.says("kept-key-fingerprint", cx),
+                opened.says("new-key-fingerprint", cx)
+            ),
+            (says("Old key", &old), says("New key", &new))
+        );
+
+        let kept_key = |cx: &mut TestAppContext| {
+            let kept = kept(&opened, HUGO, cx).unwrap();
+            let is_old = kept.key == old.to_bytes().unwrap();
+            (is_old, kept.acceptance, kept.pending.is_some())
+        };
+        for offers in ["key-menu", "remove-key", "verified", "accepted", "rejected"] {
+            let button = opened.find(&format!("{offers}-{HUGO}"), cx);
+            assert!(button.is_none(), "{offers} before the new key is compared");
+        }
+        assert_eq!(kept_key(cx), (true, Acceptance::Accepted, true));
+        opened.click(&format!("use-pending-key-{HUGO}"), cx);
+        assert_eq!(kept_key(cx), (false, Acceptance::Verified, false));
+        assert!(opened.find("settings-saved", cx).is_some());
+        assert!(opened.find("new-key", cx).is_none());
+        opened.click(&format!("key-menu-{HUGO}"), cx);
+        assert!(opened.find(&format!("remove-key-{HUGO}"), cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    async fn keep_the_old_one_drops_the_new_key(cx: &mut TestAppContext) {
+        let mut keys = None;
+        let opened = on_keys(cx, |store| keys = Some(a_new_key(store))).await;
+        let [old, _] = keys.unwrap();
+        opened.click(&format!("person-{HUGO}"), cx);
+        opened.click(&format!("dismiss-pending-key-{HUGO}"), cx);
+        let kept = kept(&opened, HUGO, cx).unwrap();
+        assert_eq!(
+            (kept.key, kept.acceptance, kept.pending),
+            (old.to_bytes().unwrap(), Acceptance::Accepted, None)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_decision_on_a_new_key_pressed_twice_is_saved_once(cx: &mut TestAppContext) {
+        for decision in ["use-pending-key", "dismiss-pending-key"] {
+            let opened = on_keys(cx, |store| {
+                a_new_key(store);
+            })
+            .await;
+            let button = SharedString::from(format!("{decision}-{HUGO}"));
+            opened.click(&format!("person-{HUGO}"), cx);
+            opened.act(cx, |window, cx| {
+                window.click(button.clone(), cx);
+                let pressed = window.find(button.clone());
+                assert_eq!(
+                    pressed.disabled(),
+                    Some(true),
+                    "{decision}: the keys are read again"
+                );
+                window.click(button, cx);
+            });
+            assert_eq!(kept(&opened, HUGO, cx).unwrap().pending, None);
+            assert_eq!(opened.says(&format!("failed/person-{HUGO}"), cx), None);
+            assert!(opened.find("settings-saved", cx).is_some());
+            let checks = opened.find(&format!("verified-{HUGO}"), cx);
+            assert_ne!(checks.and_then(|button| button.disabled()), Some(true));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_offered_while_the_row_was_open_is_not_taken_for_the_one_compared(cx: &mut TestAppContext) {
+        let opened = on_keys(cx, |store| {
+            a_new_key(store);
+        })
+        .await;
+        opened.click(&format!("person-{HUGO}"), cx);
+        opened
+            .mail
+            .update(cx, |mail, _| offer(mail.store_mut(), HUGO, 300));
+        opened.click(&format!("use-pending-key-{HUGO}"), cx);
+        assert_eq!(kept(&opened, HUGO, cx).unwrap().acceptance, Acceptance::Accepted);
+        assert_eq!(
+            opened.says(&format!("failed/person-{HUGO}"), cx).as_deref(),
+            Some("Not saved: their mail has offered another key since. Compare it again.")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn checked_is_offered_beside_the_fingerprint_and_shows_its_date(cx: &mut TestAppContext) {
+        let opened = on_keys(cx, |store| {
+            offer(store, HUGO, 100);
+        })
+        .await;
+        let check = format!("verified-{HUGO}");
+        assert!(opened.find(&check, cx).is_none(), "not on the closed row");
+        opened.reach(&format!("person-{HUGO}"), "enter", cx);
+        assert!(opened.find("kept-key-fingerprint", cx).is_some());
+        opened.reach(&check, "enter", cx);
+        let now = SystemTime::now();
+        let today = crate::format::date(now, now, &jiff::tz::TimeZone::system());
+        assert_eq!(
+            (
+                opened.says(&format!("person-{HUGO}"), cx),
+                opened.says("contact-key-advice", cx),
+                opened.find(&check, cx).is_some(),
+                opened.find("settings-saved", cx).is_some(),
+            ),
+            (
+                Some(format!("{HUGO}, Checked")),
+                Some(format!("Checked on {today}.")),
+                false,
+                true
+            )
+        );
+        opened.click(&format!("key-menu-{HUGO}"), cx);
+        opened.click(&format!("rejected-{HUGO}"), cx);
+        assert_eq!(kept(&opened, HUGO, cx).unwrap().acceptance, Acceptance::Rejected);
+        opened.click(&format!("accepted-{HUGO}"), cx);
+        assert_eq!(kept(&opened, HUGO, cx).unwrap().acceptance, Acceptance::Accepted);
+    }
+
+    #[gpui_kit::test]
+    async fn a_contacts_key_is_imported_from_the_list(cx: &mut TestAppContext) {
+        let opened = on_keys(cx, |_| {}).await;
+        opened.click("import-key", cx);
+        let key = mail_pgp::testing::TestKey::new(&[HUGO]).public_key();
+        opened.input(&key.to_armored().unwrap(), cx);
+        opened.click("finish-import", cx);
+        assert_eq!(
+            (
+                opened.says("keys-note", cx),
+                opened.says(&format!("person-{HUGO}"), cx)
+            ),
+            (
+                Some(format!("Imported the key for {HUGO}.")),
+                Some(format!("{HUGO}, Checked"))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn without_keys_the_list_says_how_merle_gets_one(cx: &mut TestAppContext) {
+        let opened = on_keys(cx, |_| {}).await;
+        assert_eq!(
+            opened.says("no-keys", cx).as_deref(),
+            Some("None yet. Merle keeps a key when mail offers one, or find one by address.")
+        );
     }
 }

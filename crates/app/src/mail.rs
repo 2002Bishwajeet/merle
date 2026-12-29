@@ -38,10 +38,11 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
+use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
 use crate::memory;
-use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
+use crate::openpgp::{self, KeyStatus, Keys, Readable};
 use crate::photo::{self, Photo};
 use crate::profile::Profile;
 use crate::reasons::{self, Said, said};
@@ -778,14 +779,17 @@ impl Mail {
         openpgp::own_keys(&self.store)
     }
 
-    /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
-    /// sender that offered a key, each read and checked, so they load off the UI thread on a store
+    /// The user's S/MIME certificates, and everyone whose key or certificate is kept. There is one for
+    /// every sender that offered it, each read and checked, so they load off the UI thread on a store
     /// connection of their own.
-    pub fn contact_keys(&self, cx: &App) -> Task<Result<Vec<ContactKey>, String>> {
+    pub(crate) fn kept_keys(&self, cx: &App) -> Task<Result<KeptKeys, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(said)?;
-            openpgp::contact_keys(&store)
+            let mut store = Store::open(&database, &key).map_err(said)?;
+            Ok(KeptKeys {
+                own: smime::own_certificates(&store)?,
+                others: correspondents(&mut store)?,
+            })
         })
     }
 
@@ -833,7 +837,7 @@ impl Mail {
         cx.background_spawn(async move { finding.await.is_ok() })
     }
 
-    /// Looks up `email`'s key online now, as Settings' Find key asks: whatever the setting and
+    /// Looks up `email`'s key online now, as Settings' `Look for a key` asks: whatever the setting and
     /// however recently it was looked up. Says what came of it.
     pub fn find_key(&self, email: String, cx: &App) -> Task<Result<String, String>> {
         self.on_key_thread(cx, move |store, client| openpgp::find_key(store, client, &email))
@@ -863,19 +867,28 @@ impl Mail {
         })
     }
 
-    /// Records what the user decided about the key kept for `email`.
-    pub fn set_acceptance(&mut self, email: &str, acceptance: Acceptance) -> Result<(), String> {
-        self.store.set_acceptance(email, acceptance).map_err(said)
+    /// [`openpgp::set_acceptance`].
+    pub fn set_acceptance(
+        &mut self,
+        email: &str,
+        shown: &Fingerprint,
+        acceptance: Acceptance,
+    ) -> Result<(), String> {
+        openpgp::set_acceptance(&mut self.store, email, shown, acceptance)
     }
 
-    /// Uses the key pending for `email` in place of the one kept, or drops it, as the user chose.
-    pub fn decide_pending_key(&mut self, email: &str, use_it: bool) -> Result<(), String> {
-        let decided = if use_it {
-            self.store.use_pending_key(email)
-        } else {
-            self.store.dismiss_pending_key(email)
-        };
-        decided.map_err(said)
+    /// [`openpgp::decide_pending_key`].
+    pub fn decide_pending_key(
+        &mut self,
+        email: &str,
+        shown: &Fingerprint,
+        use_it: bool,
+    ) -> Result<(), String> {
+        openpgp::decide_pending_key(&mut self.store, email, shown, use_it)
+    }
+
+    pub fn remove_contact_key(&mut self, email: &str) -> Result<(), String> {
+        self.store.remove_public_key(email).map_err(said)
     }
 
     /// When the last backup of the secret key with `fingerprint` was written.
@@ -1013,17 +1026,6 @@ impl Mail {
         cx.emit(MailEvent::Changed);
         cx.notify();
         self.give_memory_back_soon(cx);
-    }
-
-    /// The user's S/MIME certificates and their correspondents'. One is kept for every sender
-    /// whose signed mail checks out, so they load off the UI thread on a store connection of
-    /// their own.
-    pub fn smime_certificates(&self, cx: &App) -> Task<Result<smime::Certificates, String>> {
-        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
-        cx.background_spawn(async move {
-            let store = Store::open(&database, &key).map_err(said)?;
-            smime::listed(&store)
-        })
     }
 
     /// Imports the PKCS#12 file at `path`, keeping its private key in the store without its

@@ -1,4 +1,5 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, MailboxRole, holds_junk, is_automated};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -17,6 +18,15 @@ const SENT_WEIGHT: f64 = 2.0;
 const SUGGEST: &str = "SELECT name, address FROM contacts
      WHERE words GLOB ?1 AND (sent_count > 0 OR bulk IS NOT 1)
      ORDER BY sent_count > 0 DESC, rank DESC, address LIMIT ?2";
+
+/// Someone the user has mailed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contact {
+    /// The name on the last mail that gave one.
+    pub name: Option<String>,
+    /// The date of the last mail from them; `None` if they never wrote, or it isn't known.
+    pub wrote_at: Option<SystemTime>,
+}
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -61,6 +71,22 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Who `email` is, if it is a contact.
+    pub fn contact(&self, email: &str) -> Result<Option<Contact>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT name, wrote_at FROM contacts WHERE address = ?1")?
+            .query_row([email.trim().to_lowercase()], |row| {
+                Ok(Contact {
+                    name: row.get(0)?,
+                    wrote_at: row
+                        .get::<_, Option<u64>>(1)?
+                        .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
+                })
+            })
+            .optional()?)
     }
 
     /// Stops suggesting `email`. Mail synced later doesn't bring it back; sending to it does.
@@ -136,7 +162,7 @@ pub(crate) fn backfill(tx: &Transaction) -> Result<()> {
             subject: row.get(3)?,
             date: row
                 .get::<_, Option<u64>>(4)?
-                .map(|secs| UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+                .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
             message_id: row.get(5)?,
             ..Envelope::default()
         };
@@ -148,6 +174,44 @@ pub(crate) fn backfill(tx: &Transaction) -> Result<()> {
         "UPDATE contacts SET bulk = NULL WHERE bulk = 0 AND sent_count = 0",
         [],
     )?;
+    Ok(())
+}
+
+/// Fills in when each contact last wrote, for a store from before that was kept. For those the user also
+/// wrote to it comes from the stored mail, and stays unknown when none of theirs is left.
+pub(crate) fn backfill_wrote_at(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "UPDATE contacts SET wrote_at = last_seen WHERE sent_count = 0",
+        [],
+    )?;
+    let mut last_mail: HashMap<String, Option<u64>> = tx
+        .prepare("SELECT address FROM contacts WHERE sent_count > 0 AND received_count > 0")?
+        .query_map([], |row| Ok((row.get(0)?, None)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if last_mail.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = tx.prepare(&format!(
+        "SELECT m.sender, min(coalesce(m.date, 0), ?1), {PURPOSE}, b.name
+         FROM messages m {FIRST_COPY} JOIN mailboxes b ON b.id = c.mailbox_id"
+    ))?;
+    let mut rows = stmt.query([unix_seconds(SystemTime::now())])?;
+    while let Some(row) = rows.next()? {
+        let role = row.get::<_, Option<String>>(2)?;
+        if holds_junk(&row.get::<_, String>(3)?, role.as_deref().and_then(parse_role)) {
+            continue;
+        }
+        let date: u64 = row.get(1)?;
+        for sender in decode_addresses(&row.get::<_, String>(0)?) {
+            if let Some(last) = last_mail.get_mut(&sender.email.trim().to_lowercase()) {
+                *last = (*last).max(Some(date));
+            }
+        }
+    }
+    let mut update = tx.prepare("UPDATE contacts SET wrote_at = ?2 WHERE address = ?1")?;
+    for (address, last) in last_mail {
+        update.execute(params![address, last])?;
+    }
     Ok(())
 }
 
@@ -242,7 +306,7 @@ fn first_count(
 }
 
 fn distinct<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Vec<&'a Address> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     addresses
         .into_iter()
         .filter(|a| seen.insert(a.email.trim().to_lowercase()))
@@ -288,9 +352,9 @@ fn record(
     let name = address.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let words = format!(" {} {email}", name.map_or_default(str::to_lowercase));
     let at = unix_seconds(at.min(SystemTime::now()));
-    let (sent, received, weight) = match direction {
-        Direction::Sent => (1, 0, SENT_WEIGHT),
-        Direction::Received => (0, 1, 1.0),
+    let (sent, received, wrote_at, weight) = match direction {
+        Direction::Sent => (1, 0, None, SENT_WEIGHT),
+        Direction::Received => (0, 1, Some(at), 1.0),
     };
     let sighting = at as f64 / HALF_LIFE_SECS + weight.log2();
     let earlier: Option<f64> = tx
@@ -298,8 +362,9 @@ fn record(
         .query_row([&email], |row| row.get(0))
         .optional()?;
     tx.prepare_cached(
-        "INSERT INTO contacts (address, name, words, last_seen, sent_count, received_count, bulk, rank)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO contacts (address, name, words, last_seen, sent_count, received_count, bulk, rank,
+             wrote_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (address) DO UPDATE SET
              name = IIF(?2 IS NOT NULL AND (name IS NULL OR ?4 >= last_seen), ?2, name),
              words = IIF(?2 IS NOT NULL AND (name IS NULL OR ?4 >= last_seen), ?3, words),
@@ -307,7 +372,8 @@ fn record(
              sent_count = sent_count + ?5,
              received_count = received_count + ?6,
              bulk = coalesce(min(bulk, ?7), ?7),
-             rank = ?8",
+             rank = ?8,
+             wrote_at = coalesce(max(wrote_at, ?9), wrote_at, ?9)",
     )?
     .execute(params![
         email,
@@ -317,7 +383,8 @@ fn record(
         sent,
         received,
         bulk,
-        earlier.map_or(sighting, |earlier| rank(earlier, sighting))
+        earlier.map_or(sighting, |earlier| rank(earlier, sighting)),
+        wrote_at
     ])?;
     Ok(())
 }
@@ -337,8 +404,6 @@ fn rank(earlier: f64, sighting: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use engine::{
         Account, AccountId, Flags, Identities, Identity, Mailbox, MailboxId, MessageSummary, Protocol,
         TlsMode, Uid,
@@ -492,6 +557,37 @@ mod tests {
         for prefix in ["vela", "example.com", "", "*", "a?a", "a*", "[a-z]"] {
             assert!(store.suggest(prefix, 5).unwrap().is_empty(), "{prefix}");
         }
+    }
+
+    #[test]
+    fn a_contact_says_who_they_are_and_when_they_wrote() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let inbox = mailbox(&mut store, "INBOX", Some(MailboxRole::Inbox));
+        let me = person("", "me@example.com");
+        let mail = [
+            message(1, person("Sam", "Sam@example.com"), vec![me.clone()], 100),
+            message(2, person("Sam Old", "sam@example.com"), vec![me], 50),
+        ];
+        store.add_messages(inbox, &mail).unwrap();
+        store
+            .record_sent(
+                "1",
+                &[person("Ada", "ada@example.com"), person("Sam", "sam@example.com")],
+                at(900),
+            )
+            .unwrap();
+        let contact = |name: &str, wrote_at| {
+            Some(Contact {
+                name: Some(name.to_owned()),
+                wrote_at,
+            })
+        };
+        assert_eq!(
+            ["SAM@example.com", "ada@example.com", "no@example.com"]
+                .map(|email| store.contact(email).unwrap()),
+            [contact("Sam", Some(at(100))), contact("Ada", None), None]
+        );
     }
 
     #[test]
