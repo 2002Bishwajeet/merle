@@ -163,14 +163,16 @@ async fn an_agent_reads_encrypted_mail_once_its_key_is_imported_and_the_switch_i
     let encrypted = stored(&home.store(), alice().id, "INBOX").pop().unwrap().id;
 
     let agent = mcp::join(address, token, ()).await;
-    let read = async || {
+    let is_read = async || {
         let read = mcp::call(&agent, "read_message", json!({ "id": encrypted.0 })).await;
         assert!(!mcp::failed(&read), "{}", mcp::text(&read));
         let read = mcp::unfenced(&read);
         let shown = read["body"].as_str().unwrap().contains(&text);
-        (read["encryption"].as_str().unwrap().to_owned(), shown)
+        let encryption = if shown { "decrypted" } else { "not_decrypted" };
+        assert_eq!(read["encryption"], encryption);
+        shown
     };
-    let mut seen = vec![read().await];
+    let mut seen = vec![is_read().await];
     let removing = format!("pgp remove {}", key.fingerprint);
     for (line, input) in [
         ("pgp import -", format!("{}correct horse", key.armored)),
@@ -181,22 +183,9 @@ async fn an_agent_reads_encrypted_mail_once_its_key_is_imported_and_the_switch_i
     ] {
         let words: Vec<&str> = line.split(' ').collect();
         run(&mut home.asked(&words), &input).printed();
-        seen.push(read().await);
+        seen.push(is_read().await);
     }
-    let placeholder = ("not_decrypted".to_owned(), false);
-    let readable = ("decrypted".to_owned(), true);
-    assert_eq!(
-        seen,
-        [
-            &placeholder,
-            &placeholder,
-            &readable,
-            &placeholder,
-            &readable,
-            &placeholder
-        ]
-        .map(Clone::clone)
-    );
+    assert_eq!(seen, [false, false, true, false, true, false]);
     server.stop("TERM").cleanly();
 }
 

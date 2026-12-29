@@ -598,7 +598,10 @@ fn a_key_with_a_passphrase_is_asked_for_it_and_kept_sealed() {
         printed.starts_with(&format!("{}\t{}\t", key.fingerprint, alice().username)),
         "{printed}"
     );
-    assert_eq!(home.store().secret_keys().unwrap(), [key.secret.clone()]);
+    assert_eq!(
+        home.store().secret_keys().unwrap(),
+        std::slice::from_ref(&key.secret)
+    );
     for entry in fs::read_dir(&home.profile).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {
