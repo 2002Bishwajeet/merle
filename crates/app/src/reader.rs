@@ -967,13 +967,6 @@ impl Reader {
         self.remote
     }
 
-    /// The shown message's trust, and whether its body has remote content.
-    #[cfg(test)]
-    pub(crate) fn trust_and_remote_content(&self) -> (Option<&Trust>, bool) {
-        let trust = self.message.as_ref().and_then(|message| message.trust.as_ref());
-        (trust, self.has_remote_content())
-    }
-
     /// Whether the body on screen is a Blitz page, as opposed to Markdown or nothing yet.
     pub fn shows_page(&self) -> bool {
         self.page.is_some() && self.view == BodyView::Original && self.failure.is_none()
@@ -3351,6 +3344,14 @@ pub(crate) mod tests {
             .map(|n| format!(r#"<img src="remote:{n}" width="4" height="4">"#))
             .collect();
         html(uid, &images, (0..count).map(|n| format!("{url}?{n}")).collect())
+    }
+
+    impl Reader {
+        /// The shown message's trust, and whether its body has remote content.
+        pub(crate) fn trust_and_remote_content(&self) -> (Option<&Trust>, bool) {
+            let trust = self.message.as_ref().and_then(|message| message.trust.as_ref());
+            (trust, self.has_remote_content())
+        }
     }
 
     pub(crate) fn missing_image_server() -> (String, Arc<AtomicUsize>) {
