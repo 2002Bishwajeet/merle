@@ -1,5 +1,7 @@
 //! What the junk filter learned (#164), and the mail it has yet to judge.
 
+use std::collections::{HashMap, HashSet};
+
 use engine::{
     AccountId, Action, Envelope, JUNK_ABOVE, JunkStore, Learned, MailKey, MailboxId, MessageId, Messages,
     NOT_JUNK, Uid, UidValidity, header_fields, holds_junk, junk_score, junk_tokens, server_verdict,
@@ -11,7 +13,8 @@ use crate::messages::{PURPOSE, flags_from, in_junk, inflated_body, load, non_zer
 use crate::outbox::queue_in;
 use crate::{Error, Result, Store};
 
-/// Past this many words an account forgets those it saw least: at about 40 bytes each, 2 MB.
+/// Past this many words an account forgets those it saw least: at about 40 bytes each, 2 MB. For the
+/// categories, a word counts once in each tab.
 const MAX_TOKENS: usize = 50_000;
 /// The word that counts messages rather than a word in them.
 pub(crate) const MESSAGES: &str = "";
@@ -26,6 +29,9 @@ pub(crate) struct Lessons {
     /// Whether to learn from messages with a mark, or only to keep the mark.
     pub(crate) learns: fn(&Connection, &str) -> Result<bool>,
     pub(crate) tokens: fn(&Envelope, &str) -> Vec<String>,
+    /// How many of the messages last given each mark to remember, all if `None`. Then `marks` numbers
+    /// them by `lesson`, which one it forgot or passed over for newer ones keeps, without `tokens`.
+    pub(crate) newest: Option<usize>,
 }
 
 /// Counts in how many messages each word was seen.
@@ -33,7 +39,7 @@ pub(crate) struct Lessons {
 pub(crate) enum Counter {
     /// A column of `junk_tokens`.
     Column(&'static str),
-    /// The rows of `category_words` of a tab of the user's own.
+    /// The rows of `category_words` of a tab, by its [id](crate::tabs::id).
     Tab(u32),
 }
 
@@ -42,6 +48,7 @@ const JUNK_LESSONS: Lessons = Lessons {
     counter: |mark| Some(Counter::Column(if mark == "1" { "junk" } else { "good" })),
     learns: |_, _| Ok(true),
     tokens: junk_tokens,
+    newest: None,
 };
 
 impl JunkStore for Store {
@@ -306,27 +313,134 @@ impl Lessons {
     /// Learns from the marks on messages of `account` noted since it last did.
     pub(crate) fn learn(&self, store: &mut Store, account: AccountId) -> Result<()> {
         // CROSS JOIN keeps the marks outermost, so this costs those pending and not the account's mail.
-        let pending: Vec<u64> = store
+        let pending: Vec<(u64, Option<String>, Option<String>)> = store
             .conn
             .prepare_cached(&format!(
-                "SELECT k.message_id FROM {} k CROSS JOIN messages m ON m.id = k.message_id
-                 WHERE k.marked IS NOT k.learned AND m.account_id = ?1",
+                "SELECT k.message_id, CAST(k.marked AS TEXT), CAST(k.learned AS TEXT) FROM {} k
+                 CROSS JOIN messages m ON m.id = k.message_id
+                 WHERE k.marked IS NOT k.learned AND m.account_id = ?1 ORDER BY k.message_id DESC",
                 self.marks
             ))?
-            .query_map([account.0], |row| row.get(0))?
+            .query_map([account.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for message in pending {
+        let mut marked_so: HashMap<String, usize> = HashMap::new();
+        let mut unmarked: HashSet<String> = HashSet::new();
+        for (message, mark, was) in pending {
+            unmarked.extend(was);
+            let teaches = mark.is_some_and(|mark| {
+                let as_many = marked_so.entry(mark).or_default();
+                *as_many += 1;
+                self.newest.is_none_or(|newest| *as_many <= newest)
+            });
+            let words = teaches
+                .then(|| self.words_of(&store.conn, MessageId(message)))
+                .transpose()?;
+            let tx = store.write()?;
+            self.learn_from(&tx, account, message, words.as_deref())?;
+            if teaches {
+                self.forget_older(&tx, account, message)?;
+                forget_rare(&tx, account, MAX_TOKENS)?;
+            }
+            tx.commit()?;
+        }
+        for mark in unmarked {
+            self.learn_again(store, account, &mark)?;
+        }
+        Ok(())
+    }
+
+    /// Fills the room that lessons taken back left in `mark`, from the last messages forgotten that
+    /// still have it.
+    fn learn_again(&self, store: &mut Store, account: AccountId, mark: &str) -> Result<()> {
+        let (Some(newest), Some(counter)) = (self.newest, (self.counter)(mark)) else {
+            return Ok(());
+        };
+        let marks = self.marks;
+        let of_mark = format!(
+            "FROM {marks} k CROSS JOIN messages m ON m.id = k.message_id WHERE k.learned = ?1 AND m.account_id = ?2"
+        );
+        let forgotten: Vec<u64> = store
+            .conn
+            .prepare_cached(&format!(
+                "SELECT k.message_id {of_mark} AND k.marked = ?1 AND k.tokens = '' AND k.lesson IS NOT NULL
+                 ORDER BY k.lesson DESC, k.message_id DESC
+                 LIMIT max(0, ?3 - (SELECT count(*) {of_mark} AND k.tokens != ''))"
+            ))?
+            .query_map(params![mark, account.0, newest], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for message in forgotten {
+            if !(self.learns)(&store.conn, mark)? {
+                break;
+            }
             let words = self.words_of(&store.conn, MessageId(message))?;
             let tx = store.write()?;
-            self.learn_from(&tx, account, message, &words)?;
-            forget_rare(&tx, account, MAX_TOKENS)?;
+            let still_forgotten = tx.execute(
+                &format!(
+                    "UPDATE {marks} SET tokens = ?3
+                     WHERE message_id = ?1 AND marked = ?2 AND learned = ?2 AND tokens = '' AND ?3 != ''"
+                ),
+                params![message, mark, words.join("\n")],
+            )?;
+            if still_forgotten > 0 {
+                count(&tx, account, counter, words.iter().map(String::as_str))?;
+                forget_rare(&tx, account, MAX_TOKENS)?;
+            }
             tx.commit()?;
         }
         Ok(())
     }
 
-    /// Counts the `words` of `message` as it is marked now, and no longer as it was learned before.
-    fn learn_from(&self, tx: &Transaction, account: AccountId, message: u64, words: &[String]) -> Result<()> {
+    /// Makes `message` the last lesson of its mark, and takes back those before the `newest`.
+    fn forget_older(&self, tx: &Transaction, account: AccountId, message: u64) -> Result<()> {
+        let Some(newest) = self.newest else {
+            return Ok(());
+        };
+        let marks = self.marks;
+        let learned: Option<String> = tx
+            .prepare_cached(&format!(
+                "UPDATE {marks} SET lesson = 1 + coalesce(
+                     (SELECT max(lesson) FROM {marks} k WHERE k.learned = {marks}.learned AND k.tokens != ''), 0)
+                 WHERE message_id = ?1 AND tokens != '' RETURNING learned"
+            ))?
+            .query_row([message], |row| row.get(0))
+            .optional()?;
+        let Some((mark, counter)) = learned.and_then(|mark| (self.counter)(&mark).map(|to| (mark, to)))
+        else {
+            return Ok(());
+        };
+        let older: Vec<(u64, Option<String>, String, i64)> = tx
+            .prepare_cached(&format!(
+                "SELECT k.message_id, k.marked, k.tokens, coalesce(k.lesson, 0)
+                 FROM {marks} k CROSS JOIN messages m ON m.id = k.message_id
+                 WHERE k.learned = ?1 AND k.tokens != '' AND m.account_id = ?2
+                 ORDER BY k.lesson DESC LIMIT -1 OFFSET ?3"
+            ))?
+            .query_map(params![mark, account.0, newest], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (message, marked, tokens, lesson) in older {
+            uncount(tx, account, counter, tokens.lines())?;
+            // An UPDATE to a shorter row never merges pages, so the file would keep the room of the words.
+            tx.prepare_cached(&format!("DELETE FROM {marks} WHERE message_id = ?1"))?
+                .execute([message])?;
+            tx.prepare_cached(&format!(
+                "INSERT INTO {marks} (message_id, marked, learned, lesson) VALUES (?1, ?2, ?3, ?4)"
+            ))?
+            .execute(params![message, marked, mark, lesson])?;
+        }
+        Ok(())
+    }
+
+    /// Counts the `words` of `message`, if it is to teach any, as it is marked now, and no longer as it
+    /// was learned before.
+    fn learn_from(
+        &self,
+        tx: &Transaction,
+        account: AccountId,
+        message: u64,
+        words: Option<&[String]>,
+    ) -> Result<()> {
         let marks = self.marks;
         let mark: Option<(Option<String>, Option<String>, String)> = tx
             .query_row(
@@ -350,15 +464,21 @@ impl Lessons {
             tx.execute(&format!("DELETE FROM {marks} WHERE message_id = ?1"), [message])?;
             return Ok(());
         };
-        let words = match counter(&marked) {
-            Some(counter) if (self.learns)(tx, &marked)? => {
+        let learns = (self.learns)(tx, &marked)?;
+        let words = match (counter(&marked), words) {
+            (Some(counter), Some(words)) if learns => {
                 count(tx, account, counter, words.iter().map(String::as_str))?;
                 words
             }
             _ => &[],
         };
+        let lesson = match (self.newest, learns) {
+            (None, _) => "",
+            (Some(_), true) => ", lesson = 0",
+            (Some(_), false) => ", lesson = NULL",
+        };
         tx.execute(
-            &format!("UPDATE {marks} SET learned = marked, tokens = ?2 WHERE message_id = ?1"),
+            &format!("UPDATE {marks} SET learned = marked, tokens = ?2{lesson} WHERE message_id = ?1"),
             params![message, words.join("\n")],
         )?;
         Ok(())
@@ -421,15 +541,9 @@ fn count<'a>(
 }
 
 /// Once an account knows over `limit` words, forgets those it saw least until half are left. The
-/// words of the user's own tabs count apart.
+/// words of junk and of the categories count apart.
 fn forget_rare(tx: &Transaction, account: AccountId, limit: usize) -> Result<()> {
-    let counts = [
-        (
-            "junk_tokens",
-            "junk + good + in_primary + in_updates + in_promotions + in_social + in_forums",
-        ),
-        ("category_words", "seen"),
-    ];
+    let counts = [("junk_tokens", "junk + good"), ("category_words", "seen")];
     for (table, count) in counts {
         let known = || -> Result<usize> {
             Ok(tx
@@ -533,6 +647,30 @@ mod tests {
         assert_eq!(
             ["often", "once", MESSAGES].map(|word| learned(&tx, account, word).unwrap().junk),
             [3, 0, 6]
+        );
+
+        for (word, tab) in [
+            ("often", 6),
+            ("often", 6),
+            ("once", 6),
+            ("never again", 6),
+            ("once", 7),
+            ("just now", 7),
+        ] {
+            count(&tx, account, Counter::Tab(tab), [word].into_iter()).unwrap();
+        }
+        forget_rare(&tx, account, 6).unwrap();
+        let left: Vec<(String, u32, u32)> = tx
+            .prepare("SELECT token, tab, seen FROM category_words ORDER BY token, tab")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let messages = String::from(MESSAGES);
+        assert_eq!(
+            left,
+            [(messages.clone(), 6, 4), (messages, 7, 2), ("often".into(), 6, 2)]
         );
     }
 }

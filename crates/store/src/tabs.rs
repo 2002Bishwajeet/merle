@@ -101,6 +101,18 @@ pub(crate) fn learns(conn: &Connection, key: &str) -> Result<Option<bool>> {
         .optional()?)
 }
 
+/// The id of the row of `category` in `category_tabs`, whose first five are the built-in ones.
+pub(crate) fn id(category: Category) -> u32 {
+    match category {
+        Category::Primary => 1,
+        Category::Updates => 2,
+        Category::Promotions => 3,
+        Category::Social => 4,
+        Category::Forums => 5,
+        Category::Own(id) => id,
+    }
+}
+
 pub(crate) fn exists(conn: &Connection, category: Category) -> Result<bool> {
     Ok(learns(conn, &category.key())?.is_some())
 }
@@ -271,6 +283,7 @@ impl Store {
             "DELETE FROM category_marks WHERE marked IS NULL AND learned IS NULL",
             [],
         )?;
+        tx.execute("DELETE FROM category_words WHERE tab = ?1", [id])?;
         tx.execute("DELETE FROM category_tabs WHERE id = ?1", [id])?;
         redo_steps_under_way(&tx)?;
         tx.commit()?;
