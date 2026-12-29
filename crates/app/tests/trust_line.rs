@@ -88,10 +88,9 @@ mod pgp {
     }
 
     fn found(store: &mut Store, key: &PublicKey, acceptance: Acceptance) {
-        store
-            .keep_found_key(ANN, &key.to_bytes().unwrap(), KeyOrigin::Wkd)
-            .unwrap();
-        store.set_acceptance(ANN, acceptance).unwrap();
+        let key = key.to_bytes().unwrap();
+        store.keep_found_key(ANN, &key, KeyOrigin::Wkd).unwrap();
+        store.set_acceptance(ANN, &key, acceptance).unwrap();
     }
 
     fn without_autocrypt(raw: &[u8]) -> Vec<u8> {
