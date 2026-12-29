@@ -42,6 +42,7 @@ click seal-continue
 wait-idle 60000
 wait 600
 expect first-sync
+expect first-sync-add-photo
 screenshot first-sync-done-light.png
 progress INBOX 3120 5040
 # The bar eases to the new ratio.

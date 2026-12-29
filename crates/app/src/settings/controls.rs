@@ -179,7 +179,7 @@ pub(crate) fn view_title(title: SharedString, saved: bool, cx: &App) -> Div {
 }
 
 /// What a view says for a while after a control of it saved.
-pub(super) fn saved_stamp(cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn saved_stamp(cx: &App) -> impl IntoElement + use<> {
     done("settings-saved", text!("settings.saved"), cx)
 }
 
@@ -531,7 +531,7 @@ impl RenderOnce for Row {
 
 /// The button a row that opens is, with a focus of its own unless it is given one, 8 px past its
 /// text on both sides.
-fn open_button(
+pub(crate) fn open_button(
     (id, focus): (SharedString, Option<FocusHandle>),
     name: SharedString,
     open: bool,

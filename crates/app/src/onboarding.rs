@@ -27,11 +27,12 @@ use mail_pgp::{PublicKey, own_encryption_key};
 
 use crate::assets::Print;
 use crate::components::{
-    FetchBar, address_lines, first_sync, mark, muted_line, step_button, step_heading, wordmark,
+    FetchBar, address_lines, first_sync, mark, muted_line, photo_offer, step_button, step_heading, wordmark,
 };
 use crate::mail::homebase::HomebaseAccount;
 use crate::mail::{Mail, SyncProgress};
 use crate::openpgp::{holds_secret_key, usable};
+use crate::photo_dialog;
 use crate::settings::{fingerprint, segment};
 use crate::setup::homebase::summary;
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
@@ -1361,6 +1362,19 @@ impl Render for FirstSync {
                         })),
                 ),
             )
+            .children(
+                self.mail
+                    .read(cx)
+                    .accounts()
+                    .iter()
+                    .find(|state| state.account.id == self.account)
+                    .and_then(|state| {
+                        let open = cx.listener(|this, _, window, cx| {
+                            photo_dialog::open(this.mail.clone(), this.account, &this.button, window, cx);
+                        });
+                        photo_offer(state, "first-sync-add-photo", open, cx)
+                    }),
+            )
             .child(
                 h_flex().child(
                     step_button("first-sync-continue", "Open inbox")
@@ -2047,6 +2061,49 @@ mod tests {
                 ),
                 (ThemeMode::Light, Appearance::Light)
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn first_sync_offers_a_photo_and_return_still_opens_the_inbox(cx: &mut TestAppContext) {
+        let opened = open_first_sync(cx).await;
+        let (continued, events) = async_channel::unbounded();
+        cx.update(|cx| {
+            cx.subscribe(&opened.view, move |_, event: &FirstSyncEvent, _| {
+                continued.try_send(*event).ok();
+            })
+            .detach();
+        });
+        let offered = |cx: &mut TestAppContext| {
+            cx.update_window(opened.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("first-sync-add-photo").is_some()
+            })
+            .unwrap()
+        };
+        let first = offered(cx);
+        cx.update_window(opened.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let returned = events.try_recv();
+        opened.click(cx, "first-sync-add-photo");
+        let dialog = cx
+            .update_window(opened.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("photo-circle").is_some()
+            })
+            .unwrap();
+        opened
+            .mail
+            .update(cx, |mail, cx| mail.decline_photo(opened.account, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            (first, returned, dialog, offered(cx)),
+            (true, Ok(FirstSyncEvent::Continue), true, false)
         );
     }
 
