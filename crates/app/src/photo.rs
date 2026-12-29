@@ -35,13 +35,16 @@ const DECODE_BUDGET: u64 = 100 << 20;
 pub(crate) const SENDER_SIDE: u32 = 128;
 /// The longest side a sender's picture is decoded to, whatever its shape.
 const SENDER_MAX: u32 = SENDER_SIDE * 4;
+/// The longest side a sender's picture can have: a few KB can hold far more pixels than are worth reading.
+const SENDER_MAX_SOURCE: u32 = 4096;
 /// The largest picture of a sender decoded, encoded.
 const SENDER_MAX_BYTES: usize = 1 << 20;
 /// What decoding a sender's picture may hold at once by the decoders' own count: whoever sent it chose
 /// it. What they don't count keeps it under 4 MB.
 const SENDER_BUDGET: u64 = 2 << 20;
-/// How many parts a JPEG's colour profile can have: each is numbered in one byte.
-const PROFILE_PARTS: usize = 255;
+/// How many parts of a JPEG can hold its colour profile and metadata: those of a profile are numbered in
+/// one byte.
+const JPEG_PARTS: usize = 255;
 
 /// The photo as GPUI draws it, at its full size, half and a quarter: the renderer skips pixels when
 /// it shrinks an image to less than half.
@@ -128,7 +131,7 @@ impl Picture {
 
     /// The picture `source` holds, at most [`PLACED_SIDE`] on its short side.
     pub(crate) fn decode(source: impl BufRead + Seek) -> Result<Self, String> {
-        let image = decoded(DECODE_BUDGET, source, (PLACED_SIDE, PLACED_MAX))?;
+        let image = decoded(DECODE_BUDGET, MAX_SIDE, source, (PLACED_SIDE, PLACED_MAX))?;
         Ok(Self {
             shown: Photo::of(image.clone()),
             image,
@@ -164,9 +167,10 @@ impl Picture {
 }
 
 /// The picture `source` holds, at most `short_side` pixels on its short side and `longest` on the other,
-/// decoded within `budget` bytes.
+/// decoded within `budget` bytes unless a side is over `max_side`.
 fn decoded(
     budget: u64,
+    max_side: u32,
     mut source: impl BufRead + Seek,
     (short_side, longest): (u32, u32),
 ) -> Result<RgbaImage, String> {
@@ -187,9 +191,9 @@ fn decoded(
     };
     let (width, height) = size.ok_or(NOT_A_PICTURE)?;
     let (short, long) = (width.min(height), width.max(height));
-    if long > MAX_SIDE {
+    if long > max_side {
         return Err(format!(
-            "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
+            "That image is over {max_side} pixels wide or tall. Choose a smaller one."
         ));
     }
     source.seek(SeekFrom::Start(0)).map_err(said)?;
@@ -199,12 +203,18 @@ fn decoded(
 }
 
 /// The middle of a sender's picture, as the PNG to keep; `None` when `encoded` is over
-/// [`SENDER_MAX_BYTES`], no PNG or JPEG, or doesn't decode within [`SENDER_BUDGET`].
+/// [`SENDER_MAX_BYTES`] or [`SENDER_MAX_SOURCE`], no PNG or JPEG, or doesn't decode within [`SENDER_BUDGET`].
 pub(crate) fn sender_png(encoded: &[u8]) -> Option<Vec<u8>> {
     if encoded.len() > SENDER_MAX_BYTES || !decodes_within_bounds(encoded) {
         return None;
     }
-    let image = decoded(SENDER_BUDGET, Cursor::new(encoded), (SENDER_SIDE, SENDER_MAX)).ok()?;
+    let image = decoded(
+        SENDER_BUDGET,
+        SENDER_MAX_SOURCE,
+        Cursor::new(encoded),
+        (SENDER_SIDE, SENDER_MAX),
+    )
+    .ok()?;
     let (width, height) = image.dimensions();
     let side = width.min(height);
     let middle = imageops::crop_imm(&image, (width - side) / 2, (height - side) / 2, side, side).to_image();
@@ -212,13 +222,15 @@ pub(crate) fn sender_png(encoded: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Whether `encoded` is of a type whose decoder can't be made to hold far more than it counts. A small WebP
-/// can declare codes that take 18 MB, and a JPEG tens of thousands of profile parts.
+/// can declare codes that take 18 MB, and a JPEG tens of thousands of parts.
 fn decodes_within_bounds(encoded: &[u8]) -> bool {
     match image::guess_format(encoded) {
         Ok(ImageFormat::Png) => true,
         Ok(ImageFormat::Jpeg) => {
-            let parts = encoded.windows(2).filter(|marker| marker == b"\xff\xe2");
-            parts.count() <= PROFILE_PARTS
+            let parts = encoded
+                .windows(2)
+                .filter(|marker| matches!(marker, [0xff, 0xe1 | 0xe2]));
+            parts.count() <= JPEG_PARTS
         }
         _ => false,
     }
@@ -433,13 +445,54 @@ mod tests {
         png
     }
 
-    /// The largest JPEG decoded at its full size, with a colour profile in `parts` of `length` bytes each.
+    /// `jpeg` with `parts` of the kind `marker` names, each `content`.
     #[cfg(target_os = "linux")]
-    fn with_profile_parts(parts: usize, length: usize) -> Vec<u8> {
-        let jpeg = encoded(&wide(900, 225), ImageFormat::Jpeg);
-        let size = u16::try_from(length + 16).unwrap().to_be_bytes();
-        let part = [b"\xff\xe2", &size[..], b"ICC_PROFILE\0\x01\x01", &vec![0; length]].concat();
+    fn with_parts(jpeg: &[u8], parts: usize, marker: u8, content: &[u8]) -> Vec<u8> {
+        let size = u16::try_from(content.len() + 2).unwrap().to_be_bytes();
+        let part = [&[0xff, marker], &size[..], content].concat();
         [&jpeg[..2], &part.repeat(parts), &jpeg[2..]].concat()
+    }
+
+    /// `jpeg` with a colour profile in `parts` of `length` bytes each.
+    #[cfg(target_os = "linux")]
+    fn with_profile_parts(jpeg: &[u8], parts: usize, length: usize) -> Vec<u8> {
+        let content = [b"ICC_PROFILE\0\x01\x01", &vec![0; length][..]].concat();
+        with_parts(jpeg, parts, 0xe2, &content)
+    }
+
+    /// `width` × `height` pixels of one colour in `channels`, as a progressive JPEG with only the first of
+    /// its scans, which no encoder here writes.
+    #[cfg(target_os = "linux")]
+    fn progressive(width: u16, height: u16, channels: u8) -> Vec<u8> {
+        let [size, scan] = [8 + 3 * channels, 6 + 2 * channels];
+        let mut jpeg = b"\xff\xd8\xff\xdb\0\x43\0".to_vec();
+        jpeg.extend([1; 64]);
+        jpeg.extend([0xff, 0xc2, 0, size, 8]);
+        jpeg.extend([height.to_be_bytes(), width.to_be_bytes()].concat());
+        jpeg.push(channels);
+        jpeg.extend((1..=channels).flat_map(|channel| [channel, 0x11, 0]));
+        // One code of one bit: a block is as bright as the one before.
+        jpeg.extend(b"\xff\xc4\0\x14\0\x01");
+        jpeg.extend([0; 16]);
+        jpeg.extend([0xff, 0xda, 0, scan, channels]);
+        jpeg.extend((1..=channels).flat_map(|channel| [channel, 0]));
+        jpeg.extend([0; 3]);
+        let blocks = usize::from(width.div_ceil(8)) * usize::from(height.div_ceil(8)) * usize::from(channels);
+        jpeg.extend(vec![0; blocks.div_ceil(8)]);
+        jpeg.extend(b"\xff\xd9");
+        jpeg
+    }
+
+    /// `side` × `side` black pixels as a PNG of one bit each.
+    fn one_bit(side: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, side, side);
+        encoder.set_depth(png::BitDepth::One);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels = vec![0; (side.div_ceil(8) * side) as usize];
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        png
     }
 
     /// 128 × 128 pixels as a lossless WebP of 164 KB, whose blocks name the last of 65,536 groups of five
@@ -486,6 +539,7 @@ mod tests {
             ("a page", b"<!doctype html><title>Hello</title>".to_vec()),
             ("another type", encoded(&wide(128, 128), ImageFormat::Gif)),
             ("too wide", encoded(&wide(MAX_SIDE + 1, 1), ImageFormat::Png)),
+            ("of 268 million pixels", one_bit(MAX_SIDE)),
             (
                 "huge",
                 crate::thumbnail::tests::interlaced(&wide(2000, 2000).into_rgb8()),
@@ -509,6 +563,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_senders_picture_is_decoded_within_4_mb() {
+        let baseline = encoded(&wide(900, 225), ImageFormat::Jpeg);
+        let extended_xmp = [&b"http://ns.adobe.com/xmp/extension/\0"[..], &[0; 40]].concat();
         for (what, side, picture) in [
             (
                 "a large PNG",
@@ -529,12 +585,37 @@ mod tests {
             (
                 "the largest JPEG with a profile in as many parts as it can have",
                 SENDER_SIDE,
-                with_profile_parts(PROFILE_PARTS, 4000),
+                with_profile_parts(&baseline, JPEG_PARTS, 4000),
+            ),
+            (
+                "the largest progressive JPEG of four channels with such a profile",
+                SENDER_SIDE,
+                with_profile_parts(&progressive(608, 168, 4), JPEG_PARTS, 4000),
+            ),
+            (
+                "a larger progressive JPEG with such a profile",
+                0,
+                with_profile_parts(&progressive(1016, 172, 4), JPEG_PARTS, 4000),
+            ),
+            (
+                "the largest grey progressive JPEG with such a profile",
+                SENDER_SIDE,
+                with_profile_parts(&progressive(688, 688, 1), JPEG_PARTS, 4000),
+            ),
+            (
+                "the largest progressive JPEG in colour with such a profile",
+                SENDER_SIDE,
+                with_profile_parts(&progressive(496, 496, 3), JPEG_PARTS, 4000),
             ),
             (
                 "a JPEG with a profile in 54,000 parts",
                 0,
-                with_profile_parts(54_000, 1),
+                with_profile_parts(&baseline, 54_000, 1),
+            ),
+            (
+                "a JPEG with extended XMP in 13,000 parts",
+                0,
+                with_parts(&baseline, 13_000, 0xe1, &extended_xmp),
             ),
             ("a WebP with 65,536 groups of codes", 0, webp_of_many_codes()),
         ] {

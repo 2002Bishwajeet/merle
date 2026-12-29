@@ -167,22 +167,23 @@ fn flush(out: &mut RgbaImage, row: u32, sums: &mut [u32], counts: &mut [u32]) {
 }
 
 /// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`, its planes, the
-/// decoded pixels and their RGBA copy within the budget. A progressive one holds all its
-/// coefficients while it decodes, so it must fit the budget whole.
+/// decoded pixels and their RGBA copy within the budget, together with all the coefficients of a
+/// progressive one, which it holds until it is decoded. Those of a grey one count twice: they all wait for
+/// its one worker thread as copies.
 fn jpeg(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = jpeg_decoder::Decoder::new(source);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let pixels = u64::from(info.width) * u64::from(info.height);
-    let coefficients = pixels * info.pixel_format.pixel_bytes() as u64 * 2;
-    if info.coding_process != CodingProcess::DctSequential && coefficients > budget {
-        return None;
-    }
+    let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
+    let coefficients = match info.coding_process {
+        CodingProcess::DctSequential => 0,
+        _ => pixels * pixel_bytes.max(2) * 2,
+    };
     let side = u16::try_from(max).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
     let scaled = u64::from(width) * u64::from(height);
-    let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
-    if scaled * (pixel_bytes * 2 + 4) > budget {
+    if coefficients + scaled * (pixel_bytes * 2 + 4) > budget {
         return None;
     }
     decoder.set_max_decoding_buffer_size(usize::try_from(budget).unwrap_or(usize::MAX));

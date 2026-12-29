@@ -10,7 +10,6 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::{Acceptance, MessageId};
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use mail_pgp::PublicKey;
-use mail_store::Store;
 
 use crate::gravatar::{Gravatar, Missing, code};
 use crate::mail::{Bodies, Mail};
@@ -100,33 +99,36 @@ struct Found {
     may_ask: bool,
 }
 
-/// Reads the photo of `address` from their key, or what gravatar.com had. Nothing for mail that may be
-/// junk.
-fn look_up(store: &mut Store, (message, address): &Sender, now: SystemTime) -> mail_store::Result<Found> {
-    if store.may_be_junk(*message)? {
+/// Reads the photo of `address` from their key, unless the user rejected it, or what gravatar.com had.
+/// Nothing for mail that may be junk. The store is free while a photo is decoded.
+fn look_up(bodies: &Bodies, (message, address): &Sender, now: SystemTime) -> mail_store::Result<Found> {
+    let read = bodies.with_store(|store| {
+        if store.may_be_junk(*message)? {
+            return Ok(None);
+        }
+        let key = store.public_key(address)?;
+        let key = key.filter(|kept| kept.acceptance != Acceptance::Rejected);
+        let kept = store.sender_photo(address, now)?;
+        Ok(Some((
+            key,
+            kept,
+            store.may_ask_for_photo(*message, address, now)?,
+        )))
+    })?;
+    let Some((key, kept, may_ask)) = read else {
         return Ok(Found::default());
-    }
-    if let Some(photo) = photo_in_key(store, address, now)? {
-        return Ok(Found {
-            photo: Some(photo),
-            may_ask: false,
-        });
-    }
-    let kept = store.sender_photo(address, now)?;
+    };
+    let in_key = key.and_then(|kept| photo_in_key(&kept.key, address, now));
     Ok(Found {
-        photo: kept.as_deref().and_then(Photo::decode),
-        may_ask: store.may_ask_for_photo(*message, address, now)?,
+        may_ask: may_ask && in_key.is_none(),
+        photo: in_key.or_else(|| Photo::decode(&kept?)),
     })
 }
 
-/// The photo in the key kept for `address`, unless the user rejected the key.
-fn photo_in_key(store: &Store, address: &str, now: SystemTime) -> mail_store::Result<Option<Photo>> {
-    let kept = store.public_key(address)?;
-    let key = kept
-        .filter(|kept| kept.acceptance != Acceptance::Rejected)
-        .and_then(|kept| PublicKey::from_bytes(&kept.key).ok());
-    let png = key.and_then(|key| sender_png(key.photo(address, now)?));
-    Ok(png.as_deref().and_then(Photo::decode))
+/// The photo of `address` in their `key`.
+fn photo_in_key(key: &[u8], address: &str, now: SystemTime) -> Option<Photo> {
+    let key = PublicKey::from_bytes(key).ok()?;
+    Photo::decode(&sender_png(key.photo(address, now)?)?)
 }
 
 /// Asks gravatar.com about `address` and keeps the answer, unless the store no longer lets it. Breaks when
@@ -222,12 +224,10 @@ impl Mail {
         let bodies = self.bodies();
         let looking = cx.background_spawn(async move {
             let now = SystemTime::now();
-            bodies.with_store(|store| {
-                senders
-                    .into_iter()
-                    .map(|sender| Ok((look_up(store, &sender, now)?, sender)))
-                    .collect::<mail_store::Result<Vec<_>>>()
-            })
+            senders
+                .into_iter()
+                .map(|sender| Ok((look_up(&bodies, &sender, now)?, sender)))
+                .collect::<mail_store::Result<Vec<_>>>()
         });
         self.sender_photos.looking_up = Some(cx.spawn(async move |mail, cx| {
             let found = looking.await;
@@ -323,6 +323,7 @@ mod tests {
     use gpui_kit::{Entity, TestAppContext};
     use image::{ImageFormat, Rgb, RgbImage};
     use mail_pgp::testing::TestKey;
+    use mail_store::Store;
 
     use super::*;
     use crate::Profile;
