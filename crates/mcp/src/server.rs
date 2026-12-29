@@ -19,8 +19,8 @@ use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_service::NotFetched;
 use mail_service::openpgp::{own_keys, usable_keys};
 use mail_store::{
-    Agent, AgentCall, AgentGrant, AgentSendState, AttachmentPlace, GRANTS_COUNT_AS, GrantName, Order,
-    SendRefused, Store, StoredMessage,
+    Agent, AgentCall, AgentGrant, AgentSendState, AttachmentPlace, GRANTS_COUNT_AS, GrantName, IMPORTED,
+    Order, SendRefused, Store, StoredMessage,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -658,7 +658,7 @@ impl<C: Connect> MailServer<C> {
             SearchOrder::Relevance => Order::Relevance,
             SearchOrder::Newest => Order::Newest,
         };
-        let hidden = hidden_mailboxes(agents.as_ref(), &places);
+        let hidden = hidden_mailboxes(&store, agents.as_ref(), &places).map_err(store_failed)?;
         let mut found = store
             .search_excluding(&Query::parse(&args.query), order, limit, &hidden)
             .map_err(store_failed)?;
@@ -1978,15 +1978,22 @@ fn places(store: &Store) -> mail_store::Result<Places> {
     Ok(places)
 }
 
-/// The mailboxes agents may not see: messages in any of them are left out of a search.
-fn hidden_mailboxes(agents: Option<&Agents>, places: &Places) -> Vec<MailboxId> {
-    agents.map_or_else(Vec::new, |agents| {
-        places
-            .iter()
-            .filter(|(_, (account, m))| !agents.sees_mailbox(*account, &m.name, m.purpose()))
-            .map(|(id, _)| *id)
-            .collect()
-    })
+/// The mailboxes agents may not see: messages in any of them are left out of a search. Imported mail is in
+/// no account that could be opened to agents, so none sees it.
+fn hidden_mailboxes(
+    store: &Store,
+    agents: Option<&Agents>,
+    places: &Places,
+) -> mail_store::Result<Vec<MailboxId>> {
+    let Some(agents) = agents else {
+        return Ok(Vec::new());
+    };
+    let imported = store.mailboxes(IMPORTED)?.into_iter().map(|(id, _)| id);
+    let hidden = places
+        .iter()
+        .filter(|(_, (account, m))| !agents.sees_mailbox(*account, &m.name, m.purpose()))
+        .map(|(id, _)| *id);
+    Ok(imported.chain(hidden).collect())
 }
 
 fn account_of(message: &StoredMessage, places: &Places) -> Option<AccountId> {

@@ -266,6 +266,7 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         loads_remote_content: false,
         load_pictures: false,
         junk: false,
+        imported_junk: false,
         draft: false,
         unsubscribe: None,
         invitation: None,
