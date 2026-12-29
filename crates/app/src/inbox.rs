@@ -594,13 +594,19 @@ impl Inbox {
         list.update(cx, |list, cx| {
             list.delegate_mut().focus = Some(list.focus_handle(cx));
         });
-        let downloads = mail.downgrade();
+        let (downloads, photos) = (mail.downgrade(), mail.downgrade());
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
             reader.set_downloader(Rc::new(move |download, cx| {
                 downloads
                     .update(cx, |mail, cx| mail.download(download, cx))
                     .unwrap_or_else(|error| Task::ready(Err(error.to_string())))
+            }));
+            reader.set_photos(Rc::new(move |message, address, cx| {
+                photos
+                    .update(cx, |mail, cx| mail.sender_photo(message, address, cx))
+                    .ok()
+                    .flatten()
             }));
             reader
         });
@@ -1388,11 +1394,6 @@ impl Inbox {
                 let store = self.mail.read(cx).store();
                 store.loads_remote_content(email).unwrap_or(false)
             });
-        if let Some(email) = &sender_email {
-            self.mail.update(cx, |mail, cx| {
-                mail.sender_photo(shown.message, email, cx);
-            });
-        }
         let junk = self.looks_like_junk(key, cx);
         let mut message = OpenMessage {
             key,
@@ -1572,6 +1573,7 @@ impl Inbox {
                 let envelope = &message.envelope;
                 ThreadEntry {
                     message: message.id,
+                    mailbox: message.mailbox,
                     sender: labels::sender(envelope.from.first()).into(),
                     address: envelope
                         .from
@@ -3075,7 +3077,7 @@ impl Inbox {
         });
     }
 
-    fn check_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn check_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.list.update(cx, |list, cx| {
             list.delegate_mut().check_all();
             cx.notify();
@@ -6002,6 +6004,9 @@ impl Inbox {
         let outgoing = self.list.read(cx).delegate().outgoing;
         let (name, person) = thread_list::listed_under(&row, outgoing);
         let address = person.map_or_default(|person| person.email.clone());
+        let photo = self.mail.update(cx, |mail, cx| {
+            mail.sender_photo((row.mailbox, row.message), &address, cx)
+        });
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let unmark = Button::new("unmark")
@@ -6019,7 +6024,7 @@ impl Inbox {
                 .h(theme::marked_row_height())
                 .gap(space.md)
                 .text_role(TextRole::List)
-                .child(Avatar::new(&name, &address))
+                .child(Avatar::new(&name, &address).photo(photo.map(|found| found.photo)))
                 .child(
                     div()
                         .flex_shrink_0()

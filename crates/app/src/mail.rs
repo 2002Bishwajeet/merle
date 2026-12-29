@@ -2608,9 +2608,11 @@ impl Mail {
             return;
         };
         state.photo_from_google = from_google;
+        let email = state.email();
         if let Some(old) = std::mem::replace(&mut state.photo, photo) {
             old.drop_images(cx);
         }
+        self.look_again(&email, cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
     }
@@ -2922,7 +2924,10 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
-                Report::Filtered => reported = true,
+                Report::Filtered => {
+                    reported = true;
+                    self.sender_photos.look_for_missing();
+                }
                 Report::Delivering => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;

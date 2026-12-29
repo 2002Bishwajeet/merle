@@ -178,6 +178,7 @@ pub struct ReaderHeader {
     /// `None` until the message is read, so no line claims what isn't known yet.
     trust: Option<Trust>,
     controls: Option<AnyElement>,
+    avatar: Option<AnyElement>,
     earlier: Option<AnyElement>,
     on_unsubscribe: Option<ClickHandler>,
     on_review_key: Option<ClickHandler>,
@@ -198,6 +199,7 @@ impl ReaderHeader {
             recipients: None,
             trust: None,
             controls: None,
+            avatar: None,
             earlier: None,
             on_unsubscribe: None,
             on_review_key: None,
@@ -230,6 +232,12 @@ impl ReaderHeader {
     /// Controls at the end of the subject's line, such as the star.
     pub fn controls(mut self, controls: impl IntoElement) -> Self {
         self.controls = Some(controls.into_any_element());
+        self
+    }
+
+    /// What stands in place of the sender's letter.
+    pub(crate) fn avatar(mut self, avatar: impl IntoElement) -> Self {
+        self.avatar = Some(avatar.into_any_element());
         self
     }
 
@@ -377,13 +385,11 @@ impl RenderOnce for ReaderHeader {
                 h_flex()
                     .items_start()
                     .gap(space.md)
-                    .child(
-                        div()
-                            .id("reader-avatar")
-                            .test_support()
-                            .flex_shrink_0()
-                            .child(Avatar::new(&self.sender, &tint).diameter(theme::reader_avatar_size())),
-                    )
+                    .child(self.avatar.unwrap_or_else(|| {
+                        Avatar::new(&self.sender, &tint)
+                            .diameter(theme::reader_avatar_size())
+                            .into_any_element()
+                    }))
                     .child(
                         v_flex()
                             .flex_1()

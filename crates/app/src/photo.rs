@@ -48,7 +48,7 @@ const JPEG_PARTS: usize = 255;
 
 /// The photo as GPUI draws it, at its full size, half and a quarter: the renderer skips pixels when
 /// it shrinks an image to less than half.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Photo([Arc<RenderImage>; 3]);
 
 impl PartialEq for Photo {

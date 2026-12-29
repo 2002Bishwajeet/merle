@@ -3,7 +3,8 @@
 # content stays blocked behind the one-line bar: nothing here touches the network. The simplified
 # text is converted off the UI thread (#88), so each one waits for it. The reader's toolbar,
 # header, centred body and reply buttons (#253) show in light and dark, at 1280x800 and 900x700. The
-# remote-content bar leads to `Pictures in mail` in Settings, which stays at asking (#763).
+# remote-content bar leads to `Pictures in mail` in Settings, which stays at asking (#763). Last, people
+# with photos (#700): in the list, the thread's lines and the header, whose avatar opens the sender's card.
 seed 1
 wait-idle
 expect-label message-body Weekly Digest #42
@@ -84,3 +85,48 @@ expect back
 screenshot reader-900-light.png
 appearance dark
 screenshot reader-900-dark.png
+resize 1280x800
+deliver people
+wait-idle
+appearance light
+key k
+key k
+wait-idle
+expect avatar-photo
+expect-label reader-avatar About Nora Lindqvist
+screenshot reader-photos-light.png
+click reader-avatar
+wait 300
+expect-label sender-photo-source Photo from gravatar.com
+screenshot reader-photos-card-light.png
+appearance dark
+screenshot reader-photos-card-dark.png
+key escape
+wait 300
+expect-gone sender-card
+screenshot reader-photos-dark.png
+key k
+wait-idle
+click reader-avatar
+wait 300
+expect-label sender-photo-source Photo from their key
+key escape
+key j
+key j
+wait-idle
+click reader-avatar
+wait 300
+expect-label sender-card About Hugo Brandt
+expect-gone sender-photo-source
+key escape
+key k
+resize 900x700
+wait-idle
+key enter
+wait-idle
+click reader-avatar
+wait 300
+expect sender-card
+screenshot reader-photos-900x700-light.png
+appearance dark
+screenshot reader-photos-900x700-dark.png

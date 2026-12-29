@@ -255,6 +255,13 @@ pub(crate) const LETTERS: [(Date, &[Letter]); 3] = [
     ),
 ];
 
+/// The faces of three who wrote [`LETTERS`], by address (docs/brand/BRAND.md, "Sample photos").
+pub(crate) const FACES: [(&str, &[u8]); 3] = [
+    ("ines@example.org", include_bytes!("../assets/people/ines.jpg")),
+    ("nora@example.org", include_bytes!("../assets/people/nora.jpg")),
+    ("hugo@example.org", include_bytes!("../assets/people/hugo.jpg")),
+];
+
 /// The paragraphs of the first of [`LETTERS`].
 pub(crate) const OPEN_LETTER: [&str; 5] = [
     "Hello Bea,",
