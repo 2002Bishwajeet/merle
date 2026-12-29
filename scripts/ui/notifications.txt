@@ -53,6 +53,7 @@ screenshot do-not-disturb-900x700-dark.png
 click do-not-disturb
 expect-gone do-not-disturb
 resize 1280x800
+appearance dark
 key ctrl-k
 type Pause until tomorrow
 wait 500
