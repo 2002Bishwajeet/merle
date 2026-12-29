@@ -4,6 +4,7 @@ mod headless;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod hidden; // Modified by Merle: lets go of what hidden windows draw with (#843).
 mod keyboard;
+mod launch; // Modified by Merle: what the programs opened get (#848).
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod power;
@@ -23,6 +24,7 @@ pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub use hidden::release_hidden_graphics;
+pub use launch::before_launch;
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]

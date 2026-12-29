@@ -8,7 +8,6 @@ use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 use mail_mime::Unsubscribe;
 
 use crate::compose;
-use crate::launch;
 use crate::mail::Mail;
 
 /// Asks whether to leave the list `sender`'s message at `key` came from `how` it offers, and
@@ -97,7 +96,7 @@ fn unsubscribe(
             handed_over
         }
         Unsubscribe::Browser(url) => {
-            launch::url(&url, cx);
+            cx.open_url(&url);
             false
         }
     }

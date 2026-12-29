@@ -218,7 +218,7 @@ impl SettingsScreen {
                     .child(div().underline().child(text!("about.source")))
                     .child(Icon::new(IconName::ExternalLink).size(TextRole::Meta.size())),
             )
-            .on_click(|_, _, cx| crate::launch::url(SOURCE, cx));
+            .on_click(|_, _, cx| cx.open_url(SOURCE));
         // Word by word, so that the text wraps around the link.
         let licence = around(&text!("about.licence"), "%{source}");
         let words = |part: &str| -> Vec<Div> {

@@ -45,7 +45,6 @@ use crate::components::{
     Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
 };
 use crate::inbox::WINDOW_KEY_CONTEXT;
-use crate::launch;
 use crate::mail::{Download, Transfer};
 use crate::meeting::{ANSWERS, Card};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -1787,7 +1786,7 @@ impl Reader {
                 }
                 match written {
                     _ if transfer.cancelled() => {}
-                    Ok(()) if open => launch::file(&to, cx),
+                    Ok(()) if open => cx.open_with_system(&to),
                     Ok(()) => window.push_notification(format!("Saved {name}."), cx),
                     Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
                 }
@@ -2648,7 +2647,6 @@ impl Reader {
                         .child(
                             TextView::markdown(("markdown", id), markdown)
                                 .selectable(true)
-                                .on_link_click(|url, event, _, cx| launch::link(url, event, cx))
                                 .link(|link, _| {
                                     mail_render::opens_externally(&link.url).then(|| link.clone())
                                 }),
@@ -3013,7 +3011,7 @@ fn render_page_element(
                 .on_click(move |event, _, cx| {
                     if !matches!(event, ClickEvent::Keyboard(click) if click.button == KeyboardButton::Space)
                     {
-                        launch::url(&href, cx);
+                        cx.open_url(&href);
                     }
                 })
         });
@@ -3147,7 +3145,7 @@ fn drop_previews(attachments: Attachments, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
@@ -3347,7 +3345,15 @@ mod tests {
         html(uid, &images, (0..count).map(|n| format!("{url}?{n}")).collect())
     }
 
-    fn missing_image_server() -> (String, Arc<AtomicUsize>) {
+    impl Reader {
+        /// The shown message's trust, and whether its body has remote content.
+        pub(crate) fn trust_and_remote_content(&self) -> (Option<&Trust>, bool) {
+            let trust = self.message.as_ref().and_then(|message| message.trust.as_ref());
+            (trust, self.has_remote_content())
+        }
+    }
+
+    pub(crate) fn missing_image_server() -> (String, Arc<AtomicUsize>) {
         answering_image_server("404 Not Found", &[])
     }
 
@@ -3383,11 +3389,7 @@ mod tests {
             })
         });
         let (window, reader) = opening.await.expect("open the reader window");
-        for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                .unwrap();
-        }
+        settle(cx, window);
         (window, reader)
     }
 
@@ -3473,12 +3475,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_decrypted_message_loads_nothing_even_from_a_sender_that_always_loads(cx: &mut TestAppContext) {
-        let (url, requests) = missing_image_server();
-        let (shown, parsed) = decrypted_from_always_sender(url);
+    async fn a_decrypted_message_makes_no_network_request(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let mut requested = Vec::new();
+        for encrypted in [true, false] {
+            let (url, requests) = missing_image_server();
+            let (shown, mut parsed) = decrypted_from_always_sender(url);
+            parsed.trust = Some(Trust {
+                encrypted,
+                ..Trust::default()
+            });
+            let (window, reader) = open_reader(cx, shown).await;
+            reader.update(cx, |reader, cx| reader.set_body(key(1), MessageId(1), parsed, cx));
+            settle(cx, window);
+            requested.push(requests.load(Ordering::SeqCst));
+        }
+        assert_eq!(requested, [0, 1], "encrypted, then the unencrypted control");
+    }
+
+    #[gpui_kit::test]
+    async fn a_decrypted_message_refuses_to_load_remote_content_when_asked(cx: &mut TestAppContext) {
+        let (shown, parsed) = decrypted_from_always_sender("http://127.0.0.1:9/a.png".into());
         themed(ThemeMode::Light, cx);
         let (_window, reader) = open_reader(cx, shown).await;
-        let (arrived, asked, saved) = reader.update(cx, |reader, cx| {
+        let refused = reader.update(cx, |reader, cx| {
             reader.set_body(key(1), MessageId(1), parsed, cx);
             let arrived = reader.remote();
             reader.toggle_remote_content(cx);
@@ -3489,11 +3509,7 @@ mod tests {
                 .map(|message| message.loads_remote_content);
             (arrived, reader.remote(), saved)
         });
-        cx.run_until_parked();
-        assert_eq!(
-            (arrived, asked, saved, requests.load(Ordering::SeqCst)),
-            (Remote::Blocked, Remote::Blocked, Some(false), 0)
-        );
+        assert_eq!(refused, (Remote::Blocked, Remote::Blocked, Some(false)));
     }
 
     #[gpui_kit::test]
@@ -4700,7 +4716,7 @@ mod tests {
     }
 
     fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
-        for _ in 0..3 {
+        for _ in 0..4 {
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| window.render_frame(cx))
                 .unwrap();
