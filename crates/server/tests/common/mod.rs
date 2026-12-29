@@ -14,6 +14,8 @@ use engine::{
     Account, AccountId, Address, Envelope, Flags, Identities, Identity, LocalDraft, Mailbox, MailboxId,
     MailboxRole, MessageSummary, Protocol, SmtpServer, TlsMode, Uid,
 };
+use mail_pgp::testing::{TestKey, secret_parts};
+use mail_service::openpgp::Keys;
 use mail_store::{DATABASE, Passwords, Store, StoredMessage, give_root_key, open_server_profile};
 use rustls::{ServerConnection, StreamOwned};
 use tempfile::TempDir;
@@ -192,6 +194,34 @@ impl Ran {
 pub fn asked(home: &Home, line: &str) -> Ran {
     let words: Vec<&str> = line.split_whitespace().collect();
     run(&mut home.asked(&words), "")
+}
+
+/// An OpenPGP key of the owner's, as they bring it to a server.
+pub struct LockedKey {
+    pub fingerprint: String,
+    /// The secret key as a store keeps it, without its passphrase.
+    pub secret: Vec<u8>,
+    /// The secret key under its passphrase.
+    pub armored: String,
+}
+
+/// A new Curve25519 key of `email`.
+pub fn locked_key(email: &str, passphrase: &str) -> LockedKey {
+    let elsewhere = Home::new();
+    let mut store = elsewhere.store();
+    let fingerprint = TestKey::new(&[email]).save(&mut Keys(&mut store)).fingerprint();
+    LockedKey {
+        armored: mail_pgp::export_secret_key(&fingerprint, passphrase, &Keys(&mut store)).unwrap(),
+        secret: store.secret_keys().unwrap().remove(0),
+        fingerprint: fingerprint.0,
+    }
+}
+
+/// Whether `output` shows any part of `secret`, an OpenPGP key, that its public key lacks.
+pub fn has_part_of(output: &[u8], secret: &[u8]) -> bool {
+    secret_parts(secret)
+        .iter()
+        .any(|part| fixture::shows(output, part))
 }
 
 /// Alice's account with two messages agents may see: one whose text is `line`, and one not downloaded yet.

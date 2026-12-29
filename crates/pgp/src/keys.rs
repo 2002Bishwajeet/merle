@@ -221,6 +221,14 @@ pub fn generate_key(owner: &Address, store: &mut dyn SecretKeyStore) -> Result<P
     save(&key, store)
 }
 
+/// Whether the `armored` secret key has a passphrase, which [`import_secret_key`] then needs.
+pub fn has_passphrase(armored: &str) -> Result<bool> {
+    let key = read_secret_key(armored)?;
+    let mut subkeys = key.secret_subkeys.iter();
+    Ok(key.primary_key.secret_params().is_encrypted()
+        || subkeys.any(|subkey| subkey.key.secret_params().is_encrypted()))
+}
+
 /// Imports an armored secret key, removing its `passphrase` (empty for none), saves it in
 /// `store` and returns its public key.
 pub fn import_secret_key(

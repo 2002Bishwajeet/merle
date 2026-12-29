@@ -3,19 +3,24 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "../../mcp/tests/common/mod.rs"]
+mod mcp;
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use common::{
-    Home, Ran, Refusal, Running, alice, allowed_core_files, has_systemd_and_sudo, id, random_secret,
-    refusing, run, sudo, wait_until,
+    Home, Ran, Refusal, Running, alice, allowed_core_files, asked, has_systemd_and_sudo, id, locked_key,
+    person, random_secret, refusing, run, stored, sudo, wait_until,
 };
 use engine::Protocol;
-use fixture::{ALICE, BOB, HOST, IMAPS_PORT, POP3S_PORT, SMTPS_PORT};
+use fixture::{ALICE, BOB, HOST, IMAPS_PORT, Imap, POP3S_PORT, SMTPS_PORT};
+use mail_mime::Draft;
+use mail_pgp::{Protection, ReadOnlyKeys, protect, public_keys};
+use serde_json::json;
 
 fn fresh_fixture() -> bool {
     if !fixture::start() {
@@ -113,6 +118,86 @@ fn a_running_server_picks_up_an_added_and_a_removed_account() {
     add(&home, &ALICE, ALICE.password).printed();
     running.wait_for_log("account 2 is up to date");
     running.stop("TERM").cleanly();
+}
+
+/// Alice's mail at the fixture gets a message with `text` that is encrypted to her `secret` key.
+fn deliver_encrypted(secret: &[u8], text: &str) {
+    let keys = ReadOnlyKeys(vec![secret.to_vec()]);
+    let key = public_keys(&keys).unwrap().remove(0);
+    let from = alice().identities.default_identity();
+    let draft = Draft {
+        to: vec![person(ALICE.email)],
+        text: text.into(),
+        ..Draft::new(&from)
+    };
+    let to = [(ALICE.email.to_owned(), key)];
+    let message = protect(&draft, Protection::Encrypt, &to, &keys).unwrap();
+    let append = format!("APPEND INBOX {{{}}}", message.len());
+    let reply = Imap::login(&ALICE).run(&append, Some(&message)).unwrap();
+    assert!(reply.status.starts_with("OK"), "{}", reply.status);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_reads_encrypted_mail_once_its_key_is_imported_and_the_switch_is_on() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (text, key) = (random_secret(), locked_key(ALICE.email, "correct horse"));
+    deliver_encrypted(&key.secret, &text);
+    let home = Home::new();
+    home.save(&alice(), ALICE.password);
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = free.local_addr().unwrap();
+    drop(free);
+    let port = format!("mcp-port = {}\n", address.port());
+    std::fs::write(home.profile.join("merle.conf"), port).unwrap();
+    for line in ["agents on", "agents show 1"] {
+        asked(&home, line).printed();
+    }
+    let token = asked(&home, "token create notes").printed();
+    let token = token.trim_end().rsplit('\t').next().unwrap();
+    let server = home.start();
+    server.wait_for_log("account 1 is up to date");
+    let open = || TcpStream::connect(address).is_ok();
+    wait_until("open endpoint", open, || server.log());
+    let encrypted = stored(&home.store(), alice().id, "INBOX").pop().unwrap().id;
+
+    let agent = mcp::join(address, token, ()).await;
+    let read = async || {
+        let read = mcp::call(&agent, "read_message", json!({ "id": encrypted.0 })).await;
+        assert!(!mcp::failed(&read), "{}", mcp::text(&read));
+        let read = mcp::unfenced(&read);
+        let shown = read["body"].as_str().unwrap().contains(&text);
+        (read["encryption"].as_str().unwrap().to_owned(), shown)
+    };
+    let mut seen = vec![read().await];
+    let removing = format!("pgp remove {}", key.fingerprint);
+    for (line, input) in [
+        ("pgp import -", format!("{}correct horse", key.armored)),
+        ("agents decrypt 1 on", String::new()),
+        ("agents decrypt 1 off", String::new()),
+        ("agents decrypt 1 on", String::new()),
+        (&*removing, "yes".into()),
+    ] {
+        let words: Vec<&str> = line.split(' ').collect();
+        run(&mut home.asked(&words), &input).printed();
+        seen.push(read().await);
+    }
+    let placeholder = ("not_decrypted".to_owned(), false);
+    let readable = ("decrypted".to_owned(), true);
+    assert_eq!(
+        seen,
+        [
+            &placeholder,
+            &placeholder,
+            &readable,
+            &placeholder,
+            &readable,
+            &placeholder
+        ]
+        .map(Clone::clone)
+    );
+    server.stop("TERM").cleanly();
 }
 
 /// The steps of docs/SECURITY-SERVER.md, "The test for "no secret in logs"".
