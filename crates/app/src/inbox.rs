@@ -3734,7 +3734,7 @@ impl Inbox {
 
     /// Takes a new message in Large back to its panel, for what is behind it to be used.
     fn leave_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = self.panel(cx).filter(|_| self.large(cx)).cloned() {
+        if let Some(panel) = self.panel(cx).filter(|panel| panel.read(cx).is_large()).cloned() {
             panel.update(cx, |panel, cx| panel.toggle_large(window, cx));
         }
     }
@@ -5424,7 +5424,8 @@ impl Inbox {
     }
 
     /// The send whose approval card is on screen: not while an answer is being written, which
-    /// takes the card's place, nor behind a new message in Large, the account page, settings or onboarding screen.
+    /// takes the card's place, nor behind a new message in Large, the account page, settings or
+    /// onboarding screen.
     fn shown_agent_send(&self, cx: &App) -> Option<u64> {
         if self.answer_open(cx).is_some() || !self.acts_on_mail(cx) || self.onboarding.is_some() {
             return None;
@@ -6186,8 +6187,8 @@ impl TakesFiles for Inbox {
 }
 
 impl Inbox {
-    /// What the sheet shows beside the list: an answer being written, an agent's send to approve, a draft
-    /// scheduled or kept only here, the marked rows or the reader.
+    /// What the sheet shows beside the list: an answer being written, an agent's send to approve, a
+    /// draft scheduled or kept only here, the marked rows or the reader.
     fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         match (
             self.answer_open(cx),
