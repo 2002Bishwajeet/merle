@@ -26,6 +26,7 @@ mod format;
 pub mod gallery;
 mod google;
 mod gravatar;
+mod import_dialog;
 mod inbox;
 mod keys;
 mod labels;
@@ -94,6 +95,7 @@ pub fn init(cx: &mut App) {
     settings::init(cx);
     account_page::init(cx);
     photo_dialog::init(cx);
+    import_dialog::init(cx);
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
