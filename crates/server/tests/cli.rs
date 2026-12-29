@@ -286,6 +286,11 @@ fn the_decryption_switch_is_set_and_printed_for_an_account_agents_read() {
         "{}",
         turned_on.log
     );
+    assert!(
+        turned_on.log.contains("when a Curve25519 key"),
+        "{}",
+        turned_on.log
+    );
     assert_eq!(turned_on.printed(), "");
     seen.push(switch());
     asked(&home, "agents decrypt 1 off").printed();

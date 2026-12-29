@@ -51,7 +51,8 @@ Usage: merle-server <command> [--profile <dir>]
                                      send), whether they read its encrypted mail, and which mailboxes
                                      they may see
   agents decrypt <id> <on|off>       let agents read an account's OpenPGP encrypted mail decrypted. It is
-                                     off at first, and needs the account's key: see pgp import
+                                     off at first, and needs the account's key, a Curve25519 one: see
+                                     pgp import
   agents recipient add <address>     let agents write to an address. They may write to no other
   agents recipient remove <address>  let them write to it no more
   agents recipient list              print the addresses they may write to
