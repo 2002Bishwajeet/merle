@@ -1,0 +1,34 @@
+[package]
+name = "mobile-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# Static for the iPhone app, a shared library for Android, `lib` for the tests.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[features]
+# The program that writes the Swift and Kotlin sides of this crate (mobile/build-ios.sh, mobile/build-android.sh).
+bindgen = ["uniffi/cli"]
+# `MailStore::add_sample_mail`, for debug builds of the apps and the tests.
+sample = []
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[dependencies]
+engine = { path = "../engine" }
+mail-store = { path = "../store" }
+thiserror = "2"
+uniffi = "0.33"
+zeroize = "1"
+
+[dev-dependencies]
+mobile-core = { path = ".", features = ["sample"] }
+tempfile = "3"
+
+[lints]
+workspace = true
