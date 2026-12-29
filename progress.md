@@ -25,3 +25,5 @@ Third attempt, fix stage: the docs name the memory the benchmark build needs and
 Fourth attempt, fix stage: origin/main merged (print dialog, #877), both sides kept. Only the CI gate on the merged head is left.
 
 Fifth fix stage: docs only, the queue command in docs/HARNESS.md. origin/main now conflicts in crates/app/src/desktop/linux.rs (quiet hours, #879); not merged here.
+
+Sixth fix stage: origin/main merged (quiet hours, #879), clippy passes. The driver build with thin LTO passes here with HEAVY_EXCLUSIVE=1. The throttle refuses scripts/bench/rss.sh in this lane for the rest of the wave (one cap kill), so it has no reading on the merged head. Only the CI gate is left.
