@@ -255,6 +255,8 @@ pub struct SettingsScreen {
     text_size_shown: TextSize,
     /// What About shows, while it does.
     about: Option<about::About>,
+    /// What Notifications keeps.
+    page: notifications::Page,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -358,7 +360,14 @@ impl SettingsScreen {
             text_size,
             text_size_shown: size,
             about: None,
+            page: notifications::Page::new(cx),
         };
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.follow_permission(cx);
+            }
+        })
+        .detach();
         cx.observe(&screen.mail, |this, _, cx| this.follow_log(cx))
             .detach();
         screen.reload_keys(cx);
@@ -393,6 +402,8 @@ impl SettingsScreen {
             Area::About => self.about.take().or_else(|| Some(about::About::new(cx))),
             _ => None,
         };
+        self.page = notifications::Page::new(cx);
+        self.follow_permission(cx);
         if area == Area::Compose {
             self.load_languages(cx);
         }
@@ -566,7 +577,7 @@ impl Render for SettingsScreen {
             Area::Appearance => self.appearance(window, cx),
             Area::Inbox => self.inbox(window, cx),
             Area::Rules => self.rules(cx),
-            Area::Notifications => self.notifications(cx),
+            Area::Notifications => self.notifications(window, cx),
             Area::Compose => self.compose(cx),
             Area::Encryption => self.encryption(window, cx),
             Area::Agents => self.agents(cx),
@@ -574,7 +585,10 @@ impl Render for SettingsScreen {
         };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let title = self.area.label();
+        let title = match self.area {
+            Area::Notifications => self.notifications_title(cx),
+            area => view_title(area.label(), self.saved.is_some(), cx),
+        };
         let narrow = theme::one_pane(window);
         let picture = (self.area == Area::Appearance)
             .then(|| preview::mail_picture(self.mail.read(cx).settings(), narrow, cx));
@@ -589,11 +603,7 @@ impl Render for SettingsScreen {
                     Area::Appearance if !narrow => theme::appearance_width(),
                     _ => theme::settings_width(),
                 })
-                .child(
-                    div()
-                        .pb(space.xl)
-                        .child(view_title(title, self.saved.is_some(), cx)),
-                )
+                .child(div().pb(space.xl).child(title))
                 .children(over.map(|picture| div().pb(space.xl).child(picture)))
                 .child(v_flex().w_full().gap(space.xxl + space.sm).children(groups)),
         );
@@ -618,10 +628,10 @@ mod tests {
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, Bounds, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Role, TestAppContext,
-        WindowOptions, px, size,
+        WindowOptions, point, px, size,
     };
 
-    use engine::{Acceptance, AgentAccess, AgentTool, Agents};
+    use engine::{Acceptance, AgentAccess, AgentTool, Agents, NotifyMail};
     use mail_smime::testing::Ca;
 
     use crate::agents::hidden_at_first;
@@ -2197,11 +2207,227 @@ mod tests {
             assert!(opened.find("settings-saved", cx).is_none(), "{id}");
         }
 
+        opened.click("pause-notifications", cx);
+        let reason = opened.says("failed/pause-notifications", cx).unwrap_or_default();
+        assert!(reason.starts_with("Not saved: "), "{reason}");
+        assert_eq!(cx.update(|cx| crate::desktop::paused(cx)), None);
+
         std::fs::remove_dir(&in_the_way).unwrap();
         opened.click("notify-new-mail", cx);
         assert!(opened.find("settings-saved", cx).is_some());
         assert!(opened.find("failed/keep-running", cx).is_none());
         assert!(std::fs::read_to_string(&state).unwrap().contains("quiet 1"));
+    }
+
+    /// Notifications of `accounts` demo accounts, with the pause and the switches but no tray.
+    async fn on_notifications(accounts: usize, cx: &mut TestAppContext) -> Opened {
+        let opened = open_settings(cx, |store| (0..accounts).for_each(|_| one_account(store))).await;
+        cx.update(crate::desktop::start_detached);
+        opened.show(Area::Notifications, cx);
+        opened
+    }
+
+    #[gpui_kit::test]
+    async fn the_sample_notification_follows_the_choices(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        let mut said = vec![opened.says("sample-notification", cx).unwrap()];
+        for shows in ["sender_only", "only_that_mail_came"] {
+            opened.click(&format!("notify-shows-{shows}"), cx);
+            said.push(opened.says("sample-notification", cx).unwrap());
+        }
+        assert_eq!(
+            said,
+            ["Marek Dvořák, Minutes from Thursday", "Marek Dvořák", "New mail"]
+        );
+
+        let mut numbers = vec![opened.says("sample-number", cx)];
+        for number in ["primary", "none"] {
+            opened.click("icon-number", cx);
+            opened.click(&format!("icon-number-{number}"), cx);
+            numbers.push(opened.says("sample-number", cx));
+        }
+        assert_eq!(numbers, [Some("12".to_owned()), Some("7".to_owned()), None]);
+    }
+
+    #[gpui_kit::test]
+    async fn each_account_has_its_menu_of_which_mail_notifies(cx: &mut TestAppContext) {
+        let mut shown = Vec::new();
+        for accounts in 0..=2 {
+            let opened = on_notifications(accounts, cx).await;
+            shown.push([1, 2].map(|account| opened.says(&format!("notify-mail-{account}"), cx)));
+        }
+        let menu = |account| Some(format!("demo{account}@example.org: All new mail"));
+        assert_eq!(shown, [[None, None], [menu(1), None], [menu(1), menu(2)]]);
+
+        let opened = on_notifications(2, cx).await;
+        for (menu, mail) in [("notify-mail-1", "primary"), ("notify-mail-2", "nothing")] {
+            opened.click(menu, cx);
+            opened.click(&format!("{menu}-{mail}"), cx);
+        }
+        let kept = opened.stored(cx).notify_accounts;
+        assert_eq!(
+            [1, 2].map(|account| kept.mail(AccountId(account))),
+            [NotifyMail::Primary, NotifyMail::Nothing]
+        );
+        assert_eq!(
+            opened.says("notify-mail-1", cx).unwrap(),
+            "demo1@example.org: Primary only"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn quiet_hours_move_by_either_end(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        opened.click("quiet-hours", cx);
+        let said = |cx: &mut TestAppContext| {
+            let [from, until] = ["quiet-from", "quiet-until"].map(|end| opened.says(end, cx).unwrap());
+            let settings = opened.stored(cx);
+            (from, until, settings.quiet_from, settings.quiet_to)
+        };
+        let hours = |from: &str, until: &str| {
+            let minute = |time: &str| {
+                let (hour, minute) = time.split_once(':').unwrap();
+                hour.parse::<u16>().unwrap() * 60 + minute.parse::<u16>().unwrap()
+            };
+            (
+                format!("from {from}"),
+                format!("until {until}"),
+                minute(from),
+                minute(until),
+            )
+        };
+        assert_eq!(said(cx), hours("22:00", "08:00"));
+
+        opened.reach("quiet-from", "right", cx);
+        assert_eq!(said(cx), hours("22:30", "08:00"));
+        for _ in 0..4 {
+            opened.press("right", cx);
+        }
+        assert_eq!(said(cx), hours("00:30", "08:00"));
+        opened.press("left", cx);
+        opened.reach("quiet-until", "left", cx);
+        assert_eq!(said(cx), hours("00:00", "07:30"));
+
+        let drag = |end: &str, hours: f32, cx: &mut TestAppContext| {
+            let end = SharedString::from(end.to_owned());
+            opened.act(cx, |window, cx| {
+                let hour = window.find("quiet-track").bounds().size.width / 24.;
+                let from = window.find(end).bounds().center();
+                window.drag(from, point(from.x + hour * hours, from.y), cx);
+            });
+        };
+        drag("quiet-from", -3., cx);
+        assert_eq!(said(cx), hours("21:00", "07:30"));
+        drag("quiet-until", -8.2, cx);
+        assert_eq!(said(cx), hours("21:00", "23:30"));
+        drag("quiet-until", 9.9, cx);
+        assert_eq!(said(cx), hours("21:00", "09:30"));
+        assert!(opened.find("settings-saved", cx).is_some());
+    }
+
+    #[gpui_kit::test]
+    async fn quiet_hours_follow_the_systems_clock(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        let said = |cx: &mut TestAppContext| {
+            opened.show(Area::Notifications, cx);
+            ["quiet-from", "quiet-until", "quiet-times"].map(|id| opened.says(id, cx).unwrap())
+        };
+        assert_eq!(said(cx), ["from 22:00", "until 08:00", "22:00 to 08:00"]);
+        crate::format::use_twelve_hours();
+        assert_eq!(
+            said(cx),
+            ["from 10:00 PM", "until 8:00 AM", "10:00 PM to 8:00 AM"]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_pause_at_the_title_is_the_palettes_and_the_trays(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        let said = |cx: &mut TestAppContext| {
+            opened.act(cx, |_, _| {});
+            (
+                opened.says("pause-notifications", cx).unwrap(),
+                opened.says("paused-until", cx),
+                cx.update(|cx| crate::desktop::paused(cx).map(String::from)),
+            )
+        };
+        let running = ("Pause until tomorrow".to_owned(), None, None);
+        let paused = (
+            "Resume".to_owned(),
+            Some("Paused until Tomorrow, 08:00".to_owned()),
+            Some("Notifications paused until Tomorrow, 08:00".to_owned()),
+        );
+        assert_eq!(said(cx), running);
+        opened.click("pause-notifications", cx);
+        assert_eq!(said(cx), paused);
+        // As the palette and the tray do.
+        cx.update(|cx| crate::desktop::set_paused(false, cx));
+        assert_eq!(said(cx), running);
+        cx.update(|cx| crate::desktop::set_paused(true, cx));
+        assert_eq!(said(cx), paused);
+        opened.click("pause-notifications", cx);
+        assert_eq!(said(cx), running);
+    }
+
+    #[gpui_kit::test]
+    async fn with_notifications_off_everything_under_the_switch_is_disabled_and_kept(
+        cx: &mut TestAppContext,
+    ) {
+        const UNDER: [&str; 11] = [
+            "notify-shows-sender_only",
+            "notify-shows-sender_and_subject",
+            "notify-mail-1",
+            "quiet-hours",
+            "quiet-from",
+            "quiet-until",
+            "quiet-weekends",
+            "notify-sound",
+            "icon-number",
+            "keep-running",
+            "notify-shows-only_that_mail_came",
+        ];
+        let opened = on_notifications(1, cx).await;
+        for id in ["quiet-hours", "notify-shows-sender_only"] {
+            opened.click(id, cx);
+        }
+        let disabled = |cx: &mut TestAppContext| {
+            UNDER.map(|id| opened.find(id, cx).expect(id).disabled().unwrap_or_default())
+        };
+        let kept = opened.stored(cx);
+        assert_eq!(disabled(cx), [false; UNDER.len()]);
+
+        opened.click("notify-new-mail", cx);
+        assert_eq!(disabled(cx), [true; UNDER.len()]);
+        for id in UNDER {
+            opened.click(id, cx);
+        }
+        assert_eq!(opened.stored(cx), kept);
+        assert!(cx.update(|cx| crate::desktop::wants_to_keep_running(cx)));
+
+        opened.click("notify-new-mail", cx);
+        assert_eq!((disabled(cx), opened.stored(cx)), ([false; UNDER.len()], kept));
+    }
+
+    #[gpui_kit::test]
+    async fn a_blocked_system_shows_the_strip_with_a_way_to_its_page(cx: &mut TestAppContext) {
+        let opened = on_notifications(1, cx).await;
+        assert!(opened.find("notifications-blocked", cx).is_none());
+        opened.screen.update(cx, |screen, cx| {
+            screen.page.allowed = Some(false);
+            cx.notify();
+        });
+        opened.act(cx, |_, _| {});
+        assert_eq!(
+            opened.says("notifications-blocked", cx).unwrap(),
+            "This computer doesn't let Merle show notifications."
+        );
+        opened.click("open-system-settings", cx);
+        let url = cx.opened_url().expect("the system's settings open");
+        assert!(
+            url.starts_with("x-apple.systempreferences:")
+                && url.ends_with("?id=io.github.2002bishwajeet.merle"),
+            "{url}"
+        );
     }
 
     /// Keeps `key` for the user, and says it was backed up just now if `backed_up`.

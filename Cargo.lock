@@ -6592,6 +6592,7 @@ dependencies = [
  "jiff 1.1.1",
  "log",
  "mail-mcp",
+ "mail-mime",
  "mail-pgp",
  "mail-server",
  "mail-service",
