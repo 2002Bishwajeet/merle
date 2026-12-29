@@ -21,3 +21,5 @@ Second attempt: scripts/bench/rss.sh starts from any directory now, with a test 
 only the CI result of the gate is left to read.
 
 Third attempt, fix stage: the docs name the memory the benchmark build needs and the thin-LTO way, which was built here (exit 0). Only the checker's CI gate is left.
+
+Fourth attempt, fix stage: origin/main merged (print dialog, #877), both sides kept. Only the CI gate on the merged head is left.
