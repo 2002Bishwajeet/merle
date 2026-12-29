@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use engine::{Account, AccountId, Protocol, Secret, TlsMode};
-use gpui_kit::{App, AppContext as _, AsyncApp, Context, Task, WeakEntity};
+use gpui_kit::{App, AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
 use mail_service::homebase::{
     Error, Homebase, Imported, Kept, Keyring, Mode, NotReady, import_keyrings, set_up,
 };
@@ -200,7 +200,8 @@ impl Mail {
         })
     }
 
-    /// Keeps `kept` for `account`, and revokes the app password that the account had before.
+    /// Keeps `kept` for `account`, and revokes the app password that the account had before, which nothing
+    /// else remembers.
     async fn keep_homebase(this: &WeakEntity<Self>, account: Account, kept: Kept, cx: &mut AsyncApp) {
         let Ok((passwords, homebase)) = this.read_with(cx, |mail, _| {
             (mail.profile.passwords.clone(), mail.profile.homebase.clone())
@@ -208,23 +209,49 @@ impl Mail {
             return;
         };
         let email = account.identities.default_identity().email;
+        let (identity, login) = (kept.identity.clone(), kept.login.clone());
         let keeping = cx.background_spawn(async move {
-            let before = Kept::of(&passwords, &account).unwrap_or_default();
-            kept.keep(&passwords, &account)?;
-            Ok::<_, PasswordError>(before)
+            let before = Kept::of(&passwords, &account);
+            (before, kept.keep(&passwords, &account))
         });
-        match keeping.await {
+        let (before, keeping) = keeping.await;
+        let problem = |problem: SharedString, cx: &mut AsyncApp| {
+            this.update(cx, |_, cx| cx.emit(MailEvent::Problem(problem.into())))
+                .ok();
+        };
+        if let Err(error) = keeping {
+            log::warn!("a Homebase login wasn't kept: {error}");
+            problem(
+                text!("homebase.login_not_kept", email = &email, why = said(error)),
+                cx,
+            );
+        }
+        match before {
             Ok(None) => {}
-            Ok(Some(before)) => {
+            Ok(Some(mut before)) => {
+                // The identity may have forgotten the login of before.
+                if before.identity.eq_ignore_ascii_case(&identity) {
+                    before.login = login;
+                }
+                let label = before.password_label.clone();
                 if let Err(error) = cx.update(|cx| revoke(homebase, before, cx)).await {
                     log::warn!("the app password from before wasn't revoked: {error}");
+                    problem(
+                        text!("homebase.earlier_not_revoked", email = email, label = label),
+                        cx,
+                    );
                 }
             }
             Err(error) => {
-                log::warn!("a Homebase login wasn't kept: {error}");
-                let problem = text!("homebase.login_not_kept", email = email, why = said(error));
-                this.update(cx, |_, cx| cx.emit(MailEvent::Problem(problem.into())))
-                    .ok();
+                log::warn!("the Homebase login from before can't be read: {error}");
+                problem(
+                    text!(
+                        "homebase.perhaps_earlier_not_revoked",
+                        email = email,
+                        why = said(error)
+                    ),
+                    cx,
+                );
             }
         }
     }
@@ -607,6 +634,57 @@ mod tests {
                 *opened.problems.borrow(),
                 expected.into_iter().collect::<Vec<_>>()
             );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn adding_the_account_again_revokes_its_earlier_app_password_or_says_where_to(
+        cx: &mut TestAppContext,
+    ) {
+        let all = ["approve", "password", "revoke 6/a"].as_slice();
+        for (identity, readable, asked, says) in [
+            (FRODO, true, all, None),
+            (
+                KEEPS,
+                true,
+                all,
+                Some("its earlier app password still works. In the Homebase app, open Email secrets"),
+            ),
+            (
+                FRODO,
+                false,
+                &all[..2],
+                Some("If it did, that password may still work. In the Homebase app, open Email secrets"),
+            ),
+        ] {
+            let opened = Opened::new(cx, PASSWORD);
+            opened.add(cx, identity).await.unwrap();
+            opened.homebase.asked();
+            opened.mail.read_with(cx, |mail, _| {
+                let (passwords, account) = (&mail.profile.passwords, &mail.accounts[0].account);
+                let before = Kept {
+                    identity: identity.into(),
+                    password_id: "6/a".into(),
+                    password_label: PASSWORD_LABEL.into(),
+                    login: FORGOT.into(),
+                };
+                before.keep(passwords, account).unwrap();
+                if !readable {
+                    passwords.fail_next(&format!("homebase:{}", account.host), &account.username);
+                }
+            });
+            opened.add(cx, identity).await.unwrap();
+            let seen = opened.homebase.asked();
+            assert_eq!(seen.len(), asked.len(), "{seen:?}");
+            for (seen, asked) in seen.iter().zip(asked) {
+                assert!(seen.starts_with(asked), "{seen}");
+            }
+            let problems = opened.problems.borrow();
+            assert_eq!(problems.len(), usize::from(says.is_some()), "{problems:?}");
+            if let Some(says) = says {
+                assert!(problems[0].contains(says), "{problems:?}");
+            }
+            assert_eq!(opened.kept(cx).unwrap().password_id, PASSWORD_ID);
         }
     }
 

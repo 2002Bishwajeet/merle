@@ -153,6 +153,7 @@ impl Homebase for FakeHomebase {
         self.note(format!("revoke {id}"));
         match login.expose() {
             KEEPS => Err(Error::Network("connection refused".into())),
+            FORGOT => Err(Error::SignInAgain),
             _ => Ok(()),
         }
     }
