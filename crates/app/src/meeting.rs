@@ -11,7 +11,8 @@ use mail_mime::{Invitation, Moment, shown_address};
 use mail_store::Meeting;
 
 use crate::mail::Mail;
-use crate::{compose, dates};
+use crate::reasons::said;
+use crate::{compose, format};
 
 /// The answers offered, with their buttons' labels and how one given reads.
 pub(crate) const ANSWERS: [(Attendance, &str, &str); 3] = [
@@ -166,7 +167,7 @@ fn address_of(person: &Address) -> String {
 
 /// "Tuesday 12 January, 15:00 – 16:00", with the second day when it ends on another.
 fn when(starts: &Moment, ends: Option<&Moment>, now: SystemTime, zone: &TimeZone) -> String {
-    let day = |date: Date| dates::day(date, now, zone);
+    let day = |date: Date| format::day(date, now, zone);
     if let Moment::Day(first) = starts {
         let last = match ends {
             Some(Moment::Day(after)) => after.yesterday().ok().filter(|last| last > first),
@@ -182,7 +183,7 @@ fn when(starts: &Moment, ends: Option<&Moment>, now: SystemTime, zone: &TimeZone
         .filter(|ends| !matches!(ends, Moment::Day(_)))
         .map(|ends| clock(ends, zone))
         .filter(|to| *to > from);
-    let time = |at: DateTime| at.strftime("%H:%M");
+    let time = |at: DateTime| format::clock_time(at.time());
     let start = format!("{}, {}", day(from.date()), time(from));
     match to {
         Some(to) if to.date() == from.date() => format!("{start} – {}", time(to)),
@@ -192,9 +193,8 @@ fn when(starts: &Moment, ends: Option<&Moment>, now: SystemTime, zone: &TimeZone
 }
 
 fn leaf(starts: &Moment, zone: &TimeZone) -> (SharedString, SharedString) {
-    let date = clock(starts, zone);
-    let part = |format: &str| date.strftime(format).to_string().into();
-    (part("%b"), part("%-d"))
+    let date = clock(starts, zone).date();
+    (format::short_month(date), date.day().to_string().into())
 }
 
 /// What a clock in `zone` shows at `moment`.
@@ -222,7 +222,7 @@ pub(crate) fn answer(
     let original = mail
         .store()
         .message(id)
-        .map_err(|error| error.to_string())?
+        .map_err(said)?
         .map_or_default(|message| message.envelope);
     let now = SystemTime::now();
     let mut reply = mail_mime::Draft::attendance(invitation, &original, encrypted, guest, answer, now)

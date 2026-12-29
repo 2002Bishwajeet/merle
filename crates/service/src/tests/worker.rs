@@ -30,7 +30,7 @@ fn sync_stopped_by_a_refused_password_asks_for_the_password_again() {
     let other = Error::Store("disk full".into());
     assert_eq!(
         [stopped(&refused, &pacing), stopped(&other, &Pacing::default())],
-        [Status::LoginRefused, Status::Stopped("store: disk full".into())]
+        [Status::LoginRefused, Status::Stopped(other.clone().into())]
     );
 }
 

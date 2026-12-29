@@ -24,10 +24,11 @@ impl Missing {
     /// Why there is no picture for `address`, in words.
     pub(crate) fn reason(&self, address: &str) -> String {
         match self {
-            Self::None => format!("There is no Gravatar for {address}."),
-            Self::Unreachable => "gravatar.com couldn't be reached.".into(),
-            Self::Unfit => "What gravatar.com sent isn't a picture Merle can open.".into(),
+            Self::None => text!("gravatar.none", address = address),
+            Self::Unreachable => text!("gravatar.unreachable"),
+            Self::Unfit => text!("gravatar.unfit"),
         }
+        .into()
     }
 }
 

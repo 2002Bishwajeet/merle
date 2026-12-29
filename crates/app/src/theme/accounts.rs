@@ -185,7 +185,7 @@ pub fn settings_note_width() -> Rems {
 
 /// A column of the junk filter's switches.
 pub fn junk_column() -> Rems {
-    rems(120. / REM_SIZE)
+    rems(144. / REM_SIZE)
 }
 
 /// An item of an account's `⋯` menu.
