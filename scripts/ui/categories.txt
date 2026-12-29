@@ -10,6 +10,22 @@ expect-label row:0 Build 29 passed
 screenshot categories-01-primary-light.png
 appearance dark
 screenshot categories-01-primary-dark.png
+# A row carried over a tab, then held over "n more" (#696); Esc lets go of it.
+hold row:0 category-updates
+expect takes-updates
+screenshot categories-drag-01-over-tab-dark.png
+appearance light
+screenshot categories-drag-01-over-tab-light.png
+key escape
+expect-gone takes-updates
+hold row:0 more-tabs
+wait 600
+expect more-social
+screenshot categories-drag-02-over-more-light.png
+appearance dark
+screenshot categories-drag-02-over-more-dark.png
+key escape
+expect-gone more-social
 click category-updates
 wait-idle
 wait 400
@@ -141,3 +157,14 @@ wait 300
 screenshot tabs-06-menu-dark.png
 appearance light
 screenshot tabs-06-menu-light.png
+# A row dropped on a tab moves its thread and offers to always do it for its sender (#696).
+click category-primary
+wait-idle
+drag row:0 category-updates
+wait-idle
+wait 500
+expect undo
+expect toast-offer
+screenshot categories-drag-03-dropped-light.png
+appearance dark
+screenshot categories-drag-03-dropped-dark.png

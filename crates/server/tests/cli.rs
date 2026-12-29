@@ -251,12 +251,57 @@ fn what_agents_may_see_is_printed_whether_they_are_on_or_not() {
     assert_eq!(
         [closed, asked(&home, "agents show").printed()],
         [
-            "agents\toff\naccount\t1\talice@rust-mail.test\tnothing\nmailbox\t1\tINBOX\thidden\n\
+            "agents\toff\naccount\t1\talice@rust-mail.test\tnothing\ndecrypt\t1\toff\n\
+             mailbox\t1\tINBOX\thidden\n\
              mailbox\t1\tPrivate\thidden\n",
-            "agents\toff\naccount\t1\talice@rust-mail.test\tread\nmailbox\t1\tINBOX\tvisible\n\
+            "agents\toff\naccount\t1\talice@rust-mail.test\tread\ndecrypt\t1\toff\n\
+             mailbox\t1\tINBOX\tvisible\n\
              mailbox\t1\tPrivate\thidden\n"
         ]
     );
+}
+
+#[test]
+fn the_decryption_switch_is_set_and_printed_for_an_account_agents_read() {
+    let home = Home::new();
+    with_mailboxes(&home, &["INBOX"]);
+    let switch = || {
+        let printed = asked(&home, "agents show").printed();
+        let line = printed.lines().find(|line| line.starts_with("decrypt\t1\t"));
+        line.unwrap().rsplit('\t').next().unwrap().to_owned()
+    };
+    let refused = asked(&home, "agents decrypt 1 on").failed(1);
+    assert!(refused.contains("agents can't see account 1"), "{refused}");
+    let missing = asked(&home, "agents decrypt 9 on").failed(1);
+    assert!(missing.contains("there is no account 9"), "{missing}");
+    let mut seen = vec![switch()];
+
+    asked(&home, "agents show 1").printed();
+    seen.push(switch());
+    let turned_on = asked(&home, "agents decrypt 1 on");
+    assert!(
+        turned_on
+            .log
+            .contains("agents may now read the text and attachments of account 1's OpenPGP encrypted mail"),
+        "{}",
+        turned_on.log
+    );
+    assert!(
+        turned_on
+            .log
+            .contains("when a Curve25519, P-256, P-384 or P-521 key"),
+        "{}",
+        turned_on.log
+    );
+    assert_eq!(turned_on.printed(), "");
+    seen.push(switch());
+    asked(&home, "agents decrypt 1 off").printed();
+    seen.push(switch());
+    asked(&home, "agents decrypt 1 on").printed();
+    asked(&home, "agents hide 1").printed();
+    asked(&home, "agents show 1").printed();
+    seen.push(switch());
+    assert_eq!(seen, ["off", "off", "on", "off", "off"]);
 }
 
 /// The level of account 1 as `agents show` prints it.

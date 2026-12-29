@@ -9,6 +9,7 @@ mod keys;
 mod logger;
 mod mcp;
 mod oauth;
+mod pgp;
 mod serve;
 
 use std::ffi::OsString;
@@ -17,6 +18,7 @@ use std::process::ExitCode;
 
 use engine::{AccountId, AgentAccess, TlsMode};
 use mail_mcp::DEFAULT_SCOPE;
+use mail_pgp::Fingerprint;
 
 use crate::admin::{Command, NewServers, Server, SignInWith};
 
@@ -46,7 +48,11 @@ Usage: merle-server <command> [--profile <dir>]
   agents hide <id> <mailbox>         hide one of its mailboxes from them
   agents show <id> <mailbox>         show it to them again
   agents show                        print what agents may do with each account (nothing, read, draft or
-                                     send) and which mailboxes they may see
+                                     send), whether they read its encrypted mail, and which mailboxes
+                                     they may see
+  agents decrypt <id> <on|off>       let agents read an account's OpenPGP encrypted mail decrypted. It is
+                                     off at first, and needs the account's key, Curve25519, P-256,
+                                     P-384 or P-521: see pgp import
   agents recipient add <address>     let agents write to an address. They may write to no other
   agents recipient remove <address>  let them write to it no more
   agents recipient list              print the addresses they may write to
@@ -64,6 +70,11 @@ Usage: merle-server <command> [--profile <dir>]
   grant list                         print what you gave each agent elsewhere: id, label, scopes, accounts,
                                      client, when it was given and last used, and when it ends
   grant revoke <id|all>              end a grant, or all of them, and what their agents have open
+  pgp import <file>                  keep an armored OpenPGP secret key, to read encrypted mail with. It asks
+                                     for the key's passphrase. - reads the key from standard input
+  pgp list                           print each key's fingerprint, addresses, when it was made and when it
+                                     expires
+  pgp remove <fingerprint>           remove a key, after asking. Make sure you have it elsewhere
   key export                         print the root key, sealed under a passphrase you choose
   key import <file>                  restore the root key from what `key export` printed
   key rotate                         put everything under a new root key, with the server stopped
@@ -148,6 +159,9 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
         ["agents", "allow", id, access] => {
             Asked::Admin(Command::AllowAgents(account(id)?, access_named(access)?))
         }
+        ["agents", "decrypt", id, switch @ ("on" | "off")] => {
+            Asked::Admin(Command::DecryptForAgents(account(id)?, switch == "on"))
+        }
         ["agents", "recipient", "list"] => Asked::Admin(Command::ListRecipients),
         ["agents", "recipient", asked @ ("add" | "remove"), email] => {
             let email = Some(email).filter(|email| engine::is_valid_email(email))?;
@@ -177,6 +191,9 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<(Asked, Option
         ["grant", "list"] => Asked::Admin(Command::ListGrants),
         ["grant", "revoke", "all"] => Asked::Admin(Command::RevokeGrants(None)),
         ["grant", "revoke", id] => Asked::Admin(Command::RevokeGrants(Some(id.parse().ok()?))),
+        ["pgp", "import", file] => Asked::Admin(Command::ImportKey(file.into())),
+        ["pgp", "list"] => Asked::Admin(Command::ListKeys),
+        ["pgp", "remove", fingerprint] => Asked::Admin(Command::RemoveKey(fingerprint_of(fingerprint)?)),
         ["key", "export"] => Asked::Key(keys::Command::Export),
         ["key", "import", file] => Asked::Key(keys::Command::Import(file.into())),
         ["key", "rotate"] => Asked::Key(keys::Command::Rotate),
@@ -190,6 +207,12 @@ fn label_of(label: &str) -> Option<String> {
     let fits = (1..=LONGEST_LABEL).contains(&label.chars().count());
     let plain = !label.starts_with('-') && !label.contains(char::is_control);
     (fits && plain && !label.trim().is_empty()).then(|| label.to_owned())
+}
+
+/// The fingerprint `typed`, of a key of version 4 or 6.
+fn fingerprint_of(typed: &str) -> Option<Fingerprint> {
+    let hex = typed.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (hex && matches!(typed.len(), 40 | 64)).then(|| Fingerprint(typed.to_ascii_uppercase()))
 }
 
 fn access_named(name: &str) -> Option<AgentAccess> {
@@ -372,6 +395,9 @@ mod tests {
             "agents allow 1",
             "agents allow 1 nothing",
             "agents allow 1 mark_read",
+            "agents decrypt 1",
+            "agents decrypt 1 yes",
+            "agents decrypt on",
             "agents recipient add",
             "agents recipient add ada",
             "token create",
@@ -388,6 +414,11 @@ mod tests {
             "grant create notes",
             "grant revoke",
             "grant revoke notes",
+            "pgp",
+            "pgp import",
+            "pgp remove",
+            "pgp remove alice@rust-mail.test",
+            "pgp remove 0123456789ABCDEF",
             "key",
             "key import",
             "key export backup.txt",

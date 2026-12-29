@@ -26,6 +26,7 @@
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
 //! drag row:2 alice@x.org/Archive  drag the third row of the list (or `message:<stored id>`) onto an element
+//! hold row:2 more-tabs  press on the third row and carry it over that element, the button still down
 //! hover archive       move the pointer over the element with that id
 //! expect undo         fail unless the element with that id shows
 //! expect-gone undo    fail while the element with that id shows
@@ -72,10 +73,11 @@ use engine::{
     Acceptance, AccountId, Address, Appearance, Envelope, Flags, Identity, LocalDraft, MailKey, MailboxRole,
     MessageSummary, Settings, SyncEvent, TextSize, Uid,
 };
+use gpui_kit::MouseButton;
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::component::Theme;
-use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
     InputEvent as _, KeyUpEvent, Keystroke, Pixels, Point, ScrollDelta, SharedString, Size, Window, point,
@@ -104,7 +106,7 @@ const IDLE_POLL: Duration = Duration::from_millis(50);
 
 /// The element `spec` names: `message:<id>` for a message row, an element's id, without its number
 /// when it ends in one (`message-body`), or a sidebar row as `account/Mailbox`.
-fn element(window: &Window, spec: &str) -> Option<ElementId> {
+pub(crate) fn element(window: &Window, spec: &str) -> Option<ElementId> {
     if let Some(id) = spec
         .strip_prefix("message:")
         .and_then(|id| id.parse::<u64>().ok())
@@ -285,6 +287,11 @@ enum Command {
     Type(String),
     Click(String),
     Drag {
+        from: String,
+        to: String,
+    },
+    /// A `Drag` that isn't let go.
+    Hold {
         from: String,
         to: String,
     },
@@ -549,6 +556,13 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 to: to.trim().into(),
             },
             _ => return Err("drag: expected the element to drag and the one to drop it on".into()),
+        },
+        "hold" => match argument.split_once(' ') {
+            Some((from, to)) if !to.trim().is_empty() => Command::Hold {
+                from: from.into(),
+                to: to.trim().into(),
+            },
+            _ => return Err("hold: expected the element to drag and the one to carry it over".into()),
         },
         "hover" if !argument.is_empty() => Command::Hover(argument.into()),
         "hover" => return Err("hover: missing element id".into()),
@@ -1204,6 +1218,22 @@ impl Driver {
                     Ok(())
                 })?;
                 Ok(format!(",\"drag\":{from:?}"))
+            }
+            Command::Hold { from, to } => {
+                let from = self.row("hold", from)?;
+                self.on_window(|window, cx| {
+                    let source = target(window, "hold", &from)?;
+                    let to = target(window, "hold", &to)?;
+                    window.render_frame(cx);
+                    let start = window.find(source).bounds().center();
+                    let end = window.find(to).bounds().center();
+                    window.pointer_down(start, MouseButton::Left, cx);
+                    // The first move starts the drag, the next is one of it.
+                    window.pointer_move(end, Some(MouseButton::Left), cx);
+                    window.pointer_move(end, Some(MouseButton::Left), cx);
+                    Ok(())
+                })?;
+                Ok(format!(",\"hold\":{from:?}"))
             }
             Command::Scroll { target, pixels } => {
                 self.on_window(|window, cx| {

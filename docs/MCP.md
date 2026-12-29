@@ -205,8 +205,10 @@ Nothing in Merle changes an entry, or deletes one before it is a year old. When 
 written, a read returns no mail, and a write says that its entry is missing.
 
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, let them
-read the account and turn on its decryption switch in the app's Settings; the server
-follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
+read the account and turn on its decryption switch in the app's Settings, or on a server with
+`merle-ctl agents decrypt <id> on`; the server follows the change on the next call, with no restart. It also
+needs the account's OpenPGP secret keys in the store. On a server, [`merle-ctl pgp import`](SERVER.md#encrypted-mail)
+puts them there.
 
 S/MIME encrypted messages are always a placeholder, with `encryption` `not_decrypted`,
 whatever that switch says. Replying to or forwarding one takes none of its text or files.
