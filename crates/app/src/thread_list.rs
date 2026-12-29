@@ -1004,6 +1004,14 @@ impl ListDelegate for ThreadList {
             marked: checked,
         };
         let row = &row;
+        // A compact row has no avatar.
+        if density == Density::Comfortable
+            && let (_, Some(person)) = listed_under(row, self.outgoing)
+        {
+            self.mail.update(cx, |mail, cx| {
+                mail.sender_photo(row.message, &person.email, cx);
+            });
+        }
         let date = match &self.rows {
             Rows::Snoozed(rows) => rows
                 .get(at)

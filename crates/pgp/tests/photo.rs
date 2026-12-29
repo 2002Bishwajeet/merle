@@ -5,18 +5,17 @@ mod common;
 #[path = "common/photo.rs"]
 mod photo;
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use fixture::HttpServer;
 use mail_mime::build_message;
+use mail_pgp::testing::{TestKey, day};
 use mail_pgp::{
     Error, HttpsKeys, PublicKey, autocrypt_header, autocrypt_key, export_secret_key, find_key,
     import_secret_key,
 };
-use pgp::composed::{Deserializable, SignedPublicKey, SignedSecretKey};
-use pgp::packet::{PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData};
+use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::ser::Serialize;
-use pgp::types::{KeyDetails as _, Password, Timestamp};
 
 use common::{MemoryStore, address, draft};
 use photo::{JPEG_96, add_photo, merle_key, photos, public_bytes, public_with_photo};
@@ -146,64 +145,21 @@ fn wkd_refuses_a_key_over_one_mib() {
     );
 }
 
-/// Revokes the photo of `key` alone.
-fn revoke_photo(key: &mut SignedSecretKey) {
-    let primary = &key.primary_key;
-    let photo = &mut key.details.user_attributes[0];
-    let mut config =
-        SignatureConfig::from_key(rand::thread_rng(), primary, SignatureType::CertRevocation).unwrap();
-    config.hashed_subpackets = [
-        SubpacketData::SignatureCreationTime(Timestamp::now()),
-        SubpacketData::IssuerFingerprint(primary.fingerprint()),
-    ]
-    .into_iter()
-    .map(|says| Subpacket::regular(says).unwrap())
-    .collect();
-    let revocation = config
-        .sign_certification(
-            primary,
-            primary.public_key(),
-            &Password::empty(),
-            photo.attr.tag(),
-            &photo.attr,
-        )
-        .unwrap();
-    photo.signatures.push(revocation);
-}
-
 #[test]
 fn a_key_shows_its_photo_until_the_photo_or_the_key_is_revoked() {
-    const CAROL: &str = "Carol@example.org";
-    let (_, mut key) = merle_key();
-    add_photo(&mut key, JPEG_96);
-    let at = SystemTime::now() + Duration::from_secs(60);
-    let shown = |key: &SignedSecretKey, email: &str| {
-        let key = PublicKey::from_bytes(&public_bytes(key)).unwrap();
+    let carol = TestKey::new(&["carol@example.org"]).with_photo(JPEG_96);
+    let shown = |key: &TestKey, email: &str| {
+        let key = PublicKey::from_bytes(&key.public_key().to_bytes().unwrap()).unwrap();
         assert_eq!(photos(&key).len(), 1);
-        key.photo(email, at).map(<[u8]>::len)
+        key.photo(email, day(2)).map(<[u8]>::to_vec)
     };
-    let mut without_photo = key.clone();
-    revoke_photo(&mut without_photo);
-    let mut revoked = key.clone();
-    let config = SignatureConfig::from_key(
-        rand::thread_rng(),
-        &revoked.primary_key,
-        SignatureType::KeyRevocation,
-    );
-    let revocation = config.unwrap().sign_key(
-        &revoked.primary_key,
-        &Password::empty(),
-        revoked.primary_key.public_key(),
-    );
-    revoked.details.revocation_signatures.push(revocation.unwrap());
-
     assert_eq!(
         [
-            shown(&key, CAROL),
-            shown(&key, "bob@example.org"),
-            shown(&without_photo, CAROL),
-            shown(&revoked, CAROL),
+            shown(&carol, "Carol@example.org"),
+            shown(&carol, "bob@example.org"),
+            shown(&carol.clone().revoke_photo(1), "carol@example.org"),
+            shown(&carol.clone().revoke(1), "carol@example.org"),
         ],
-        [Some(JPEG_96.len()), None, None, None]
+        [Some(JPEG_96.to_vec()), None, None, None]
     );
 }

@@ -182,6 +182,8 @@ fn may_be_junk(conn: &Connection, message: MessageId) -> Result<bool> {
 /// holds was written under a wrong clock.
 fn asked_lately(conn: &Connection, address: &str, now: u64) -> Result<bool> {
     Ok(conn
-        .prepare_cached("SELECT 1 FROM sender_photos WHERE address = ?1 AND ask_again > ?2 AND ask_again <= ?3")?
+        .prepare_cached(
+            "SELECT 1 FROM sender_photos WHERE address = ?1 AND ask_again > ?2 AND ask_again <= ?3",
+        )?
         .exists(params![address, now, now + ASK_EVERY])?)
 }

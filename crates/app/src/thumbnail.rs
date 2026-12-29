@@ -5,7 +5,7 @@
 use std::io::{BufRead, Seek, SeekFrom};
 
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage, imageops};
+use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits, RgbaImage, imageops};
 use jpeg_decoder::{CodingProcess, PixelFormat};
 
 /// What decoding may hold at once beside the thumbnail.
@@ -34,6 +34,13 @@ pub fn thumbnail_within(budget: u64, mut source: impl BufRead + Seek, max: u32) 
     Some(image.into_rgba8())
 }
 
+/// What a decoder of `image` may hold at once: `budget` bytes, a colour profile it unpacks included.
+pub(crate) fn limits(budget: u64) -> Limits {
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(budget);
+    limits
+}
+
 /// `width` × `height` scaled to fit `max` × `max`, at least 1 × 1.
 fn fitted(width: u32, height: u32, max: u32) -> (u32, u32) {
     if width <= max && height <= max {
@@ -58,7 +65,7 @@ type Unturned = (RgbaImage, Option<Orientation>);
 
 fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
     let mut reader = ImageReader::with_format(source, format);
-    reader.no_limits();
+    reader.limits(limits(budget));
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) * 8 > budget {
@@ -71,7 +78,10 @@ fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, ma
 
 /// A PNG averaged down row by row as it inflates, so only one row of it is held at a time.
 fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
-    let mut decoder = png::Decoder::new(&mut source);
+    let limits = png::Limits {
+        bytes: usize::try_from(budget).unwrap_or(usize::MAX),
+    };
+    let mut decoder = png::Decoder::new_with_limits(&mut source, limits);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
@@ -187,7 +197,7 @@ fn jpeg(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Cursor;
 
     use image::codecs::jpeg::JpegEncoder;
@@ -227,7 +237,7 @@ mod tests {
     }
 
     /// Pixels that compress badly, so the file is about as large as the image.
-    fn noise(width: u32, height: u32) -> RgbImage {
+    pub(crate) fn noise(width: u32, height: u32) -> RgbImage {
         let mut state = 0x2545_f491_u32;
         RgbImage::from_fn(width, height, |_, _| {
             state ^= state << 13;
@@ -314,19 +324,18 @@ mod tests {
 
     const FILE_VARIABLE: &str = "RUST_MAIL_THUMBNAIL_OF";
 
-    /// What decoding the image at `RUST_MAIL_THUMBNAIL_OF` to fit 160 px adds to peak resident
-    /// memory, printed for [`decoded_apart`], which runs it in a process of its own. Without the
-    /// variable it does nothing. A small PNG and JPEG are decoded first, so the pages of this
-    /// large test binary that the decoders run from are already resident and not counted.
+    /// What `decode` adds to peak resident memory with the image at `RUST_MAIL_THUMBNAIL_OF`, printed with
+    /// the side it answers for [`decoded_apart`], which runs it in a process of its own. Without the
+    /// variable it does nothing. The `small` images are decoded first, so the pages of this large test
+    /// binary that the decoders run from are already resident and not counted.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn decode_and_report_growth() {
+    pub(crate) fn report_growth(small: &[Vec<u8>], decode: impl Fn(Vec<u8>) -> u32) {
         let Some(path) = std::env::var_os(FILE_VARIABLE) else {
             return;
         };
         let image = std::fs::read(path).unwrap();
-        for small in [png_of(&noise(1600, 16)), jpeg_of(&noise(1600, 16))] {
-            assert!(thumbnail(Cursor::new(small), 160).is_some());
+        for small in small {
+            assert!(decode(small.clone()) > 0);
         }
         let kib = |field: &str| -> u64 {
             let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -335,28 +344,36 @@ mod tests {
         };
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = kib("VmRSS:");
-        let side = thumbnail(Cursor::new(image), 160).map_or(0, |image| image.width().max(image.height()));
+        let side = decode(image);
         let growth = kib("VmHWM:").saturating_sub(before) * 1024;
-        println!("thumbnail-side {side} growth {growth}");
+        println!("decoded-side {side} growth {growth}");
     }
 
-    /// The side of `image`'s thumbnail and the peak memory decoding it from a file in `format`
-    /// added, decoded in a process of its own: in this one, the memory that made the image could
-    /// be reused unseen.
     #[cfg(target_os = "linux")]
-    fn decoded_apart(image: &RgbImage, format: ImageFormat) -> (u32, u64) {
+    #[test]
+    fn decode_and_report_growth() {
+        let small = [png_of(&noise(1600, 16)), jpeg_of(&noise(1600, 16))];
+        report_growth(&small, |image| {
+            thumbnail(Cursor::new(image), 160).map_or(0, |image| image.width().max(image.height()))
+        });
+    }
+
+    /// The side `test`, which calls [`report_growth`], decodes the encoded `image` to, and the peak memory
+    /// that added, in a process of its own: in this one, the memory that made the image could be reused
+    /// unseen.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn decoded_apart(image: &[u8], test: &str) -> (u32, u64) {
         let file = tempfile::NamedTempFile::new().unwrap();
-        image.save_with_format(file.path(), format).unwrap();
+        std::fs::write(file.path(), image).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "thumbnail::tests::decode_and_report_growth"])
-            .args(["--nocapture", "--test-threads=1"])
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(FILE_VARIABLE, file.path())
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let report = stdout
             .lines()
-            .find_map(|line| Some(line.split_once("thumbnail-side ")?.1))
+            .find_map(|line| Some(line.split_once("decoded-side ")?.1))
             .unwrap_or_else(|| panic!("no report in {stdout}"));
         let (side, growth) = report.split_once(" growth ").unwrap();
         (side.parse().unwrap(), growth.parse().unwrap())
@@ -367,9 +384,9 @@ mod tests {
     fn a_large_photo_is_never_decoded_whole() {
         let photo = noise(2000, 2000);
         assert!(photo.len() > 11 * MIB);
-        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
-            let (side, growth) = decoded_apart(&photo, format);
-            assert!(side == 160 && growth < 10 << 20, "{format:?} {side} {growth}");
+        for encoded in [png_of(&photo), jpeg_of(&photo)] {
+            let (side, growth) = decoded_apart(&encoded, "thumbnail::tests::decode_and_report_growth");
+            assert!(side == 160 && growth < 10 << 20, "{side} {growth}");
         }
     }
 }

@@ -11,7 +11,7 @@ use image::{ImageFormat, ImageReader, RgbaImage, imageops};
 
 use crate::attachments::render_image;
 use crate::reasons::said;
-use crate::thumbnail::thumbnail_within;
+use crate::thumbnail::{limits, thumbnail_within};
 
 pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
 /// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::settings_photo`]) at 2x.
@@ -30,6 +30,16 @@ const MAX_FILE: u64 = 20 << 20;
 const MAX_SIDE: u32 = 16_384;
 /// What decoding may hold at once: a 12-megapixel WebP or progressive JPEG.
 const DECODE_BUDGET: u64 = 100 << 20;
+
+/// The side of a sender's photo, as it is asked for and kept.
+pub(crate) const SENDER_SIDE: u32 = 128;
+/// The longest side a sender's picture is decoded to, whatever its shape.
+const SENDER_MAX: u32 = SENDER_SIDE * 4;
+/// The largest picture of a sender decoded, encoded.
+const SENDER_MAX_BYTES: usize = 1 << 20;
+/// What decoding a sender's picture may hold at once by the decoders' own count: whoever sent it chose
+/// it. What they don't count keeps it under 4 MB.
+const SENDER_BUDGET: u64 = 2 << 20;
 
 /// The photo as GPUI draws it, at its full size, half and a quarter: the renderer skips pixels when
 /// it shrinks an image to less than half.
@@ -65,6 +75,16 @@ impl Photo {
         [small, half].into_iter().find(covers).unwrap_or(full).clone()
     }
 
+    /// How much memory it takes.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        let images = self.0.iter();
+        images
+            .filter_map(|image| image.as_bytes(0))
+            .map(<[u8]>::len)
+            .sum()
+    }
+
     /// Frees its place in the windows' texture atlases.
     pub(crate) fn drop_images(self, cx: &mut App) {
         for image in self.0 {
@@ -98,27 +118,8 @@ impl Picture {
     }
 
     /// The picture `source` holds, at most [`PLACED_SIDE`] on its short side.
-    pub(crate) fn decode(mut source: impl BufRead + Seek) -> Result<Self, String> {
-        let reader = ImageReader::new(&mut source)
-            .with_guessed_format()
-            .map_err(said)?;
-        if !matches!(
-            reader.format(),
-            Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
-        ) {
-            return Err(NOT_A_PICTURE.into());
-        }
-        let (width, height) = reader.into_dimensions().map_err(|_| NOT_A_PICTURE)?;
-        let (short, long) = (width.min(height), width.max(height));
-        if long > MAX_SIDE {
-            return Err(format!(
-                "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
-            ));
-        }
-        source.seek(SeekFrom::Start(0)).map_err(said)?;
-        let fits = (PLACED_SIDE * long).div_ceil(short.max(1)).min(PLACED_MAX);
-        let image = thumbnail_within(DECODE_BUDGET, source, fits)
-            .ok_or("That image is damaged or too large to open. Choose another one.")?;
+    pub(crate) fn decode(source: impl BufRead + Seek) -> Result<Self, String> {
+        let image = decoded(DECODE_BUDGET, source, (PLACED_SIDE, PLACED_MAX))?;
         Ok(Self {
             shown: Photo::of(image.clone()),
             image,
@@ -151,6 +152,49 @@ impl Picture {
     pub(crate) fn gravatar_png(&self) -> Result<Vec<u8>, String> {
         encode(&at_most(self.square(self.centred()), GRAVATAR_SIDE))
     }
+}
+
+/// The picture `source` holds, at most `short_side` pixels on its short side and `longest` on the other,
+/// decoded within `budget` bytes.
+fn decoded(
+    budget: u64,
+    mut source: impl BufRead + Seek,
+    (short_side, longest): (u32, u32),
+) -> Result<RgbaImage, String> {
+    let mut reader = ImageReader::new(&mut source)
+        .with_guessed_format()
+        .map_err(said)?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return Err(NOT_A_PICTURE.into());
+    }
+    reader.limits(limits(budget));
+    let (width, height) = reader.into_dimensions().map_err(|_| NOT_A_PICTURE)?;
+    let (short, long) = (width.min(height), width.max(height));
+    if long > MAX_SIDE {
+        return Err(format!(
+            "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
+        ));
+    }
+    source.seek(SeekFrom::Start(0)).map_err(said)?;
+    let fits = (short_side * long).div_ceil(short.max(1)).min(longest);
+    thumbnail_within(budget, source, fits)
+        .ok_or_else(|| "That image is damaged or too large to open. Choose another one.".into())
+}
+
+/// The middle of a sender's picture, as the PNG to keep; `None` when `encoded` is over
+/// [`SENDER_MAX_BYTES`] or no picture that decodes within [`SENDER_BUDGET`].
+pub(crate) fn sender_png(encoded: &[u8]) -> Option<Vec<u8>> {
+    if encoded.len() > SENDER_MAX_BYTES {
+        return None;
+    }
+    let image = decoded(SENDER_BUDGET, Cursor::new(encoded), (SENDER_SIDE, SENDER_MAX)).ok()?;
+    let (width, height) = image.dimensions();
+    let side = width.min(height);
+    let middle = imageops::crop_imm(&image, (width - side) / 2, (height - side) / 2, side, side).to_image();
+    encode(&at_most(middle, SENDER_SIDE)).ok()
 }
 
 /// `square`, scaled down to `side` pixels when it is larger.
@@ -243,7 +287,7 @@ pub(crate) fn encode(square: &RgbaImage) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use image::{DynamicImage, Rgb, RgbImage};
+    use image::{DynamicImage, ImageEncoder as _, Rgb, RgbImage};
 
     use super::*;
 
@@ -350,6 +394,86 @@ mod tests {
                 NOT_A_PICTURE,
             ]
         );
+    }
+
+    /// `side` × `side` green pixels as a PNG with a colour profile that unpacks to 32 MB.
+    fn with_huge_profile(side: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(vec![0; 32 << 20]).unwrap();
+        wide(side, side).write_with_encoder(encoder).unwrap();
+        png
+    }
+
+    #[test]
+    fn a_senders_photo_is_the_middle_of_the_picture_at_128_pixels() {
+        for format in [ImageFormat::Jpeg, ImageFormat::WebP, ImageFormat::Png] {
+            for picture in [wide(720, 240), wide(720, 240).rotate90(), wide(128, 128)] {
+                let kept = sender_png(&encoded(&picture, format)).unwrap();
+                assert_eq!(green_square(&kept), (SENDER_SIDE, true), "{format:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_no_picture_of_a_sender_is_dropped() {
+        let picture = encoded(&wide(128, 128), ImageFormat::Png);
+        // What follows the end of a PNG isn't part of the picture.
+        let padded = |length: usize| [picture.clone(), vec![0; length - picture.len()]].concat();
+        assert!(sender_png(&padded(SENDER_MAX_BYTES)).is_some());
+        for (what, answer) in [
+            ("over 1 MB", padded(SENDER_MAX_BYTES + 1)),
+            ("a page", b"<!doctype html><title>Hello</title>".to_vec()),
+            ("another type", encoded(&wide(128, 128), ImageFormat::Gif)),
+            ("too wide", encoded(&wide(MAX_SIDE + 1, 1), ImageFormat::Png)),
+            ("huge", encoded(&wide(2000, 2000), ImageFormat::WebP)),
+            ("broken", picture[..picture.len() / 2].to_vec()),
+        ] {
+            assert!(sender_png(&answer).is_none(), "{what}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn decode_a_senders_picture_and_report_growth() {
+        let small = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP]
+            .map(|format| encoded(&wide(160, 16), format));
+        crate::thumbnail::tests::report_growth(&small, |encoded| {
+            sender_png(&encoded).map_or(0, |png| green_square(&png).0)
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_senders_picture_is_decoded_within_4_mb() {
+        let noise = DynamicImage::from(crate::thumbnail::tests::noise(512, 512));
+        for (what, side, picture) in [
+            (
+                "a large PNG",
+                SENDER_SIDE,
+                encoded(&wide(4000, 4000), ImageFormat::Png),
+            ),
+            (
+                "a large JPEG",
+                SENDER_SIDE,
+                encoded(&wide(2400, 2400), ImageFormat::Jpeg),
+            ),
+            (
+                "the largest WebP",
+                SENDER_SIDE,
+                encoded(&noise, ImageFormat::WebP),
+            ),
+            ("a huge WebP", 0, encoded(&wide(2000, 2000), ImageFormat::WebP)),
+            ("a huge profile", SENDER_SIDE, with_huge_profile(128)),
+        ] {
+            assert!(picture.len() <= SENDER_MAX_BYTES, "{what}: {}", picture.len());
+            let test = "photo::tests::decode_a_senders_picture_and_report_growth";
+            let (decoded, growth) = crate::thumbnail::tests::decoded_apart(&picture, test);
+            assert!(
+                decoded == side && growth < 4 << 20,
+                "{what}: {decoded} pixels, {growth} bytes"
+            );
+        }
     }
 
     #[test]

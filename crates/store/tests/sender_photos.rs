@@ -5,7 +5,9 @@ mod common;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{Fixture, account, address, database, key, mailbox, message, open};
-use engine::{AccountId, Flags, JUNK, JunkStore as _, MailboxId, MailboxRole, MessageId, NOT_JUNK, SenderPhotos};
+use engine::{
+    AccountId, Flags, JUNK, JunkStore as _, MailboxId, MailboxRole, MessageId, NOT_JUNK, SenderPhotos,
+};
 use mail_store::Store;
 
 const BOB: &str = "bob@example.com";
@@ -115,12 +117,7 @@ fn junk_and_the_users_own_addresses_are_never_asked_about() {
         (cleared, "four@example.org"),
         (eve, EVE),
     ]
-    .map(|(message, address)| {
-        fixture
-            .store
-            .claim_sender_photo(message, address, now())
-            .unwrap()
-    });
+    .map(|(message, address)| fixture.store.claim_sender_photo(message, address, now()).unwrap());
     assert_eq!(asked, [false, false, false, false, false, false, true, true]);
 }
 
@@ -133,11 +130,8 @@ fn an_address_is_asked_about_once_in_30_days_and_an_hour_after_a_failure() {
     let mut asked = |after: Duration| {
         // Over a restart each time.
         store = Store::open(&fixture.path, &key()).unwrap();
-        [(bob, "BOB@example.com"), (eve, EVE)].map(|(message, address)| {
-            store
-                .claim_sender_photo(message, address, now() + after)
-                .unwrap()
-        })
+        [(bob, "BOB@example.com"), (eve, EVE)]
+            .map(|(message, address)| store.claim_sender_photo(message, address, now() + after).unwrap())
     };
     assert_eq!(asked(30 * DAY - MINUTE), [false, false]);
     // Neither of these requests is answered.
@@ -171,7 +165,10 @@ fn narrowing_the_choice_deletes_the_photos_it_no_longer_allows() {
         choose(store, choice);
         [BOB, EVE].map(|address| store.sender_photo(address, now()).unwrap().is_some())
     });
-    assert_eq!(kept, [[true, true], [true, false], [false, false], [false, false]]);
+    assert_eq!(
+        kept,
+        [[true, true], [true, false], [false, false], [false, false]]
+    );
     assert!(!store.may_ask_for_photo(bob, BOB, now() + DAY).unwrap());
 }
 
@@ -184,9 +181,7 @@ fn an_answer_after_the_choice_narrowed_is_not_kept() {
     }
     choose(store, SenderPhotos::WrittenTo);
     let kept = [BOB, EVE].map(|address| {
-        store
-            .keep_sender_photo(address, Some(b"photo"), now())
-            .unwrap();
+        store.keep_sender_photo(address, Some(b"photo"), now()).unwrap();
         store.sender_photo(address, now()).unwrap().is_some()
     });
     assert_eq!(kept, [true, false]);
@@ -211,5 +206,9 @@ fn past_20_mb_the_photos_used_least_go_first() {
         .filter(|&uid| store.sender_photo(&sender(uid), now()).unwrap().is_none())
         .collect();
     assert_eq!(gone, [2]);
-    assert!(!store.may_ask_for_photo(message, &sender(2), now() + 3 * DAY).unwrap());
+    assert!(
+        !store
+            .may_ask_for_photo(message, &sender(2), now() + 3 * DAY)
+            .unwrap()
+    );
 }

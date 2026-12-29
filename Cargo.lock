@@ -432,6 +432,7 @@ dependencies = [
  "dispatch2",
  "encoding_rs",
  "engine",
+ "fastrand",
  "fixture",
  "gpui-kit",
  "gpui-pre-apple",
