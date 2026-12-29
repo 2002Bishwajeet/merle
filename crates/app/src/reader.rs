@@ -2499,23 +2499,26 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
                 })
-                .when(sender.is_some() && blocked && !never && !in_all_mail && !asks_each_time, |bar| {
-                    let name = "Always for this sender";
-                    let shortened = message.body.quotes();
-                    let label = if shortened { "Always" } else { name };
-                    bar.child(dot()).child(
-                        button("always-load-remote-content", label, name)
-                            .hint(
-                                Hint::new(name)
-                                    .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
-                                    .beside_label(!shortened),
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_remote_content_from_sender(true, cx);
-                            })),
-                    )
-                })
+                .when(
+                    sender.is_some() && blocked && !never && !in_all_mail && !asks_each_time,
+                    |bar| {
+                        let name = "Always for this sender";
+                        let shortened = message.body.quotes();
+                        let label = if shortened { "Always" } else { name };
+                        bar.child(dot()).child(
+                            button("always-load-remote-content", label, name)
+                                .hint(
+                                    Hint::new(name)
+                                        .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
+                                        .beside_label(!shortened),
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_remote_content_from_sender(true, cx);
+                                })),
+                        )
+                    },
+                )
                 .when(always, |bar| {
                     bar.child(dot()).child(
                         button("ask-remote-content", "Ask every time", "Ask every time").on_click(
