@@ -335,9 +335,13 @@ struct Flow {
 }
 
 impl Flow {
+    /// Where the last page ends: at the last ink, or where the document is cut off above it.
     fn ink_end(&self) -> f32 {
         let spans = self.lines.iter().chain(&self.boxes);
-        spans.map(|span| span.bottom).fold(0., f32::max)
+        spans
+            .map(|span| span.bottom)
+            .fold(0., f32::max)
+            .min(self.height)
     }
 
     /// The rows from `start` that `room` rows of a page of `page` rows take, with every line that
@@ -598,4 +602,27 @@ fn boxes(doc: &HtmlDocument) -> Vec<Span> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_off_document_ends_where_it_is_cut() {
+        let line = |top: f32| Span {
+            top,
+            bottom: top + 20.,
+        };
+        let flow = Flow {
+            lines: vec![line(0.), line(500.)],
+            boxes: Vec::new(),
+            height: 100.,
+        };
+        let (_, next) = flow.slice(0., f32::NEG_INFINITY, 200., 200.).unwrap();
+        assert!(
+            next >= flow.ink_end() - NEAR,
+            "the page after the last one would never end"
+        );
+    }
 }
