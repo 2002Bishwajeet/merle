@@ -70,7 +70,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
-    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, Window, point, px, size,
+    InputEvent as _, KeyUpEvent, Keystroke, Pixels, Point, ScrollDelta, SharedString, Size, Window, point, px, size,
 };
 use mail_pgp::testing::{Subkey, TestKey, day};
 use mail_smime::testing::Ca;
@@ -126,11 +126,16 @@ fn drop_file(window: &mut Window, target: &str, file: PathBuf, cx: &mut gpui_kit
         .ok_or_else(|| format!("drop: no element {target:?}"))?
         .bounds()
         .center();
+    drop_file_at(window, position, file, cx);
+    Ok(())
+}
+
+/// Drops `file`, dragged in from another app, at `position` in the window.
+fn drop_file_at(window: &mut Window, position: Point<Pixels>, file: PathBuf, cx: &mut gpui_kit::App) {
     let paths = ExternalPaths(vec![file].into());
     window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
     window.render_frame(cx);
     window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
-    Ok(())
 }
 
 fn visible(window: &Window, spec: &str) -> Vec<ElementSnapshot> {
@@ -967,7 +972,11 @@ impl Driver {
                 demo::write_thunderbird(directory.path()).map_err(|error| error.to_string())?;
                 let path = directory.path().to_owned();
                 self.other_app = Some(directory);
-                self.on_window(|window, cx| drop_file(window, "sheet", path, cx))?;
+                self.on_window(|window, cx| {
+                    let size = window.viewport_size();
+                    drop_file_at(window, point(size.width / 2., size.height / 2.), path, cx);
+                    Ok(())
+                })?;
                 Ok(String::new())
             }
             Command::Google(picture) => {

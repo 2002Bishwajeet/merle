@@ -38,6 +38,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Invitation, SanitizedHtml};
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
+use mail_store::IMPORTED;
 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
@@ -326,6 +327,11 @@ impl OpenMessage {
     /// Encrypted mail, and junk, whose sender would learn that the address is read.
     fn never_loads_remote(&self) -> bool {
         self.junk || self.decrypted()
+    }
+
+    /// Imported mail asks each time, whatever was chosen for its sender.
+    fn asks_each_time(&self) -> bool {
+        self.key.account == IMPORTED
     }
 
     /// Whether its remote content loads without the user asking for it.
@@ -812,7 +818,7 @@ impl Reader {
         let Some(message) = self.message.as_mut() else {
             return;
         };
-        let Some(sender) = message.sender_email.clone() else {
+        let Some(sender) = message.sender_email.clone().filter(|_| !message.asks_each_time()) else {
             return;
         };
         message.loads_remote_content = load;
@@ -2412,6 +2418,7 @@ impl Reader {
         let sender = message.sender_email.clone();
         let decrypted = message.decrypted();
         let never = message.never_loads_remote();
+        let asks_each_time = message.asks_each_time();
         let always = message.loads_remote_content && !in_all_mail && self.remote == Remote::Allowed;
         let text: Cow<str> = match (&state, &sender) {
             (RemoteState::Blocked, _) if decrypted => "Images never load in encrypted mail".into(),
@@ -2492,7 +2499,7 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
                 })
-                .when(sender.is_some() && blocked && !never && !in_all_mail, |bar| {
+                .when(sender.is_some() && blocked && !never && !in_all_mail && !asks_each_time, |bar| {
                     let name = "Always for this sender";
                     let shortened = message.body.quotes();
                     let label = if shortened { "Always" } else { name };
@@ -2518,7 +2525,7 @@ impl Reader {
                         ),
                     )
                 })
-                .when(!never && !self.preview, |bar| {
+                .when(!never && !asks_each_time && !self.preview, |bar| {
                     let leads = "Choose for all mail in Settings";
                     bar.child(
                         Button::new("pictures-setting")

@@ -490,7 +490,7 @@ mod tests {
     use mail_store::{IMPORTED, Store};
 
     use super::*;
-    use crate::inbox::{Inbox, Place};
+    use crate::inbox::{ImportMail, Inbox, Place};
     use crate::{Profile, Remote};
 
     /// A window on a demo account, and beside it the mail another app keeps.
@@ -558,9 +558,13 @@ mod tests {
 
         /// Drops the other app's folder on the window.
         fn drop_mail(&self, cx: &mut TestAppContext) {
+            self.drop_mail_on(cx, "sheet");
+        }
+
+        fn drop_mail_on(&self, cx: &mut TestAppContext, target: &'static str) {
             let paths = ExternalPaths(vec![self.other_app.path().to_owned()].into());
             self.run(cx, |window, cx| {
-                let position = window.find("sheet").bounds().center();
+                let position = window.find(target).bounds().center();
                 window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
                 window.render_frame(cx);
                 window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
@@ -636,6 +640,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn files_dropped_on_the_open_dialog_are_looked_through(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx).await;
+        demo.run(cx, |window, cx| window.dispatch_action(Box::new(ImportMail), cx));
+        assert!(demo.label(cx, "import-files").is_some());
+        demo.drop_mail_on(cx, "import-dialog");
+        let found = demo.label(cx, "import-found");
+        assert_eq!(found.as_deref(), Some("10 messages in 4 folders"));
+    }
+
+    #[gpui_kit::test]
     async fn imported_folders_stand_under_imported_in_the_sidebar(cx: &mut TestAppContext) {
         let demo = Demo::open(cx).await;
         demo.import(cx);
@@ -680,6 +694,8 @@ mod tests {
             (reader.shown().map(|(key, _)| key.account), reader.remote())
         });
         assert_eq!((account, remote), (Some(IMPORTED), Remote::Blocked));
+        assert!(demo.label(cx, "toggle-remote-content").is_some());
+        assert_eq!(demo.label(cx, "always-load-remote-content"), None);
     }
 
     #[gpui_kit::test]

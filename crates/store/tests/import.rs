@@ -196,9 +196,11 @@ fn a_maildir_keeps_its_folders_and_marks() {
     ] {
         fs::create_dir_all(root.join(directory)).unwrap();
     }
-    write(root.join("cur/1.host:2,FS"), mail("anchor"));
-    write(root.join("cur/2.host:2,RS"), mail("buoy"));
-    write(root.join("cur/3.host:2,ST"), mail("wreck"));
+    // Windows allows no colon in a file name, so apps there put another character.
+    let mark = if cfg!(windows) { '!' } else { ':' };
+    write(root.join(format!("cur/1.host{mark}2,FS")), mail("anchor"));
+    write(root.join(format!("cur/2.host{mark}2,RS")), mail("buoy"));
+    write(root.join(format!("cur/3.host{mark}2,ST")), mail("wreck"));
     write(root.join("new/4.host"), mail("cable"));
     write(root.join("tmp/5.host"), "half a mess");
     write(root.join(".Work.Boats/cur/6.host;2,"), mail("dinghy"));

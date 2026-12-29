@@ -5683,10 +5683,10 @@ impl Render for Inbox {
         });
         v_flex()
             .relative()
-            // Files dropped on a message being written are attached to it.
-            .map(|shell| match self.compose {
-                None => on_files(shell, cx),
-                Some(_) => shell,
+            // Files dropped on a message being written are attached to it, and a dialog takes its own.
+            .map(|shell| match self.compose.is_none() && !window.has_active_dialog(cx) {
+                true => on_files(shell, cx),
+                false => shell,
             })
             .key_context(WINDOW_KEY_CONTEXT)
             .child(use_probe(self.mail.downgrade()))

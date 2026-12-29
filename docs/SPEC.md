@@ -45,7 +45,6 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 - Send via SMTP; the sent copy is appended to Sent unless the server does it.
 - Mail rules per account: conditions and actions in the user's order, on new mail and when the user runs them (#163).
 - Meeting invitations show in the reader and can be accepted, answered with maybe or declined (#825). There is no calendar.
-- Import the mail another app keeps in files: mbox, Maildir and .eml (#830). It goes into folders under Imported that belong to no account: it is local, never synced or sent, and not shown to agents. It moves within those folders only, like mail within an account.
 
 ### 3.5 Search
 - Local full-text search (FTS5) over from, to, subject and body text, results as you type (< 50 ms on 10,000 messages).
