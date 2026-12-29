@@ -7,16 +7,20 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
+    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
     InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, RenderOnce, SharedString,
     Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
+use jiff::civil::Date;
 
 use super::inbox::category_label;
 use crate::components::{MessageRow, ReaderHeader, Signature, ToolbarButton, Trust, mark};
-use crate::demo::{LETTERS, Letter, OPEN_LETTER};
+use crate::demo::{LETTERS, LETTERS_READ, Letter, OPEN_LETTER};
+use crate::format;
 use crate::inbox::{Archive, Delete, Junk, MoveTo, Snooze, ToggleRead, WINDOW_KEY_CONTEXT, toolbar_rule};
+use crate::inbox_tabs::{tab_name, tab_underline};
 use crate::theme::{self, StyledText as _, TextRole};
+use crate::thread_list::day_heading;
 
 /// The mail window as `settings` have it: over the choices in a `narrow` window, and otherwise off the
 /// sheet's right and bottom edges.
@@ -226,16 +230,7 @@ impl MailWindow {
                 v_flex()
                     .flex_none()
                     .px(gutter)
-                    .child(
-                        div()
-                            .h(theme::day_heading_height())
-                            .pt(space.sm)
-                            .pl(theme::dot_lane_width())
-                            .text_role(TextRole::Meta)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
-                            .child(day),
-                    )
+                    .child(day_heading(heading(day), space.sm, theme))
                     .children(letters.iter().zip(from..).map(|(letter, at)| {
                         div()
                             .id(("picture-letter", at))
@@ -302,30 +297,25 @@ fn sidebar(window: &Window, cx: &App) -> Div {
         }))
 }
 
+/// A day of [`LETTERS`] as the list heads it.
+fn heading(day: Date) -> String {
+    format::day_seen(day, Some(LETTERS_READ))
+}
+
 /// The tabs over the Inbox, by the names they come with.
 fn tabs(gutter: Pixels, window: &Window, cx: &App) -> Div {
     let theme = cx.theme();
-    let tab = |name: SharedString| {
+    let tab = |name: SharedString, shown| {
         h_flex()
             .relative()
             .h_full()
             .px(theme::tab_padding())
-            .text_role(TextRole::Label)
-            .child(name)
+            .child(tab_name(name, shown))
     };
-    let shown = tab(category_label(Category::Primary))
-        .font_weight(FontWeight::SEMIBOLD)
+    let shown = tab(category_label(Category::Primary), true)
         .text_color(theme.foreground)
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left(theme::tab_padding())
-                .right(theme::tab_padding())
-                .h(theme::tab_underline())
-                .bg(theme.primary),
-        );
-    let more = tab(plural!("tabs.more", 3))
+        .child(tab_underline(theme));
+    let more = tab(plural!("tabs.more", 3), false)
         .gap(theme::spacing(window, cx).xs)
         .child(Icon::new(IconName::ChevronDown).size(theme::tab_arrow_size()));
     h_flex()
@@ -335,7 +325,7 @@ fn tabs(gutter: Pixels, window: &Window, cx: &App) -> Div {
         .pr(gutter * 2.)
         .text_color(theme.muted_foreground)
         .child(shown)
-        .child(tab(category_label(Category::Updates)))
+        .child(tab(category_label(Category::Updates), false))
         .child(more)
         .child(h_flex().flex_1().justify_end().child(Icon::new(IconName::Plus)))
 }
@@ -410,6 +400,15 @@ mod tests {
     use gpui_kit::{AppContext as _, Context, Render, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::texts::tests::in_russian;
+
+    #[test]
+    fn the_days_in_the_picture_are_in_the_language_in_use() {
+        let headings = || LETTERS.map(|(day, _)| heading(day));
+        assert_eq!(headings(), ["Today", "Yesterday", "Tuesday 22 December"]);
+        in_russian();
+        assert_eq!(headings(), ["Сегодня", "Вчера", "Вторник, 22\u{a0}декабря"]);
+    }
 
     struct Picture(Settings);
 

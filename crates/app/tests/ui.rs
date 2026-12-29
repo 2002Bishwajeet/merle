@@ -3695,6 +3695,11 @@ async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAp
     })
     .await;
     resize(cx, *window, 900., 700.);
+    // Appearance's picture cuts off the mail window in it, so only its frame counts.
+    let cut_off = |path: &[ElementId]| {
+        let within = path.split_last().map_or(path, |(_, within)| within);
+        within.contains(&"mail-picture".into())
+    };
     // Each with its path, so that a failure says what reaches past.
     let past = |cx: &mut TestAppContext| -> Vec<(Vec<ElementId>, Bounds<gpui_kit::Pixels>)> {
         settle(cx, *window);
@@ -3702,7 +3707,7 @@ async fn at_the_largest_text_nothing_reaches_past_a_small_window(cx: &mut TestAp
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
                 .map(|element| (element.path().to_vec(), element.bounds()))
-                .filter(|(_, bounds)| bounds.right() > px(900.5))
+                .filter(|(path, bounds)| bounds.right() > px(900.5) && !cut_off(path))
                 .collect()
         })
         .unwrap()

@@ -10,6 +10,7 @@ use engine::{
     Account, AccountId, Address, CategoryStore as _, Envelope, Filed, Flags, Identities, Identity, Lacking,
     Mailbox, MailboxRole, MessageId, MessageSummary, SyncState, TlsMode, Uid, UidValidity,
 };
+use jiff::civil::{Date, date};
 use mail_store::Store;
 
 const SENDERS: [&str; 16] = [
@@ -87,11 +88,14 @@ const fn letter(
     }
 }
 
+/// The day the mail window beside Appearance's choices is read on.
+pub(crate) const LETTERS_READ: Date = date(2026, 12, 24);
+
 /// Made-up letters under the day each came, newest first. The first is the open one, whose text is
 /// [`OPEN_LETTER`].
-pub(crate) const LETTERS: [(&str, &[Letter]); 3] = [
+pub(crate) const LETTERS: [(Date, &[Letter]); 3] = [
     (
-        "Today",
+        LETTERS_READ,
         &[
             letter(
                 [
@@ -144,7 +148,7 @@ pub(crate) const LETTERS: [(&str, &[Letter]); 3] = [
         ],
     ),
     (
-        "Yesterday",
+        date(2026, 12, 23),
         &[
             letter(
                 [
@@ -209,7 +213,7 @@ pub(crate) const LETTERS: [(&str, &[Letter]); 3] = [
         ],
     ),
     (
-        "Tuesday 22 December",
+        date(2026, 12, 22),
         &[
             letter(
                 [
