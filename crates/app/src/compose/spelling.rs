@@ -62,11 +62,18 @@ fn underline<M: InputModeKind<Extras = TextareaExtras>>(
     state.update(cx, |state, cx| state.set_decorations(decorations, cx));
 }
 
-/// Where the user is typing in `state`, if they are.
-fn caret<M: InputModeKind>(state: &Entity<InputBaseState<M>>, window: &Window, cx: &App) -> Option<usize> {
+/// Where a word being typed in `state` ends, if the user is typing there: at the caret, or before an
+/// apostrophe that may go on to a contraction.
+fn typed_to<M: InputModeKind>(state: &Entity<InputBaseState<M>>, window: &Window, cx: &App) -> Option<usize> {
     let typing = state.focus_handle(cx).is_focused(window);
     let state = state.read(cx);
-    (typing && state.selected_range().is_empty()).then(|| state.cursor())
+    if !typing || !state.selected_range().is_empty() {
+        return None;
+    }
+    let caret = state.cursor();
+    let before = state.text().chars_at(caret).prev();
+    let apostrophe = before.filter(|char| matches!(char, '\'' | '\u{2019}'));
+    Some(caret - apostrophe.map_or(0, char::len_utf8))
 }
 
 /// Puts `with` in place of `range` of `state`, which undo takes back at once.
@@ -123,8 +130,8 @@ impl Compose {
 
     /// Underlines a word once the caret has left it.
     pub(super) fn caret_moved(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let subject = caret(&self.subject, window, cx).map(|at| (TextField::Subject, at));
-        let typing = subject.or_else(|| caret(&self.body, window, cx).map(|at| (TextField::Body, at)));
+        let subject = typed_to(&self.subject, window, cx).map(|at| (TextField::Subject, at));
+        let typing = subject.or_else(|| typed_to(&self.body, window, cx).map(|at| (TextField::Body, at)));
         let before = std::mem::replace(&mut self.typing, typing);
         let misspelt = self.spelling.read(cx).misspelt();
         let ends_a_word = |(field, at): (TextField, usize)| {
@@ -435,6 +442,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_contraction_is_not_marked_at_its_apostrophe(cx: &mut TestAppContext) {
+        install_dictionary();
+        let (_directory, _mail, _account, window, compose) = written("I don", cx).await;
+        check(cx);
+        let mut marked = Vec::new();
+        for text in ["'", "t see, I don", "\u{2019}", " "] {
+            type_in(window, text, cx);
+            marked.push(underlined(&compose, cx)[1].clone());
+        }
+        assert_eq!(marked, [vec![], vec![], vec![], vec!["don"]]);
+    }
+
+    #[gpui_kit::test]
     async fn the_menu_key_offers_corrections_and_one_picked_can_be_undone(cx: &mut TestAppContext) {
         install_dictionary();
         let (_directory, _mail, _account, window, compose) = written("See teh", cx).await;
@@ -541,6 +561,9 @@ mod tests {
                 .unwrap();
             cx.run_until_parked();
         }
+        // The menu opens under the pointer, which picks out an item: the keys then start from there.
+        cx.update_window(window, |_, window, cx| window.hover("compose-body", cx))
+            .unwrap();
         pick(window, "English (US)", cx);
         seen.push(marked(cx));
         choose(&mail, SpellCheck::System, cx);
