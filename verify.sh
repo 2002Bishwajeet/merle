@@ -13,6 +13,8 @@ cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=compose::spell
 # "macOS uses NSSpellChecker and Windows ISpellChecker, with the user's own words kept by the system. Linux reads the system's installed Hunspell dictionaries (...); the user's own words are kept in the encrypted store."
 grep -q 'NSSpellChecker' crates/app/src/spelling/macos.rs
 grep -q 'ISpellChecker' crates/app/src/spelling/windows.rs
+# Both are asked for real in CI's platforms jobs: ranges, suggestions, and a word added and taken back.
+grep -q 'run: cargo run -p app --locked -- --check-spelling' .github/workflows/ci.yml
 cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::linux::tests::a_dictionary_is_read_in_its_own_encoding) + test(=spelling::linux::tests::each_dictionary_is_listed_once)'
 cargo nextest run -p mail-store --locked --no-tests=fail -E 'test(the_users_own_words_are_kept_once_each)'
 
@@ -21,7 +23,7 @@ if git ls-files | grep -E '\.(dic|aff)$' | grep -v '^scripts/ui/spelling/'; then
 cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=compose::spelling::tests::without_a_dictionary_no_word_is_marked) + test(=spelling::linux::tests::the_missing_package_has_the_name_the_system_gives_it) + test(=settings::tests::compose_names_the_dictionary_that_is_missing)'
 
 # "The language follows the system, and can be changed or turned off in Settings and per message."
-cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::tests::the_dictionary_nearest_the_systems_language_is_taken) + test(=compose::spelling::tests::spelling_is_changed_in_settings_and_for_one_message)'
+cargo nextest run -p app --lib --locked --no-tests=fail -E 'test(=spelling::tests::the_dictionary_nearest_the_systems_language_is_taken) + test(=spelling::tests::a_message_is_offered_only_the_dictionaries_that_are_installed) + test(=compose::spelling::tests::spelling_is_changed_in_settings_and_for_one_message)'
 cargo nextest run -p mail-store --locked --no-tests=fail -E 'test(the_spelling_language_is_kept)'
 
 # "Addresses, links, quoted text and the signature aren't checked. The word being typed isn't marked until it is finished."
