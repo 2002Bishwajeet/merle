@@ -1,5 +1,8 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
+#[macro_use]
+mod texts;
+
 pub mod account_menu;
 pub mod account_page;
 pub mod account_trouble;
@@ -10,7 +13,6 @@ mod autoconfig;
 mod bulk;
 pub mod components;
 mod compose;
-mod dates;
 pub mod demo;
 pub mod desktop;
 pub mod diagnostics;
@@ -18,11 +20,14 @@ pub mod diagnostics;
 pub mod driver;
 #[cfg(test)]
 mod fake_smtp;
+mod format;
 #[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
 mod google;
 mod gravatar;
+mod import_dialog;
 mod inbox;
+mod inbox_tabs;
 mod keys;
 mod labels;
 mod later;
@@ -39,6 +44,7 @@ mod photo_dialog;
 pub mod profile;
 mod quiet;
 mod reader;
+mod reasons;
 mod recipients;
 #[cfg(any(test, feature = "driver"))]
 pub mod reopen;
@@ -50,6 +56,11 @@ mod thread_list;
 mod thumbnail;
 mod unsubscribe;
 pub mod update;
+
+// Its path is empty: `texts::InUse` has the texts.
+rust_i18n::i18n!("locales/none", fallback = "en", backend = texts::InUse);
+
+pub use format::follow_system_clock;
 
 use engine::MailKey;
 use gpui_kit::component::WindowExt as _;
@@ -79,11 +90,13 @@ pub fn init(cx: &mut App) {
     }
     theme::init(cx);
     inbox::init(cx);
+    inbox_tabs::init(cx);
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
     account_page::init(cx);
     photo_dialog::init(cx);
+    import_dialog::init(cx);
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);

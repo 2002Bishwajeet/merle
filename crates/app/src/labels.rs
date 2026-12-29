@@ -41,8 +41,7 @@ pub(crate) fn addressees<'a>(to: impl IntoIterator<Item = &'a Address>, own: &st
 pub(crate) fn subject(subject: Option<&str>) -> String {
     subject
         .filter(|subject| !subject.trim().is_empty())
-        .unwrap_or("(no subject)")
-        .to_owned()
+        .map_or_else(|| text!("message.no_subject").into(), str::to_owned)
 }
 
 #[cfg(test)]

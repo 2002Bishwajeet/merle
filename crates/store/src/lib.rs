@@ -10,6 +10,7 @@ mod contacts;
 mod drafts;
 mod files;
 mod grants;
+mod import;
 mod junk;
 mod key;
 mod listing;
@@ -56,6 +57,7 @@ pub use config::{PublicEndpoint, ServerConfig};
 pub use drafts::{Departure, UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 pub use grants::{Agent, AgentGrant, AuthRefused, GrantName, TokenKey, new_secret};
+pub use import::{FoundFolder, FoundMail, IMPORTED, ImportReport, Skipped, find_mail};
 pub use key::{
     Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, WithPasswords, account_credential, create_private, export_root_key,
@@ -220,6 +222,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0059_google_name_offered.sql"),
     include_str!("../migrations/0060_meetings.sql"),
     include_str!("../migrations/0061_rules.sql"),
+    include_str!("../migrations/0062_imported.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

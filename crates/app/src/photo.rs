@@ -10,6 +10,7 @@ use gpui_kit::{App, Bounds, DevicePixels, Point, RenderImage, Size, point, size}
 use image::{ImageFormat, ImageReader, RgbaImage, imageops};
 
 use crate::attachments::render_image;
+use crate::reasons::said;
 use crate::thumbnail::thumbnail_within;
 
 pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
@@ -100,7 +101,7 @@ impl Picture {
     pub(crate) fn decode(mut source: impl BufRead + Seek) -> Result<Self, String> {
         let reader = ImageReader::new(&mut source)
             .with_guessed_format()
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
         if !matches!(
             reader.format(),
             Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
@@ -114,9 +115,7 @@ impl Picture {
                 "That image is over {MAX_SIDE} pixels wide or tall. Choose a smaller one."
             ));
         }
-        source
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| error.to_string())?;
+        source.seek(SeekFrom::Start(0)).map_err(said)?;
         let fits = (PLACED_SIDE * long).div_ceil(short.max(1)).min(PLACED_MAX);
         let image = thumbnail_within(DECODE_BUDGET, source, fits)
             .ok_or("That image is damaged or too large to open. Choose another one.")?;
@@ -238,9 +237,7 @@ impl Placement {
 /// `square` as the PNG to keep.
 pub(crate) fn encode(square: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut png = Cursor::new(Vec::new());
-    square
-        .write_to(&mut png, ImageFormat::Png)
-        .map_err(|error| error.to_string())?;
+    square.write_to(&mut png, ImageFormat::Png).map_err(said)?;
     Ok(png.into_inner())
 }
 

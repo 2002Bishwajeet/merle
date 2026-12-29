@@ -37,6 +37,9 @@ gpui-kit = "=0.13.0"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
 # these formats.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Which form of a text a count takes ("1 message", "2 messages"), by each language's rules.
+icu_locale_core = { version = "2.4", default-features = false }
+icu_plurals = { version = "2.4", default-features = false, features = ["compiled_data"] }
 imap = { path = "../imap" }
 # Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
 jpeg-decoder = { version = "0.3", default-features = false }
@@ -53,13 +56,19 @@ mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
 # Row-by-row PNG decoding for attachment previews; the version `image` already builds.
 png = "0.18"
+# The texts Merle shows (src/texts.rs): the system and version GPUI Kit's own texts are in, so both change
+# language together.
+rust-i18n = "4.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Reads the update manifest once its signature checks out (src/update.rs).
 serde_json = "1"
 # The code gravatar.com knows an address by.
 sha2 = "0.10"
+# The languages the system is set to; GPUI Kit already builds it.
+sys-locale = "0.3"
 # Private directories for attachments handed to the system's default app.
 tempfile = "3"
+thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
@@ -100,7 +109,7 @@ block2 = "0.6"
 gpui-pre-apple = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDateFormatter", "NSDictionary", "NSError", "NSLocale", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]

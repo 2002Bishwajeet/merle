@@ -3,13 +3,14 @@
 //! (SPEC §3.3–3.6).
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Action as MailAction, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags,
     Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
-    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo, counted_messages,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -41,7 +42,7 @@ use gpui_kit::{
     list, point, prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
-use mail_store::{AgentSend, Departure, FormerCategory, Order, Store, StoredMessage, ThreadRow};
+use mail_store::{AgentSend, Departure, FormerCategory, IMPORTED, Order, Store, StoredMessage, ThreadRow};
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
@@ -50,11 +51,13 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip, ToastMessage,
-    ToolbarButton, dismiss_undo_toast, mark, status_toast, toast_text, undo_toast, with_message, with_offer,
-    wordmark,
+    Avatar, Count, DraggedIn, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip,
+    TakesFiles, ToastMessage, ToolbarButton, dismiss_undo_toast, mark, on_files, status_toast, toast_text,
+    undo_toast, with_message, with_offer, wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
+use crate::import_dialog;
+use crate::inbox_tabs::EditTabs;
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::meeting::{self, Card};
 use crate::memory;
@@ -69,11 +72,12 @@ use crate::reader::{
     Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
     ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
-use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
+use crate::reasons::said;
+use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen, category_name};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{dates, keys, labels};
+use crate::{format, keys, labels};
 
 #[cfg(test)]
 pub(crate) use crate::keys::COPY as COPY_KEY;
@@ -113,6 +117,8 @@ actions!(
         SearchOnServer,
         OpenPalette,
         AddAccount,
+        /// Brings in the mail another app keeps in files.
+        ImportMail,
         FocusMessageList,
         NewMessage,
         Reply,
@@ -254,7 +260,7 @@ fn sidebar_count(role: Option<MailboxRole>, unread: usize, total: usize) -> Coun
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Listing {
+pub(crate) enum Listing {
     Nothing,
     /// With the category shown of an Inbox whose mail has several.
     Place(Place, Option<Category>),
@@ -274,11 +280,20 @@ pub(crate) enum LocalView {
 }
 
 impl LocalView {
-    fn label(self) -> &'static str {
+    /// What its row's id names it by, in every language.
+    fn key(self) -> &'static str {
         match self {
             LocalView::Snoozed => "Snoozed",
             LocalView::Scheduled => "Scheduled",
             LocalView::Drafts => "Local drafts",
+        }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            LocalView::Snoozed => text!("sidebar.snoozed"),
+            LocalView::Scheduled => text!("sidebar.scheduled"),
+            LocalView::Drafts => text!("sidebar.local_drafts"),
         }
     }
 
@@ -316,11 +331,24 @@ impl MailboxEntry {
     /// The role's name, whatever the server calls the mailbox ("Sent Items" is "Sent").
     fn label(&self) -> String {
         self.role
-            .map_or_else(|| self.name.clone(), |role| role_name(role).to_owned())
+            .map_or_else(|| self.name.clone(), |role| role_name(role).into())
+    }
+
+    /// What its row's id names it by, in every language.
+    fn key(&self) -> &str {
+        match self.role {
+            Some(role) => role_key(role),
+            None => &self.name,
+        }
     }
 
     fn icon(&self) -> IconName {
         role_icon(self.role)
+    }
+
+    /// Whether the user can go to it: the Archive, Junk and Trash of imported mail only once they hold some.
+    fn is_listed(&self) -> bool {
+        self.account != IMPORTED || self.role.is_none() || self.total > 0
     }
 
     /// Its [`MailboxEntry::history`], once the server said how much it holds.
@@ -388,10 +416,12 @@ pub struct Inbox {
     local_drafts: usize,
     current: Option<Place>,
     /// The tab chosen over an Inbox's list.
-    category: Category,
+    pub(crate) category: Category,
+    /// The focus of the tab shown, whichever it is.
+    pub(crate) tabs_focus: FocusHandle,
     /// Shown instead of the current mailbox.
     local: Option<LocalView>,
-    listing: Listing,
+    pub(crate) listing: Listing,
     /// No message matched every word of the search, so it lists those with any of them.
     any_word: bool,
     /// The last letter of the folder shown left while it was shown.
@@ -447,6 +477,8 @@ pub struct Inbox {
     /// the drop saves it.
     dragging_list: Option<u32>,
     account_button: FocusHandle,
+    /// Files another app's drag holds over the window, to import the mail in them.
+    dragged_in: DraggedIn,
     /// Gives back what the window draws with, while it is hidden.
     hidden: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -562,6 +594,7 @@ impl Inbox {
             local_drafts: 0,
             current: None,
             category: Category::default(),
+            tabs_focus: cx.focus_handle().tab_stop(true),
             local: None,
             listing: Listing::Nothing,
             any_word: false,
@@ -594,6 +627,7 @@ impl Inbox {
             one_pane: false,
             dragging_list: None,
             account_button: cx.focus_handle(),
+            dragged_in: None,
             hidden: None,
             _subscriptions: subscriptions,
         };
@@ -728,7 +762,7 @@ impl Inbox {
     }
 
     /// The mailboxes `place` lists.
-    fn listed_mailboxes(&self, place: Place) -> Vec<MailboxId> {
+    pub(crate) fn listed_mailboxes(&self, place: Place) -> Vec<MailboxId> {
         self.mailboxes
             .iter()
             .filter(|mailbox| place.lists(mailbox))
@@ -736,35 +770,9 @@ impl Inbox {
             .collect()
     }
 
-    fn is_inbox(&self, mailbox: MailboxId) -> bool {
+    pub(crate) fn is_inbox(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
             .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
-    }
-
-    /// The categories with a tab over the list of `place`: none outside an Inbox, or when only
-    /// Primary is on.
-    fn categories(&self, place: Place, cx: &App) -> Vec<Category> {
-        let sorted = match place {
-            Place::Unified(role) => role == MailboxRole::Inbox,
-            Place::Mailbox(mailbox) => self.is_inbox(mailbox),
-        };
-        let shown = self.mail.read(cx).settings().categories.shown();
-        match sorted && shown.len() > 1 {
-            true => shown,
-            false => Vec::new(),
-        }
-    }
-
-    fn shown_category(&self, place: Place, cx: &App) -> Option<Category> {
-        let categories = self.categories(place, cx);
-        let chosen = categories.iter().find(|&&category| category == self.category);
-        chosen.or(categories.first()).copied()
-    }
-
-    /// Lists the mail of `category` in the Inbox shown.
-    pub(crate) fn show_category(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
-        self.category = category;
-        self.show_local(None, window, cx);
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -807,7 +815,7 @@ impl Inbox {
                 .mailboxes
                 .iter()
                 .find(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
-                .or(self.mailboxes.first())
+                .or(self.mailboxes.iter().find(|mailbox| mailbox.account != IMPORTED))
                 .map(|mailbox| Place::Mailbox(mailbox.id));
         }
         self.refresh(window, cx);
@@ -1103,7 +1111,7 @@ impl Inbox {
             Listing::Scheduled => return Empty::Quiet(Quiet::Scheduled),
             Listing::LocalDrafts => {
                 let drafts = Some(MailboxRole::Drafts);
-                return Empty::Quiet(Quiet::mailbox(LocalView::Drafts.label(), drafts, false));
+                return Empty::Quiet(Quiet::mailbox(&LocalView::Drafts.label(), drafts, false));
             }
             _ if accounts.iter().any(|state| self.fetches_listed(listing, state)) => return Empty::Loading,
             Listing::Place(place, _) => *place,
@@ -1215,7 +1223,7 @@ impl Inbox {
             Status::Syncing => state.sync_line().or_else(|| match left {
                 Some(_) if self.tries_again(account) => state.status_line(),
                 Some(left) => Some(left.line()),
-                None => unlisted.then(|| "Looking for your folders…".to_owned()),
+                None => unlisted.then(|| text!("sidebar.looking_for_folders").into()),
             }),
             Status::UpToDate => left.map(SyncProgress::counts),
             _ if left.is_some() || unlisted => Trouble::of(state).map(|trouble| trouble.brief.to_string()),
@@ -1322,10 +1330,12 @@ impl Inbox {
             uid,
         };
         let sender_email = shown.from.first().map(|from| from.email.clone());
-        let loads_remote_content = sender_email.as_deref().is_some_and(|email| {
-            let store = self.mail.read(cx).store();
-            store.loads_remote_content(email).unwrap_or(false)
-        });
+        let imported = account == IMPORTED;
+        let loads_remote_content = !imported
+            && sender_email.as_deref().is_some_and(|email| {
+                let store = self.mail.read(cx).store();
+                store.loads_remote_content(email).unwrap_or(false)
+            });
         let junk = self.looks_like_junk(key, cx);
         let mut message = OpenMessage {
             key,
@@ -1334,7 +1344,7 @@ impl Inbox {
             sender: labels::sender(shown.from.first()).into(),
             date: shown
                 .date
-                .map_or_default(|date| dates::sent(date, SystemTime::now(), &self.zone))
+                .map_or_default(|date| format::sent(date, SystemTime::now(), &self.zone))
                 .into(),
             folder: match self.listing {
                 Listing::Place(..) => SharedString::default(),
@@ -1347,8 +1357,9 @@ impl Inbox {
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
-            load_pictures: self.mail.read(cx).settings().load_pictures,
+            load_pictures: !imported && self.mail.read(cx).settings().load_pictures,
             junk,
+            imported_junk: self.is_imported_junk(key.mailbox),
             draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
             invitation: None,
@@ -1432,6 +1443,17 @@ impl Inbox {
             .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.purpose()))
     }
 
+    /// Whether `mailbox` is an imported folder. Mail there has no Inbox to go back to.
+    fn is_imported(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| mailbox.account == IMPORTED)
+    }
+
+    /// Whether `mailbox` is the Junk of imported mail, which only a move to a folder takes mail out of.
+    fn is_imported_junk(&self, mailbox: MailboxId) -> bool {
+        self.is_imported(mailbox) && self.holds_junk(mailbox)
+    }
+
     /// Whether the message is in Junk, or was marked junk where it is.
     fn looks_like_junk(&self, key: MailKey, cx: &App) -> bool {
         if self.holds_junk(key.mailbox) {
@@ -1455,7 +1477,7 @@ impl Inbox {
             .and_then(|state| state.synced_at);
         match synced {
             Some(at) => {
-                let when = dates::when(at, SystemTime::now(), &self.zone);
+                let when = format::when(at, SystemTime::now(), &self.zone);
                 format!("{error} (mail last synced {when})")
             }
             None => error,
@@ -1505,7 +1527,7 @@ impl Inbox {
                     },
                     date: envelope
                         .date
-                        .map_or_default(|date| dates::short(date, now, &self.zone))
+                        .map_or_default(|date| format::short(date, now, &self.zone))
                         .into(),
                     unread: !message.flags.seen,
                 }
@@ -1518,10 +1540,14 @@ impl Inbox {
         let parsing = cx.background_spawn(async move {
             match bodies.open(message) {
                 Ok(Some(readable)) => {
-                    let parsed = Parsed {
+                    let mut parsed = Parsed {
                         trust: Some(readable.trust),
                         ..Body::read(&readable.raw, readable.message)
                     };
+                    // No account here gets that sender's mail.
+                    if key.account == IMPORTED {
+                        parsed.unsubscribe = None;
+                    }
                     (parsed, readable.raw)
                 }
                 Ok(None) => (
@@ -1756,8 +1782,18 @@ impl Inbox {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
     }
 
+    /// Opens the dialog that imports the mail in `paths`, or asks where it is.
+    fn import_mail(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let opener = match (self.setup(), &self.settings) {
+            (Some(page), _) => page.focus_handle(cx),
+            (None, Some(settings)) => settings.focus_handle(cx),
+            (None, None) => self.list.focus_handle(cx),
+        };
+        import_dialog::open(self.mail.clone(), paths, &opener, window, cx);
+    }
+
     /// Focuses the account page or the settings when they are open, else the message list.
-    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.setup() {
             return page.focus_handle(cx).focus(window, cx);
         }
@@ -1785,6 +1821,7 @@ impl Inbox {
             |this, _, event: &SettingsEvent, window, cx| match *event {
                 SettingsEvent::Close => this.close_settings(window, cx),
                 SettingsEvent::AddAccount => this.add_account(&AddAccount, window, cx),
+                SettingsEvent::ImportMail => this.import_mail(Vec::new(), window, cx),
                 SettingsEvent::EditAccount(account) => {
                     this.open_account_page(Purpose::Edit(account), window, cx);
                 }
@@ -1836,14 +1873,14 @@ impl Inbox {
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
             MailEvent::RulesRan(run, stopped) => {
                 if let Some(error) = stopped {
-                    let problem = format!("The rules didn't get to all of the mail: {error}.");
+                    let problem = text!("rules.stopped", why = error);
                     window.push_notification(problem, cx);
                 }
                 if run.changed > 0 {
-                    let done = format!("Rules changed {}", counted_messages(run.changed));
+                    let done = plural!("rules.changed", run.changed);
                     self.offer_undo(Undoable::Rules(run.undo.clone()), done, window, cx);
                 } else if stopped.is_none() {
-                    push_status(window, "The rules had nothing to change", cx);
+                    push_status(window, text!("rules.changed_nothing"), cx);
                 }
             }
             MailEvent::Queued(draft) => {
@@ -2265,7 +2302,7 @@ impl Inbox {
         let open = self.compose.as_ref().map(|open| open.read(cx).draft_id());
         let queued = self.mail.update(cx, |mail, cx| match from_drafts {
             Some((messages, trash)) => mail.trash_drafts(account, messages, trash, open, cx),
-            None => mail.queue(account, action, cx),
+            None => mail.queue(account, action, cx).map_err(said),
         });
         queued
             .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
@@ -2450,7 +2487,7 @@ impl Inbox {
     /// Offers to take back the draft just sent until its undo-send window ends.
     fn on_sent(&mut self, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = sent.scheduled {
-            let when = dates::when(at, SystemTime::now(), &self.zone);
+            let when = format::when(at, SystemTime::now(), &self.zone);
             self.offer_undo(
                 Undoable::Scheduled(sent.draft),
                 format!("Scheduled for {when}"),
@@ -2649,7 +2686,7 @@ impl Inbox {
         shown
             .into_iter()
             .filter(|&category| !categories.listed_in(category).contains(&current))
-            .map(|category| (category, categories.name(category).to_owned()))
+            .map(|category| (category, category_name(categories, category).into()))
             .collect()
     }
 
@@ -2735,7 +2772,7 @@ impl Inbox {
 
     fn category_name(&self, category: Category, cx: &App) -> String {
         let categories = &self.mail.read(cx).settings().categories;
-        categories.name(category).to_owned()
+        category_name(categories, category).into()
     }
 
     /// Files all later mail from `sender` as the mail just moved, which Undo takes back with it.
@@ -2813,10 +2850,16 @@ impl Inbox {
         if self.listing == Listing::Snoozed {
             return vec![RowButton::Archive, RowButton::Delete, RowButton::Unsnooze];
         }
+        let imported = self.is_imported(row.mailbox);
         if self.holds_junk(row.mailbox) {
-            return vec![RowButton::NotJunk, RowButton::Delete];
+            return match imported {
+                true => vec![RowButton::Delete],
+                false => vec![RowButton::NotJunk, RowButton::Delete],
+            };
         }
         match self.account_of(row.mailbox).and_then(MailboxEntry::purpose) {
+            Some(MailboxRole::Trash) if imported => vec![RowButton::DeleteForever],
+            Some(MailboxRole::Archive) if imported => vec![RowButton::Delete, RowButton::Snooze],
             Some(MailboxRole::Trash) => vec![RowButton::MoveToInbox, RowButton::DeleteForever],
             Some(MailboxRole::Drafts) => vec![RowButton::Delete],
             Some(MailboxRole::Archive) => {
@@ -2984,14 +3027,18 @@ impl Inbox {
             window.push_notification(STILL_MOVING, cx);
             return;
         }
-        let messages = counted_messages(count);
+        let messages = plural!("messages", count);
+        let places = match doomed.iter().all(|(account, _)| *account == IMPORTED) {
+            true => "this computer",
+            false => "the server and from this computer",
+        };
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
             alert
                 .title(format!("{verb}?"))
                 .description(format!(
-                    "{messages} will be deleted from the server and from this computer. This can't be undone."
+                    "{messages} will be deleted from {places}. This can't be undone."
                 ))
                 .ok_text(verb)
                 .ok_variant(ButtonVariant::Danger)
@@ -3058,7 +3105,9 @@ impl Inbox {
     /// Marks `targets` as junk and moves them to Junk, or as not junk and moves those in Junk to
     /// the Inbox. The junk filter learns from it.
     fn mark_junk(&mut self, targets: Vec<Target>, junk: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let from_junk = targets.iter().any(|(row, ..)| self.holds_junk(row.mailbox));
+        let from_junk = targets
+            .iter()
+            .any(|(row, ..)| self.holds_junk(row.mailbox) && !self.is_imported(row.mailbox));
         let done = match (junk, from_junk) {
             (true, _) => "Moved to Junk",
             (false, true) => "Moved to Inbox",
@@ -3145,7 +3194,14 @@ impl Inbox {
                 Box::new(Delete),
                 Inbox::delete_targets,
             ));
-        categories.fold(menu, PopupMenu::item).item(junk)
+        let menu = categories.fold(menu, PopupMenu::item);
+        match rows
+            .iter()
+            .all(|row| inbox.read(cx).is_imported_junk(row.mailbox))
+        {
+            true => menu,
+            false => menu.item(junk),
+        }
     }
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
@@ -3202,7 +3258,7 @@ impl Inbox {
         let done = toast_text(
             &format!(
                 "Snoozed until {}",
-                dates::when(until, SystemTime::now(), &self.zone)
+                format::when(until, SystemTime::now(), &self.zone)
             ),
             subject,
         );
@@ -3432,13 +3488,14 @@ impl Inbox {
             .current_mailbox()
             .and_then(|current| self.account_of(current))
             .map(|mailbox| mailbox.account);
-        shown.or_else(|| {
-            self.mail
-                .read(cx)
-                .accounts()
-                .first()
-                .map(|state| state.account.id)
-        })
+        self.writes_from(shown, cx)
+    }
+
+    /// `account`, or the first one where it can't send: imported mail is in none that can.
+    fn writes_from(&self, account: Option<AccountId>, cx: &App) -> Option<AccountId> {
+        let accounts = self.mail.read(cx).accounts();
+        let sends = accounts.iter().find(|state| Some(state.account.id) == account);
+        sends.or(accounts.first()).map(|state| state.account.id)
     }
 
     /// Opens a new message in the place of what is shown, Settings and the account page included,
@@ -3478,17 +3535,16 @@ impl Inbox {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
         };
+        let Some(account) = self.writes_from(Some(key.account), cx) else {
+            return;
+        };
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        if let Some(draft) = mail.draft_for(key.account, Some((message, answer))) {
+        if let Some(draft) = mail.draft_for(account, Some((message, answer))) {
             self.open_compose(draft, window, cx);
             return;
         }
-        let Some(state) = mail
-            .accounts()
-            .iter()
-            .find(|state| state.account.id == key.account)
-        else {
+        let Some(state) = mail.accounts().iter().find(|state| state.account.id == account) else {
             return;
         };
         let identities = state.account.identities.clone();
@@ -3520,7 +3576,7 @@ impl Inbox {
                 match prepared {
                     Ok((draft, encrypted)) => {
                         let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
-                        let mut draft = compose::local_draft(id, key.account, Some((message, answer)), draft);
+                        let mut draft = compose::local_draft(id, account, Some((message, answer)), draft);
                         draft.encrypt = encrypted;
                         draft.sign = encrypted;
                         this.open_compose(draft, window, cx);
@@ -3873,7 +3929,7 @@ impl Inbox {
             .store()
             .uids(folder.id)
             .map_or(0, |uids| uids.len());
-        let description = delete_folder_warning(count);
+        let description = delete_folder_warning(count, folder.account);
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, name) = (this.clone(), folder.name.clone());
@@ -3928,6 +3984,7 @@ impl Inbox {
         };
         entries.push(Entry::action(do_not_disturb, ToggleDoNotDisturb));
         entries.push(Entry::action("Add an account", AddAccount));
+        entries.push(Entry::action("Import mail from another app", ImportMail));
         if self.settings.is_none() {
             entries.push(Entry::action("Settings", OpenSettings));
         }
@@ -3943,14 +4000,10 @@ impl Inbox {
                 run: Run::UndoSend(seconds),
             }
         }));
-        if let Listing::Place(place, Some(shown)) = self.listing {
+        if let Listing::Place(place, _) = self.listing {
             let categories = &self.mail.read(cx).settings().categories;
-            let others = self
-                .categories(place, cx)
-                .into_iter()
-                .filter(|&category| category != shown);
-            entries.extend(others.map(|category| Entry {
-                label: format!("Go to {}", categories.name(category)).into(),
+            entries.extend(self.categories(place, cx).into_iter().map(|category| Entry {
+                label: format!("Go to {}", category_name(categories, category)).into(),
                 run: Run::Show(category),
             }));
         }
@@ -3960,17 +4013,7 @@ impl Inbox {
                 run: Run::Go(Place::Unified(role)),
             }));
         }
-        let accounts = self.mail.read(cx).accounts();
-        entries.extend(self.mailboxes.iter().map(|mailbox| {
-            let label = match accounts.iter().find(|state| state.account.id == mailbox.account) {
-                Some(state) if several_accounts => format!("Go to {} – {}", mailbox.label(), state.label()),
-                _ => format!("Go to {}", mailbox.label()),
-            };
-            Entry {
-                label: label.into(),
-                run: Run::Go(Place::Mailbox(mailbox.id)),
-            }
-        }));
+        entries.extend(self.mailbox_entries(cx));
         let target = match (self.setup(), &self.settings) {
             (Some(page), _) => page.focus_handle(cx),
             (None, Some(settings)) => settings.read(cx).focus_handle(cx),
@@ -3984,6 +4027,30 @@ impl Inbox {
             window,
             cx,
         );
+    }
+
+    /// The palette's entries that go to a mailbox. They name its account when there are several, and always
+    /// say which folders are imported, since the account often has one of the same name.
+    pub(crate) fn mailbox_entries(&self, cx: &App) -> Vec<Entry> {
+        let accounts = self.mail.read(cx).accounts();
+        let owner = |mailbox: &MailboxEntry| match mailbox.account {
+            IMPORTED => Some(text!("sidebar.imported")),
+            account if accounts.len() > 1 => {
+                let state = accounts.iter().find(|state| state.account.id == account)?;
+                Some(state.label().into())
+            }
+            _ => None,
+        };
+        let listed = self.mailboxes.iter().filter(|mailbox| mailbox.is_listed());
+        listed
+            .map(|mailbox| Entry {
+                label: match owner(mailbox) {
+                    Some(owner) => format!("Go to {} – {owner}", mailbox.label()).into(),
+                    None => format!("Go to {}", mailbox.label()).into(),
+                },
+                run: Run::Go(Place::Mailbox(mailbox.id)),
+            })
+            .collect()
     }
 
     /// The palette's entries that act on the list's selection or the message shown, which
@@ -4068,7 +4135,7 @@ impl Inbox {
             LocalView::Snoozed | LocalView::Scheduled => Count::None,
         };
         MailboxRow::new(view.label(), view.icon())
-            .id(SharedString::from(format!("local/{}", view.label())))
+            .id(SharedString::from(format!("local/{}", view.key())))
             .count(count)
             .active(!elsewhere && self.local == Some(view))
             .item(cx)
@@ -4115,9 +4182,8 @@ impl Inbox {
                 .iter()
                 .map(|&role| {
                     let place = Place::Unified(role);
-                    let label = role_name(role);
-                    MailboxRow::new(label, role_icon(Some(role)))
-                        .id(SharedString::from(format!("all/{label}")))
+                    MailboxRow::new(role_name(role), role_icon(Some(role)))
+                        .id(SharedString::from(format!("all/{}", role_key(role))))
                         .count(self.count_in(place))
                         .active(shown(place))
                         .item(cx)
@@ -4126,7 +4192,9 @@ impl Inbox {
                 .collect();
             let inbox = roles.iter().position(|&role| role == MailboxRole::Inbox);
             let menu = SidebarMenu::new().children(with_local(rows, inbox));
-            groups.push(SidebarGroup::new("All accounts").child(SidebarBlock::Menu(Box::new(menu))));
+            groups.push(
+                SidebarGroup::new(text!("sidebar.all_accounts")).child(SidebarBlock::Menu(Box::new(menu))),
+            );
         }
         for (account, email, label, (trouble, sync)) in accounts {
             let folders: Vec<_> = self
@@ -4136,26 +4204,7 @@ impl Inbox {
                 .collect();
             let rows = folders
                 .iter()
-                .map(|mailbox| {
-                    let (id, place) = (mailbox.id, Place::Mailbox(mailbox.id));
-                    let label = mailbox.label();
-                    let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-                        let rows = match dragged.marked {
-                            true => this
-                                .list
-                                .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
-                            false => vec![dragged.row.clone()],
-                        };
-                        this.move_dragged(rows, id, window, cx);
-                    });
-                    MailboxRow::new(label.clone(), mailbox.icon())
-                        .id(SharedString::from(format!("{email}/{label}")))
-                        .count(sidebar_count(mailbox.role, mailbox.unread, mailbox.total))
-                        .active(shown(place))
-                        .on_drop(drop)
-                        .item(cx)
-                        .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
-                })
+                .map(|mailbox| Self::sidebar_row(mailbox, &email, shown(Place::Mailbox(mailbox.id)), cx))
                 .collect();
             let inbox = folders
                 .iter()
@@ -4187,8 +4236,8 @@ impl Inbox {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Plus))
-                            .accessibility_label("New folder")
-                            .hint(Hint::new("New folder"), cx)
+                            .accessibility_label(text!("sidebar.new_folder"))
+                            .hint(Hint::new(text!("sidebar.new_folder")), cx)
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |inbox, cx| inbox.new_folder_in(account, window, cx))
                                     .ok();
@@ -4202,11 +4251,22 @@ impl Inbox {
                     .child(SidebarBlock::Menu(Box::new(menu))),
             );
         }
+        let imported: Vec<_> = self
+            .mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.account == IMPORTED && mailbox.is_listed())
+            .map(|mailbox| Self::sidebar_row(mailbox, "imported", shown(Place::Mailbox(mailbox.id)), cx))
+            .collect();
+        if !imported.is_empty() {
+            let menu = SidebarMenu::new().children(imported);
+            groups
+                .push(SidebarGroup::new(text!("sidebar.imported")).child(SidebarBlock::Menu(Box::new(menu))));
+        }
         if !local.is_empty() {
             let menu = SidebarMenu::new().children(local);
-            groups.push(SidebarGroup::new("Later").child(SidebarBlock::Menu(Box::new(menu))));
+            groups.push(SidebarGroup::new(text!("sidebar.later")).child(SidebarBlock::Menu(Box::new(menu))));
         }
-        let settings = MailboxRow::new("Settings", IconName::Settings)
+        let settings = MailboxRow::new(text!("settings.title"), IconName::Settings)
             .id("open-settings")
             .item(cx)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
@@ -4238,7 +4298,14 @@ impl Inbox {
                         .w_full()
                         .gap(theme.spacing_tokens().sm)
                         .child(icon)
-                        .child(div().flex_1().text_role(TextRole::Label).child("Compose"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_role(TextRole::Label)
+                                .child(text!("sidebar.compose")),
+                        )
                         .when(settings::show_keys(cx), |row| {
                             row.child(
                                 div()
@@ -4252,9 +4319,9 @@ impl Inbox {
             })
             .h(theme::form_control_height())
             .px(theme.spacing_tokens().sm - theme::hairline())
-            .accessibility_label("Compose")
+            .accessibility_label(text!("sidebar.compose"))
             .hint(
-                Hint::new("Compose")
+                Hint::new(text!("sidebar.compose"))
                     .key(&NewMessage, WINDOW_KEY_CONTEXT)
                     .beside_label(!compact),
                 cx,
@@ -4288,6 +4355,34 @@ impl Inbox {
             .child(div().flex_shrink_0().p(space.md).child(settings))
     }
 
+    /// The row of `mailbox`, one of `owner`'s, that shows it and takes the mail dropped on it.
+    fn sidebar_row(
+        mailbox: &MailboxEntry,
+        owner: &str,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> SidebarMenuItem {
+        let id = mailbox.id;
+        let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
+            let rows = match dragged.marked {
+                true => this
+                    .list
+                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+                false => vec![dragged.row.clone()],
+            };
+            this.move_dragged(rows, id, window, cx);
+        });
+        MailboxRow::new(mailbox.label(), mailbox.icon())
+            .id(SharedString::from(format!("{owner}/{}", mailbox.key())))
+            .count(sidebar_count(mailbox.role, mailbox.unread, mailbox.total))
+            .active(active)
+            .on_drop(drop)
+            .item(cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select(Place::Mailbox(id), window, cx);
+            }))
+    }
+
     /// While Settings is open, the sidebar lists its areas under a way back to the mail
     /// (docs/DESIGN.md, "Settings").
     fn render_settings_sidebar(
@@ -4301,7 +4396,7 @@ impl Inbox {
             .iter()
             .map(|&area| {
                 MailboxRow::new(area.label(), area.icon())
-                    .id(SharedString::from(format!("settings/{}", area.label())))
+                    .id(SharedString::from(format!("settings/{}", area.key())))
                     .active(area == shown)
                     .item(cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -4312,11 +4407,11 @@ impl Inbox {
         let back = Button::new("settings-back")
             .outline()
             .icon(Icon::new(IconName::ArrowLeft))
-            .when(!compact, |button| button.label("Back to mail").w_full())
+            .when(!compact, |button| button.label(text!("settings.back")).w_full())
             .h(theme::form_control_height())
-            .accessibility_label("Back to mail")
+            .accessibility_label(text!("settings.back"))
             .hint(
-                Hint::new("Back to mail")
+                Hint::new(text!("settings.back"))
                     .key(&CloseSettings, settings::KEY_CONTEXT)
                     .beside_label(!compact),
                 cx,
@@ -4328,52 +4423,16 @@ impl Inbox {
             .collapsed(compact)
             .header(back)
             .child(
-                SidebarGroup::new("Settings")
+                SidebarGroup::new(text!("settings.title"))
                     .child(SidebarBlock::Menu(Box::new(SidebarMenu::new().children(rows)))),
             )
-    }
-
-    /// The tabs over an Inbox's list, one for each category shown.
-    fn render_categories(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let Listing::Place(place, Some(shown)) = self.listing else {
-            return None;
-        };
-        let categories = self.categories(place, cx);
-        let selected = categories.iter().position(|&category| category == shown)?;
-        let names = &self.mail.read(cx).settings().categories;
-        let tabs = categories.iter().map(|&category| {
-            let name = SharedString::from(names.name(category).to_owned());
-            let tab = div()
-                .id(SharedString::from(format!("category-{}", category.key())))
-                .test_support()
-                .max_w(theme::category_tab_max_width())
-                .truncate()
-                .when(category == shown, |tab| tab.font_weight(FontWeight::SEMIBOLD))
-                .child(name.clone());
-            Tab::new().aria_label(name).child(tab)
-        });
-        let tabs = TabBar::new("categories")
-            .underline()
-            .selected_index(selected)
-            .children(tabs)
-            .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                if let Some(&category) = categories.get(*index) {
-                    this.show_category(category, window, cx);
-                }
-            }));
-        Some(
-            div()
-                .pl(theme::list_text_inset())
-                .pr(cx.theme().spacing_tokens().md)
-                .child(tabs),
-        )
     }
 
     /// The name of what the list shows.
     fn list_title(&self, cx: &App) -> String {
         match (self.local, self.current) {
             _ if self.list.read(cx).delegate().searching() => "Search".to_owned(),
-            (Some(view), _) => view.label().to_owned(),
+            (Some(view), _) => view.label().into(),
             (None, Some(Place::Mailbox(current))) => {
                 self.account_of(current).map_or_default(MailboxEntry::label)
             }
@@ -4426,12 +4485,13 @@ impl Inbox {
             .iter()
             .filter(|state| self.lists_account(&self.listing, state.account.id));
         let at = listed.map(|state| state.synced_at).min().flatten()?;
-        Some(dates::short(at, SystemTime::now(), &self.zone))
+        Some(format::short(at, SystemTime::now(), &self.zone))
     }
 
     /// The menu behind the list header's `⋯`: how rows are drawn, and what acts on all of them.
     fn render_list_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let inbox = cx.weak_entity();
+        let tabs = matches!(self.listing, Listing::Place(place, _) if self.has_tabs(place));
         Button::new("list-options")
             .ghost()
             .size(theme::control_height())
@@ -4457,6 +4517,9 @@ impl Inbox {
                     )
                 });
                 menu.separator()
+                    .when(tabs, |menu| {
+                        menu.item(PopupMenuItem::new(text!("tabs.open")).action(Box::new(EditTabs)))
+                    })
                     .item(PopupMenuItem::new("Select all").action(Box::new(SelectAll)))
                     .item(PopupMenuItem::new("Mark all as read").action(Box::new(MarkAllRead)))
                     .item(PopupMenuItem::new("Check for new mail").action(Box::new(CheckForMail)))
@@ -4468,7 +4531,7 @@ impl Inbox {
             mail.change_settings(|settings| settings.density = density, cx)
         });
         if let Err(error) = saved {
-            window.push_notification(format!("That didn't work: {error}"), cx);
+            window.push_notification(format!("That didn't work: {}", said(error)), cx);
         }
     }
 
@@ -4547,12 +4610,25 @@ impl Inbox {
             .child(h_flex().flex_shrink_0().mt(-space.xs).children(actions))
     }
 
-    fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list_column(
+        &self,
+        one_pane: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let strip = self.render_sync_strip(cx);
         let fetch = self.first_fetch(cx).filter(|_| strip.is_none());
         let searching = self.list.read(cx).delegate().searching();
         let rows = self.list.read(cx).delegate().len();
-        let width = self.list_width(cx);
+        let width = theme::message_list_width(self.list_width(cx));
+        let tabs = self.render_tabs(
+            match one_pane {
+                true => window.viewport_size().width - theme::rail_width(),
+                false => width.to_pixels(window.rem_size()),
+            },
+            window,
+            cx,
+        );
         let header = self.render_list_header(one_pane, cx).into_any_element();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
@@ -4563,7 +4639,7 @@ impl Inbox {
             .when(one_pane, |column| column.flex_1().min_w_0())
             .when(!one_pane, |column| {
                 column
-                    .w(theme::message_list_width(width))
+                    .w(width)
                     .flex_shrink_0()
                     .relative()
                     .child(
@@ -4602,7 +4678,7 @@ impl Inbox {
                         .child(self.render_server_search(cx)),
                 )
             })
-            .children(self.render_categories(cx))
+            .children(tabs)
             .children(fetch.map(|(line, bar)| FetchLine::new(line, bar)))
             .children(strip)
             .child(
@@ -4808,7 +4884,7 @@ impl Inbox {
                 ("scheduled", "edit-scheduled", "delete-scheduled"),
                 "Edit",
                 match departure {
-                    Departure::At(at) => format!("Sends {}", dates::when(at, SystemTime::now(), &self.zone)),
+                    Departure::At(at) => format!("Sends {}", format::when(at, SystemTime::now(), &self.zone)),
                     Departure::WhenOnline => "Goes out once the server is reachable".to_owned(),
                     Departure::OnItsWay => "On its way, so it can no longer be edited or deleted".to_owned(),
                 },
@@ -5449,6 +5525,10 @@ impl Inbox {
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
         };
         let junk = match in_junk {
+            true if rows.iter().all(|row| self.is_imported_junk(row.mailbox)) => {
+                button("not-junk", IconName::Inbox, "Not junk", &NotJunk)
+                    .disabled_because(Some("Imported mail has no Inbox. Move it to a folder instead"))
+            }
             true => button("not-junk", IconName::Inbox, "Not junk", &NotJunk),
             false => button("junk", IconName::OctagonAlert, "Junk", &Junk),
         };
@@ -5553,6 +5633,10 @@ impl Inbox {
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_agent_scroll(window, cx);
+        // The drag left the window again.
+        if !cx.has_active_drag() {
+            self.dragged_in = None;
+        }
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         let onboarding = self.onboarding.clone().filter(|_| self.shows_mail());
@@ -5612,12 +5696,36 @@ impl Render for Inbox {
                 .border_1()
                 .border_color(theme.ring)
         });
+        let drop_edge = self.dragged_in.as_ref().map(|_| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.drop_target)
+                .border_1()
+                .border_color(theme.primary)
+                .text_role(TextRole::Label)
+                .child("Drop to import mail")
+        });
         v_flex()
+            .relative()
+            // Files dropped on a message being written are attached to it, and a dialog takes its own.
+            .map(
+                |shell| match self.compose.is_none() && !window.has_active_dialog(cx) {
+                    true => on_files(shell, cx),
+                    false => shell,
+                },
+            )
             .key_context(WINDOW_KEY_CONTEXT)
             .child(use_probe(self.mail.downgrade()))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
+            .on_action(cx.listener(|this, _: &ImportMail, window, cx| {
+                this.import_mail(Vec::new(), window, cx);
+            }))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(|this, _: &CheckForMail, _, cx| {
                 this.mail.update(cx, Mail::check_mail);
@@ -5721,6 +5829,9 @@ impl Render for Inbox {
                     .on_action(cx.listener(Self::check_all))
                     .on_action(cx.listener(Self::open_move_picker))
                     .on_action(cx.listener(Self::mark_all_read))
+                    .on_action(cx.listener(|this, _: &EditTabs, window, cx| {
+                        this.show_settings_at(Area::Inbox, window, cx);
+                    }))
                     .on_action(cx.listener(Self::new_folder))
                     .on_action(cx.listener(Self::rename_folder))
                     .on_action(cx.listener(Self::delete_folder))
@@ -5789,7 +5900,7 @@ impl Render for Inbox {
                                 }
                                 (None, None) => content
                                     .when(!one_pane || !work_open, |content| {
-                                        content.child(self.render_list_column(one_pane, cx))
+                                        content.child(self.render_list_column(one_pane, window, cx))
                                     })
                                     .when(!one_pane || work_open, |content| {
                                         content.child(
@@ -5802,7 +5913,18 @@ impl Render for Inbox {
                             }),
                     ),
             )
+            .children(drop_edge)
             .into_any_element()
+    }
+}
+
+impl TakesFiles for Inbox {
+    fn dragged_in(&mut self) -> &mut DraggedIn {
+        &mut self.dragged_in
+    }
+
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_mail(paths, window, cx);
     }
 }
 
@@ -5944,7 +6066,19 @@ fn undo_send_label(seconds: u32) -> String {
     format!("Undo send: {seconds} seconds")
 }
 
-pub(crate) fn role_name(role: MailboxRole) -> &'static str {
+pub(crate) fn role_name(role: MailboxRole) -> SharedString {
+    match role {
+        MailboxRole::Inbox => text!("mailbox.inbox"),
+        MailboxRole::Sent => text!("mailbox.sent"),
+        MailboxRole::Drafts => text!("mailbox.drafts"),
+        MailboxRole::Trash => text!("mailbox.trash"),
+        MailboxRole::Archive => text!("mailbox.archive"),
+        MailboxRole::Junk => text!("mailbox.junk"),
+    }
+}
+
+/// What the id of the row of a mailbox of `role` names it by, in every language.
+fn role_key(role: MailboxRole) -> &'static str {
     match role {
         MailboxRole::Inbox => "Inbox",
         MailboxRole::Sent => "Sent",
@@ -6039,7 +6173,8 @@ impl SidebarItem for SidebarBlock {
 }
 
 fn mailboxes(mail: &mut Mail) -> Vec<MailboxEntry> {
-    let accounts: Vec<_> = mail.accounts().iter().map(|state| state.account.id).collect();
+    let accounts = mail.accounts().iter().map(|state| state.account.id);
+    let accounts: Vec<_> = accounts.chain([IMPORTED]).collect();
     let mut entries = Vec::new();
     for account in accounts {
         let listed = mail.store().mailboxes_with_unread(account).unwrap_or_default();
@@ -6062,6 +6197,7 @@ fn mailboxes(mail: &mut Mail) -> Vec<MailboxEntry> {
                             store.message_count(id).unwrap_or_default()
                                 + store.count_drafts_kept_here(account).unwrap_or_default()
                         }
+                        _ if account == IMPORTED => store.message_count(id).unwrap_or_default(),
                         _ => 0,
                     },
                     name: mailbox.name,
@@ -6119,9 +6255,13 @@ fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
     (listed + gone) as f32 - (first + at) as f32
 }
 
-fn delete_folder_warning(count: usize) -> String {
-    let messages = counted_messages(count);
-    format!("The folder and its {messages} are deleted from the server. This can't be undone.")
+fn delete_folder_warning(count: usize, account: AccountId) -> String {
+    let messages = plural!("messages", count);
+    let place = match account {
+        IMPORTED => "this computer",
+        _ => "the server",
+    };
+    format!("The folder and its {messages} are deleted from {place}. This can't be undone.")
 }
 
 #[cfg(test)]
@@ -6551,8 +6691,8 @@ mod tests {
 
     #[test]
     fn deleting_a_folder_counts_its_messages_in_the_singular_or_plural() {
-        assert!(delete_folder_warning(1).contains("its 1 message are"));
-        assert!(delete_folder_warning(2).contains("its 2 messages are"));
+        assert!(delete_folder_warning(1, AccountId(1)).contains("its 1 message are"));
+        assert!(delete_folder_warning(2, AccountId(1)).contains("its 2 messages are"));
     }
 
     struct Probe {
@@ -7539,7 +7679,8 @@ mod tests {
             .map(|category| listed_in(&demo, cx, category))
             .collect();
         let [all] = demo.held(cx, [MailboxRole::Inbox]);
-        click(&demo, cx, "category-promotions");
+        click(&demo, cx, "more-tabs");
+        click(&demo, cx, "more-promotions");
         let shown = listed(&demo, cx);
         demo.run(cx, &|inbox, window, cx| {
             inbox.mark_all_read(&MarkAllRead, window, cx);
@@ -7569,6 +7710,270 @@ mod tests {
             })
             .unwrap();
         assert_eq!((tabs, listed(&demo, cx)), (false, all), "every category off");
+    }
+
+    /// A window on the demo mail of `accounts` accounts, filed under categories.
+    async fn sorted_demo(cx: &mut TestAppContext, accounts: usize) -> Demo {
+        Demo::open_on(cx, |store| {
+            for _ in 0..accounts {
+                crate::demo::seed(store, 3).unwrap();
+            }
+            crate::demo::categorise(store).unwrap();
+        })
+        .await
+    }
+
+    /// The tabs in the strip, the one shown in brackets.
+    fn tabs(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let tabs = window.find_all_by_role(gpui_kit::Role::Tab);
+            tabs.iter()
+                .filter_map(|tab| match (tab.label()?, tab.selected()) {
+                    (name, Some(true)) => Some(format!("[{name}]")),
+                    (name, _) => Some(name.to_owned()),
+                })
+                .collect()
+        })
+        .unwrap()
+    }
+
+    /// What the open menu offers.
+    fn menu_items(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+            items
+                .iter()
+                .filter_map(|item| item.label().map(str::to_owned))
+                .collect()
+        })
+        .unwrap()
+    }
+
+    /// The menu "n more" opens over `place`, for the tabs `without_room`.
+    fn more_menu(demo: &Demo, cx: &App, place: Place, without_room: &[Category]) -> Vec<String> {
+        let store = demo.mail.read(cx).store();
+        let listed = demo.inbox.read(cx).listed_mailboxes(place);
+        let tabs = without_room.iter().map(|&category| {
+            let unread = listed.iter().map(|&mailbox| {
+                let unread = store.unread_uids_filed(mailbox, category).unwrap();
+                unread.len()
+            });
+            match unread.sum() {
+                0_usize => category.label().to_owned(),
+                unread => format!("{}, {unread} unread", category.label()),
+            }
+        });
+        tabs.chain(["Edit tabs\u{2026}".to_owned()]).collect()
+    }
+
+    fn settings_area(demo: &Demo, cx: &mut TestAppContext) -> Option<Area> {
+        cx.update(|cx| {
+            let settings = demo.inbox.read(cx).settings()?;
+            Some(settings.read(cx).area())
+        })
+    }
+
+    fn right_click(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
+        cx.update_window(demo.window, |_, window, cx| window.right_click(id, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn the_more_menu_counts_the_tabs_without_room_and_takes_arrows_and_return(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 1).await;
+        let inbox = Place::Mailbox(demo.mailbox(cx, MailboxRole::Inbox));
+        let strip = tabs(&demo, cx);
+        click(&demo, cx, "more-tabs");
+        let offered = menu_items(&demo, cx);
+        let without_room = [Category::Promotions, Category::Social, Category::Forums];
+        let expected = cx.update(|cx| more_menu(&demo, cx, inbox, &without_room));
+        assert!(expected.contains(&"Social, 1 unread".to_owned()), "{expected:?}");
+        assert_eq!(
+            (strip, offered),
+            (["[Primary]", "Updates"].map(str::to_owned).to_vec(), expected)
+        );
+        demo.press(cx, "down");
+        demo.press(cx, "down");
+        demo.press(cx, "enter");
+        assert_eq!(
+            (tabs(&demo, cx), listed(&demo, cx)),
+            (["Primary", "Updates", "[Social]"].map(str::to_owned).to_vec(), 1),
+            "Social, in the strip"
+        );
+        click(&demo, cx, "more-tabs");
+        menu_items(&demo, cx);
+        demo.press(cx, "up");
+        demo.press(cx, "enter");
+        assert_eq!(settings_area(&demo, cx), Some(Area::Inbox), "Edit tabs");
+    }
+
+    #[gpui_kit::test]
+    async fn a_right_click_and_the_menu_key_open_a_tabs_menu_and_primary_cannot_be_hidden(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = sorted_demo(cx, 1).await;
+        let mut offered = Vec::new();
+        for tab in ["category-primary", "category-updates"] {
+            right_click(&demo, cx, tab);
+            offered.push(menu_items(&demo, cx));
+            demo.press(cx, "escape");
+        }
+        for category in [Category::Primary, Category::Updates] {
+            for key in ["menu", "shift-f10"] {
+                demo.run(cx, &move |inbox, window, cx| {
+                    inbox.show_category(category, window, cx);
+                    inbox.tabs_focus.focus(window, cx);
+                });
+                demo.press(cx, key);
+                offered.push(menu_items(&demo, cx));
+                demo.press(cx, "escape");
+            }
+        }
+        let primary = ["Rename and rules\u{2026}", "All tabs\u{2026}"]
+            .map(str::to_owned)
+            .to_vec();
+        let updates = ["Rename and rules\u{2026}", "Hide", "All tabs\u{2026}"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            offered,
+            [&primary, &updates, &primary, &primary, &updates, &updates].map(Clone::clone)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn hiding_the_tab_shown_goes_to_primary_with_its_mail(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 1).await;
+        let primary = listed_in(&demo, cx, Category::Primary);
+        let social = listed_in(&demo, cx, Category::Social);
+        right_click(&demo, cx, "category-social");
+        menu_items(&demo, cx);
+        demo.press(cx, "down");
+        demo.press(cx, "down");
+        demo.press(cx, "enter");
+        assert_eq!(
+            (social, tabs(&demo, cx), listed(&demo, cx)),
+            (
+                1,
+                ["[Primary]", "Updates", "Promotions", "Forums"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                primary + social
+            )
+        );
+        demo.press(cx, "x");
+        let marked = cx.update(|cx| demo.inbox.read(cx).list.read(cx).delegate().checked_count());
+        assert_eq!(marked, 1, "the list has the keys");
+    }
+
+    #[gpui_kit::test]
+    async fn with_only_primary_left_the_list_options_still_open_the_inbox_tabs(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 1).await;
+        demo.mail.update(cx, |mail, cx| {
+            let hide = |settings: &mut engine::Settings| {
+                for category in Category::BUILT_IN {
+                    settings.categories.turn_on(category, false);
+                }
+            };
+            mail.change_settings(hide, cx).unwrap();
+        });
+        cx.run_until_parked();
+        let add = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("new-tab").is_some()
+            })
+            .unwrap();
+        assert_eq!((tabs(&demo, cx), add), (Vec::new(), false));
+        click(&demo, cx, "list-options");
+        let offered = menu_items(&demo, cx);
+        let at = offered.iter().position(|item| item == "Inbox tabs\u{2026}");
+        for _ in 0..=at.unwrap() {
+            demo.press(cx, "down");
+        }
+        demo.press(cx, "enter");
+        assert_eq!(settings_area(&demo, cx), Some(Area::Inbox));
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(role_place(inbox, MailboxRole::Junk), window, cx);
+        });
+        click(&demo, cx, "list-options");
+        let offered = menu_items(&demo, cx);
+        assert!(offered.contains(&"Select all".to_owned()), "{offered:?}");
+        assert!(!offered.contains(&"Inbox tabs\u{2026}".to_owned()), "{offered:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn arrows_move_between_tabs_at_once_and_the_palette_names_each(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 3).unwrap();
+            store.add_tab("Choir").unwrap();
+            crate::demo::categorise(store).unwrap();
+        })
+        .await;
+        let order = cx.update(|cx| demo.mail.read(cx).settings().categories.shown());
+        let rows: Vec<_> = order
+            .iter()
+            .map(|&category| listed_in(&demo, cx, category))
+            .collect();
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_category(Category::Primary, window, cx);
+            inbox.tabs_focus.focus(window, cx);
+        });
+        let mut press = |key: &str| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.press(key, cx);
+                let inbox = demo.inbox.read(cx);
+                (inbox.category, inbox.row_count(cx))
+            })
+            .unwrap()
+        };
+        let forward: Vec<_> = order.iter().map(|_| press("right")).collect();
+        let back: Vec<_> = order.iter().map(|_| press("left")).collect();
+        let tab = |at: usize| (order[at], rows[at]);
+        assert!(matches!(order[1], Category::Own(_)), "{order:?}");
+        assert_eq!(forward, [1, 2, 3, 4, 5, 0].map(tab));
+        assert_eq!(back, [5, 4, 3, 2, 1, 0].map(tab));
+
+        for category in order {
+            let name = cx.update(|cx| demo.inbox.read(cx).category_name(category, cx));
+            demo.press(cx, crate::keys::PALETTE);
+            cx.update_window(demo.window, |_, window, cx| {
+                window.input(&format!("Go to {name}"), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            demo.press(cx, "enter");
+            let shown = cx.update(|cx| demo.inbox.read(cx).category);
+            assert_eq!(shown, category, "{name}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_strip_is_the_same_over_one_inbox_and_over_all_of_them(cx: &mut TestAppContext) {
+        let demo = sorted_demo(cx, 2).await;
+        let one = Place::Mailbox(demo.mailbox(cx, MailboxRole::Inbox));
+        let without_room = [Category::Promotions, Category::Social, Category::Forums];
+        let menus = [one, Place::Unified(MailboxRole::Inbox)].map(|place| {
+            demo.run(cx, &move |inbox, window, cx| inbox.select(place, window, cx));
+            let strip = tabs(&demo, cx);
+            click(&demo, cx, "more-tabs");
+            let offered = menu_items(&demo, cx);
+            demo.press(cx, "escape");
+            let expected = cx.update(|cx| more_menu(&demo, cx, place, &without_room));
+            assert_eq!(
+                (strip, &offered),
+                (["[Primary]", "Updates"].map(str::to_owned).to_vec(), &expected),
+                "{place:?}"
+            );
+            offered
+        });
+        assert_ne!(
+            menus[0], menus[1],
+            "all of them count every account's unread mail"
+        );
     }
 
     #[gpui_kit::test]
@@ -8444,7 +8849,11 @@ mod tests {
         let offline = shown(cx);
         set_status(&demo, cx, Status::LoginRefused);
         let refused = shown(cx);
-        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        set_status(
+            &demo,
+            cx,
+            Status::Stopped(engine::Error::Store("disk full".into()).into()),
+        );
         let stopped = shown(cx);
         leave_history(&demo, cx, "INBOX", None);
         let all_here = shown(cx);
@@ -8454,8 +8863,8 @@ mod tests {
             [
                 said("Can't reach the server", "Offline. Your changes are kept."),
                 said("Password refused", "The server refused the password"),
-                said("Sync stopped", "Sync stopped: disk full"),
-                [None, Some("Sync stopped: disk full".to_owned()), None],
+                said("Sync stopped", "Sync stopped: store: disk full"),
+                [None, Some("Sync stopped: store: disk full".to_owned()), None],
             ]
         );
     }
@@ -8674,7 +9083,11 @@ mod tests {
             );
             demo.run(cx, &|inbox, window, cx| inbox.close_settings(window, cx));
         }
-        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        set_status(
+            &demo,
+            cx,
+            Status::Stopped(engine::Error::Store("disk full".into()).into()),
+        );
         let stopped = strip_and_button(demo.window, cx, "retry-sync");
         click(&demo, cx, "retry-sync");
         // There is no password to start again with, which Retry finds out.
@@ -8682,7 +9095,7 @@ mod tests {
         assert_eq!(
             (stopped, retried),
             (
-                Some(labels("Sync stopped: disk full", "Retry")),
+                Some(labels("Sync stopped: store: disk full", "Retry")),
                 Some(no_password)
             )
         );
@@ -8741,7 +9154,10 @@ mod tests {
         report(cx, Status::NoPassword);
         let passwordless = strip_and_button(window, cx, "edit-account").is_some();
         let after_password = synced(cx);
-        report(cx, Status::Stopped("disk full".into()));
+        report(
+            cx,
+            Status::Stopped(engine::Error::Store("disk full".into()).into()),
+        );
         cx.update_window(window, |_, window, cx| window.click("retry-sync", cx))
             .unwrap();
         cx.run_until_parked();
@@ -8753,7 +9169,7 @@ mod tests {
             (
                 true,
                 true,
-                Some(labels("Sync stopped: disk full", "Trying\u{2026}")),
+                Some(labels("Sync stopped: store: disk full", "Trying\u{2026}")),
                 true
             )
         );
