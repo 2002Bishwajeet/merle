@@ -9,3 +9,13 @@ Desktop only for now. The engine crates never depend on GPUI and expose a plain 
 
 ## Update, 24 December 2026
 The owner chose Flutter for the phone app (#393). It calls the engine through `flutter_rust_bridge`, not UniFFI. The rule above stays as it is: a plain API of owned types suits both.
+
+## Update, 29 December 2026
+The owner chose native apps instead of Flutter: SwiftUI on iPhone and Jetpack Compose on Android, over the engine through UniFFI, the alternative this ADR started from. The two share Rust and no screens. `crates/mobile-core` is the boundary: plain records and one object, whose calls block and are made off the main thread. It depends on the engine, the store and the account service, never on the desktop app. The engine runs on the phone, so an account needs no Merle server (#393).
+
+Why:
+- What the two apps would share in Kotlin or Dart, Merle already has in Rust: sync, the store, OpenPGP and MIME. Another shared runtime would add size and memory and hold little.
+- A client that only talks to a server would leave out everyone without one.
+- Proton Mail's apps are built this way, with native screens over a Rust core ([Proton](https://proton.me/blog/next-generation-proton-mail-mobile-apps)).
+
+The price: each screen is built twice, and the iPhone app is built and tested only on a Mac.
