@@ -82,7 +82,8 @@ fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<
     let mut batches: Vec<&[String]> = changed.chunks(BATCH).collect();
     while let Some(batch) = batches.pop() {
         if let Some(cards) = dav.cards(batch)? {
-            store.keep_served(account, book, &cards)?;
+            // One the server failed on is asked for again at the next sync.
+            store.keep_served(account, book, &cards.served)?;
         } else if batch.len() > 1 {
             let (some, others) = batch.split_at(batch.len() / 2);
             batches.extend([some, others]);
@@ -144,8 +145,8 @@ fn tell(
             }
             if let Some(href) = store.card_href(waiting.id)? {
                 match dav.cards(std::slice::from_ref(&href))? {
-                    Some(card) if card.is_empty() => store.drop_served(account, book, &[href])?,
-                    Some(card) => store.keep_served(account, book, &card)?,
+                    Some(cards) if cards.missing => store.drop_served(account, book, &[href])?,
+                    Some(cards) => store.keep_served(account, book, &cards.served)?,
                     None => {}
                 }
             }

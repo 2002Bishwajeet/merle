@@ -34,6 +34,14 @@ pub(super) enum Written {
     Refused,
 }
 
+/// What the server says of the cards it was asked for. It may leave out some, or fail on them.
+#[derive(Debug, Default)]
+pub(super) struct Cards {
+    pub(super) served: Vec<ServedCard>,
+    /// It says that it doesn't have one of them.
+    pub(super) missing: bool,
+}
+
 pub(super) struct Dav {
     agent: ureq::Agent,
     server: Url,
@@ -136,8 +144,8 @@ impl Dav {
         }
     }
 
-    /// Those of the cards at `hrefs` that the server still has, or `None` if they are too long for one answer.
-    pub(super) fn cards(&self, hrefs: &[String]) -> Result<Option<Vec<ServedCard>>, Error> {
+    /// The cards at `hrefs`, or `None` if they are too long for one answer.
+    pub(super) fn cards(&self, hrefs: &[String]) -> Result<Option<Cards>, Error> {
         let mut body = String::from(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
@@ -152,15 +160,13 @@ impl Dav {
         let Some((at, resources)) = answer else {
             return Ok(None);
         };
-        let mut cards = Vec::new();
+        let mut cards = Cards::default();
         for resource in resources {
-            if resource.missing {
-                continue;
-            }
+            cards.missing |= resource.missing();
             let (Some(etag), Some(card)) = (resource.etag, resource.card) else {
-                return Err(Error::Incomplete);
+                continue;
             };
-            cards.push(ServedCard {
+            cards.served.push(ServedCard {
                 href: self.normal(&at, &resource.href)?.into(),
                 etag,
                 card,
@@ -217,8 +223,10 @@ impl Dav {
         }
     }
 
+    /// Fails if the server says that part of the answer is missing.
     fn propfind(&self, url: &Url, depth: &str, body: &str) -> Result<(Url, Vec<Resource>), Error> {
         self.multistatus("PROPFIND", url, depth, body, MAX_ANSWER)?
+            .filter(|(_, resources)| !resources.iter().any(Resource::failed))
             .ok_or(Error::Incomplete)
     }
 

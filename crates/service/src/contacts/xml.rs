@@ -14,7 +14,8 @@ const MAX_DEPTH: usize = 32;
 #[derive(Debug, Default)]
 pub(super) struct Resource {
     pub(super) href: String,
-    pub(super) missing: bool,
+    /// What it says of the URL as a whole, if anything.
+    pub(super) status: Option<u16>,
     pub(super) principal: Option<String>,
     /// Where the user's address books are.
     pub(super) homes: Vec<String>,
@@ -26,6 +27,16 @@ pub(super) struct Resource {
 }
 
 impl Resource {
+    /// Whether the server says there is nothing there.
+    pub(super) fn missing(&self) -> bool {
+        matches!(self.status, Some(404 | 410))
+    }
+
+    /// Whether the server says it can't tell what is there.
+    pub(super) fn failed(&self) -> bool {
+        !self.missing() && self.status.is_some_and(|status| !(200..=299).contains(&status))
+    }
+
     /// Whether its cards can be added, changed and removed. Servers that don't say are asked by trying.
     pub(super) fn writable(&self) -> bool {
         let Some(rights) = &self.rights else { return true };
@@ -99,7 +110,7 @@ fn element(namespace: &ResolveResult, name: &[u8]) -> Element {
     }
 }
 
-/// Reads all of `answer`, or fails if it ends early or says that part of it is missing.
+/// Reads all of `answer`, or fails if it ends early.
 pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
     let mut reader = NsReader::from_str(answer);
     let mut open: Vec<Element> = Vec::new();
@@ -143,11 +154,9 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
                         resources.push(std::mem::take(&mut resource));
                     }
                     (Some(Element::Response), Element::Href) => text.trim().clone_into(&mut resource.href),
-                    (Some(Element::Response), Element::Status) => match code(&text)? {
-                        200..=299 => {}
-                        404 | 410 => resource.missing = true,
-                        _ => return Err(Error::Incomplete),
-                    },
+                    (Some(Element::Response), Element::Status) => {
+                        resource.status = Some(code(&text)?);
+                    }
                     (Some(Element::Response), Element::Propstat) => {
                         if status == Some(200) {
                             resource.add(std::mem::take(&mut found));

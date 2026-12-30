@@ -186,7 +186,10 @@ fn an_incomplete_answer_removes_no_contact() {
         .cards(&[format!("{}/book/ada.vcf", server.base())])
         .unwrap()
         .unwrap();
-    assert_eq!(mail_mime::vcard::read(&cards[0].card).unwrap().name, "Ada & Co");
+    assert_eq!(
+        mail_mime::vcard::read(&cards.served[0].card).unwrap().name,
+        "Ada & Co"
+    );
 }
 
 #[test]
@@ -233,6 +236,64 @@ fn cards_with_large_photos_all_arrive_and_hold_up_nothing() {
     names.push("Ada".to_owned());
     assert_eq!(kept, names);
     assert!(store.waiting_contacts(ACCOUNT).unwrap().is_empty());
+}
+
+#[test]
+fn a_card_the_server_cannot_give_holds_up_nothing_and_loses_no_contact() {
+    let etag = "<getetag>\"1\"</getetag>";
+    let failed =
+        |path: &str| format!("<response><href>{path}</href><status>HTTP/1.1 500 Failed</status></response>");
+    let refused = move |path: &str| {
+        format!(
+            "<response><href>{path}</href>
+             <propstat><prop>{etag}</prop><status>HTTP/1.1 200 OK</status></propstat>
+             <propstat><prop><C:address-data/></prop><status>HTTP/1.1 403 Forbidden</status></propstat></response>"
+        )
+    };
+    // The server can't give back a contact written here either.
+    let mut listed: Vec<String> = (10..40).map(|n| format!("/book/{n}.vcf")).collect();
+    let server = HttpServer::answering(move |path, body| {
+        if path != "/book/" {
+            listed.push(path.to_owned());
+            return (201, Vec::new());
+        }
+        if !body.contains("addressbook-multiget") {
+            let listed = listed.iter().map(|path| response(path, etag));
+            let all: String = std::iter::once(response("/book/", BOOK)).chain(listed).collect();
+            return (207, multistatus(&all));
+        }
+        let asked = listed.iter().filter(|path| body.contains(&format!(">{path}<")));
+        let answers: String = asked
+            .map(|path| {
+                let name = path.trim_start_matches("/book/").trim_end_matches(".vcf");
+                match name {
+                    "11" => refused(path),
+                    _ if name == "10" || name.len() > 2 => failed(path),
+                    _ => {
+                        let card = format!("BEGIN:VCARD\nVERSION:3.0\nUID:{name}\nFN:{name}\nEND:VCARD\n");
+                        response(path, &format!("{etag}<C:address-data>{card}</C:address-data>"))
+                    }
+                }
+            })
+            .collect();
+        (207, multistatus(&answers))
+    });
+    let (_dir, mut store) = store();
+    store
+        .set_contacts_server(ACCOUNT, Some(&format!("{}/book/", server.base())))
+        .unwrap();
+    store.add_to_book(&contact("Ada")).unwrap();
+
+    let names: Vec<String> = (12..40)
+        .map(|n| n.to_string())
+        .chain(["Ada".to_owned()])
+        .collect();
+    for sync_again in [false, true] {
+        assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
+        let kept: Vec<String> = store.book("").unwrap().into_iter().map(|row| row.name).collect();
+        assert_eq!(kept, names, "again: {sync_again}");
+        assert!(store.waiting_contacts(ACCOUNT).unwrap().is_empty());
+    }
 }
 
 #[test]
