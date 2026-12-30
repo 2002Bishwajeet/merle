@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
@@ -538,6 +538,8 @@ pub struct Mail {
     announced_waiting: HashSet<u64>,
     /// Removed accounts whose mail is still being deleted from the store.
     removing: HashSet<AccountId>,
+    /// Closed as each app password of a removed account has been revoked, or couldn't be.
+    revoking: Vec<mpsc::Receiver<()>>,
     /// Rules running on a folder.
     ruling: Option<Task<()>>,
     runtime: Option<Runtime>,
@@ -623,13 +625,20 @@ impl Mail {
                 sending: HashSet::new(),
                 announced_waiting: HashSet::new(),
                 removing: HashSet::new(),
+                revoking: Vec::new(),
                 ruling: None,
                 runtime: None,
                 reports,
                 #[cfg(test)]
                 fake_imap: None,
                 _listening: listening,
-                _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
+                _quitting: cx.on_app_quit(|mail: &mut Mail, _| {
+                    let (sending, revoking) = (mail.send_held_now(), mail.finish_revoking());
+                    async move {
+                        sending.await;
+                        revoking.await;
+                    }
+                }),
                 waking: None,
                 giving_back: None,
                 code_unused: false,

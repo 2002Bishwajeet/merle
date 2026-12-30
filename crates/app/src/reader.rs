@@ -827,6 +827,10 @@ impl Reader {
         if let Some(message) = self.message.as_mut().filter(closed) {
             message.body = Body::Preparing;
             message.trust = None;
+            self.markdown = None;
+            self.plain_text = None;
+            self.drop_page(cx);
+            self.scroll = ScrollHandle::new();
             self.update_body(cx);
         }
     }
@@ -4526,6 +4530,27 @@ pub(crate) mod tests {
             reader.show(message(1, Body::Fetching), cx);
         });
         assert!(!cx.update(|cx| reader.read(cx).waits_for_body()));
+    }
+
+    #[gpui_kit::test]
+    async fn a_text_body_read_again_with_its_key_replaces_the_ciphertext(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let mut closed = message(1, Body::text("-----BEGIN PGP MESSAGE-----"));
+        closed.trust = Some(Trust {
+            missing_key: true,
+            ..Trust::default()
+        });
+        reader.update(cx, |reader, cx| {
+            reader.show(closed, cx);
+            reader.read_again(cx);
+            reader.show(message(1, Body::Preparing), cx);
+            reader.set_body(key(1), MessageId(1), Body::text("Noon?").into(), cx);
+        });
+        let shown = reader.read_with(cx, |reader, _| {
+            let plain_text = reader.plain_text.as_ref();
+            plain_text.map(|plain_text| plain_text.text.to_string())
+        });
+        assert_eq!(shown.as_deref(), Some("Noon?"));
     }
 
     #[gpui_kit::test]

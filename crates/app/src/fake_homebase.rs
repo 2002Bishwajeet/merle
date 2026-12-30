@@ -22,6 +22,8 @@ pub(crate) const REPLACED: &str = "replaced.example.com";
 pub(crate) const WAITS: &str = "waits.example.com";
 /// [`FRODO`], which doesn't revoke app passwords.
 pub(crate) const KEEPS: &str = "keeps.example.com";
+/// [`FRODO`], which takes a while to revoke app passwords.
+pub(crate) const SLOW: &str = "slow.example.com";
 /// [`REPLACED`], once Merle is approved there again.
 pub(crate) const FORGOT: &str = "forgot.example.com";
 /// A mailbox that isn't encrypted and has no keys.
@@ -99,7 +101,7 @@ impl Homebase for FakeHomebase {
         self.note(format!("approve {identity}"));
         match identity {
             OFFLINE => return Err(Error::Network("connection refused".into())),
-            FRODO | REPLACED | WAITS | KEEPS | FORGOT | STANDARD | DECLINES | NO_EMAIL => {}
+            FRODO | REPLACED | WAITS | KEEPS | SLOW | FORGOT | STANDARD | DECLINES | NO_EMAIL => {}
             _ => return Err(Error::NotAnIdentity),
         }
         let canceller = Loopback::open("localhost")?.canceller();
@@ -150,6 +152,9 @@ impl Homebase for FakeHomebase {
     }
 
     fn revoke_app_password(&self, login: &Secret, id: &str) -> Result<(), Error> {
+        if login.expose() == SLOW {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         self.note(format!("revoke {id}"));
         match login.expose() {
             KEEPS => Err(Error::Network("connection refused".into())),

@@ -2,7 +2,8 @@
 //! owner approves Merle there, given the mailbox's new key when it is replaced, and their app password
 //! revoked when they are removed.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use engine::{Account, AccountId, Protocol, Secret, TlsMode};
 use gpui_kit::{App, AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
@@ -13,6 +14,9 @@ use mail_store::{PasswordError, Passwords, Store};
 
 use super::{AccountError, AccountField, CancelOnDrop, Mail, MailEvent, NewAccount, NotKept};
 use crate::reasons::said;
+
+/// How long quitting waits for the app passwords of removed accounts to be revoked.
+const QUIT_REVOKE: Duration = Duration::from_secs(10);
 
 /// What an identity set up, for the last step to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,7 +357,7 @@ impl Mail {
     }
 
     /// Revokes the app password of the account `email`, which was just removed, if it was from Homebase.
-    pub(super) fn leave_homebase(&self, email: String, left: Left, cx: &mut Context<Self>) {
+    pub(super) fn leave_homebase(&mut self, email: String, left: Left, cx: &mut Context<Self>) {
         let problem = match (&left.kept, &left.forgotten) {
             (Ok(None), _) | (Ok(Some(_)), Ok(())) => None,
             (Ok(Some(_)), Err(error)) => Some(text!(
@@ -379,7 +383,16 @@ impl Mail {
             return;
         };
         let still_works = still_works(&kept);
-        let revoking = revoke(self.profile.homebase.clone(), kept, cx);
+        let (done, finished) = mpsc::channel();
+        self.revoking.push(finished);
+        let homebase = self.profile.homebase.clone();
+        let revoking = on_a_thread(
+            move || {
+                let _done = done;
+                homebase.revoke_app_password(&kept.login, &kept.password_id)
+            },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             if let Err(error) = revoking.await {
                 log::warn!("the app password of a removed account wasn't revoked: {error}");
@@ -388,6 +401,21 @@ impl Mail {
             }
         })
         .detach();
+    }
+
+    /// Waits up to [`QUIT_REVOKE`] for the app passwords still being revoked, whose logins the keyring no
+    /// longer has. Blocks, as [`Mail::send_held_now`] does.
+    pub(super) fn finish_revoking(&mut self) -> impl Future<Output = ()> + use<> {
+        let revoking = std::mem::take(&mut self.revoking);
+        async move {
+            let until = Instant::now() + QUIT_REVOKE;
+            for finished in revoking {
+                let left = until.saturating_duration_since(Instant::now());
+                if finished.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    log::warn!("quit before the app password of a removed account was revoked");
+                }
+            }
+        }
     }
 }
 
@@ -407,7 +435,6 @@ fn still_works(kept: &Kept) -> String {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::time::Duration;
 
     use engine::autoconfig::{ISPDB, Net};
     use engine::oauth::Provider;
@@ -415,7 +442,9 @@ mod tests {
     use gpui_kit::{Entity, Subscription, TestAppContext};
 
     use super::*;
-    use crate::fake_homebase::{FORGOT, FRODO, FakeHomebase, KEEPS, PASSWORD_ID, PASSWORD_LABEL, REPLACED};
+    use crate::fake_homebase::{
+        FORGOT, FRODO, FakeHomebase, KEEPS, PASSWORD_ID, PASSWORD_LABEL, REPLACED, SLOW,
+    };
     use crate::profile::Profile;
 
     const ADDRESS: &str = "frodo@shire.example";
@@ -635,6 +664,19 @@ mod tests {
                 expected.into_iter().collect::<Vec<_>>()
             );
         }
+    }
+
+    #[gpui_kit::test]
+    async fn quitting_waits_for_the_app_password_of_a_removed_account_to_be_revoked(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, PASSWORD);
+        let account = opened.add(cx, SLOW).await.unwrap().account;
+        opened.homebase.asked();
+        opened
+            .mail
+            .update(cx, |mail, cx| mail.remove_account(account, cx))
+            .await;
+        cx.quit();
+        assert_eq!(opened.homebase.asked(), ["revoke 7/a"]);
     }
 
     #[gpui_kit::test]
