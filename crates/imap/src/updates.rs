@@ -95,7 +95,101 @@ fn reports_change(line: &[u8], exists: &mut Option<u32>, fetching: bool) -> bool
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+
+    /// What a server sends between two looks at the updates, and what the client is doing then.
+    #[derive(Debug, Clone)]
+    struct Sent {
+        bytes: Vec<u8>,
+        /// Where the reads are cut, as places in `bytes`.
+        cuts: Vec<prop::sample::Index>,
+        fetching: bool,
+        selecting: bool,
+    }
+
+    /// Whole and broken responses, with literals that hold what looks like one.
+    fn sent() -> impl Strategy<Value = Sent> {
+        const PIECES: &[&str] = &[
+            "* 30 EXISTS\r\n",
+            "* 31 exists\n",
+            "* 3 EXPUNGE\r\n",
+            "* VANISHED 3:4\r\n",
+            "* VANISHED (EARLIER) 3:4\r\n",
+            "* 4 FETCH (FLAGS (\\Seen))\r\n",
+            "* 1 FETCH (BODY[] {13}\r\n* 9 EXISTS\r\n\r\n)\r\n",
+            "* 1 FETCH (BODY[] {3+}\r\n",
+            "* OK [UIDVALIDITY 1] a line longer than the sixty-four bytes that are kept of it\r\n",
+            "* 0000000000000000000000000000000000000000000000000000000000000000031 EXISTS\r\n",
+            "+ idling\r\n",
+            "A3 OK [READ-WRITE] SELECT completed\r\n",
+            "* ",
+            "30 ",
+            " EXISTS",
+            "{2}",
+            "{99999999999}\r\n",
+            "\r",
+            "\n",
+        ];
+        let piece = prop_oneof![
+            8 => prop::sample::select(PIECES).prop_map(|piece| piece.as_bytes().to_vec()),
+            1 => prop::collection::vec(any::<u8>(), 0..8),
+        ];
+        (
+            prop::collection::vec(piece, 0..6).prop_map(|pieces| pieces.concat()),
+            prop::collection::vec(any::<prop::sample::Index>(), 0..12),
+            any::<bool>(),
+            prop::bool::weighted(0.2),
+        )
+            .prop_map(|(bytes, cuts, fetching, selecting)| Sent {
+                bytes,
+                cuts,
+                fetching,
+                selecting,
+            })
+    }
+
+    /// The change seen after each of `sent`, read as `reads` cuts it, and the count then known.
+    fn seen(sent: &[Sent], reads: impl Fn(&Sent) -> Vec<&[u8]>) -> Vec<(bool, Option<u32>)> {
+        let mut updates = Updates::new();
+        sent.iter()
+            .map(|sent| {
+                if sent.selecting {
+                    updates.begin_select();
+                }
+                for read in reads(sent) {
+                    updates.observe(read, sent.fetching);
+                }
+                (updates.take_changed(), updates.exists)
+            })
+            .collect()
+    }
+
+    fn cut(sent: &Sent) -> Vec<&[u8]> {
+        let mut places: Vec<usize> = sent
+            .cuts
+            .iter()
+            .map(|at| at.index(sent.bytes.len() + 1))
+            .collect();
+        places.sort_unstable();
+        let mut start = 0;
+        let mut reads = Vec::new();
+        for end in places.into_iter().chain([sent.bytes.len()]) {
+            reads.push(&sent.bytes[start..end]);
+            start = end;
+        }
+        reads
+    }
+
+    proptest! {
+        #[test]
+        fn prop_changes_do_not_depend_on_how_reads_are_split(sent in prop::collection::vec(sent(), 1..6)) {
+            let whole = seen(&sent, |sent| vec![&sent.bytes]);
+            prop_assert_eq!(&seen(&sent, cut), &whole);
+            prop_assert_eq!(&seen(&sent, |sent| sent.bytes.chunks(1).collect()), &whole);
+        }
+    }
 
     fn after(responses: &[&str], fetching: bool) -> bool {
         let mut updates = Updates::new();
