@@ -239,6 +239,7 @@ async fn dkim_is_verified_with_mocked_dns() {
     let keys = |record: &str, policy: &str| {
         MadeUp::with(&[
             ("one._domainkey.example.net", record),
+            ("the_one._domainkey.example.net", record),
             ("one._domainkey.example.com", &key.record),
             ("_dmarc.example.net", policy),
         ])
@@ -276,6 +277,13 @@ async fn dkim_is_verified_with_mocked_dns() {
             "another record beside the key",
             signed.clone(),
             &*format!("v=spf1 -all\n{good}"),
+            reject,
+            Pass,
+        ),
+        (
+            "a selector with an underscore",
+            key.signed_again(signed.replacen("s=one", "s=the_one", 1)),
+            good,
             reject,
             Pass,
         ),
@@ -750,6 +758,31 @@ async fn the_signature_a_sender_is_known_by_goes_over_another_of_theirs() {
 }
 
 #[tokio::test]
+async fn a_known_sender_is_never_expected_to_be_signed_for_by_another_domain() {
+    use AuthStatus::{Forged, Unverified};
+    let (key, other) = (domain_key(), domain_key());
+    let usual = key.sign("example.net", &COVERED, true, &from_bob());
+    let raw = other.sign("mail.example.net", &COVERED, true, &from_bob());
+    let dns = MadeUp::with(&[
+        ("one._domainkey.example.net", &key.record),
+        ("one._domainkey.mail.example.net", &key.record),
+        ("_dmarc.example.net", "v=DMARC1; p=reject"),
+    ]);
+    for (lookups, expected) in [(true, Forged), (false, Unverified)] {
+        let mut checked = Checked::trusting(&[], lookups);
+        let now = SystemTime::now();
+        let kept = "one._domainkey.example.net";
+        checked.store.keep_txt_record(kept, &key.record, now).unwrap();
+        checked.store.know_sender(BOB, KnownBy::Added, now).unwrap();
+        assert_eq!(checked.opened(&dns, &usual).await, AuthStatus::Pass);
+        let message = checked.fetched(&raw);
+        assert_eq!(checked.check(&dns, message, true).await, expected);
+        let tier = checked.store.trust(message).unwrap().tier;
+        assert_eq!(tier, Tier::KnownMismatch, "{lookups}");
+    }
+}
+
+#[tokio::test]
 async fn at_most_three_signatures_are_checked() {
     let key = domain_key();
     let dns = MadeUp::with(&[("one._domainkey.example.net", &key.record)]);
@@ -901,7 +934,8 @@ async fn a_message_that_cant_be_checked_holds_up_no_other() {
     let key = "5a".repeat(32);
     database
         .execute_batch(&format!(
-            "PRAGMA key = \"x'{key}'\"; UPDATE bodies SET raw = x'ff' WHERE message_id = {};",
+            "PRAGMA key = \"x'{key}'\"; UPDATE messages SET list_id = NULL;
+             UPDATE bodies SET raw = x'ff' WHERE message_id = {};",
             damaged.0
         ))
         .unwrap();
@@ -1053,6 +1087,7 @@ async fn a_signature_the_server_had_no_key_for_counts_against_nobody() {
     let first = [&*says("dkim=pass header.d=example.net"), &usual, &from_bob()].concat();
     let host = by("host.example");
     let other = by("mail.example.net");
+    let long = "s".repeat(64);
     let spaced =
         "DKIM-Signature: v=1; a=rsa-sha256; d=example.net .evil.example; s=x; h=from; b=AA==; bh=AA==\r\n";
     // Beside Bob's usual signature the second one, what the server says of them, whether the DNS may be asked,
@@ -1087,6 +1122,30 @@ async fn a_signature_the_server_had_no_key_for_counts_against_nobody() {
             "dkim=pass header.d=example.net; dkim=temperror header.d=mail.example.net",
             false,
             [Known, New],
+        ),
+        // Whatever that other domain says, it isn't the one Bob is known by.
+        (
+            &other,
+            "dkim=fail header.d=example.net; dkim=temperror header.d=mail.example.net",
+            false,
+            [Mismatch, Nothing],
+        ),
+        // A name no server can be asked for has no key.
+        (
+            &usual.replacen("s=one", &format!("s={long}"), 1),
+            &format!(
+                "dkim=fail header.d=example.net header.s=one; \
+                 dkim=temperror header.d=example.net header.s={long}"
+            ),
+            false,
+            [Mismatch, Nothing],
+        ),
+        (
+            &usual.replacen("s=one", "s=the_one", 1),
+            "dkim=fail header.d=example.net header.s=one; \
+             dkim=temperror header.d=example.net header.s=the_one",
+            false,
+            [Nothing, Nothing],
         ),
         // Two keys of the same domain, and the server doesn't say which it means.
         (

@@ -114,6 +114,45 @@ fn a_message_from_before_this_was_kept_can_be_checked() {
 }
 
 #[test]
+fn mail_from_before_its_header_was_kept_is_a_lists_or_a_machines_too() {
+    use Tier::{KnownAuthenticated, NewAuthenticated, NewUnauthenticated, VerifiedKey};
+    let from_a_list = "List-Id: Users <users.example.net>";
+    let table = [
+        ("X-Note: a", true, [KnownAuthenticated, VerifiedKey]),
+        (from_a_list, false, [NewAuthenticated, NewAuthenticated]),
+        (
+            "Auto-Submitted: auto-replied",
+            false,
+            [NewUnauthenticated, NewUnauthenticated],
+        ),
+    ];
+    for (field, answered, expected) in table {
+        let mut fixture = open();
+        let sent = sent_mailbox(&mut fixture.store);
+        let (inbox, store) = (fixture.inbox, &mut fixture.store);
+        store.add_messages(sent, &[to_bob(1, None)]).unwrap();
+        let received = [answer(2, 1), message(3, "Hi")];
+        let ids = store.add_messages(inbox, &received).unwrap();
+        let raw = format!("From: {BOB}\r\n{field}\r\n\r\nHello\r\n");
+        for &id in &ids {
+            store.save_body(id, raw.as_bytes()).unwrap();
+        }
+        database(&fixture)
+            .execute("UPDATE messages SET header_marks = NULL, list_id = NULL", [])
+            .unwrap();
+        let store = &mut fixture.store;
+        let good = passed("example.com");
+        store.save_authentication(ids[0], &good, day(2)).unwrap();
+        assert_eq!(store.knows(BOB).unwrap(), answered, "{field}");
+        store.know_sender(BOB, KnownBy::Added, day(3)).unwrap();
+        store.pin_key(BOB, Some("AAAA")).unwrap();
+        store.signed_by(ids[1], Some("AAAA")).unwrap();
+        let tiers = [ids[0], ids[1]].map(|id| store.trust(id).unwrap().tier);
+        assert_eq!(tiers, expected, "{field}");
+    }
+}
+
+#[test]
 fn a_tier_changes_only_with_the_profile() {
     let mut fixture = open();
     let nothing = Authentication::of(AuthStatus::Unverified);

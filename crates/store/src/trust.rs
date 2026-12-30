@@ -10,6 +10,7 @@ use engine::trust::{
 use engine::{AccountId, Envelope, MessageId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::categories::{header_to_keep, keep_header};
 use crate::contacts::{is_forgotten, is_own_address};
 use crate::messages::{PURPOSE, decode_addresses, in_junk, marks_from, unix_seconds};
 use crate::{IMPORTED, Result, Store};
@@ -138,11 +139,17 @@ impl Store {
         found: &Authentication,
         at: SystemTime,
     ) -> Result<()> {
+        let is_checked = found.status != AuthStatus::Unchecked;
+        let header = match is_checked {
+            true => header_to_keep(&self.conn, message)?,
+            false => None,
+        };
         let tx = self.write()?;
+        keep_header(&tx, message, header.as_ref())?;
         row_for(&tx, message)?;
         tx.prepare_cached("UPDATE auth_results SET due = 0 WHERE message_id = ?1")?
             .execute([message.0])?;
-        let news = found.status != AuthStatus::Unchecked
+        let news = is_checked
             && tx
                 .prepare_cached(
                     "UPDATE auth_results SET status = ?2, domain = ?3, selector = ?4, algorithm = ?5,
@@ -179,7 +186,9 @@ impl Store {
     /// or one that isn't kept, whatever the signature claims. That one counts only against a sender whose key
     /// the user verified, and only while no signature of the message checked out.
     pub fn signed_by(&mut self, message: MessageId, signer: Option<&str>) -> Result<()> {
+        let header = header_to_keep(&self.conn, message)?;
         let tx = self.write()?;
+        keep_header(&tx, message, header.as_ref())?;
         row_for(&tx, message)?;
         let noted = tx
             .prepare_cached(

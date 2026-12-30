@@ -52,7 +52,7 @@ pub(crate) struct SystemDns;
 impl Records for SystemDns {
     async fn txt(&self, name: &str) -> Option<String> {
         let resolver = system_resolver()?;
-        let asking = resolver.txt_lookup(format!("{name}."));
+        let asking = resolver.txt_lookup(dns_name(name)?);
         let found = match tokio::time::timeout(LOOKUP_TIMEOUT, asking).await.ok()? {
             Ok(found) => found,
             Err(NetError::Dns(DnsError::NoRecordsFound(none)))
@@ -194,7 +194,10 @@ pub(crate) async fn check(
         });
         let sender = sender.as_deref();
         let mut open = sender.map_or_default(|sender| aligned_signatures(&fields, sender));
-        open.retain(|signature| results.is_open(signature));
+        open.retain(|signature| {
+            let key = format!("{}._domainkey.{}", signature.selector, signature.domain);
+            results.is_open(signature) && dns_name(&key).is_some()
+        });
         stands(&found, known, &open).then(|| forged_if(results.rejected, found))
     });
     let found = if let Some(found) = by_server {
@@ -301,7 +304,8 @@ async fn verify(
         let found = judge(fields, Some(sender), known, body, |signature| {
             good.contains(signature)
         });
-        if stands(&found, known, signatures) {
+        let settled = stands(&found, known, signatures);
+        if settled && found.domain.is_some() {
             return Ok(found);
         }
         let failures: Vec<Failure> = outputs
@@ -336,7 +340,7 @@ async fn verify(
             Failure::Message => false,
         };
         if records.contains(&None) || failures.iter().any(says_nothing) {
-            return Ok(Authentication::default());
+            return Ok(if settled { found } else { Authentication::default() });
         }
         if found.domain.is_some() {
             return Ok(found);
@@ -369,6 +373,11 @@ fn signature_in(field: &SignatureField<'_>) -> Option<Signature> {
         let names = (verified.d.as_str(), verified.s.as_str(), algorithm);
         read.is_same(names, &verified.h, length, relaxed)
     })
+}
+
+/// `name` for the DNS, unless it can't be asked for: the sender chooses it. Selectors in use have underscores.
+fn dns_name(name: &str) -> Option<Name> {
+    Name::from_str_relaxed(format!("{name}.")).ok()
 }
 
 /// The name of a key as the DNS is asked for it.
@@ -471,8 +480,8 @@ impl<D: Records> Keys<'_, D> {
 
     /// What `name` has now. `None` when nobody answers or may be asked.
     async fn look_up(&mut self, name: &str) -> mail_store::Result<Option<Record>> {
-        // The sender chooses the name. One that can't be asked for has no record, rather than no answer.
-        let found = if Name::from_utf8(name).is_err() {
+        // One that can't be asked for has no record, rather than no answer.
+        let found = if dns_name(name).is_none() {
             Some(String::new())
         } else if self.ask {
             self.dns.txt(name).await
