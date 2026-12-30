@@ -14,17 +14,11 @@ testing = []
 blake3 = "1"
 engine = { path = "../engine" }
 env_logger = { version = "0.11", default-features = false }
-# Mail exchanger lookups for account autoconfig.
-hickory-resolver = "0.26"
 homebase = { path = "../homebase" }
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"
-# Verifies DKIM signatures (src/trust.rs), with the keys looked up here rather than by itself.
-mail-auth = { version = "0.17", default-features = false, features = ["dns-hickory", "rust-crypto"] }
 mail-mime = { path = "../mime" }
-# Reads the header of what is verified as `mail-mime` does for the reader.
-mail-parser = "1"
 mail-pgp = { path = "../pgp" }
 mail-pop3 = { path = "../pop3" }
 mail-smime = { path = "../smime" }
@@ -37,6 +31,16 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zeroize = "1"
+
+# Mail exchanger lookups for account autoconfig, and those for who mail is from. It reads an iPhone's DNS settings with calls Apple keeps to
+# itself, and an Android phone's through a Java context the app doesn't give it.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+hickory-resolver = "0.26"
+# Verifies DKIM signatures (src/senders.rs), with the keys looked up here rather than by itself. It always brings
+# hickory-resolver along.
+mail-auth = { version = "0.17", default-features = false, features = ["dns-hickory", "rust-crypto"] }
+# Reads the header of what is verified as `mail-mime` does for the reader.
+mail-parser = "1"
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }

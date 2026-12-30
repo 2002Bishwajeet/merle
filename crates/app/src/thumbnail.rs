@@ -449,7 +449,7 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_large_photo_is_never_decoded_whole() {
+    fn perf_a_large_photo_is_never_decoded_whole() {
         let photo = noise(2000, 2000);
         assert!(photo.len() > 11 * MIB);
         for encoded in [png_of(&photo), jpeg_of(&photo)] {

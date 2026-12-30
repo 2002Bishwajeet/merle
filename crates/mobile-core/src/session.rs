@@ -1,0 +1,249 @@
+//! Mail that keeps coming while the app is open.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use engine::{AccountId, Error, SyncEvent, Wake};
+use mail_service::{Report, Status, Worker, runtime};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc::unbounded_channel;
+
+use crate::sync::{explain, trusted};
+use crate::{MailError, MailStore};
+
+/// What a running sync has to say.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncNews {
+    /// The Inbox holds `stored` of the `total` messages the server has there, newest first, and more are coming.
+    Inbox { stored: u64, total: u64 },
+    /// The mail on the phone changed: a list on screen reads it again.
+    Changed,
+    /// The whole Inbox is here, and new mail comes as it arrives.
+    InStep,
+    /// Something to tell once: the server didn't take a change, or a mailbox couldn't be read.
+    Problem { words: String },
+    /// The server can't be reached or trusted. The sync tries again by itself.
+    Waiting { reason: String },
+    /// The server refused the password, which ended the sync.
+    Refused { reason: String },
+    /// The sync ended by itself, and stays so until it is started again.
+    Ended { reason: String },
+}
+
+/// Hears a sync out, on a thread of the sync's own: it hands the news on and returns at once.
+#[uniffi::export(with_foreign)]
+pub trait SyncWatcher: Send + Sync {
+    fn heard(&self, news: SyncNews);
+}
+
+/// A running sync. It ends when it is stopped or let go of; one started later goes on where it was.
+#[derive(uniffi::Object)]
+pub struct Syncing {
+    running: Mutex<Option<(Worker, Runtime)>>,
+}
+
+#[uniffi::export]
+impl MailStore {
+    /// Keeps `account` in step with its server until the answer is stopped: what was done on the phone goes
+    /// there, and mail comes here. Returns at once; `watcher` hears how it goes. `password`
+    /// is what the app has kept, if it still does.
+    pub fn start_sync(
+        &self,
+        account: u64,
+        password: Option<String>,
+        watcher: Arc<dyn SyncWatcher>,
+    ) -> Result<Arc<Syncing>, MailError> {
+        let (account, login) = self.login(AccountId(account), password)?;
+        let runtime = runtime();
+        let (sender, mut reports) = unbounded_channel();
+        let worker = Worker::start(
+            &runtime,
+            login,
+            trusted(&account.smtp.host).1,
+            self.place.clone(),
+            sender,
+        );
+        runtime.spawn(async move {
+            let mut failed = HashSet::new();
+            while let Some(report) = reports.recv().await {
+                // Every round tries it again, and fails the same way.
+                if let Report::Sync(_, SyncEvent::Failed { mailbox, .. }) = &report
+                    && !failed.insert(mailbox.clone())
+                {
+                    continue;
+                }
+                if let Some(news) = news(report, &account.host, account.port) {
+                    watcher.heard(news);
+                }
+            }
+        });
+        Ok(Arc::new(Syncing {
+            running: Mutex::new(Some((worker, runtime))),
+        }))
+    }
+
+    /// Takes the account and its mail off this phone; the server keeps its own. Its sync is stopped first.
+    pub fn remove_account(&self, account: u64) -> Result<(), MailError> {
+        Ok(self.lock().remove_account(AccountId(account))?)
+    }
+}
+
+#[uniffi::export]
+impl Syncing {
+    /// Sends what was done on the phone now, or connects again now rather than after a pause.
+    pub fn wake(&self) {
+        self.ask(Wake::Replay);
+    }
+
+    /// Checks every folder for new mail now.
+    pub fn refresh(&self) {
+        self.ask(Wake::Everything);
+    }
+
+    /// Ends the sync, and returns once it writes nothing to the store any more.
+    pub fn stop(&self) {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((worker, runtime)) = running {
+            runtime.block_on(worker.stop());
+            // Its threads end now, not when the app lets go of this. A name being looked up isn't waited for.
+            runtime.shutdown_background();
+        }
+    }
+}
+
+impl Syncing {
+    fn ask(&self, wake: Wake) {
+        if let Some((worker, _)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+            worker.ask(wake);
+        }
+    }
+}
+
+fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
+    let count = |messages| u64::try_from(messages).unwrap_or(u64::MAX);
+    Some(match report {
+        Report::Sync(
+            _,
+            SyncEvent::HistoryProgress {
+                mailbox,
+                stored,
+                total,
+            },
+        ) if mailbox.eq_ignore_ascii_case("INBOX") => match stored < total {
+            true => SyncNews::Inbox {
+                stored: count(stored),
+                total: count(total),
+            },
+            false => SyncNews::InStep,
+        },
+        Report::Sync(_, SyncEvent::Progress { .. } | SyncEvent::HistoryProgress { .. })
+        | Report::Inbox(_)
+        | Report::Filtered => SyncNews::Changed,
+        Report::Sync(_, SyncEvent::Watching) => SyncNews::InStep,
+        Report::Sync(_, SyncEvent::Refused { .. }) => SyncNews::Problem {
+            words: format!("{host} didn't take a change you made, so Merle put it back."),
+        },
+        Report::Sync(_, SyncEvent::Failed { mailbox, .. }) => SyncNews::Problem {
+            words: format!("Merle couldn't get the mail in {mailbox}."),
+        },
+        Report::Sync(
+            _,
+            SyncEvent::Retrying {
+                error: Error::Network(_),
+                ..
+            },
+        ) => SyncNews::Waiting {
+            reason: format!("Can't reach {host}. Merle keeps trying, and your changes are kept."),
+        },
+        Report::Sync(_, SyncEvent::Retrying { error, .. }) => SyncNews::Waiting {
+            reason: explain(&error, host, port).to_string(),
+        },
+        Report::Stopped(_, Status::LoginRefused) => SyncNews::Refused {
+            reason: MailError::SignInRefused {
+                host: host.to_owned(),
+            }
+            .to_string(),
+        },
+        Report::Stopped(_, Status::Stopped(why)) => SyncNews::Ended {
+            reason: why.to_string(),
+        },
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use engine::Action;
+
+    use super::*;
+
+    const ACCOUNT: AccountId = AccountId(1);
+
+    fn heard(event: SyncEvent) -> Option<SyncNews> {
+        news(Report::Sync(ACCOUNT, event), "imap.example.org", 993)
+    }
+
+    #[test]
+    fn only_the_inbox_counts_towards_the_first_sync() {
+        let history = |mailbox: &str, stored| {
+            let mailbox = mailbox.to_owned();
+            heard(SyncEvent::HistoryProgress {
+                mailbox,
+                stored,
+                total: 5040,
+            })
+        };
+        assert_eq!(
+            history("Inbox", 200),
+            Some(SyncNews::Inbox {
+                stored: 200,
+                total: 5040
+            })
+        );
+        assert_eq!(history("INBOX", 5040), Some(SyncNews::InStep));
+        assert_eq!(history("Archive", 5040), Some(SyncNews::Changed));
+        // One new email while older ones still come doesn't make the Inbox complete.
+        let arrived = SyncEvent::Progress {
+            mailbox: "INBOX".to_owned(),
+            done: 1,
+            total: 1,
+        };
+        assert_eq!(heard(arrived), Some(SyncNews::Changed));
+    }
+
+    #[test]
+    fn a_change_the_server_refuses_and_a_mailbox_it_cannot_read_are_told() {
+        let refused = SyncEvent::Refused {
+            action: Action::DeleteMailbox {
+                name: "Lists".to_owned(),
+            },
+            error: Error::Rejected("no".into()),
+        };
+        assert!(matches!(heard(refused), Some(SyncNews::Problem { words }) if words.contains("put it back")));
+        let failed = SyncEvent::Failed {
+            mailbox: "Lists".to_owned(),
+            error: Error::Protocol("no".into()),
+        };
+        assert!(matches!(heard(failed), Some(SyncNews::Problem { words }) if words.contains("Lists")));
+    }
+
+    #[test]
+    fn a_lost_connection_names_the_server_and_a_refused_password_ends_it() {
+        let error = Error::Network("gone".into());
+        let lost = heard(SyncEvent::Retrying {
+            after: Duration::from_secs(5),
+            error,
+        });
+        assert!(
+            matches!(lost, Some(SyncNews::Waiting { reason }) if reason.starts_with("Can't reach imap.example.org. "))
+        );
+        let refused = news(
+            Report::Stopped(ACCOUNT, Status::LoginRefused),
+            "imap.example.org",
+            993,
+        );
+        assert!(matches!(refused, Some(SyncNews::Refused { .. })), "{refused:?}");
+    }
+}

@@ -824,13 +824,10 @@ mod tests {
     use mail_parser::MessageParser;
 
     use super::*;
+    use crate::shared_uid::uid;
     use crate::{FlagUpdate, MessageSummary, SavedDraft, WantedBody};
 
     const MIB: u64 = 1024 * 1024;
-
-    fn uid(n: u32) -> Uid {
-        Uid::new(n).unwrap()
-    }
 
     fn leaf(content_type: &str, size: u64) -> BodyPart {
         BodyPart {

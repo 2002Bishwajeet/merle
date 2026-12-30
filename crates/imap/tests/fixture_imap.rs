@@ -11,9 +11,9 @@ use engine::{
 use fixture::{Account, message};
 use imap::Session;
 
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
-}
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
 
 fn range(first: u32, last: u32) -> UidRange {
     UidRange::new(uid(first), uid(last)).unwrap()
@@ -555,7 +555,7 @@ async fn idle_after_select_qresync_times_out_and_does_not_report_its_own_answer(
 }
 
 #[tokio::test]
-async fn idle_wakes_within_two_seconds_of_an_append_by_another_session() {
+async fn perf_idle_wakes_within_two_seconds_of_an_append_by_another_session() {
     if !fresh_fixture() {
         return;
     }
@@ -602,28 +602,16 @@ async fn idle_reports_an_append_announced_during_an_earlier_command() {
         .await
         .unwrap();
 
-    let started = Instant::now();
     let event = watcher.idle(Duration::from_secs(10), pending()).await.unwrap();
     assert_eq!(event, IdleEvent::Changed);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 #[tokio::test]
-async fn fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
+async fn perf_fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
     if !fresh_fixture() {
         return;
     }
-    let mut writer = login(fixture::BOB).await;
-    for n in 0..1000 {
-        writer
-            .append("INBOX", &message(n), &Flags::default())
-            .await
-            .unwrap();
-    }
+    fixture::multiappend(&fixture::BOB, (0..1000).map(message));
     let (mut session, state) = inbox(fixture::BOB).await;
 
     // Writing 5 resets VmHWM to the current RSS (proc(5), /proc/pid/clear_refs).

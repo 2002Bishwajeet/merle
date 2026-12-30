@@ -1,395 +1,276 @@
-//! Who mail is from, worked out once for each message when it is fetched (ADR-0008): from what the account's own
-//! server says, or else from its DKIM signatures. The keys come from those kept before; the DNS is asked only for an
-//! account that opted in, and for a stranger's domain only once the user opens their message, since each question
-//! tells the network and that domain about the mail.
+//! How far a received message can be trusted, and the line that says it: the same words in every
+//! client (docs/DESIGN.md, "Trust is visible").
 
-use std::path::Path;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime};
+use engine::trust::{Authentication, Tier};
+use mail_mime::ProtectedPart;
 
-use engine::trust::{
-    AuthStatus, Authentication, Signature, aligned_signatures, judge, own_server_ids, server_results,
-    tag_value,
-};
-use engine::{Account, MessageId, domain_of};
-use hickory_resolver::config::{ResolverConfig, ResolverOpts};
-use hickory_resolver::net::{DnsError, NetError};
-use hickory_resolver::proto::op::ResponseCode;
-use hickory_resolver::proto::rr::RData;
-use mail_auth::crypto::CryptoError;
-use mail_auth::dkim::{self, DkimError, DomainKey, VerifySignature as _};
-use mail_auth::dns::{DnsCache, NoCache, Parameters, ResolverCache, TxtRecord, TxtRecordParser as _};
-use mail_auth::headers::Header;
-use mail_auth::{AuthenticatedMessage, DkimOutput, DkimResult, Error, MessageAuthenticator};
-use mail_parser::MessageParser;
-use mail_store::{Key, Store};
-use tokio::sync::Notify;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-
-use crate::autoconfig::system_resolver;
-use crate::worker::{BATCH_PAUSE, IDLE_STORE, Report, next_or_let_go, opened};
-
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
-const CHECKED_PER_BATCH: usize = 50;
-
-/// Where the TXT records of a domain are looked up: the DNS, but in tests.
-pub(crate) trait Records: Sync {
-    /// The records at `name`, each on a line, '' when there are none. `None` when nobody answers.
-    fn txt(&self, name: &str) -> impl Future<Output = Option<String>> + Send;
+/// The state of a message's OpenPGP signature.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Signature {
+    #[default]
+    None,
+    /// Signed by the sender, named here, with the user's own key or one they verified.
+    Verified(String),
+    /// Signed by the sender, named here, with a key the user accepted without verifying it.
+    Accepted(String),
+    /// Signed by the sender, named here, with a key the user hasn't decided on, from where the
+    /// second names: an Autocrypt header or a lookup online, which anyone could have answered.
+    Undecided(String, String),
+    /// Signed by the sender, named here, with a key the user rejected.
+    Rejected(String),
+    /// Signed, but no key is kept for the sender's address, named here, to check it with.
+    UnknownKey(String),
+    /// Signed with the key of this other address, not the sender's.
+    OtherSigner(String),
+    /// The signature does not match the message.
+    Bad,
+    /// Signed by the sender, named here, with an S/MIME certificate that isn't trusted, for the
+    /// reason given: expired, revoked, self-signed or from an unknown authority.
+    Unverified(String, String),
 }
 
-/// The system's resolver.
-pub(crate) struct SystemDns;
+/// Who a message is from, as far as it was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    pub address: String,
+    pub tier: Tier,
+    pub found: Authentication,
+}
 
-impl Records for SystemDns {
-    async fn txt(&self, name: &str) -> Option<String> {
-        let resolver = system_resolver()?;
-        let asking = resolver.txt_lookup(format!("{name}."));
-        let found = match tokio::time::timeout(LOOKUP_TIMEOUT, asking).await.ok()? {
-            Ok(found) => found,
-            Err(NetError::Dns(DnsError::NoRecordsFound(none)))
-                if matches!(none.response_code, ResponseCode::NXDomain | ResponseCode::NoError) =>
-            {
-                return Some(String::new());
-            }
-            Err(_) => return None,
-        };
-        let records = found.answers().iter().filter_map(|record| match &record.data {
-            RData::TXT(txt) => Some(String::from_utf8_lossy(&txt.txt_data.concat()).replace('\n', " ")),
-            _ => None,
-        });
-        Some(records.collect::<Vec<_>>().join("\n"))
+/// What the reader shows about a message's sender and protection (docs/DESIGN.md, "Trust is visible").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trust {
+    /// `None` for the user's own mail.
+    pub sender: Option<Sender>,
+    pub encrypted: bool,
+    pub signature: Signature,
+    /// Why an encrypted message couldn't be decrypted.
+    pub undecryptable: Option<String>,
+    /// None of the user's keys opens it, and there is somewhere to get another from.
+    pub missing_key: bool,
+    /// The message has attachments its protection doesn't cover, beside an inline PGP block.
+    pub unprotected_attachments: bool,
+    /// The signature covers the Subject, through protected headers (RFC 9788) that match it.
+    pub subject_signed: bool,
+    /// A signed or encrypted part inside a message that isn't protected as a whole.
+    pub protected_part: Option<ProtectedPart>,
+}
+
+/// How a trust line reads at a glance: its glyph and colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// A signature that checks out with a key the user verified: an `ok` seal.
+    Ok,
+    /// Nothing to warn of, and nothing the user made sure of: an info glyph in `mute`.
+    Plain,
+    /// Protected, but something about it isn't checked: a warning glyph in `mute`.
+    Unchecked,
+    /// A signature that failed or was made with a rejected key, mail that can't be read, or a sender who
+    /// isn't as the user knows them: in `error`.
+    Failed,
+}
+
+/// A line under the sender: of mail whose sender was checked, or of encrypted or signed mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustLine {
+    pub text: String,
+    pub tone: Tone,
+    /// The line offers Review key: the sender's key is kept but the user hasn't verified it.
+    pub review_key: bool,
+}
+
+impl Trust {
+    /// The line about the message's protection, or `None` for plain mail, which shows none: a line that is
+    /// always there teaches people to ignore it.
+    pub fn line(&self) -> Option<TrustLine> {
+        let plain = !self.encrypted
+            && self.signature == Signature::None
+            && self.undecryptable.is_none()
+            && self.protected_part.is_none();
+        (!plain).then(|| TrustLine {
+            text: self.summary(),
+            tone: self.tone(),
+            review_key: matches!(self.signature, Signature::Accepted(_) | Signature::Undecided(..)),
+        })
     }
-}
 
-/// Checks who the mail of `account` is from as it arrives, and each message among `opened_messages` when the user
-/// opens it, before any that wait.
-pub(crate) async fn check_senders(
-    account: &Account,
-    (database, key): (&Path, &Key),
-    dns: &impl Records,
-    mut opened_messages: UnboundedReceiver<MessageId>,
-    arrived: &Notify,
-    reports: &UnboundedSender<Report>,
-) {
-    let mut store = None;
-    let mut message = None;
-    let mut more = true;
-    loop {
-        let checking = async {
-            let store = opened(&mut store, database, key)?;
-            match message {
-                Some(message) if check(store, dns, account, message, true).await? => {
-                    drop(reports.send(Report::Checked(message)));
-                }
-                Some(_) => {}
-                None => {
-                    more = false;
-                    more = check_due(store, dns, account, || !opened_messages.is_empty()).await?;
-                }
-            }
-            Ok::<_, mail_store::Error>(())
-        };
-        if let Err(error) = checking.await {
-            log::warn!("who mail is from wasn't checked: {error}");
+    /// The plain-language trust line: "Encrypted · Signed by Alice".
+    pub fn summary(&self) -> String {
+        if let Some(reason) = &self.undecryptable {
+            return format!("Encrypted · Can't decrypt: {reason}");
         }
-        let next = async {
-            tokio::select! {
-                biased;
-                Some(message) = opened_messages.recv() => Some(message),
-                () = arrived.notified() => {
-                    more = true;
-                    None
-                }
-                () = tokio::time::sleep(BATCH_PAUSE), if more => None,
+        let signature = match &self.signature {
+            Signature::None if self.encrypted => Some("Not signed".to_owned()),
+            Signature::None => None,
+            Signature::Verified(signer) => Some(format!("Signed by {signer}")),
+            Signature::Accepted(signer) => Some(format!("Signed by {signer} · Key not verified")),
+            Signature::Undecided(signer, origin) => Some(format!(
+                "Signed by {signer} · Key not verified, offered by {origin}"
+            )),
+            Signature::Rejected(signer) => Some(format!("Signed by {signer} with a key you rejected")),
+            Signature::UnknownKey(address) => Some(format!("Signed · No key for {address} to check it")),
+            Signature::OtherSigner(address) => Some(format!("Signed by {address}, not the sender")),
+            Signature::Bad => Some("Signature failed: it doesn't match the message".to_owned()),
+            Signature::Unverified(signer, reason) => {
+                Some(format!("Signed by {signer} · Not verified: {reason}"))
             }
         };
-        message = next_or_let_go(&mut store, IDLE_STORE, next).await;
-    }
-}
-
-/// Checks some of the mail of `account` nobody has looked at yet, as it was fetched, by another process too,
-/// until it is to `stop`. Returns whether there may be more. One that can't be checked is left as it is.
-pub(crate) async fn check_due(
-    store: &mut Store,
-    dns: &impl Records,
-    account: &Account,
-    stop: impl Fn() -> bool,
-) -> mail_store::Result<bool> {
-    let due = store.trust_due(account.id, CHECKED_PER_BATCH)?;
-    let more = !due.is_empty();
-    for message in due {
-        if stop() {
-            break;
-        }
-        if let Err(error) = check(store, dns, account, message, false).await {
-            log::warn!("who message {} is from wasn't checked: {error}", message.0);
-            store.save_authentication(message, &Authentication::default(), SystemTime::now())?;
-        }
-    }
-    Ok(more)
-}
-
-/// Works out who `message` is from, unless that was done before or its body isn't stored. `opened`: the user
-/// opened it, which lets its sender's domain know that it arrived. Returns whether that is known now.
-pub(crate) async fn check(
-    store: &mut Store,
-    dns: &impl Records,
-    account: &Account,
-    message: MessageId,
-    opened: bool,
-) -> mail_store::Result<bool> {
-    if store.trust(message)?.authentication.status != AuthStatus::Unchecked {
-        return Ok(true);
-    }
-    let (Some(raw), Some(stored)) = (store.body(message)?, store.message(message)?) else {
-        store.save_authentication(message, &Authentication::default(), SystemTime::now())?;
-        return Ok(false);
-    };
-    // The reader's own parser, so that nothing in the message can be one thing to it and another here.
-    let read = MessageParser::new().parse_headers(&raw).unwrap_or_default();
-    // Not strict, which would refuse a length even where it is that of the whole body.
-    let signed = AuthenticatedMessage::from_parsed(&read, &raw, false);
-    let fields: Vec<_> = signed
-        .headers()
-        .iter()
-        .map(|(name, value)| (unfolded(name), unfolded(value)))
+        let subject = !self.subject_signed && !matches!(self.signature, Signature::None | Signature::Bad);
+        let part = match self.protected_part {
+            None => None,
+            Some(ProtectedPart::Signed) => Some("Contains a signed part, not checked"),
+            Some(ProtectedPart::Encrypted) => Some("Contains an encrypted part, not opened"),
+        };
+        let pieces: Vec<&str> = [
+            self.encrypted.then_some("Encrypted"),
+            signature.as_deref(),
+            subject.then_some("Subject not signed"),
+            self.unprotected_attachments
+                .then_some("Attachments not protected"),
+            part,
+        ]
+        .into_iter()
+        .flatten()
         .collect();
-    let sender = match (stored.envelope.from.as_slice(), signed.from_addresses()) {
-        ([shown], [signed]) if shown.email.trim().eq_ignore_ascii_case(signed) => Some(signed.to_lowercase()),
-        _ => None,
-    };
-    let own = account.identities.default_identity().email;
-    let own = [account.host.as_str(), domain_of(&own)];
-    if let Some(sender) = &sender {
-        let ids = own_server_ids(&fields, &own);
-        store.saw_server_ids(account.id, &ids, domain_of(sender))?;
-    }
-    let trust = store.account_trust(account.id)?;
-    let found = if let Some(results) = server_results(&fields, &trust.authserv_ids, &own) {
-        let body = stored.complete.then(|| signed.raw_body());
-        let found = judge(&fields, sender.as_deref(), body, |signature| {
-            results.verified(signature)
-        });
-        forged_if(results.rejected, found)
-    } else if let Some(sender) = &sender {
-        let ask = trust.lookups && (opened || store.knows(sender)?);
-        let mut keys = Keys { store, dns, ask };
-        match aligned_signatures(&fields, sender).as_slice() {
-            [] => Authentication::of(AuthStatus::Unverified),
-            _ if !stored.complete => Authentication::default(),
-            signatures => {
-                let arrived = read.all_received().next().and_then(|hop| hop.date());
-                let arrived = arrived.and_then(|at| u64::try_from(at.to_timestamp()).ok());
-                verify(&mut keys, signed, signatures, &fields, (sender, arrived)).await?
-            }
-        }
-    } else {
-        Authentication::of(AuthStatus::Unverified)
-    };
-    store.save_authentication(message, &found, SystemTime::now())?;
-    Ok(found.status != AuthStatus::Unchecked)
-}
-
-/// A name or a value of the header on one line.
-fn unfolded(raw: &[u8]) -> String {
-    let text = String::from_utf8_lossy(raw);
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `found`, or forged when no signature vouches for the sender and their domain has such mail rejected.
-fn forged_if(rejected: bool, found: Authentication) -> Authentication {
-    match rejected && found.status != AuthStatus::Pass {
-        true => Authentication::of(AuthStatus::Forged),
-        false => found,
-    }
-}
-
-/// Verifies `signatures`, those of the domain of `sender`, whose message came in at `arrived`. Nothing comes of it
-/// when a key is missing that could have settled it, or one of them could only be verified before now.
-async fn verify(
-    keys: &mut Keys<'_, impl Records>,
-    mut message: AuthenticatedMessage<'_>,
-    signatures: &[Signature],
-    fields: &[(String, String)],
-    (sender, arrived): (&str, Option<u64>),
-) -> mail_store::Result<Authentication> {
-    // No copy of one of them is verified too, wherever it is in the header.
-    let mut wanted = signatures.to_vec();
-    let mut kept: Vec<bool> = Vec::new();
-    for field in message.dkim_signatures() {
-        let read = signature_in(field);
-        let at = wanted.iter().position(|wanted| Some(wanted) == read.as_ref());
-        kept.push(at.map(|at| wanted.swap_remove(at)).is_some());
-    }
-    let mut kept = kept.into_iter();
-    message.retain_dkim_signatures(|_| match kept.next() {
-        Some(true) => Ok(()),
-        _ => Err(DkimError::UnsupportedAlgorithm),
-    });
-    let mut known = Known::default();
-    let mut missing = false;
-    for signature in message.dkim_signatures() {
-        let name = signature.header.domain_key();
-        match keys.txt(&name.trim_end_matches('.').to_lowercase()).await? {
-            Some(record) => known.0.push((name, key_of(&record))),
-            None => missing = true,
-        }
-    }
-    // Without a server to ask: every answer is in `known`.
-    static AUTHENTICATOR: OnceLock<Option<MessageAuthenticator>> = OnceLock::new();
-    let Some(authenticator) = AUTHENTICATOR
-        .get_or_init(|| MessageAuthenticator::new(ResolverConfig::default(), ResolverOpts::default()).ok())
-    else {
-        return Ok(Authentication::default());
-    };
-    let outputs = authenticator
-        .verify_dkim(Parameters::new(&message).with_cache(&known))
-        .await;
-    // Those left out come first, without a signature; the others are in the order of the header.
-    let outputs = outputs.iter().filter(|output| output.signature().is_some());
-    let outputs: Vec<_> = outputs.zip(message.dkim_signatures()).collect();
-    let good: Vec<Signature> = outputs
-        .iter()
-        .filter(|(output, _)| *output.result() == DkimResult::Pass)
-        .filter_map(|(_, field)| signature_in(field))
-        .collect();
-    let body = Some(message.raw_body());
-    let found = judge(fields, Some(sender), body, |signature| good.contains(signature));
-    if found.status == AuthStatus::Pass || found.domain.is_some() {
-        return Ok(found);
-    }
-    if missing || outputs.iter().any(|checked| expired_since(checked, arrived)) {
-        return Ok(Authentication::default());
-    }
-    let broken = outputs.iter().any(|(output, _)| {
-        matches!(
-            output.result(),
-            DkimResult::Fail(Error::Crypto(CryptoError::FailedVerification))
-                | DkimResult::Neutral(Error::Dkim(DkimError::BodyHashMismatch))
-        )
-    });
-    Ok(forged_if(broken && keys.rejects(domain_of(sender)).await?, found))
-}
-
-type SignatureField<'a> = Header<'a, dkim::Signature>;
-
-fn signature_in(field: &SignatureField<'_>) -> Option<Signature> {
-    Signature::parse(&unfolded(field.value))
-}
-
-/// Whether a signature ran out only after its message came in at `arrived`, if that is known, so that it says
-/// nothing against the message (RFC 6376 §3.5).
-fn expired_since((output, field): &(&DkimOutput<'_>, &SignatureField<'_>), arrived: Option<u64>) -> bool {
-    let expired = DkimResult::Neutral(Error::Dkim(DkimError::SignatureExpired));
-    let until = field.header.x;
-    *output.result() == expired && until > field.header.t && arrived.is_none_or(|arrived| until > arrived)
-}
-
-/// The records kept from before, and the DNS when it may be asked.
-struct Keys<'a, D> {
-    store: &'a mut Store,
-    dns: &'a D,
-    ask: bool,
-}
-
-impl<D: Records> Keys<'_, D> {
-    async fn txt(&mut self, name: &str) -> mail_store::Result<Option<String>> {
-        let now = SystemTime::now();
-        if let Some(kept) = self.store.txt_record(name, now)? {
-            return Ok(Some(kept));
-        }
-        if !self.ask {
-            return Ok(None);
-        }
-        let found = self.dns.txt(name).await;
-        if let Some(record) = &found {
-            self.store.keep_txt_record(name, record, now)?;
-        }
-        Ok(found)
+        pieces.join(" · ")
     }
 
-    /// Whether `domain` asks for mail that fails to be rejected (DMARC): by its own policy, or for domains under it
-    /// by the nearest one above.
-    async fn rejects(&mut self, domain: &str) -> mail_store::Result<bool> {
-        let mut at = domain;
-        while at.contains('.') {
-            let Some(records) = self.txt(&format!("_dmarc.{at}")).await? else {
-                return Ok(false);
-            };
-            if let Some(policy) = records
-                .lines()
-                .find(|record| record.trim_start().starts_with("v=DMARC1"))
+    fn tone(&self) -> Tone {
+        match &self.signature {
+            _ if self.undecryptable.is_some() => Tone::Failed,
+            Signature::Bad | Signature::Rejected(_) => Tone::Failed,
+            Signature::Verified(_)
+                if self.protected_part.is_none() && !self.unprotected_attachments && self.subject_signed =>
             {
-                let tag = |wanted: &str| tag_value(policy, wanted).map(|value| value.trim().to_lowercase());
-                let own = tag("p");
-                let policy = if at == domain { own } else { tag("sp").or(own) };
-                return Ok(policy.as_deref() == Some("reject"));
+                Tone::Ok
             }
-            at = at.split_once('.').map_or("", |(_, above)| above);
+            _ => Tone::Unchecked,
         }
-        Ok(false)
     }
 }
 
-fn key_of(records: &str) -> TxtRecord {
-    let records: Vec<Vec<u8>> = records.lines().map(|record| record.as_bytes().to_vec()).collect();
-    match DomainKey::parse_records(&records) {
-        Ok(key) => TxtRecord::DomainKey(key.into()),
-        Err(error) => TxtRecord::Error(error),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The only answers `mail_auth` gets, by name: it would otherwise ask the DNS for a key, and for records of who else
-/// may sign and where to report to.
-#[derive(Default)]
-struct Known(Vec<(String, TxtRecord)>);
+    fn trust(encrypted: bool, signature: Signature) -> Trust {
+        Trust {
+            encrypted,
+            signature,
+            subject_signed: true,
+            ..Trust::default()
+        }
+    }
 
-impl DnsCache for Known {
-    type Txt = Self;
-    type Mx = NoCache;
-    type Ipv4 = NoCache;
-    type Ipv6 = NoCache;
-    type Ptr = NoCache;
-
-    fn txt(&self) -> Option<&Self> {
-        Some(self)
-    }
-    fn mx(&self) -> Option<&NoCache> {
-        None
-    }
-    fn ipv4(&self) -> Option<&NoCache> {
-        None
-    }
-    fn ipv6(&self) -> Option<&NoCache> {
-        None
-    }
-    fn ptr(&self) -> Option<&NoCache> {
-        None
-    }
-}
-
-impl ResolverCache<Box<str>, TxtRecord> for Known {
-    fn get<Q>(&self, name: &Q) -> Option<TxtRecord>
-    where
-        Box<str>: std::borrow::Borrow<Q>,
-        Q: std::hash::Hash + Eq + ?Sized,
-    {
-        let named = |known: &&(String, TxtRecord)| {
-            let known: Box<str> = known.0.as_str().into();
-            std::borrow::Borrow::<Q>::borrow(&known) == name
+    #[test]
+    fn the_trust_line_says_what_is_protected_and_warns_about_what_is_not() {
+        assert_eq!(Trust::default().line(), None, "plain mail has no line");
+        let alice = || "Alice".into();
+        let verified = |encrypted| trust(encrypted, Signature::Verified(alice()));
+        let nested = |part| Trust {
+            protected_part: Some(part),
+            ..Trust::default()
         };
-        let found = self.0.iter().find(named).map(|(_, record)| record.clone());
-        Some(found.unwrap_or(TxtRecord::Error(Error::Io("not looked up".into()))))
+        let cases = [
+            (verified(true), "Encrypted · Signed by Alice", Tone::Ok, false),
+            (
+                trust(true, Signature::None),
+                "Encrypted · Not signed",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                trust(true, Signature::Bad),
+                "Encrypted · Signature failed: it doesn't match the message",
+                Tone::Failed,
+                false,
+            ),
+            (
+                trust(false, Signature::Rejected(alice())),
+                "Signed by Alice with a key you rejected",
+                Tone::Failed,
+                false,
+            ),
+            (
+                trust(false, Signature::Accepted(alice())),
+                "Signed by Alice · Key not verified",
+                Tone::Unchecked,
+                true,
+            ),
+            (
+                trust(false, Signature::Undecided(alice(), "Autocrypt".into())),
+                "Signed by Alice · Key not verified, offered by Autocrypt",
+                Tone::Unchecked,
+                true,
+            ),
+            (
+                trust(false, Signature::UnknownKey("bob@example.org".into())),
+                "Signed · No key for bob@example.org to check it",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                trust(false, Signature::OtherSigner("eve@example.org".into())),
+                "Signed by eve@example.org, not the sender",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                trust(
+                    true,
+                    Signature::Unverified("Carol".into(), "the certificate has expired".into()),
+                ),
+                "Encrypted · Signed by Carol · Not verified: the certificate has expired",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                Trust {
+                    encrypted: true,
+                    undecryptable: Some("none of your keys opens it".into()),
+                    ..Trust::default()
+                },
+                "Encrypted · Can't decrypt: none of your keys opens it",
+                Tone::Failed,
+                false,
+            ),
+            (
+                Trust {
+                    subject_signed: false,
+                    ..verified(false)
+                },
+                "Signed by Alice · Subject not signed",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                Trust {
+                    unprotected_attachments: true,
+                    ..verified(false)
+                },
+                "Signed by Alice · Attachments not protected",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                nested(ProtectedPart::Signed),
+                "Contains a signed part, not checked",
+                Tone::Unchecked,
+                false,
+            ),
+            (
+                nested(ProtectedPart::Encrypted),
+                "Contains an encrypted part, not opened",
+                Tone::Unchecked,
+                false,
+            ),
+        ];
+        for (trust, text, tone, review_key) in cases {
+            let line = trust.line().expect("a trust line");
+            assert_eq!(
+                (line.text.as_ref(), line.tone, line.review_key),
+                (text, tone, review_key)
+            );
+        }
     }
-
-    fn remove<Q>(&self, _: &Q) -> Option<TxtRecord>
-    where
-        Box<str>: std::borrow::Borrow<Q>,
-        Q: std::hash::Hash + Eq + ?Sized,
-    {
-        None
-    }
-
-    fn insert(&self, _: Box<str>, _: TxtRecord, _: Instant) {}
 }

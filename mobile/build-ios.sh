@@ -4,7 +4,7 @@
 #   mobile/build-ios.sh release    release, for the simulator and iPhones, without it
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-export IPHONEOS_DEPLOYMENT_TARGET=18.0
+export IPHONEOS_DEPLOYMENT_TARGET=26.0
 out=mobile/ios/Generated
 if [ "${1:-debug}" = release ]; then
   targets=(aarch64-apple-ios-sim aarch64-apple-ios) flags=(--release) profile=release

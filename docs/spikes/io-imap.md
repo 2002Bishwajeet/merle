@@ -22,8 +22,8 @@
 | STORE flags | `store_replace_and_remove_change_flags` | pass |
 | MOVE | `move_takes_messages_out_of_the_mailbox` | pass (`UID MOVE`) |
 | QRESYNC VANISHED on reconnect after a delete | `qresync_reports_vanished_uids_on_reconnect_after_a_delete` | pass; a fresh connection's `SELECT … (QRESYNC (v m))` reports the range `3:4` another session expunged |
-| IDLE wakes within 2 s of an append by another session | `idle_wakes_within_two_seconds_of_an_append_by_another_session` | pass; woke **~1 ms** after the APPEND completed |
-| 1,000 envelopes: peak RSS growth < 20 MB | `fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb` | pass; **6.8 MB** (`VmHWM` after the fetch minus `VmRSS` before it, with `VmHWM` reset via `/proc/self/clear_refs`) |
+| IDLE wakes within 2 s of an append by another session | `perf_idle_wakes_within_two_seconds_of_an_append_by_another_session` | pass; woke **~1 ms** after the APPEND completed |
+| 1,000 envelopes: peak RSS growth < 20 MB | `perf_fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb` | pass; **6.8 MB** (`VmHWM` after the fetch minus `VmRSS` before it, with `VmHWM` reset via `/proc/self/clear_refs`) |
 
 Also covered: APPEND returns the APPENDUID, UID EXPUNGE removes only the named `\Deleted` messages, IDLE times out cleanly and the connection stays usable afterwards, and a missing mailbox or UID maps to `Error::NotFound`.
 

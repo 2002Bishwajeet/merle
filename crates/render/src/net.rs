@@ -1143,7 +1143,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stylesheets_importing_two_more_stop_at_the_request_cap() {
+    fn perf_stylesheets_importing_two_more_stop_at_the_request_cap() {
         let (origin, requests) = server(Duration::ZERO, |origin, path| {
             let n: usize = path
                 .trim_matches(|c: char| !c.is_ascii_digit())
@@ -1175,7 +1175,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
+    fn perf_a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
         let (origin, requests) = server(Duration::ZERO, |origin, _| {
             format!(r#"@import url("{origin}/a.css");"#)
                 .repeat(10)
@@ -1242,7 +1242,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cancelling_stops_a_render_waiting_on_the_network() {
+    fn perf_cancelling_stops_a_render_waiting_on_the_network() {
         let (url, _) = image_server(&GREEN_PNG, Duration::from_secs(6));
         let session = Session::default();
         let selection_changes = session.clone();
@@ -1281,7 +1281,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stylesheet_that_fails_ends_the_wait() {
+    fn perf_a_stylesheet_that_fails_ends_the_wait() {
         let html = SanitizedHtml {
             html: r#"<html><head><link rel="stylesheet" href="remote:0"></head><body></body></html>"#
                 .to_owned(),

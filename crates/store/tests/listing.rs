@@ -8,6 +8,10 @@ use common::{Fixture, address, mailbox, median_under, message, open};
 use engine::{AccountId, MessageId, MessageSummary, ThreadId, Uid};
 use mail_store::ThreadRow;
 
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
+
 fn at(uid: u32, subject: &str, seconds: u64) -> MessageSummary {
     let mut m = message(uid, subject);
     m.envelope.date = Some(UNIX_EPOCH + Duration::from_secs(seconds));
@@ -31,10 +35,6 @@ fn thread_of(fixture: &Fixture, id: MessageId) -> ThreadId {
 fn rows(fixture: &Fixture) -> Vec<ThreadRow> {
     let threads = fixture.store.threads(fixture.inbox).unwrap();
     fixture.store.thread_rows(fixture.inbox, &threads).unwrap()
-}
-
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
 }
 
 #[test]

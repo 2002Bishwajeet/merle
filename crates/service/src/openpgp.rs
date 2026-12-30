@@ -1,17 +1,19 @@
-//! Outgoing OpenPGP: the keys kept in the store, and mail signed and encrypted with them. Secret
-//! keys never leave the encrypted store (ADR-0003).
+//! OpenPGP with the keys kept in the store: reading protected mail, and signing and encrypting what
+//! goes out. Secret keys never leave the encrypted store (ADR-0003).
 
 use std::time::SystemTime;
 
-use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
-use mail_mime::{Draft, build_message};
+use engine::trust::AuthStatus;
+use engine::{Acceptance, Address, KeyOrigin, LocalDraft, MessageId};
+use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
-    Error, Fingerprint, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore, own_encryption_key,
-    own_signing_key,
+    Error, Fingerprint, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore, SignatureCheck,
+    SignatureStatus, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
 use zeroize::Zeroizing;
 
+use crate::trust::{Sender, Signature, Trust};
 use crate::{Unprotected, smime};
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
@@ -76,6 +78,217 @@ pub fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<Pu
                 .filter(Contact::encrypts)
                 .map(|contact| contact.key)
         })
+}
+
+/// A downloaded message as the reader shows it: decrypted and checked when it is protected.
+#[derive(Debug)]
+pub struct Readable {
+    /// What the parts of `message` are numbered in: the decrypted or signed entity, or the raw
+    /// message.
+    pub raw: Vec<u8>,
+    pub message: ParsedMessage,
+    pub trust: Trust,
+    /// Unless S/MIME protects it.
+    pub signer: Option<Signer>,
+}
+
+/// Which key signed a message, and which the user verified for its sender.
+#[derive(Debug, Default)]
+pub struct Signer {
+    signed: Option<SignatureCheck>,
+    verified: Option<Fingerprint>,
+}
+
+/// Reads the raw message `raw` from `from`, sent at `date`: first keeps the key its Autocrypt
+/// header offers, so the message's own signature can be checked with it, then decrypts it and
+/// checks its signature with the keys in `store`. Only the user's own keys and the ones they
+/// imported verify a sender: an Autocrypt key, which anyone can offer, leaves the signature
+/// unverified. Attachments beside an inline PGP block are listed, and the trust line says they
+/// aren't protected. Mail that can't be decrypted is shown as it came, saying why. Decrypts and
+/// parses: call it off the UI thread.
+pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, store: &mut Store) -> Readable {
+    let own = own_keys(store)
+        .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
+        .unwrap_or_default();
+    if let Some(from) = from {
+        collect_autocrypt(&raw, from, date, &own, store);
+    }
+    if mail_mime::smime_payload(&raw).is_some() {
+        return smime::read(raw, from, store, &mail_smime::system_roots());
+    }
+    let contact = from.and_then(|from| contact_key(store, &from.email));
+    let verified = contact
+        .as_ref()
+        .filter(|contact| contact.acceptance == Acceptance::Verified)
+        .zip(from)
+        .filter(|(contact, from)| contact.key.has_email(&from.email))
+        .map(|(contact, _)| contact.key.fingerprint());
+    let mut keyring = own.clone();
+    keyring.extend(contact.iter().map(|contact| contact.key.clone()));
+    match mail_pgp::open(&raw, &keyring, &Keys(store)) {
+        Ok(mut opened) => {
+            let mut trust = trust_of(&opened, from, &own, contact.as_ref());
+            trust.unprotected_attachments = !opened.unprotected_attachments.is_empty();
+            opened
+                .message
+                .attachments
+                .append(&mut opened.unprotected_attachments);
+            Readable {
+                raw: opened.entity.unwrap_or(raw),
+                message: opened.message,
+                signer: Some(Signer {
+                    // Anyone could have put an attachment beside what the key signed.
+                    signed: opened.signature.filter(|_| !trust.unprotected_attachments),
+                    verified,
+                }),
+                trust,
+            }
+        }
+        Err(error) => Readable {
+            message: mail_mime::parse(&raw),
+            raw,
+            trust: Trust {
+                encrypted: true,
+                undecryptable: Some(undecryptable(&error).into()),
+                missing_key: matches!(error, Error::NoDecryptionKey),
+                ..Trust::default()
+            },
+            signer: Some(Signer {
+                signed: None,
+                verified,
+            }),
+        },
+    }
+}
+
+/// Who `message` is from, `from` as it says, once `store` has which key `signer` found signed it. `None` for
+/// mail that says it is the user's own, unless it is forged: what they sent themselves has no signature.
+pub fn sender(
+    store: &mut Store,
+    message: MessageId,
+    from: &Address,
+    signer: Option<&Signer>,
+) -> mail_store::Result<Option<Sender>> {
+    if let Some(signer) = signer {
+        let verified = signer.verified.as_ref();
+        store.pin_key(&from.email, verified.map(|key| key.0.as_str()))?;
+        match &signer.signed {
+            Some(SignatureCheck {
+                status: SignatureStatus::Valid,
+                signer: Some(key),
+            }) => store.signed_by(message, Some(&key.0))?,
+            Some(check) if check.status == SignatureStatus::UnknownKey => store.signed_by(message, None)?,
+            _ => {}
+        }
+    }
+    let trust = store.trust(message)?;
+    let forged = trust.authentication.status == AuthStatus::Forged;
+    Ok((forged || !store.is_own(&from.email)?).then(|| Sender {
+        address: from.email.clone(),
+        tier: trust.tier,
+        found: trust.authentication,
+    }))
+}
+
+fn undecryptable(error: &Error) -> &'static str {
+    match error {
+        Error::NoDecryptionKey => "none of your keys opens it",
+        Error::TooLarge => "it is too large",
+        _ => "it is damaged",
+    }
+}
+
+fn collect_autocrypt(
+    raw: &[u8],
+    from: &Address,
+    date: Option<SystemTime>,
+    own: &[PublicKey],
+    store: &mut Store,
+) {
+    let ours = own.iter().any(|key| key.has_email(&from.email));
+    let Some(key) = mail_pgp::autocrypt_key(raw, &from.email).filter(|_| !ours) else {
+        return;
+    };
+    let sent = date.map_or_else(SystemTime::now, |date| date.min(SystemTime::now()));
+    let kept = key
+        .to_bytes()
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            store
+                .collect_autocrypt_key(&from.email, &bytes, sent)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = kept {
+        log::warn!("a sender's Autocrypt key wasn't kept: {error}");
+    }
+}
+
+/// The trust line of `opened` from `from`, checked with the user's `own` keys and the sender's
+/// `contact` key, trusted as far as the user accepted it.
+fn trust_of(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact: Option<&Contact>) -> Trust {
+    let sender = from.map_or_default(|from| from.email.clone());
+    let signature = match &opened.signature {
+        None => Signature::None,
+        Some(check) => match check.status {
+            SignatureStatus::Invalid => Signature::Bad,
+            SignatureStatus::UnknownKey => Signature::UnknownKey(sender),
+            SignatureStatus::Valid => {
+                let signed = |key: &PublicKey| Some(key.fingerprint()) == check.signer;
+                let signer = own
+                    .iter()
+                    .find(|key| signed(key))
+                    .map(|key| (key, Acceptance::Verified, KeyOrigin::Imported))
+                    .or_else(|| {
+                        contact
+                            .filter(|contact| signed(&contact.key))
+                            .map(|contact| (&contact.key, contact.acceptance, contact.origin))
+                    });
+                let name = || sender.clone();
+                match signer {
+                    Some((key, acceptance, origin)) if key.has_email(&sender) => match acceptance {
+                        Acceptance::Verified => Signature::Verified(name()),
+                        Acceptance::Accepted => Signature::Accepted(name()),
+                        Acceptance::Rejected => Signature::Rejected(name()),
+                        Acceptance::Undecided => Signature::Undecided(name(), origin_name(origin).to_owned()),
+                    },
+                    Some((key, _, _)) => {
+                        Signature::OtherSigner(key.emails().first().cloned().unwrap_or_default())
+                    }
+                    None => Signature::UnknownKey(sender),
+                }
+            }
+        },
+    };
+    Trust {
+        encrypted: opened.encrypted,
+        signature,
+        subject_signed: opened.subject_signed,
+        protected_part: opened.message.protected_part,
+        ..Trust::default()
+    }
+}
+
+/// Records what the user decided about the key kept for `email`, whose fingerprint is `shown`. Says
+/// whether it did: not when mail read since it was shown offered another key, or none is kept.
+pub fn decide(
+    store: &mut Store,
+    email: &str,
+    shown: &Fingerprint,
+    acceptance: Acceptance,
+) -> mail_store::Result<bool> {
+    let kept = store.public_key(email)?.map(|kept| kept.key);
+    let shown = kept.filter(|key| PublicKey::from_bytes(key).is_ok_and(|key| key.fingerprint() == *shown));
+    shown.map_or(Ok(false), |key| store.set_acceptance(email, &key, acceptance))
+}
+
+/// Where a key came from, as the trust line says it.
+pub fn origin_name(origin: KeyOrigin) -> &'static str {
+    match origin {
+        KeyOrigin::Imported => "imported",
+        KeyOrigin::Autocrypt => "Autocrypt",
+        KeyOrigin::Wkd => "Web Key Directory",
+        KeyOrigin::Keyserver => "keys.openpgp.org",
+    }
 }
 
 /// The keys a message can use now, as the composer, the approval card and the MCP server all

@@ -1256,8 +1256,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_cancelled_sign_in_frees_its_port_at_once() {
+    /// Cancels a sign-in that waits for its redirect. Returns how long it then took to end.
+    fn cancel_a_waiting_sign_in() -> Duration {
         let endpoint = TokenEndpoint::start(Vec::new());
         let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
         let (port, _) = redirect_parts(sign_in.url());
@@ -1268,11 +1268,23 @@ mod tests {
         let started = Instant::now();
         cancel.cancel();
         let answer = waiting.join().unwrap();
+        let took = started.elapsed();
         let rebound = TcpListener::bind(("127.0.0.1", port)).is_ok();
         assert!(matches!(answer, Err(Error::Auth(_))), "{answer:?}");
-        assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!((held, rebound), (true, true));
         assert!(endpoint.requests().is_empty());
+        took
+    }
+
+    #[test]
+    fn a_cancelled_sign_in_frees_its_port_at_once() {
+        cancel_a_waiting_sign_in();
+    }
+
+    #[test]
+    fn perf_a_cancelled_sign_in_frees_its_port_at_once() {
+        let took = cancel_a_waiting_sign_in();
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     fn refused(code: &str) -> (u16, String) {

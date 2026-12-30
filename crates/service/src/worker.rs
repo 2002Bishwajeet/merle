@@ -21,7 +21,8 @@ use crate::download::{Downloads, FileWanted, InlineWanted, download_files, downl
 use crate::fetch::{BodyRequest, answer_within, fetch_bodies};
 use crate::inbox::{file_inbox, filter_inbox};
 use crate::outbox::{RoundAsked, Sending, SmtpLogin, Submission, send_drafts};
-use crate::trust::{SystemDns, check_senders};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use crate::senders::{SystemDns, check_senders};
 
 /// Long enough for a server to search a large mailbox.
 const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -489,6 +490,18 @@ async fn run(
         };
         drop(reports.send(Report::Stopped(account, stopped(&error, &pacing))));
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let checking = check_senders(
+        &login.account,
+        (&database, &key),
+        &SystemDns,
+        opened_messages,
+        &arrived,
+        &reports,
+    );
+    // ponytail: nobody is checked on phones, as what verifies DKIM brings a resolver they can't have (Cargo.toml).
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let checking = async { drop(opened_messages) };
     tokio::join!(
         sync,
         filter_inbox(
@@ -501,14 +514,7 @@ async fn run(
         ),
         file_inbox(account, &login, (&database, &key), &due, &wake.notify, &reports),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
-        check_senders(
-            &login.account,
-            (&database, &key),
-            &SystemDns,
-            opened_messages,
-            &arrived,
-            &reports
-        ),
+        checking,
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
         send_drafts(&login, &submission, &database, &key, (&send.0, send.1), &reports)

@@ -9,7 +9,7 @@ use crate::download::{Downloads, download_files, download_inline_images};
 use crate::fetch::{BodyRequest, fetch_bodies};
 use crate::inbox::{file_inbox, filter_inbox};
 use crate::outbox::send_drafts;
-use crate::trust::{SystemDns, check_senders};
+use crate::senders::{SystemDns, check_senders};
 use crate::worker::{IDLE_STORE, WAKE_CHECK, Wakes, next_check, next_wake, stopped};
 use crate::{Download, Report, Status, Worker, wait_for};
 

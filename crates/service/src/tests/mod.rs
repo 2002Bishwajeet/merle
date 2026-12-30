@@ -23,7 +23,7 @@ mod download;
 mod fetch;
 mod inbox;
 mod outbox;
-mod trust;
+mod senders;
 mod worker;
 
 /// The store a worker opens and the certificates it trusts.

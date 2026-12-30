@@ -127,7 +127,7 @@ One strip of 36 px over an Inbox's list, one tab per category: Primary, Updates,
   - Order: drag the grip, or Alt-↑ and Alt-↓ on a focused row. Primary has no grip and stays first.
   - While a row is open the list beside it is the live preview: the messages of the Inbox that tab takes now, each with a `chip` naming the rule that caught it ("list", "Théo", "rehearsal"), under "5 messages in your Inbox belong here". None: "Nothing in your Inbox matches yet." Where one pane is shown there is no preview, only the count.
   - A name already used, or an empty one, is refused under the field and the old name is kept.
-- **Moving a message** ([picture](design/tabs-drag.webp)). A row dragged over the strip gives the tab under it a 2 px `cta` edge and an `active` fill; dropped, that thread moves, and the toast says "Moved to Choir" with `Undo` and `Always from Marek`. The same is in the row's menu and the palette (`Move to Choir`). "n more" opens while a row is held over it.
+- **Moving a message** ([picture](design/tabs-drag.webp)). A row dragged over the strip gives the tab under it a 2 px `cta` edge and an `active` fill; dropped, that thread moves, and the toast says "Moved to Choir" with `Undo` and `Always from Marek Dvořák`. The same is in the row's menu and the palette (`Move to Choir`). "n more" opens while a row is held over it.
 
 ## Photos
 

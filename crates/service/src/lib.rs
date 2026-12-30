@@ -5,6 +5,7 @@
 
 pub mod approval;
 pub mod autoconfig;
+pub mod avatar;
 pub mod diagnostics;
 mod download;
 mod fetch;
@@ -12,10 +13,12 @@ pub mod homebase;
 mod inbox;
 pub mod openpgp;
 mod outbox;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod senders;
 pub mod smime;
 #[cfg(test)]
 mod tests;
-mod trust;
+pub mod trust;
 mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
