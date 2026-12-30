@@ -10,7 +10,14 @@ pub(crate) struct Updates {
     framing: Fragmentizer,
     exists: Option<u32>,
     changed: bool,
-    selecting: bool,
+    answering: Option<Command>,
+}
+
+/// A command whose answer looks like a change, up to its tagged completion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Command {
+    Select,
+    Fetch,
 }
 
 impl Updates {
@@ -19,27 +26,26 @@ impl Updates {
             framing: Fragmentizer::new(PREFIX),
             exists: None,
             changed: false,
-            selecting: false,
+            answering: None,
         }
     }
 
-    /// Reads server bytes as they arrive. While `fetching`, FETCH responses answer the
-    /// command rather than report a change.
-    pub fn observe(&mut self, bytes: &[u8], fetching: bool) {
+    /// Reads server bytes as they arrive.
+    pub fn observe(&mut self, bytes: &[u8]) {
         let Self {
             framing,
             exists,
             changed,
-            selecting,
+            answering,
         } = self;
         framing.enqueue_bytes(bytes);
         while let Some(fragment) = framing.progress() {
             if let FragmentInfo::Line { start: 0, .. } = fragment {
-                if *selecting && is_tagged(framing.fragment_bytes(fragment)) {
+                let line = framing.fragment_bytes(fragment);
+                if is_tagged(line) && answering.take() == Some(Command::Select) {
                     *changed = false;
-                    *selecting = false;
                 }
-                *changed |= reports_change(framing.fragment_bytes(fragment), exists, fetching);
+                *changed |= reports_change(line, exists, *answering == Some(Command::Fetch));
             }
         }
     }
@@ -48,7 +54,13 @@ impl Updates {
     /// the command, not a change; anything after it is.
     pub fn begin_select(&mut self) {
         self.changed = false;
-        self.selecting = true;
+        self.answering = Some(Command::Select);
+    }
+
+    /// Starts a FETCH: the FETCH responses up to its tagged completion are the answer to the
+    /// command, not a change; one after it is, even when the same read brings both.
+    pub fn begin_fetch(&mut self) {
+        self.answering = Some(Command::Fetch);
     }
 
     /// Whether the mailbox changed since the last call.
@@ -58,7 +70,7 @@ impl Updates {
 }
 
 fn is_tagged(line: &[u8]) -> bool {
-    !matches!(line.first(), Some(b'*' | b'+'))
+    !matches!(line.first(), None | Some(b'*' | b'+' | b'\r' | b'\n'))
 }
 
 /// Reads the start of a response line, keeping `exists` up to date.
@@ -99,14 +111,13 @@ mod tests {
 
     use super::*;
 
-    /// What a server sends between two looks at the updates, and what the client is doing then.
+    /// What a server sends between two looks at the updates, and the command the client gave first.
     #[derive(Debug, Clone)]
     struct Sent {
         bytes: Vec<u8>,
         /// Where the reads are cut, as places in `bytes`.
         cuts: Vec<prop::sample::Index>,
-        fetching: bool,
-        selecting: bool,
+        command: Option<Command>,
     }
 
     /// Whole and broken responses, with literals that hold what looks like one.
@@ -139,15 +150,9 @@ mod tests {
         (
             prop::collection::vec(piece, 0..6).prop_map(|pieces| pieces.concat()),
             prop::collection::vec(any::<prop::sample::Index>(), 0..12),
-            any::<bool>(),
-            prop::bool::weighted(0.2),
+            prop::sample::select(&[None, Some(Command::Select), Some(Command::Fetch)][..]),
         )
-            .prop_map(|(bytes, cuts, fetching, selecting)| Sent {
-                bytes,
-                cuts,
-                fetching,
-                selecting,
-            })
+            .prop_map(|(bytes, cuts, command)| Sent { bytes, cuts, command })
     }
 
     /// The change seen after each of `sent`, read as `reads` cuts it, and the count then known.
@@ -155,11 +160,13 @@ mod tests {
         let mut updates = Updates::new();
         sent.iter()
             .map(|sent| {
-                if sent.selecting {
-                    updates.begin_select();
+                match sent.command {
+                    Some(Command::Select) => updates.begin_select(),
+                    Some(Command::Fetch) => updates.begin_fetch(),
+                    None => {}
                 }
                 for read in reads(sent) {
-                    updates.observe(read, sent.fetching);
+                    updates.observe(read);
                 }
                 (updates.take_changed(), updates.exists)
             })
@@ -193,10 +200,13 @@ mod tests {
 
     fn after(responses: &[&str], fetching: bool) -> bool {
         let mut updates = Updates::new();
-        updates.observe(b"* 30 EXISTS\r\n", false);
+        updates.observe(b"* 30 EXISTS\r\n");
         updates.take_changed();
+        if fetching {
+            updates.begin_fetch();
+        }
         for response in responses {
-            updates.observe(response.as_bytes(), fetching);
+            updates.observe(response.as_bytes());
         }
         updates.take_changed()
     }
@@ -219,10 +229,10 @@ mod tests {
 
     fn exists_after_taking(vanished: &[u8]) -> bool {
         let mut updates = Updates::new();
-        updates.observe(b"* 30 EXISTS\r\n", false);
-        updates.observe(vanished, false);
+        updates.observe(b"* 30 EXISTS\r\n");
+        updates.observe(vanished);
         updates.take_changed();
-        updates.observe(b"* 30 EXISTS\r\n", true);
+        updates.observe(b"* 30 EXISTS\r\n");
         updates.take_changed()
     }
 
@@ -243,6 +253,11 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_line_does_not_complete_a_fetch() {
+        assert!(!after(&["\r\n* 4 FETCH (UID 4)\r\n"], true));
+    }
+
+    #[test]
     fn literal_text_is_not_read_as_a_response() {
         let body = "* 99 EXISTS\r\n* 2 EXPUNGE\r\n";
         let fetch = format!("* 1 FETCH (UID 1 BODY[] {{{}}}\r\n{body})\r\n", body.len());
@@ -256,12 +271,12 @@ mod tests {
 
     fn select_response(rest: &str) -> bool {
         let mut updates = Updates::new();
-        updates.observe(b"* 30 EXISTS\r\n", false);
+        updates.observe(b"* 30 EXISTS\r\n");
         updates.take_changed();
         updates.begin_select();
         let response =
             format!("* 30 EXISTS\r\n* OK [UIDVALIDITY 1]\r\nA3 OK [READ-WRITE] SELECT completed\r\n{rest}");
-        updates.observe(response.as_bytes(), false);
+        updates.observe(response.as_bytes());
         updates.take_changed()
     }
 
@@ -284,17 +299,17 @@ mod tests {
             "ITE] done\r\n* 3",
             "1 EXISTS\r\n",
         ] {
-            updates.observe(part.as_bytes(), false);
+            updates.observe(part.as_bytes());
         }
         assert_eq!((updates.take_changed(), updates.take_changed()), (true, false));
-        updates.observe(b"* 31 EXISTS\r\n", false);
+        updates.observe(b"* 31 EXISTS\r\n");
         assert!(!updates.take_changed());
     }
 
     #[test]
     fn change_is_reported_once() {
         let mut updates = Updates::new();
-        updates.observe(b"* 1 EXPUNGE\r\n", false);
+        updates.observe(b"* 1 EXPUNGE\r\n");
         assert_eq!((updates.take_changed(), updates.take_changed()), (true, false));
     }
 }
