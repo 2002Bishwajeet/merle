@@ -522,6 +522,15 @@ impl Editor {
         Document::styled(&text, &styles)
     }
 
+    /// The bytes an input method's text goes in place of: the `range` it names in UTF-16 units, or else what it is
+    /// composing, or what is selected.
+    fn input_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        range
+            .map(|range| range_from_utf16(self.document.as_str(), &range))
+            .or_else(|| self.composed.clone())
+            .unwrap_or_else(|| self.selection.clone())
+    }
+
     fn type_text(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let before = self.document.as_str()[..range.start].chars().next_back();
         let starts_word = before.is_some_and(char::is_whitespace) && !text.starts_with(char::is_whitespace);
@@ -567,11 +576,7 @@ impl Editor {
             return;
         }
         if !self.selection.is_empty() {
-            self.remember(false);
-            self.document.toggle_style(&self.selection, style);
-            let selection = (self.selection.clone(), self.reversed);
-            self.edited(cx);
-            (self.selection, self.reversed) = selection;
+            self.reformat(|document, selection| document.toggle_style(selection, style), cx);
             return;
         }
         let at = self.selection.start;
@@ -587,11 +592,15 @@ impl Editor {
 
     /// Makes the lines the selection touches `block`, or paragraphs again when they all are.
     pub fn toggle_block(&mut self, block: Block, cx: &mut Context<Self>) {
-        if self.plain {
-            return;
+        if !self.plain {
+            self.reformat(|document, selection| document.toggle_block(selection, block), cx);
         }
+    }
+
+    /// Changes the formatting of what is selected, which stays selected.
+    fn reformat(&mut self, change: impl FnOnce(&mut Document, &Range<usize>), cx: &mut Context<Self>) {
         self.remember(false);
-        self.document.toggle_block(&self.selection, block);
+        change(&mut self.document, &self.selection);
         let selection = (self.selection.clone(), self.reversed);
         self.edited(cx);
         (self.selection, self.reversed) = selection;
@@ -630,12 +639,11 @@ impl Editor {
             self.put(self.selection.clone(), &LINE_BREAK.to_string().into(), cx);
             return;
         }
-        let typing = (self.document.styles_at(self.selection.start), self.typing.take());
+        let typing = self.typing.take();
+        let mut styles = typing.unwrap_or_else(|| self.document.styles_at(self.selection.start));
         let caret = self.document.enter(self.selection.clone());
         self.selection = caret..caret;
         self.edited(cx);
-        // The next line goes on in bold, but not in a link.
-        let mut styles = typing.1.unwrap_or(typing.0);
         styles.retain(|style| matches!(style, Style::Bold | Style::Italic));
         if !styles.is_empty() {
             self.typing = Some(styles);
@@ -920,10 +928,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .map(|range| range_from_utf16(self.document.as_str(), &range))
-            .or_else(|| self.composed.clone())
-            .unwrap_or_else(|| self.selection.clone());
+        let range = self.input_range(range);
         if !(text.is_empty() && range.is_empty()) {
             self.type_text(range, text, cx);
         }
@@ -937,10 +942,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .map(|range| range_from_utf16(self.document.as_str(), &range))
-            .or_else(|| self.composed.clone())
-            .unwrap_or_else(|| self.selection.clone());
+        let range = self.input_range(range);
         self.remember(self.step == Some(Step::Composed));
         let with = self.written(text, &range);
         let written = with.as_str().to_owned();

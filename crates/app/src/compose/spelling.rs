@@ -101,7 +101,7 @@ impl Compose {
     /// Underlines the words known to be misspelt, but for one still being typed.
     pub(super) fn underline_misspelt(&mut self, cx: &mut Context<Self>) {
         let misspelt = self.spelling.read(cx).misspelt();
-        let [subject, body] = [TextField::Subject, TextField::Body].map(|field| {
+        let [subject, body]: [Vec<Range<usize>>; 2] = [TextField::Subject, TextField::Body].map(|field| {
             let words = misspelt[field as usize].iter();
             words
                 .filter(|word| !self.is_typed(field, word))
@@ -113,7 +113,6 @@ impl Compose {
             underline: Some(theme::misspelt(cx.theme())),
             ..HighlightStyle::default()
         };
-        let subject: Vec<Range<usize>> = subject;
         let subject = subject
             .into_iter()
             .map(|range| TextDecoration::new(range, style))
