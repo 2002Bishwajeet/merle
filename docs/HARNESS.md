@@ -74,6 +74,8 @@ The check also fails when the first sync leaves over 25 MB more private memory t
 
 CI draws in software, so these budgets catch regressions and say nothing about what users see. The software renderer alone uses more heap than Merle does (the split shows both), and its code comes on top. The targets in `docs/SPEC.md` are for a computer with a GPU: there, run `scripts/rss.sh <pid> <budget-MB> <what>` on an installed Merle. A number to publish is taken as below.
 
+CI holds Merle to those targets too: under 100 MB with the window open and at rest, and under 50 MB with it closed. `scripts/rss.sh spec` leaves out the software renderer's code and heap and adds the code of a real driver, as measured in `docs/BENCHMARKS.md`: 31 MB with the window open and 16 MB with it closed. The software renderer's drawing buffers stay in the sum, so with the window open it comes out higher than a computer with a GPU does.
+
 Each budget is about 10% over what CI's build measured when it was set. That is the `ci` profile: release without link-time optimisation, whose build takes minutes longer and whose code is a few MB smaller. The budgets only go down, unless the PR gives a reason. A change that brings a reading down lowers its budget in the same PR.
 
 Open every screenshot you produce. Blank, clipped or overlapping output is a failure.
