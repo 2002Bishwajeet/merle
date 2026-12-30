@@ -38,6 +38,7 @@ uniffi = "0.33"
 zeroize = "1"
 
 [dev-dependencies]
+engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 mobile-core = { path = ".", features = ["sample"] }
 tempfile = "3"

@@ -9,6 +9,7 @@ mod reader;
 mod rich;
 #[cfg(feature = "sample")]
 mod sample;
+mod search;
 mod servers;
 mod session;
 mod sync;
@@ -32,6 +33,7 @@ pub use reader::{
     AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
 };
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
+pub use search::{FoundEmail, FoundPlace, MailSearch, SearchResults};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };

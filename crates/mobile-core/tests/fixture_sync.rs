@@ -180,6 +180,58 @@ fn an_account_that_cannot_sign_in_says_why_and_is_not_kept() {
     );
 }
 
+#[test]
+fn a_search_adds_what_only_the_server_has_and_it_opens_once_synced() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let store = Arc::new(store);
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    let letter = "From: Bob <bob@rust-mail.test>\r\nTo: Alice <alice@rust-mail.test>\r\nSubject: Birds\r\n\
+                  Message-ID: <birds@rust-mail.test>\r\n\r\nA quetzal, at last\r\n";
+    fixture::Imap::login(&ALICE)
+        .run(
+            &format!("APPEND Archive {{{}}}", letter.len()),
+            Some(letter.as_bytes()),
+        )
+        .unwrap();
+
+    let search = store.clone().search("quetzal", None).unwrap().unwrap();
+    let waiting = search.results();
+    assert_eq!((waiting.ids.len(), &*waiting.unfinished), (0, &[account][..]));
+    let refused = search.ask_server(account, Some(BOB.password.to_owned()));
+    assert!(
+        matches!(refused, Err(MailError::SignInRefused { .. })),
+        "{refused:?}"
+    );
+    let found = search
+        .ask_server(account, Some(ALICE.password.to_owned()))
+        .unwrap();
+    assert!(found.unfinished.is_empty());
+    let row = &search.rows(found.ids.clone()).unwrap()[0];
+    assert_eq!(
+        (row.subject.as_deref(), row.folder, &row.opens),
+        (Some("Birds"), folder_of(&store, FolderRole::Archive), &None)
+    );
+
+    store.sync(account, ALICE.password).unwrap();
+    let row = search.rows(found.ids).unwrap().remove(0);
+    let opens = row.opens.unwrap();
+    let conversation = store.conversation(row.folder, opens.thread).unwrap();
+    assert_eq!(conversation.messages[0].id, opens.message);
+
+    let inbox = folder_of(&store, FolderRole::Inbox);
+    let elsewhere = store.search("quetzal", Some(inbox)).unwrap().unwrap();
+    let nothing = elsewhere
+        .ask_server(account, Some(ALICE.password.to_owned()))
+        .unwrap();
+    assert!(nothing.ids.is_empty() && nothing.unfinished.is_empty());
+}
+
 struct Heard(std::sync::mpsc::Sender<SyncNews>);
 
 impl SyncWatcher for Heard {

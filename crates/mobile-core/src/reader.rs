@@ -277,7 +277,7 @@ pub(crate) fn copies_of(id: MessageId, messages: &[StoredMessage]) -> impl Itera
 }
 
 /// The copies of one email in a folder as one: unread or starred while any of them is, as the list counts them.
-fn shown_as<'a>(mut copies: impl Iterator<Item = &'a StoredMessage>) -> Option<StoredMessage> {
+pub(crate) fn shown_as<'a>(mut copies: impl Iterator<Item = &'a StoredMessage>) -> Option<StoredMessage> {
     let mut shown = copies.next()?.clone();
     for copy in copies {
         shown.flags.seen &= copy.flags.seen;
