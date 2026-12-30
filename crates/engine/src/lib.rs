@@ -25,6 +25,7 @@ mod settings;
 mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod trust;
 mod types;
 
 pub use actions::{Action, Messages, Queued, Refusal, Replay, Reverse, SNOOZED, Undo, cancel_draft, replay};

@@ -263,12 +263,12 @@ fn is_social(sender: &Address) -> bool {
     SOCIAL_DOMAINS.iter().any(|social| is_under(domain, social))
 }
 
-fn domain_of(email: &str) -> &str {
+pub(crate) fn domain_of(email: &str) -> &str {
     email.rsplit('@').next().unwrap_or_default()
 }
 
 /// Whether `domain` is `above` or a domain under it.
-fn is_under(domain: &str, above: &str) -> bool {
+pub(crate) fn is_under(domain: &str, above: &str) -> bool {
     domain
         .strip_suffix(above)
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))

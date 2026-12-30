@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use crate::messages::{FIRST_COPY, PURPOSE, decode_addresses, parse_role, unix_seconds};
-use crate::{Result, Store};
+use crate::{Result, Store, trust};
 
 const COUNTED_KEY_LEN: usize = 16;
 /// How fast a sighting of a contact fades from its rank: it counts half as much after this long,
@@ -98,6 +98,7 @@ impl Store {
             "INSERT OR IGNORE INTO forgotten_contacts (address) VALUES (?1)",
             [&email],
         )?;
+        trust::retier(&tx, &email)?;
         tx.commit()?;
         Ok(())
     }
@@ -248,6 +249,10 @@ pub(crate) fn record_envelope(
                 for recipient in distinct(envelope.to.iter().chain(&envelope.cc)) {
                     record(tx, recipient, Direction::Sent, at, false)?;
                 }
+            }
+            // Anyone can write a message that says it is from the user.
+            if role == Some(MailboxRole::Sent) {
+                trust::answered_before(tx, envelope)?;
             }
         }
         _ => {

@@ -34,6 +34,7 @@ mod snooze;
 mod tab_preview;
 mod tabs;
 mod thread;
+mod trust;
 mod writer;
 
 use std::fs::File;
@@ -87,6 +88,7 @@ pub use sends::{AskedBy, Leave, QueuedSend, SEND_WAITS, SENDS_WAITING, SendDiges
 pub use settings::{KeptKey, KeyBackup};
 pub use tab_preview::{TabPreview, TakenBy};
 pub use tabs::DeletedTab;
+pub use trust::{KnownSender, MessageTrust};
 pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
@@ -232,6 +234,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0065_sender_photos.sql"),
     include_str!("../migrations/0066_photo_offer_declined.sql"),
     include_str!("../migrations/0067_subject_order.sql"),
+    include_str!("../migrations/0068_trust.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

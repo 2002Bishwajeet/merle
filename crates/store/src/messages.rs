@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::outbox::{files_queued, queued_on};
 use crate::parts::section;
 use crate::places::encoding_name;
-use crate::{Error, Result, Store, contacts, meetings, pop3, thread};
+use crate::{Error, Result, Store, contacts, meetings, pop3, thread, trust};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
 /// `modseq` are that copy's.
@@ -887,6 +887,7 @@ pub(crate) fn write_body(
         .execute(params![id.0, snippet(text)])?;
         index(tx, id.0, &message.envelope, text)?;
         list_attachments(tx, id, attachments, sealed)?;
+        trust::body_stored(tx, id, &message.envelope)?;
     }
     Ok(())
 }
