@@ -33,6 +33,9 @@ pub const POP3S_PORT: u16 = 31995;
 /// POP3 in plain text until STLS.
 pub const POP3_PORT: u16 = 31110;
 
+/// CardDAV, in plain HTTP.
+pub const HTTP_PORT: u16 = 31080;
+
 /// A fixture login. The username is the email address.
 #[derive(Debug, Clone, Copy)]
 pub struct Account {

@@ -239,16 +239,16 @@ struct Event<'t> {
     repeats: bool,
 }
 
-/// One line of a calendar: `name;params:value`.
+/// One line of a calendar or a vCard: `name;params:value`.
 #[derive(Clone, Copy)]
-struct Property<'t> {
-    name: &'t str,
-    params: &'t str,
-    value: &'t str,
+pub(crate) struct Property<'t> {
+    pub(crate) name: &'t str,
+    pub(crate) params: &'t str,
+    pub(crate) value: &'t str,
 }
 
 impl<'t> Property<'t> {
-    fn read(line: &'t str) -> Option<Property<'t>> {
+    pub(crate) fn read(line: &'t str) -> Option<Property<'t>> {
         let named = line.find([';', ':'])?;
         let (name, rest) = line.split_at(named);
         let mut quoted = false;
@@ -267,7 +267,7 @@ impl<'t> Property<'t> {
         self.name.eq_ignore_ascii_case(name)
     }
 
-    fn param(&self, name: &str) -> Option<&'t str> {
+    pub(crate) fn param(&self, name: &str) -> Option<&'t str> {
         let mut quoted = false;
         self.params
             .split(|c| {
@@ -694,7 +694,7 @@ fn shown(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-fn unescaped(text: &str) -> String {
+pub(crate) fn unescaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -710,7 +710,7 @@ fn unescaped(text: &str) -> String {
     out
 }
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '\\' | ';' | ',') {
@@ -741,7 +741,7 @@ fn moment_line(name: &str, moment: &Moment) -> String {
 }
 
 /// `line` with its line end, folded so that none is longer than [`MAX_LINE`] bytes.
-fn folded(line: &str) -> String {
+pub(crate) fn folded(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + 2);
     let mut rest = line;
     let mut room = MAX_LINE;

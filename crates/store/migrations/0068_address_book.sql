@@ -1,0 +1,43 @@
+-- The address book (#162). `contacts` only counts the addresses mail was seen from and sent to. `card` is the
+-- whole vCard, and the columns before it what Merle shows of it. `words` is what the search looks in, and `sorts` what
+-- the list is ordered by.
+CREATE TABLE address_book (
+    id INTEGER PRIMARY KEY,
+    -- The account whose server has the contact too; NULL: kept only here.
+    account_id INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    organisation TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    sorts TEXT NOT NULL,
+    words TEXT NOT NULL,
+    uid TEXT NOT NULL,
+    card TEXT NOT NULL,
+    -- Where the server has it and in which version. `served` is the server's card that an edit of `card` was made
+    -- from, so the two can be merged.
+    href TEXT,
+    etag TEXT,
+    served TEXT,
+    -- What the server is still to be told: 1 `card`, 2 that the contact was deleted.
+    waiting INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX address_book_sorts ON address_book (sorts, id);
+CREATE UNIQUE INDEX address_book_href ON address_book (account_id, href) WHERE href IS NOT NULL;
+
+CREATE TABLE address_book_emails (
+    contact_id INTEGER NOT NULL REFERENCES address_book (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    email TEXT NOT NULL,
+    -- `email` in lower case, as `contacts` has it.
+    address TEXT NOT NULL,
+    -- What autocomplete looks in, as `contacts.words`.
+    words TEXT NOT NULL,
+    PRIMARY KEY (contact_id, position)
+) WITHOUT ROWID;
+CREATE INDEX address_book_emails_address ON address_book_emails (address);
+
+-- The address book on its server (CardDAV) that an account's contacts sync with. No row: they don't.
+CREATE TABLE contacts_servers (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    url TEXT NOT NULL
+);

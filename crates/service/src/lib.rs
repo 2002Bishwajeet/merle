@@ -5,6 +5,7 @@
 
 pub mod approval;
 pub mod autoconfig;
+pub mod contacts;
 pub mod diagnostics;
 mod download;
 mod fetch;

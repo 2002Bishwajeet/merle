@@ -4,7 +4,7 @@
 //! request for it shows the redirect was followed. It runs in the test process on a free port, so it needs no podman.
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 
@@ -33,9 +33,16 @@ impl HttpServer {
                     continue;
                 }
                 let mut header = String::new();
+                let mut length = 0;
                 while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                    let lower = header.to_ascii_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
                     header.clear();
                 }
+                // Closing with some of the request unread resets the connection, and may lose the answer.
+                drop(reader.take(length).read_to_end(&mut Vec::new()));
                 let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
                 let (status, body) = routes.get(&path).cloned().unwrap_or((404, Vec::new()));
                 log.lock().expect("no test panics while holding it").push(path);

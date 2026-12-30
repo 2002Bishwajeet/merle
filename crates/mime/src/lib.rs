@@ -16,6 +16,7 @@ mod sanitize;
 mod saved;
 mod unpainted;
 mod unsubscribe;
+pub mod vcard;
 mod written;
 
 pub use agent::AgentText;

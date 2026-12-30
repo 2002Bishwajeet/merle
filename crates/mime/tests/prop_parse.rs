@@ -2,8 +2,8 @@
 
 use std::time::SystemTime;
 
-use engine::{Address, Attendance};
-use mail_mime::{Draft, NewAttachment, build_message, parse, part_content};
+use engine::{Address, Attendance, BookContact};
+use mail_mime::{Draft, NewAttachment, build_message, parse, part_content, vcard};
 use proptest::prelude::*;
 
 /// Pieces of MIME structure, so generated input reaches past the first header.
@@ -142,7 +142,58 @@ fn calendar() -> impl Strategy<Value = String> {
     prop::collection::vec(line, 0..64).prop_map(|lines| lines.concat())
 }
 
+/// Pieces of a vCard, folded, grouped and with parameters.
+const CARD: &[&str] = &[
+    "BEGIN:VCARD\r\n",
+    "FN:é\\, \\;\r\n",
+    "N:a\\;b;c\r\n",
+    "item1.EMAIL;TYPE=\"x:pref\";PREF=1:mailto:a@example.com\r\n",
+    "EMAIL:\r\n",
+    "TEL;PREF=999999999999:tel:1\r\n",
+    "ORG:\\\r\n",
+    "NOTE:a\\n\n",
+    " folded\r\n",
+    "\tfolded",
+    ":\r\n",
+    "UID\r\n",
+    "END:VCARD\r\n",
+];
+
+fn card() -> impl Strategy<Value = String> {
+    let line = prop_oneof![
+        4 => prop::sample::select(CARD).prop_map(str::to_owned),
+        1 => "\\PC{0,20}\r\n",
+    ];
+    prop::collection::vec(line, 0..32)
+        .prop_map(|lines| format!("BEGIN:VCARD\r\n{}END:VCARD\r\n", lines.concat()))
+}
+
+fn contact() -> impl Strategy<Value = BookContact> {
+    let line = || single_spaced("[A-Za-zé0-9 .,;:\\\\\"-]{0,30}");
+    let emails = prop::collection::btree_set("[a-z]{1,8}@[a-z]{1,8}\\.example", 0..4);
+    (line(), emails, "[+0-9]{0,12}", line(), "[A-Za-zé ,;\\\\\n]{0,90}").prop_map(
+        |(name, emails, phone, organisation, notes)| BookContact {
+            name,
+            emails: emails.into_iter().collect(),
+            phone,
+            organisation,
+            notes: notes.trim().to_owned(),
+        },
+    )
+}
+
 proptest! {
+    #[test]
+    fn prop_a_card_edited_reads_as_the_contact(card in card(), contact in contact()) {
+        let before = vcard::read(&card).unwrap_or_default();
+        let nameless = BookContact { name: String::new(), ..contact.clone() };
+        let after = if contact.name == nameless.called() { nameless } else { contact.clone() };
+        let said = (after != BookContact::default()).then_some(after);
+        prop_assert_eq!(vcard::read(&vcard::new(&contact, "a")), said);
+        prop_assert_eq!(vcard::edited(&card, &before, &before), &*card);
+        vcard::edited(&card, &before, &contact);
+    }
+
     #[test]
     fn prop_invitation_total(calendar in calendar()) {
         let raw = format!("Content-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\n{calendar}");

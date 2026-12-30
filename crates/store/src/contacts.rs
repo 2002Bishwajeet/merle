@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use crate::messages::{FIRST_COPY, PURPOSE, decode_addresses, parse_role, unix_seconds};
-use crate::{Result, Store};
+use crate::{Result, Store, address_book};
 
 const COUNTED_KEY_LEN: usize = 16;
 /// How fast a sighting of a contact fades from its rank: it counts half as much after this long,
@@ -55,22 +55,36 @@ impl Store {
     }
 
     /// Up to `limit` known addresses whose address or any word of whose name starts with
-    /// `prefix`, ignoring case. Addresses sent to come first, then those only received from;
-    /// within each, the more often and the more lately seen first ([`rank`]). Senders seen only
-    /// in bulk or no-reply mail come up only once sent to.
+    /// `prefix`, ignoring case. Those in the address book come first, then those sent to, then
+    /// those only received from; within each, the more often and the more lately seen first
+    /// ([`rank`]). Senders seen only in bulk or no-reply mail come up only once sent to.
     pub fn suggest(&self, prefix: &str, limit: usize) -> Result<Vec<Address>> {
         let prefix = prefix.trim().to_lowercase();
         if prefix.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare_cached(SUGGEST)?;
-        let rows = stmt.query_map(params![glob_containing_word_start(&prefix), limit], |row| {
-            Ok(Address {
-                name: row.get(0)?,
-                email: row.get(1)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let glob = glob_containing_word_start(&prefix);
+        let mut found: Vec<Address> = Vec::new();
+        for sql in [address_book::SUGGEST, SUGGEST] {
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(params![glob, limit], |row| {
+                Ok(Address {
+                    name: row.get(0)?,
+                    email: row.get(1)?,
+                })
+            })?;
+            for address in rows {
+                let address = address?;
+                if found.len() < limit
+                    && !found
+                        .iter()
+                        .any(|had| had.email.eq_ignore_ascii_case(&address.email))
+                {
+                    found.push(address);
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Who `email` is, if it is a contact.

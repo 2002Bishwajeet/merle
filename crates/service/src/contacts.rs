@@ -1,0 +1,119 @@
+//! The address book of an account kept in step with one on its server, over CardDAV (RFC 6352).
+//!
+//! The server's list of versions says what changed there. Nothing is removed here unless that list came whole, and
+//! an edit is only written over the version it was made from.
+//!
+//! Adapted from Overlook's `crates/overlook-provider/src/caldav/` and `crates/overlook-app/src/carddav_sync.rs`
+//! (MIT), see THIRD_PARTY_NOTICES.md.
+
+mod dav;
+mod xml;
+
+use std::collections::HashMap;
+
+use engine::{AccountId, Secret};
+use mail_store::{Store, WaitingCard};
+
+use dav::{Dav, Written};
+
+/// Cards asked for in one request, which is also how many are in memory at once.
+const BATCH: usize = 25;
+/// How often an edit is made again on a card that changed on the server meanwhile.
+const TRIES: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("not the address of a contacts server: it must use https")]
+    Address,
+    #[error("the contacts server doesn't take the username and password")]
+    SignIn,
+    #[error("the contacts server doesn't allow it")]
+    Refused,
+    #[error("couldn't reach the contacts server")]
+    Unreachable,
+    /// The password isn't sent there unless the user names it as the server.
+    #[error("the contacts are on another server, {0}")]
+    Elsewhere(String),
+    #[error("the server has no address book that can be changed")]
+    NoBook,
+    #[error("the contacts server answered with HTTP status {0}")]
+    Status(u16),
+    #[error("the contacts server's answer isn't complete")]
+    Incomplete,
+    #[error(transparent)]
+    Store(#[from] mail_store::Error),
+}
+
+/// The URL of the address book of `username` on `server`: a host name, or the `https` URL of a server or of an
+/// address book on it.
+pub fn find_book(server: &str, username: &str, password: &Secret) -> Result<String, Error> {
+    Dav::new(server, username, password)?.find_book()
+}
+
+/// Brings `account`'s contacts here and on its server in step, if they sync.
+pub fn sync(store: &mut Store, account: AccountId, username: &str, password: &Secret) -> Result<(), Error> {
+    let Some(book) = store.contacts_server(account)? else {
+        return Ok(());
+    };
+    let dav = Dav::new(&book, username, password)?;
+    pull(&dav, store, account)?;
+    push(&dav, store, account)
+}
+
+fn pull(dav: &Dav, store: &mut Store, account: AccountId) -> Result<(), Error> {
+    let mut had: HashMap<String, Option<String>> = store.served_versions(account)?.into_iter().collect();
+    let mut changed = dav.versions()?;
+    changed.retain(|(href, etag)| had.remove(href).flatten().as_ref() != Some(etag));
+    let changed: Vec<String> = changed.into_iter().map(|(href, _)| href).collect();
+    for batch in changed.chunks(BATCH) {
+        store.keep_served(account, &dav.cards(batch)?)?;
+    }
+    let gone: Vec<String> = had.into_keys().collect();
+    Ok(store.drop_served(account, &gone)?)
+}
+
+fn push(dav: &Dav, store: &mut Store, account: AccountId) -> Result<(), Error> {
+    let mut refused = false;
+    for _ in 0..TRIES {
+        for waiting in store.waiting_cards(account)? {
+            match send(dav, store, &waiting)? {
+                Written::Refused => {
+                    store.card_refused(waiting.id)?;
+                    refused = true;
+                }
+                Written::Done | Written::Missing if waiting.deleted => store.deletion_sent(waiting.id)?,
+                written => {
+                    if written == Written::Done {
+                        store.card_sent(waiting.id, &waiting.card)?;
+                    }
+                    let Some(href) = store.card_href(waiting.id)? else {
+                        continue;
+                    };
+                    let card = dav.cards(std::slice::from_ref(&href))?;
+                    if card.is_empty() {
+                        store.drop_served(account, &[href])?;
+                    } else {
+                        store.keep_served(account, &card)?;
+                    }
+                }
+            }
+        }
+    }
+    if refused { Err(Error::Refused) } else { Ok(()) }
+}
+
+fn send(dav: &Dav, store: &mut Store, waiting: &WaitingCard) -> Result<Written, Error> {
+    let etag = waiting.etag.as_deref();
+    match &waiting.href {
+        Some(href) if waiting.deleted => dav.delete(href, etag),
+        Some(href) => dav.put(href, etag, &waiting.card),
+        None => {
+            let href = dav.new_href(&mail_store::random_name()?)?;
+            store.sending_card(waiting.id, &href, &waiting.card)?;
+            dav.put(&href, None, &waiting.card)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
