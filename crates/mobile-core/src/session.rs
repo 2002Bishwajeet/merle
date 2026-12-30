@@ -162,11 +162,28 @@ fn tidy(store: &mut Store, account: &Account, news: &[SyncNews]) -> Result<(), M
 }
 
 fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {
-    match sending {
-        Sending::Sent => Some(SyncNews::Sent { draft }),
-        Sending::Failed(words) => Some(SyncNews::NotSent { draft, words }),
-        Sending::Waiting => None,
-    }
+    let words = match sending {
+        Sending::Sent => return Some(SyncNews::Sent { draft }),
+        Sending::Waiting => return None,
+        Sending::Failed { subject, why } => {
+            let message = match subject.as_str() {
+                "" => "the message".to_owned(),
+                subject => format!("\u{201c}{subject}\u{201d}"),
+            };
+            format!("Couldn't send {message}: {why}. It's in your drafts.")
+        }
+        Sending::Unconfirmed { subject } => {
+            let message = match subject.as_str() {
+                "" => "The message".to_owned(),
+                subject => format!("\u{201c}{subject}\u{201d}"),
+            };
+            format!(
+                "{message} may have gone out: the server didn't confirm it. Check Sent before sending it \
+                 again; it's in your drafts."
+            )
+        }
+    };
+    Some(SyncNews::NotSent { draft, words })
 }
 
 fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {

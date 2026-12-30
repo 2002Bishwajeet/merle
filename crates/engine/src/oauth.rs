@@ -23,6 +23,45 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Result, Secret};
 
+/// Why a sign-in ended without its answer. What the provider or the system says of it is kept as it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unfinished {
+    #[error("the sign-in was declined in the browser")]
+    Declined,
+    #[error("the sign-in was cancelled")]
+    Cancelled,
+    #[error("the browser didn't come back from the sign-in in time")]
+    TimedOut,
+    #[error("no local port for the sign-in: {0}")]
+    NoPort(String),
+    #[error("no local port for the sign-in: every port tried was taken")]
+    PortsTaken,
+    #[error("the sign-in listener failed: {0}")]
+    ListenerFailed(String),
+    /// The provider's own code for why.
+    #[error("the provider refused the sign-in ({0}); sign in again")]
+    Refused(String),
+    #[error(transparent)]
+    Failed(#[from] Error),
+}
+
+impl From<Unfinished> for Error {
+    fn from(why: Unfinished) -> Error {
+        match why {
+            Unfinished::Declined | Unfinished::Cancelled | Unfinished::Refused(_) => {
+                Error::Auth(why.to_string())
+            }
+            Unfinished::TimedOut
+            | Unfinished::NoPort(_)
+            | Unfinished::PortsTaken
+            | Unfinished::ListenerFailed(_) => Error::Network(why.to_string()),
+            Unfinished::Failed(error) => error,
+        }
+    }
+}
+
+type Finished<T> = std::result::Result<T, Unfinished>;
+
 /// How long the browser has to come back with the redirect.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 /// An access token this close to its expiry is refreshed before use.
@@ -249,7 +288,7 @@ impl CodeRequest {
         })
     }
 
-    fn trade(self, code: &Secret) -> Result<Grant> {
+    fn trade(self, code: &Secret) -> Finished<Grant> {
         let tokens = request_tokens(
             &self.client,
             &[
@@ -259,7 +298,7 @@ impl CodeRequest {
                 ("redirect_uri", self.redirect.uri().as_str()),
             ],
         )?;
-        Grant::from_tokens(self.client, tokens)
+        Ok(Grant::from_tokens(self.client, tokens)?)
     }
 }
 
@@ -295,7 +334,7 @@ impl fmt::Debug for SignIn {
 
 impl SignIn {
     /// Opens the loopback listener and builds the authorization request for `email`.
-    pub fn start(client: Client, email: &str) -> Result<SignIn> {
+    pub fn start(client: Client, email: &str) -> Finished<SignIn> {
         let loopback = Loopback::open(&client.redirect_host)?;
         Ok(SignIn {
             request: CodeRequest::new(client, loopback.redirect.clone(), email)?,
@@ -314,7 +353,7 @@ impl SignIn {
     }
 
     /// Waits up to `timeout` for the browser's redirect, then trades its code for a grant. Blocks.
-    pub fn finish(self, timeout: Duration) -> Result<Grant> {
+    pub fn finish(self, timeout: Duration) -> Finished<Grant> {
         let answer = self.loopback.finish(&["code"], timeout)?;
         self.request.trade(&answer[0])
     }
@@ -346,10 +385,10 @@ impl PastedSignIn {
                 "the address is not the one this sign-in ends on. Start again, and copy all of it".into(),
             )
         })??;
-        self.0.trade(&answer[0])
+        Ok(self.0.trade(&answer[0])?)
     }
 
-    fn answer(&self, address: &str) -> Option<Result<Vec<Secret>>> {
+    fn answer(&self, address: &str) -> Option<Finished<Vec<Secret>>> {
         let query = address
             .trim()
             .strip_prefix(&self.0.redirect.uri())?
@@ -385,7 +424,7 @@ impl DeviceSignIn {
         let (status, body) = post(&client, url, &[("scope", client.scope.as_str())])?;
         let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
         if status != 200 {
-            return Err(refusal(status, error_code(&json)));
+            return Err(refusal(status, error_code(&json)).into());
         }
         let seconds = |name: &str| json.get(name).and_then(serde_json::Value::as_u64);
         let (Some(device_code), Some(user_code), Some(verification_uri), Some(expires_in)) = (
@@ -446,17 +485,13 @@ impl DeviceSignIn {
                 (_, "authorization_pending") => {}
                 (_, "slow_down") => interval = interval.saturating_add(SLOWER),
                 (_, "expired_token") => break,
-                (_, "access_denied" | "authorization_declined") => return Err(declined()),
+                (_, "access_denied" | "authorization_declined") => return Err(Unfinished::Declined.into()),
                 (500.., _) => interval = interval.saturating_mul(2),
-                (_, code) => return Err(refusal(status, code)),
+                (_, code) => return Err(refusal(status, code).into()),
             }
         }
         Err(Error::Auth("the code expired before the sign-in was done".into()))
     }
-}
-
-fn declined() -> Error {
-    Error::Auth("the sign-in was declined in the browser".into())
 }
 
 fn authorization_url(
@@ -674,7 +709,7 @@ fn post(client: &Client, url: &str, form: &[(&str, &str)]) -> Result<(u16, Zeroi
     Ok((status, Zeroizing::new(body)))
 }
 
-fn request_tokens(client: &Client, form: &[(&str, &str)]) -> Result<Tokens> {
+fn request_tokens(client: &Client, form: &[(&str, &str)]) -> Finished<Tokens> {
     let asked = unix_now();
     let (status, body) = post(client, &client.token_url, form)?;
     tokens_from(status, &serde_json::from_str(&body).unwrap_or_default(), asked)
@@ -695,7 +730,7 @@ fn error_code(json: &serde_json::Value) -> &'static str {
 }
 
 /// What an endpoint's refusal means (RFC 6749 §5.2).
-fn refusal(status: u16, code: &'static str) -> Error {
+fn refusal(status: u16, code: &'static str) -> Unfinished {
     match (status, code) {
         (
             _,
@@ -705,16 +740,14 @@ fn refusal(status: u16, code: &'static str) -> Error {
             | "access_denied"
             | "invalid_scope"
             | "interaction_required",
-        ) => Error::Auth(format!(
-            "the provider refused the sign-in ({code}); sign in again"
-        )),
-        (500.., _) => Error::Network(format!("token endpoint answered {status}")),
-        _ => Error::Protocol(format!("token endpoint answered {status} ({code})")),
+        ) => Unfinished::Refused(code.to_owned()),
+        (500.., _) => Error::Network(format!("token endpoint answered {status}")).into(),
+        _ => Error::Protocol(format!("token endpoint answered {status} ({code})")).into(),
     }
 }
 
 /// The tokens in a token endpoint's answer (RFC 6749 §5.1), or why it refused.
-fn tokens_from(status: u16, json: &serde_json::Value, asked: u64) -> Result<Tokens> {
+fn tokens_from(status: u16, json: &serde_json::Value, asked: u64) -> Finished<Tokens> {
     if status != 200 {
         return Err(refusal(status, error_code(json)));
     }
@@ -769,7 +802,7 @@ impl fmt::Debug for Loopback {
 
 impl Loopback {
     /// Takes a free port, for a page that sends browsers to `host`: `127.0.0.1` or `localhost`.
-    pub fn open(host: &str) -> Result<Loopback> {
+    pub fn open(host: &str) -> Finished<Loopback> {
         let (listeners, port) = bind(host == "localhost")?;
         Ok(Loopback {
             listeners,
@@ -793,12 +826,12 @@ impl Loopback {
     }
 
     /// Waits up to `timeout` for the browser to bring the answer, and gives the values that it has for
-    /// `names`, in their order. [`Error::Auth`] when the owner declined. Blocks.
-    pub fn finish(self, names: &[&str], timeout: Duration) -> Result<Vec<Secret>> {
+    /// `names`, in their order. [`Unfinished::Declined`] when the owner declined. Blocks.
+    pub fn finish(self, names: &[&str], timeout: Duration) -> Finished<Vec<Secret>> {
         let started = Instant::now();
         while started.elapsed() < timeout {
             if self.cancelled.load(Ordering::Relaxed) {
-                return Err(Error::Auth("the sign-in was cancelled".into()));
+                return Err(Unfinished::Cancelled);
             }
             let mut idle = true;
             for listener in &self.listeners {
@@ -810,24 +843,22 @@ impl Loopback {
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => return Err(Error::Network(format!("the sign-in listener failed: {e}"))),
+                    Err(e) => return Err(Unfinished::ListenerFailed(e.to_string())),
                 }
             }
             if idle {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        Err(Error::Network(
-            "the browser didn't come back from the sign-in in time".into(),
-        ))
+        Err(Unfinished::TimedOut)
     }
 }
 
 /// A listener on an ephemeral port of 127.0.0.1 and, for a redirect to `localhost`, the same
 /// port of `::1`: a browser may try either, so no other program may hold the second. A machine
 /// without IPv6 needs only the first.
-fn bind(both: bool) -> Result<(Vec<TcpListener>, u16)> {
-    let failed = |e: std::io::Error| Error::Network(format!("no local port for the sign-in: {e}"));
+fn bind(both: bool) -> Finished<(Vec<TcpListener>, u16)> {
+    let failed = |e: std::io::Error| Unfinished::NoPort(e.to_string());
     for _ in 0..8 {
         let v4 = TcpListener::bind("127.0.0.1:0").map_err(failed)?;
         let port = v4.local_addr().map_err(failed)?.port();
@@ -844,9 +875,7 @@ fn bind(both: bool) -> Result<(Vec<TcpListener>, u16)> {
         }
         return Ok((listeners, port));
     }
-    Err(Error::Network(
-        "no local port for the sign-in: every port tried was taken".into(),
-    ))
+    Err(Unfinished::PortsTaken)
 }
 
 /// Reads one request and, when it is the redirect, sends the browser on to a page of merle.email
@@ -856,7 +885,7 @@ fn answer_redirect(
     mut stream: TcpStream,
     redirect: &Redirect,
     names: &[&str],
-) -> Option<Result<Vec<Secret>>> {
+) -> Option<Finished<Vec<Secret>>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = [0; 8192];
@@ -886,9 +915,9 @@ fn answer_redirect(
 
 /// The values for `names` of `request` when it is exactly the redirect: `GET /?<query> HTTP/1.1` with one
 /// `Host` header naming the listener and the request's `state`. A query with the state that
-/// carries an error instead is the user declining, reported as [`Error::Auth`] without
+/// carries an error instead is the user declining, reported as [`Unfinished::Declined`] without
 /// reflecting what it says.
-fn redirected_values(request: &str, redirect: &Redirect, names: &[&str]) -> Option<Result<Vec<Secret>>> {
+fn redirected_values(request: &str, redirect: &Redirect, names: &[&str]) -> Option<Finished<Vec<Secret>>> {
     let mut words = request.lines().next()?.split_whitespace();
     if words.next()? != "GET" {
         return None;
@@ -915,7 +944,7 @@ fn redirected_values(request: &str, redirect: &Redirect, names: &[&str]) -> Opti
 /// The values for `names`, in their order, in a redirect's query whose `state` is `state` and that has them
 /// all. A repeated name, `state` or `error`, or a value beside an error, is refused, so a polluted redirect
 /// can't slip in another code.
-fn callback_values(query: &str, state: &str, names: &[&str]) -> Option<Result<Vec<Secret>>> {
+fn callback_values(query: &str, state: &str, names: &[&str]) -> Option<Finished<Vec<Secret>>> {
     let (mut values, mut given, mut error) = (vec![None; names.len()], None, None);
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -935,7 +964,10 @@ fn callback_values(query: &str, state: &str, names: &[&str]) -> Option<Result<Ve
         return None;
     }
     if error.is_some() {
-        return values.iter().all(Option::is_none).then(|| Err(declined()));
+        return values
+            .iter()
+            .all(Option::is_none)
+            .then_some(Err(Unfinished::Declined));
     }
     let values = values.into_iter().map(|value| {
         let value: String = value?;
@@ -1270,7 +1302,7 @@ mod tests {
         let answer = waiting.join().unwrap();
         let took = started.elapsed();
         let rebound = TcpListener::bind(("127.0.0.1", port)).is_ok();
-        assert!(matches!(answer, Err(Error::Auth(_))), "{answer:?}");
+        assert_eq!(answer.err(), Some(Unfinished::Cancelled));
         assert_eq!((held, rebound), (true, true));
         assert!(endpoint.requests().is_empty());
         took
@@ -1285,6 +1317,27 @@ mod tests {
     fn perf_a_cancelled_sign_in_frees_its_port_at_once() {
         let took = cancel_a_waiting_sign_in();
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_browser_sign_in_that_gets_no_grant_says_why() {
+        let endpoint = TokenEndpoint::start(vec![refused("invalid_grant")]);
+        let start = || SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
+        let late = start().finish(Duration::ZERO).err();
+        let sign_in = start();
+        let (port, state) = redirect_parts(sign_in.url());
+        let waiting = std::thread::spawn(move || sign_in.finish(Duration::from_secs(20)));
+        browse(
+            port,
+            &format!("GET /?state={state}&code=c0de HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert_eq!(
+            (late, waiting.join().unwrap().err()),
+            (
+                Some(Unfinished::TimedOut),
+                Some(Unfinished::Refused("invalid_grant".into()))
+            )
+        );
     }
 
     fn refused(code: &str) -> (u16, String) {
@@ -1527,7 +1580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_declined_in_the_browser_is_an_auth_error() {
+    fn a_sign_in_declined_in_the_browser_says_so() {
         let endpoint = TokenEndpoint::start(Vec::new());
         let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
         let (port, state) = redirect_parts(sign_in.url());
@@ -1536,7 +1589,7 @@ mod tests {
             port,
             &format!("GET /?error=access_denied&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
         );
-        assert!(matches!(waiting.join().unwrap(), Err(Error::Auth(_))));
+        assert_eq!(waiting.join().unwrap().err(), Some(Unfinished::Declined));
         assert!(endpoint.requests().is_empty());
     }
 

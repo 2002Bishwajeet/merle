@@ -73,14 +73,38 @@ enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
     pub folder: String,
-    /// Its file, or its place in its mbox.
-    pub message: String,
-    pub reason: &'static str,
+    pub place: Place,
+    pub reason: Unimportable,
+}
+
+/// Where a message is in its folder.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Place {
+    /// The file it has to itself, or the one that can't be read.
+    #[error("{0}")]
+    File(String),
+    /// Its number in its mbox, from one.
+    #[error("message {0}")]
+    Numbered(usize),
+    /// This number in its mbox, and all after it.
+    #[error("message {0} and after")]
+    From(usize),
+}
+
+/// Why a message can't be imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unimportable {
+    #[error("damaged, it has no mail header")]
+    NoMail,
+    #[error("larger than 100 MB")]
+    TooLarge,
+    #[error("can\u{2019}t be read")]
+    Unreadable,
 }
 
 impl fmt::Display for Skipped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}, {}: {}", self.folder, self.message, self.reason)
+        write!(f, "{}, {}: {}", self.folder, self.place, self.reason)
     }
 }
 
@@ -99,7 +123,7 @@ pub struct ImportReport {
 }
 
 /// A message of a source: where it is, and it, or why it can't be read.
-type Reached<'a> = (&'a str, std::result::Result<&'a SavedMessage, &'static str>);
+type Reached<'a> = (Place, std::result::Result<&'a SavedMessage, Unimportable>);
 
 /// Looks for mail in `paths`, files or folders, and counts it, reading every file through once.
 /// `counted` is told how many messages were found so far. `None` once `cancelled`.
@@ -175,7 +199,7 @@ impl Store {
         let mut failed = None;
         for folder in &found.folders {
             for source in &folder.sources {
-                source.each(|(name, message)| {
+                source.each(|(place, message)| {
                     let added =
                         message.map(|message| self.import_message(&folder.name, message, source.marked));
                     match added {
@@ -190,7 +214,7 @@ impl Store {
                             if report.named.len() < NAMED {
                                 report.named.push(Skipped {
                                     folder: folder.name.clone(),
-                                    message: name.to_owned(),
+                                    place,
                                     reason,
                                 });
                             }
@@ -404,10 +428,6 @@ fn from_utf7(name: &str) -> String {
     decoded().unwrap_or_else(|| name.to_owned())
 }
 
-const NO_MAIL: &str = "damaged, it has no mail header";
-const TOO_LARGE: &str = "larger than 100 MB";
-const UNREADABLE: &str = "can\u{2019}t be read";
-
 impl Source {
     /// Reads the messages one after another for `reach`, until it breaks off, those that were deleted left
     /// out.
@@ -426,7 +446,7 @@ impl Source {
 
     fn each_in_mbox(&self, reach: &mut impl FnMut(Reached) -> ControlFlow<()>) -> ControlFlow<()> {
         let Ok(file) = File::open(&self.path) else {
-            return reach((&shown_name(&self.path), Err(UNREADABLE)));
+            return reach((shown_name(&self.path), Err(Unimportable::Unreadable)));
         };
         let mut mbox = Mbox::new(BufReader::with_capacity(FILE_BUFFER, file), MAX_MESSAGE);
         let mut raw = Vec::new();
@@ -434,12 +454,12 @@ impl Source {
         loop {
             number += 1;
             let entry = mbox.next(&mut raw);
-            let name = format!("message {number}");
+            let place = Place::Numbered(number);
             match entry {
                 Ok(None) => return ControlFlow::Continue(()),
-                Ok(Some(MboxEntry::TooLarge)) => reach((&name, Err(TOO_LARGE)))?,
-                Ok(Some(MboxEntry::Message)) => reach_message(&name, &raw, None, reach)?,
-                Err(_) => return reach((&format!("{name} and after"), Err(UNREADABLE))),
+                Ok(Some(MboxEntry::TooLarge)) => reach((place, Err(Unimportable::TooLarge)))?,
+                Ok(Some(MboxEntry::Message)) => reach_message(place, &raw, None, reach)?,
+                Err(_) => return reach((Place::From(number), Err(Unimportable::Unreadable))),
             }
         }
     }
@@ -453,7 +473,7 @@ fn each_file(
     marks: impl Fn(&str) -> Option<FileMarks>,
 ) -> ControlFlow<()> {
     let Ok(entries) = fs::read_dir(directory) else {
-        return reach((&shown_name(directory), Err(UNREADABLE)));
+        return reach((shown_name(directory), Err(Unimportable::Unreadable)));
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -470,7 +490,7 @@ fn one_file(
     marks: Option<FileMarks>,
     reach: &mut impl FnMut(Reached) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    let name = shown_name(path);
+    let place = shown_name(path);
     let read = || {
         let file = File::open(path)?;
         let most = u64::try_from(MAX_MESSAGE).unwrap_or(u64::MAX);
@@ -479,14 +499,14 @@ fn one_file(
         Ok::<_, io::Error>(raw)
     };
     match read() {
-        Ok(raw) if raw.len() > MAX_MESSAGE => reach((&name, Err(TOO_LARGE))),
-        Ok(raw) => reach_message(&name, &raw, marks, reach),
-        Err(_) => reach((&name, Err(UNREADABLE))),
+        Ok(raw) if raw.len() > MAX_MESSAGE => reach((place, Err(Unimportable::TooLarge))),
+        Ok(raw) => reach_message(place, &raw, marks, reach),
+        Err(_) => reach((place, Err(Unimportable::Unreadable))),
     }
 }
 
 fn reach_message(
-    name: &str,
+    place: Place,
     raw: &[u8],
     marks: Option<FileMarks>,
     reach: &mut impl FnMut(Reached) -> ControlFlow<()>,
@@ -501,16 +521,14 @@ fn reach_message(
     }
     match (message.deleted, message.is_mail) {
         (true, _) => ControlFlow::Continue(()),
-        (false, true) => reach((name, Ok(&message))),
-        (false, false) => reach((name, Err(NO_MAIL))),
+        (false, true) => reach((place, Ok(&message))),
+        (false, false) => reach((place, Err(Unimportable::NoMail))),
     }
 }
 
-fn shown_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+fn shown_name(path: &Path) -> Place {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    Place::File(name.to_string_lossy().into_owned())
 }
 
 struct FileMarks {

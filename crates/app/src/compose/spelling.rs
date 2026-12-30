@@ -272,7 +272,7 @@ impl Compose {
                 let mut menu = NativeMenu::new();
                 if suggestions.is_empty() {
                     let nothing = Box::new(IgnoreWord(word.clone()));
-                    menu = menu.menu_with_disabled("No suggestions", true, nothing);
+                    menu = menu.menu_with_disabled(text!("spelling.no_suggestions"), true, nothing);
                 }
                 for with in suggestions {
                     let with = SharedString::from(with);
@@ -286,8 +286,11 @@ impl Compose {
                 }
                 let menu = menu
                     .separator()
-                    .menu("Add to dictionary", Box::new(AddToDictionary(word.clone())))
-                    .menu("Ignore", Box::new(IgnoreWord(word)))
+                    .menu(
+                        text!("spelling.add_word"),
+                        Box::new(AddToDictionary(word.clone())),
+                    )
+                    .menu(text!("spelling.ignore"), Box::new(IgnoreWord(word)))
                     .separator();
                 this.with_edit_items(field, menu, cx).show(position, window, cx);
             })
@@ -352,7 +355,7 @@ impl Compose {
         }
         let choice = spelling.languages().in_effect(spelling.choice());
         let shown = spelling.languages().short_name_of(&choice);
-        let label = SharedString::from(format!("Spelling: {shown}"));
+        let label = text!("spelling.of_message", language = shown);
         let this = self.spelling.downgrade();
         Some(
             Button::new("compose-spelling")
@@ -360,7 +363,7 @@ impl Compose {
                 .small()
                 .label(label)
                 .dropdown_caret(true)
-                .hint(Hint::new("Spelling language of this message"), cx)
+                .hint(Hint::new(text!("spelling.choose")), cx)
                 .dropdown_menu(move |menu, _, _| {
                     choices.iter().fold(menu, |menu, (offered, name)| {
                         let (this, picked) = (this.clone(), offered.clone());

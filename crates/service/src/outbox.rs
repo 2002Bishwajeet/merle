@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, oneshot};
 
 use crate::worker::{IDLE_STORE, Login, Report, next_or_let_go, wait_for};
-use crate::{approval, openpgp};
+use crate::{Unprotected, approval, openpgp};
 
 /// How long mail that couldn't be sent waits before the next try, unless sync wakes it sooner.
 const SEND_RETRY: Duration = Duration::from_secs(60);
@@ -23,8 +23,6 @@ const SEND_RETRY: Duration = Duration::from_secs(60);
 /// the drafts: an SMTP server that is never reached may not be where it was guessed to be, and
 /// one may keep turning a message away.
 pub(crate) const SEND_TRIES: u32 = 5;
-
-const NOT_WHAT_WAS_APPROVED: &str = "it isn't what was approved";
 
 /// Asks a worker for a send round, answered once one that started after the asking is over.
 pub(crate) type RoundAsked = oneshot::Sender<()>;
@@ -38,8 +36,41 @@ pub enum Sending {
     Sent,
     /// Still waiting to go: the server can't be reached or turned it away for now.
     Waiting,
-    /// Back in the drafts: a sentence saying why.
-    Failed(String),
+    /// Back in the drafts, not sent.
+    Failed {
+        subject: String,
+        why: NotSent,
+    },
+    /// Back in the drafts, possibly sent: the server had the whole message but didn't confirm it.
+    Unconfirmed {
+        subject: String,
+    },
+}
+
+/// Why a draft handed over to be sent didn't go out.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotSent {
+    #[error(transparent)]
+    Server(#[from] Error),
+    #[error("{host}:{port} didn't take it after {tries} tries")]
+    NotTaken { host: String, port: u16, tries: u32 },
+    #[error("it isn't what was approved")]
+    NotApproved,
+    #[error("{name} can't be read ({detail})")]
+    FileUnread { name: String, detail: String },
+    #[error(transparent)]
+    Unprotected(#[from] Unprotected),
+    #[error(transparent)]
+    Store(#[from] mail_store::Error),
+}
+
+impl From<AttachmentUnreadable> for NotSent {
+    fn from(AttachmentUnreadable { name, source }: AttachmentUnreadable) -> Self {
+        Self::FileUnread {
+            name,
+            detail: source.to_string(),
+        }
+    }
 }
 
 /// Where and how an account submits mail.
@@ -235,7 +266,7 @@ impl Sender {
                         self.counted(store, &draft, message);
                         Sending::Waiting
                     }
-                    Err(problem) => not_sent(store, draft.clone(), &problem),
+                    Err(why) => not_sent(store, draft.clone(), why),
                 };
                 (draft.id, outcome)
             })
@@ -267,8 +298,8 @@ impl Sender {
         for draft in drafts {
             let message = match self.message(store, &draft) {
                 Ok(message) => message,
-                Err(problem) => {
-                    outcomes.push((draft.id, not_sent(store, draft, &problem)));
+                Err(why) => {
+                    outcomes.push((draft.id, not_sent(store, draft, why)));
                     continue;
                 }
             };
@@ -285,7 +316,7 @@ impl Sender {
                 Ok(Delivery::Sent) => Sending::Sent,
                 Ok(Delivery::Queued | Delivery::Held(_)) => Sending::Waiting,
                 Err(Error::Uncertain(_)) => maybe_sent(store, draft.clone()),
-                Err(error) => not_sent(store, draft.clone(), &error.to_string()),
+                Err(error) => not_sent(store, draft.clone(), error.into()),
             };
             let outcome = match outcome {
                 Sending::Waiting => {
@@ -297,11 +328,12 @@ impl Sender {
                     if waiting.tries < SEND_TRIES {
                         Sending::Waiting
                     } else {
-                        let problem = format!(
-                            "{}:{} didn't take it after {SEND_TRIES} tries",
-                            server.host, server.port
-                        );
-                        not_sent(store, draft.clone(), &problem)
+                        let why = NotSent::NotTaken {
+                            host: server.host.clone(),
+                            port: server.port,
+                            tries: SEND_TRIES,
+                        };
+                        not_sent(store, draft.clone(), why)
                     }
                 }
                 Sending::Sent => {
@@ -329,19 +361,19 @@ impl Sender {
     }
 
     /// The message `draft` goes out as: the one built for it before, or built now.
-    fn message(&self, store: &mut Store, draft: &LocalDraft) -> Result<Outgoing, String> {
+    fn message(&self, store: &mut Store, draft: &LocalDraft) -> Result<Outgoing, NotSent> {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
         let built = approval::built(store, draft)?;
-        let is_approved = match store.may_leave(draft.id).map_err(|error| error.to_string())? {
+        let is_approved = match store.may_leave(draft.id)? {
             Leave::Free => true,
             Leave::Approved(digest) => approval::digest(&built, draft) == digest,
             Leave::Refused => false,
         };
         if !is_approved {
             log::error!("draft {} is not what was approved and doesn't leave", draft.id);
-            return Err(NOT_WHAT_WAS_APPROVED.to_owned());
+            return Err(NotSent::NotApproved);
         }
         Ok(Outgoing {
             from: built.from.email.clone(),
@@ -350,7 +382,7 @@ impl Sender {
                 .into_iter()
                 .map(|address| address.email)
                 .collect(),
-            message: openpgp::outgoing(store, &built, draft).map_err(|error| error.to_string())?,
+            message: openpgp::outgoing(store, &built, draft)?,
         })
     }
 
@@ -366,47 +398,32 @@ impl Sender {
     }
 }
 
-/// Puts `draft` back among the drafts being written, as not sent because of `problem`. An
+/// Puts `draft` back among the drafts being written, as not sent because of `why`. An
 /// agent's send of it is given back to the agents' limits.
-pub(crate) fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> Sending {
+pub(crate) fn not_sent(store: &mut Store, draft: LocalDraft, why: NotSent) -> Sending {
     let subject = back_in_drafts(store, draft, false);
-    Sending::Failed(format!(
-        "Couldn't send {subject}: {problem}. It's in your drafts."
-    ))
+    Sending::Failed { subject, why }
 }
 
 /// Puts `draft` back among the drafts being written, as possibly sent: the SMTP server had the
 /// whole message when the connection or its answer was lost, so it isn't sent again by itself.
 fn maybe_sent(store: &mut Store, draft: LocalDraft) -> Sending {
     let subject = back_in_drafts(store, draft, true);
-    let mut letters = subject.chars();
-    let subject: String = letters
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .chain(letters)
-        .collect();
-    Sending::Failed(format!(
-        "{subject} may have gone out: the server didn't confirm it. Check Sent before sending it again; it's in your drafts."
-    ))
+    Sending::Unconfirmed { subject }
 }
 
-/// Puts `draft` back among the drafts being written, as not sent or as possibly sent, and names it.
+/// Puts `draft` back among the drafts being written, as not sent or as possibly sent, and gives its subject.
 fn back_in_drafts(store: &mut Store, mut draft: LocalDraft, maybe_sent: bool) -> String {
     if let Err(error) = store.back_in_drafts(&mut draft, maybe_sent) {
         log::warn!("draft {} stays handed over: {error}", draft.id);
     }
-    match draft.subject.trim() {
-        "" => "the message".to_owned(),
-        subject => format!("\u{201c}{subject}\u{201d}"),
-    }
+    draft.subject.trim().to_owned()
 }
 
 fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<(u64, Sending)> {
-    let problem = error.to_string();
     drafts
         .into_iter()
-        .map(|draft| (draft.id, not_sent(store, draft, &problem)))
+        .map(|draft| (draft.id, not_sent(store, draft, error.clone().into())))
         .collect()
 }
 

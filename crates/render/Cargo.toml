@@ -25,6 +25,7 @@ krilla = { version = "0.8", default-features = false, features = ["raster-images
 mail-mime = { path = "../mime" }
 parley = { version = "0.14", default-features = false }
 peniko = "0.6"
+thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
