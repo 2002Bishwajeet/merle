@@ -193,7 +193,8 @@ icon_assets!(
         Save,
         Maximize2,
         Minimize2,
-        Ban
+        Ban,
+        GripVertical
     ]
 );
 

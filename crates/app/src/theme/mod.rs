@@ -835,6 +835,11 @@ pub fn reader_avatar_size() -> Rems {
     rems(40. / REM_SIZE)
 }
 
+/// The button around the reader's avatar, and the margin that keeps the avatar where it is without one.
+pub fn reader_avatar_button() -> (Rems, Rems) {
+    (rems(48. / REM_SIZE), rems(-4. / REM_SIZE))
+}
+
 /// The height of the reader's one-line remote content bar.
 pub fn remote_bar_height() -> Rems {
     rems(28. / REM_SIZE)
@@ -995,9 +1000,44 @@ pub fn category_tab_max_width() -> Rems {
     rems(140. / REM_SIZE)
 }
 
-/// How wide the field is that renames a category.
-pub fn category_name_width() -> Rems {
-    rems(320. / REM_SIZE)
+/// The height of a tab's row in the tab editor.
+pub fn tab_row_height() -> Rems {
+    rems(48. / REM_SIZE)
+}
+
+/// The room for the grip before a tab's name in the tab editor.
+pub fn tab_grip_width() -> Rems {
+    rems(22. / REM_SIZE)
+}
+
+/// How far the tab editor's text is from the sheet's sides.
+pub fn tab_editor_inset() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The widest the tab editor's column is.
+pub fn tab_editor_width() -> Rems {
+    rems(720. / REM_SIZE)
+}
+
+/// The room for the name of a kind of rule before its field.
+pub fn rule_label_width() -> Rems {
+    rems(92. / REM_SIZE)
+}
+
+/// The height of a rule's chip and the avatar in it.
+pub fn rule_chip() -> (Rems, Rems) {
+    (rems(28. / REM_SIZE), rems(20. / REM_SIZE))
+}
+
+/// The least room to type a rule after its chips: with less it goes on a line of its own.
+pub fn rule_input_width() -> Rems {
+    rems(80. / REM_SIZE)
+}
+
+/// The widest a row's label chip is before it is cut short.
+pub fn label_chip_width() -> Rems {
+    rems(140. / REM_SIZE)
 }
 
 /// The least a text field of a rule gets beside its menus: with less room it wraps under them.
@@ -1166,6 +1206,16 @@ pub fn sample_avatar() -> Rems {
 /// The least width of the choices beside that desktop; without it they stand over it.
 pub fn notification_choices_min_width() -> Rems {
     rems(190. / REM_SIZE)
+}
+
+/// The rows of mail that show whose photo a choice brings.
+pub fn photo_sample_width() -> Rems {
+    rems(320. / REM_SIZE)
+}
+
+/// The least width of the choices beside those rows; without it they stand over them.
+pub fn photo_choices_min_width() -> Rems {
+    rems(300. / REM_SIZE)
 }
 
 /// The track quiet hours are set on.

@@ -7,11 +7,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    App, ClickEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
-use super::muted_line;
+use super::{Avatar, muted_line};
+use crate::mail::AccountState;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// A page's title and the line under it.
@@ -211,14 +213,44 @@ pub(crate) fn choices(cx: &App) -> Div {
 }
 
 /// `field` under its label: a heading of its own, or `quiet` in a form of several.
-pub(crate) fn labelled_field(label: &'static str, quiet: bool, field: impl IntoElement, cx: &App) -> Div {
+pub(crate) fn labelled_field(
+    label: impl Into<SharedString>,
+    quiet: bool,
+    field: impl IntoElement,
+    cx: &App,
+) -> Div {
     let space = cx.theme().spacing_tokens();
     v_flex()
         .min_w_0()
         .gap(if quiet { space.xs } else { space.sm })
         .child(match quiet {
             true => muted_line(label, cx),
-            false => div().text_role(TextRole::Label).child(label),
+            false => div().text_role(TextRole::Label).child(label.into()),
         })
         .child(field)
+}
+
+/// The account's letter and, quietly beside it, the offer of a photo, on a setup page. `None` while
+/// none is offered.
+pub(crate) fn photo_offer(
+    state: &AccountState,
+    id: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Option<Div> {
+    let letter = state.photo_offer()?;
+    let (_, size) = theme::accounts::menu_avatars();
+    Some(
+        h_flex()
+            .gap(cx.theme().spacing_tokens().md)
+            .child(Avatar::new(&letter, &state.email()).diameter(size))
+            .child(
+                Button::new(id)
+                    .ghost()
+                    .h(theme::control_height())
+                    .rounded(theme::accounts::small_radius())
+                    .label(text!("accounts.add_photo"))
+                    .on_click(on_click),
+            ),
+    )
 }

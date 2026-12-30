@@ -1,5 +1,5 @@
-//! The picture an address has on gravatar.com, asked for only when the user clicks (docs/DESIGN.md,
-//! "Photos"). It lives in the app, so neither the MCP server nor `merle serve` can ask (ADR-0008).
+//! The picture an address has on gravatar.com, asked for only when the user clicks, or lets Merle ask
+//! about the people who write to them (docs/DESIGN.md, "Photos"). It lives in the app, so neither the MCP server nor `merle serve` can ask (ADR-0008).
 
 use std::time::Duration;
 
@@ -80,10 +80,10 @@ impl Gravatar {
         Self::new(Some("http://127.0.0.1:0".to_owned()), TIMEOUT)
     }
 
-    /// What gravatar.com has for `address`, an encoded picture if it keeps its word. Blocking: call
-    /// it off the UI thread.
-    pub(crate) fn picture(&self, address: &str) -> Result<Vec<u8>, Missing> {
-        let path = format!("gravatar.com/avatar/{}?s=256&d=404", code(address));
+    /// What gravatar.com has for `address`, an encoded picture `side` pixels a side if it keeps its
+    /// word. Blocking: call it off the UI thread.
+    pub(crate) fn picture(&self, address: &str, side: u32) -> Result<Vec<u8>, Missing> {
+        let path = format!("gravatar.com/avatar/{}?s={side}&d=404", code(address));
         let url = match &self.via {
             Some(base) => format!("{base}/{path}"),
             None => format!("https://{path}"),
@@ -125,7 +125,7 @@ mod tests {
     fn served(status: u16, body: Vec<u8>) -> (HttpServer, Result<Vec<u8>, Missing>) {
         let route = format!("/gravatar.com/avatar/{EXAMPLE}?s=256&d=404");
         let server = HttpServer::start(vec![(route, status, body)]);
-        let answer = Gravatar::via(&server.base()).picture("MyEmailAddress@example.com ");
+        let answer = Gravatar::via(&server.base()).picture("MyEmailAddress@example.com ", 256);
         (server, answer)
     }
 
@@ -156,7 +156,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            Gravatar::offline().picture("bea@example.org"),
+            Gravatar::offline().picture("bea@example.org", 256),
             Err(Missing::Unreachable)
         );
     }
@@ -166,7 +166,10 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", silent.local_addr().unwrap());
         let gravatar = Gravatar::new(Some(base), Duration::from_millis(50));
-        assert_eq!(gravatar.picture("bea@example.org"), Err(Missing::Unreachable));
+        assert_eq!(
+            gravatar.picture("bea@example.org", 256),
+            Err(Missing::Unreachable)
+        );
     }
 
     #[test]
@@ -184,27 +187,37 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let asking = std::thread::spawn(move || {
-            Gravatar::via(&format!("http://{address}")).picture("myemailaddress@example.com")
+            let gravatar = Gravatar::via(&format!("http://{address}"));
+            [(); 2].map(|()| gravatar.picture("myemailaddress@example.com", 128))
         });
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut sent: Vec<String> = BufReader::new(&stream)
-            .lines()
-            .map(|line| line.unwrap().to_lowercase())
-            .take_while(|line| !line.is_empty())
-            .collect();
-        sent[1..].sort();
-        stream
-            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-            .unwrap();
-        assert_eq!(asking.join().unwrap(), Err(Missing::None));
+        // The first answer leads elsewhere and sets a cookie, and the second request shows no trace of it.
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut sent: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(|line| line.unwrap().to_lowercase())
+                .take_while(|line| !line.is_empty())
+                .collect();
+            sent[1..].sort();
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nSet-Cookie: who=me; Path=/\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            assert_eq!(
+                sent,
+                [
+                    format!("get /gravatar.com/avatar/{EXAMPLE}?s=128&d=404 http/1.1"),
+                    "accept: */*".into(),
+                    format!("host: {address}"),
+                    "user-agent: merle".into(),
+                ]
+            );
+        }
         assert_eq!(
-            sent,
-            [
-                format!("get /gravatar.com/avatar/{EXAMPLE}?s=256&d=404 http/1.1"),
-                "accept: */*".into(),
-                format!("host: {address}"),
-                "user-agent: merle".into(),
-            ]
+            asking.join().unwrap(),
+            [Err(Missing::Unreachable), Err(Missing::Unreachable)]
         );
     }
 

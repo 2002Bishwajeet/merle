@@ -29,6 +29,11 @@ impl Avatar {
         }
     }
 
+    /// The avatar of who wrote, tinted by their name when they have no address.
+    pub(crate) fn of_sender(name: &str, address: &str) -> Self {
+        Self::new(name, if address.is_empty() { name } else { address })
+    }
+
     /// Draws the avatar at `diameter` rather than a list row's.
     pub fn diameter(mut self, diameter: Rems) -> Self {
         self.diameter = diameter;
@@ -41,7 +46,7 @@ impl Avatar {
         self.diameter(diameter)
     }
 
-    /// Shows an account's photo, when it has one, in place of the initial.
+    /// Shows a photo, when there is one, in place of the initial.
     pub(crate) fn photo(mut self, photo: Option<Photo>) -> Self {
         self.photo = photo;
         self
@@ -85,6 +90,8 @@ impl RenderOnce for Avatar {
         }
         let (fill, initial) = theme::avatar_colours(theme, self.tint);
         h_flex()
+            .id("avatar-letter")
+            .test_support()
             .size(self.diameter)
             .flex_shrink_0()
             .justify_center()

@@ -102,6 +102,20 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the user said no thanks to the offer of a photo for `account`.
+    pub fn photo_offer_declined(&self, account: AccountId) -> Result<bool> {
+        self.account_flag("photo_offer_declined", account)
+    }
+
+    /// Stops offering a photo for `account`, for good.
+    pub fn decline_photo_offer(&mut self, account: AccountId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET photo_offer_declined = TRUE WHERE id = ?1",
+            [account.0],
+        )?;
+        Ok(())
+    }
+
     /// What gravatar.com last answered for `account`, or `None` while it was never asked.
     pub fn gravatar_answer(&self, account: AccountId) -> Result<Option<GravatarAnswer>> {
         let answer = self
@@ -217,5 +231,28 @@ mod tests {
         let before = offered(&store);
         store.set_google_name_offered(AccountId(2)).unwrap();
         assert_eq!((before, offered(&store)), ([true, false], [true; 2]));
+    }
+
+    #[test]
+    fn a_declined_photo_offer_is_kept_for_its_account_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mail.db");
+        let old = store::old_profile(&path, store::migrations_before("photo_offer_declined"));
+        for id in [1, 2] {
+            old.execute(
+                "INSERT INTO accounts (id, host, port, tls, username) \
+                 VALUES (?1, 'imap.example.org', 993, 'implicit', ?1)",
+                [id],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let mut store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        let declined = |store: &Store| [1, 2].map(|id| store.photo_offer_declined(AccountId(id)).unwrap());
+        let before = declined(&store);
+        store.decline_photo_offer(AccountId(2)).unwrap();
+        drop(store);
+        let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        assert_eq!((before, declined(&store)), ([false; 2], [false, true]));
     }
 }

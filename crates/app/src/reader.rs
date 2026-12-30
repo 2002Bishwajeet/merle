@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{AccountId, Attendance, MailKey, MessageId};
+use engine::{AccountId, Attendance, MailKey, MailboxId, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::attachment::{
@@ -48,6 +48,8 @@ use crate::components::{
 use crate::inbox::WINDOW_KEY_CONTEXT;
 use crate::mail::{Download, Transfer};
 use crate::meeting::{ANSWERS, Card};
+use crate::sender_card::SenderCard;
+use crate::sender_photos::{Listed, SenderPhoto};
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(
@@ -358,6 +360,7 @@ impl OpenMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadEntry {
     pub message: MessageId,
+    pub mailbox: MailboxId,
     pub sender: SharedString,
     /// The sender's address, which picks the avatar's tint.
     pub address: SharedString,
@@ -386,6 +389,8 @@ pub enum ReaderEvent {
     NotJunk(MailKey),
     /// The user asked to review the sender's key, which they haven't verified.
     ReviewKey,
+    /// The user asked Homebase for the key that opens the shown message, or asked anew while it waits.
+    GetKey(AccountId),
     /// The user asked for the setting that loads remote content in all mail.
     PicturesSetting,
     /// The user asked to leave the mailing list the shown message came from.
@@ -401,6 +406,9 @@ pub enum ReaderEvent {
 /// Writes an attachment of the shown message to a file. The window hands the reader one that asks
 /// the mail.
 pub type Downloader = Rc<dyn Fn(Download, &mut App) -> Task<Result<(), String>>>;
+
+/// Finds the photo of an address on a message. The window hands the reader one that asks the mail.
+type Photos = Rc<dyn Fn(Listed, &str, &mut App) -> Option<SenderPhoto>>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Viewport {
@@ -541,6 +549,9 @@ pub struct Reader {
     link_focus: Vec<FocusHandle>,
     revealed_link: Option<usize>,
     downloader: Option<Downloader>,
+    photos: Option<Photos>,
+    /// Whether the card about the sender is open.
+    about_sender: bool,
     /// The attachments of the shown message being saved or opened, by index.
     downloading: HashMap<usize, Arc<Transfer>>,
     /// Whether the reader is drawn again now and then for the progress of downloads.
@@ -549,6 +560,8 @@ pub struct Reader {
     staging: Option<tempfile::TempDir>,
     /// Whether it shows an email that waits to be sent, which can't be answered.
     preview: bool,
+    /// Whether Homebase is being asked for a key.
+    asking_homebase: bool,
     _quitting: Subscription,
     _theme: Subscription,
 }
@@ -592,10 +605,13 @@ impl Reader {
             link_focus: Vec::new(),
             revealed_link: None,
             downloader: None,
+            photos: None,
+            about_sender: false,
             downloading: HashMap::new(),
             showing_progress: false,
             staging: None,
             preview: false,
+            asking_homebase: false,
             _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
                 reader.staging.take();
                 async {}
@@ -624,6 +640,10 @@ impl Reader {
 
     pub fn set_downloader(&mut self, downloader: Downloader) {
         self.downloader = Some(downloader);
+    }
+
+    pub(crate) fn set_photos(&mut self, photos: Photos) {
+        self.photos = Some(photos);
     }
 
     /// Shows `message`, with its quoted history folded and its remote content blocked unless it
@@ -682,6 +702,7 @@ impl Reader {
         self.downloading.clear();
         self.message = Some(message);
         self.card = None;
+        self.about_sender = false;
         self.quoted = false;
         self.load_all = false;
         self.restart_session();
@@ -769,6 +790,7 @@ impl Reader {
         self.drop_previews(cx);
         self.message = None;
         self.card = None;
+        self.about_sender = false;
         self.plain_text = None;
         self.load_all = false;
         self.restart_session();
@@ -807,6 +829,27 @@ impl Reader {
     /// The message on screen, by key and id.
     pub fn shown(&self) -> Option<(MailKey, MessageId)> {
         self.message.as_ref().map(OpenMessage::id)
+    }
+
+    /// Whether the key that is missing is being asked for.
+    pub(crate) fn set_asking_homebase(&mut self, asking: bool, cx: &mut Context<Self>) {
+        self.asking_homebase = asking;
+        cx.notify();
+    }
+
+    /// Has the shown message wait for its body again if no key opened it, now that there is another.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        let closed =
+            |message: &&mut OpenMessage| message.trust.as_ref().is_some_and(|trust| trust.missing_key);
+        if let Some(message) = self.message.as_mut().filter(closed) {
+            message.body = Body::Preparing;
+            message.trust = None;
+            self.markdown = None;
+            self.plain_text = None;
+            self.drop_page(cx);
+            self.scroll = ScrollHandle::new();
+            self.update_body(cx);
+        }
     }
 
     /// Whether the shown message's body is still on its way.
@@ -1889,8 +1932,39 @@ impl Reader {
         .detach();
     }
 
-    fn render_header(&self, message: &OpenMessage, cx: &Context<Self>) -> impl IntoElement {
+    fn photo_of(&self, message: Listed, address: &str, cx: &mut App) -> Option<SenderPhoto> {
+        self.photos.as_ref()?(message, address, cx)
+    }
+
+    /// The sender's avatar, which opens the card about them.
+    fn render_avatar(&self, message: &OpenMessage, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let reader = cx.weak_entity();
+        let listed = (message.key.mailbox, message.message);
+        let address = message.sender_email.clone().unwrap_or_default();
+        SenderCard {
+            name: message.sender.clone(),
+            photo: self.photo_of(listed, &address, cx).filter(|_| !message.junk),
+            address,
+        }
+        .avatar(
+            self.about_sender,
+            move |open, cx| {
+                reader
+                    .update(cx, |reader, cx| {
+                        reader.about_sender = open;
+                        cx.notify();
+                    })
+                    .ok();
+            },
+            cx,
+        )
+    }
+
+    fn render_header(&self, message: &OpenMessage, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let avatar = (!self.preview).then(|| self.render_avatar(message, cx));
+        let earlier = self.render_collapsed(message, true, cx);
         let space = cx.theme().spacing_tokens();
+        let account = message.key.account;
         let star = self.flagged.map(|flagged| {
             let (icon, label) = match flagged {
                 true => (IconName::StarFill, "Unflag"),
@@ -1917,11 +1991,19 @@ impl Reader {
         .address(message.sender_email.clone().unwrap_or_default())
         .recipients(message.recipients.clone())
         .on_review_key(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::ReviewKey)))
+        .on_get_key(
+            match self.asking_homebase {
+                true => text!("homebase.getting_key"),
+                false => text!("homebase.get_key"),
+            },
+            cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::GetKey(account))),
+        )
         .when(!message.folder.is_empty(), |header| {
             header.folder(message.folder.clone())
         })
         .when_some(star, ReaderHeader::controls)
-        .when_some(self.render_collapsed(message, true, cx), ReaderHeader::earlier)
+        .when_some(avatar, ReaderHeader::avatar)
+        .when_some(earlier, ReaderHeader::earlier)
         .when_some(message.trust.clone(), ReaderHeader::trust)
         .when(message.unsubscribe.is_some(), |header| {
             header.on_unsubscribe(cx.listener(|this, _, _, cx| this.unsubscribe(cx)))
@@ -2135,7 +2217,12 @@ impl Reader {
 
     /// The thread's other messages before the shown one (`older`) or after it, folded to a line
     /// each that opens it; the middle of a long thread is one line that lists it.
-    fn render_collapsed(&self, message: &OpenMessage, older: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_collapsed(
+        &self,
+        message: &OpenMessage,
+        older: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let at = message
             .thread
             .iter()
@@ -2152,27 +2239,31 @@ impl Reader {
             true => 0..0,
             false => folded_away(message.thread.len(), &side),
         };
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let line = || div().mx(space.md).border_b_1().border_color(theme.border);
-        let rows = side
+        let (inset, edge) = (cx.theme().spacing_tokens().md, cx.theme().border);
+        let line = || div().mx(inset).border_b_1().border_color(edge);
+        let rows: Vec<_> = side
             .filter(|at| *at == hidden.start || !hidden.contains(at))
             .map(|at| {
                 let row = match hidden.contains(&at) {
                     true => self.render_more(hidden.len(), cx).into_any_element(),
-                    false => render_fold(&message.thread[at], cx).into_any_element(),
+                    false => {
+                        let entry = &message.thread[at];
+                        let photo = self.photo_of((entry.mailbox, entry.message), &entry.address, cx);
+                        render_fold(entry, photo, cx).into_any_element()
+                    }
                 };
                 v_flex()
                     .flex_shrink_0()
                     .when(!older, |stack| stack.child(line()))
                     .child(row)
                     .when(older, |stack| stack.child(line()))
-            });
+            })
+            .collect();
         Some(
             div()
                 .relative()
                 .flex_shrink_0()
-                .mx(-space.md)
+                .mx(-inset)
                 .child(
                     v_flex()
                         .id(id)
@@ -2937,7 +3028,7 @@ fn folded_away(len: usize, side: &Range<usize>) -> Range<usize> {
 }
 
 /// A folded message of the thread: who wrote it, how it starts and when. A click opens it.
-fn render_fold(entry: &ThreadEntry, cx: &Context<Reader>) -> impl IntoElement {
+fn render_fold(entry: &ThreadEntry, photo: Option<SenderPhoto>, cx: &Context<Reader>) -> impl IntoElement {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
     let id = entry.message;
@@ -2952,7 +3043,7 @@ fn render_fold(entry: &ThreadEntry, cx: &Context<Reader>) -> impl IntoElement {
             h_flex()
                 .w_full()
                 .gap(space.lg)
-                .child(Avatar::new(&entry.sender, &entry.address))
+                .child(Avatar::new(&entry.sender, &entry.address).photo(photo.map(|found| found.photo)))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -3237,6 +3328,7 @@ pub(crate) mod tests {
     fn entry(uid: u32, unread: bool) -> ThreadEntry {
         ThreadEntry {
             message: MessageId(uid.into()),
+            mailbox: MailboxId(1),
             sender: "Ada Lovelace".into(),
             address: "ada@example.org".into(),
             snippet: "Noon at the usual place?".into(),
@@ -3374,7 +3466,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn message(uid: u32, body: Body) -> OpenMessage {
+    pub(crate) fn message(uid: u32, body: Body) -> OpenMessage {
         OpenMessage {
             key: key(uid),
             message: MessageId(uid.into()),
@@ -3462,7 +3554,10 @@ pub(crate) mod tests {
         (url, requests)
     }
 
-    async fn open_reader(cx: &mut TestAppContext, message: OpenMessage) -> (AnyWindowHandle, Entity<Reader>) {
+    pub(crate) async fn open_reader(
+        cx: &mut TestAppContext,
+        message: OpenMessage,
+    ) -> (AnyWindowHandle, Entity<Reader>) {
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|cx| {
@@ -4499,6 +4594,27 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_text_body_read_again_with_its_key_replaces_the_ciphertext(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let mut closed = message(1, Body::text("-----BEGIN PGP MESSAGE-----"));
+        closed.trust = Some(Trust {
+            missing_key: true,
+            ..Trust::default()
+        });
+        reader.update(cx, |reader, cx| {
+            reader.show(closed, cx);
+            reader.read_again(cx);
+            reader.show(message(1, Body::Preparing), cx);
+            reader.set_body(key(1), MessageId(1), Body::text("Noon?").into(), cx);
+        });
+        let shown = reader.read_with(cx, |reader, _| {
+            let plain_text = reader.plain_text.as_ref();
+            plain_text.map(|plain_text| plain_text.text.to_string())
+        });
+        assert_eq!(shown.as_deref(), Some("Noon?"));
+    }
+
+    #[gpui_kit::test]
     async fn retry_asks_for_the_shown_message_again(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (window, reader) = open_reader(cx, message(3, Body::Failed("timed out".into()))).await;
@@ -4799,7 +4915,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    pub(crate) fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
         for _ in 0..4 {
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| window.render_frame(cx))

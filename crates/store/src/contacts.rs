@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, MailboxRole, holds_junk, is_automated};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use crate::messages::{FIRST_COPY, PURPOSE, decode_addresses, parse_role, unix_seconds};
@@ -313,8 +313,8 @@ fn distinct<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Vec<&'a Add
         .collect()
 }
 
-fn is_own_address(tx: &Transaction, email: &str) -> Result<bool> {
-    Ok(tx
+pub(crate) fn is_own_address(conn: &Connection, email: &str) -> Result<bool> {
+    Ok(conn
         .prepare_cached("SELECT EXISTS (SELECT 1 FROM identities WHERE lower(email) = ?1)")?
         .query_row([email], |row| row.get(0))?)
 }

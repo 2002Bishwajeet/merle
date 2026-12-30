@@ -11,7 +11,7 @@ use engine::{
     MailboxRole, MessageId, Settings, StoreMode, TabRefused, TabRule, Uid, file_lacking, header_fields,
     replay, sync_account,
 };
-use mail_store::{Error, Store, StoredMessage};
+use mail_store::{Error, Store, StoredMessage, TakenBy};
 
 const ACCOUNT: AccountId = AccountId(1);
 
@@ -779,12 +779,82 @@ async fn a_deleted_tab_gives_its_mail_back_and_forgets_its_rules_and_lessons() {
     }
 }
 
+#[tokio::test]
+async fn a_deleted_tab_comes_back_with_its_rules_its_mail_and_what_was_moved_there() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let rules = [TabRule::List("users@lists.example".into()), subject("rehearsal")];
+    let choir = tab(store, "Choir", &rules);
+    store.move_tab(choir, 2).unwrap();
+    store
+        .change_settings(|settings| settings.categories.learn(choir, false))
+        .unwrap();
+    store.always_file("theo@example.org", Some(choir)).unwrap();
+    for (id, sender, headers) in [
+        ("a", "ann@lists.example", LIST),
+        ("b", "theo@example.org", ""),
+        ("c", "news@shop.example", CAMPAIGN),
+        ("d", "news@shop.example", CAMPAIGN),
+    ] {
+        arrives(&server, store, &raw(id, sender, headers, "Sale")).await;
+    }
+    let all: Vec<_> = messages(store).iter().map(|message| message.id).collect();
+    store.move_to_category(&all[3..], choir).unwrap();
+    let before = (store.settings().unwrap().categories, categories(store));
+
+    let deleted = store.delete_tab(choir).unwrap();
+    file(&server, store).await;
+    let without = categories(store);
+    store.move_to_category(&all[4..], Category::Social).unwrap();
+    arrives(&server, store, &raw("rehearsal", "zoe@example.org", "", "Hi")).await;
+    store.restore_tab(&deleted).unwrap();
+    let restored = (store.settings().unwrap().categories, categories(store));
+    file(&server, store).await;
+    let after = categories(store);
+
+    assert_eq!(before.1[1..], [choir; 4]);
+    assert!(!without.contains(&choir));
+    assert_eq!(restored.0, before.0);
+    assert_eq!(
+        restored.1[1..4],
+        [choir; 3],
+        "at once, and not only once it is filed again"
+    );
+    assert_eq!(after[1..], [choir, choir, choir, Category::Social, choir]);
+    assert_eq!(store.tab_rules(choir).unwrap(), rules);
+    assert_eq!(store.always_file("theo@example.org", None).unwrap(), Some(choir));
+}
+
+#[tokio::test]
+async fn a_deleted_tab_does_not_come_back_once_its_name_is_taken() {
+    let mut store = open().store;
+    let choir = store.add_tab("Choir").unwrap();
+    let deleted = store.delete_tab(choir).unwrap();
+    let other = store.add_tab("choir").unwrap();
+    let refused = store.restore_tab(&deleted).unwrap_err();
+    assert_eq!(refused, Error::Tab(TabRefused::NameUsed("choir".into())));
+    assert_eq!(store.settings().unwrap().categories.shown()[1], other);
+}
+
+#[test]
+fn a_tab_named_tab_is_deleted_and_comes_back() {
+    let mut store = open().store;
+    let tab = store.add_tab("Tab").unwrap();
+    store.change_settings(|_| {}).unwrap();
+    let before = store.settings().unwrap().categories;
+    let deleted = store.delete_tab(tab).unwrap();
+    let without = store.settings().unwrap().categories;
+    store.restore_tab(&deleted).unwrap();
+    assert!(!without.shown().contains(&tab));
+    assert_eq!(store.settings().unwrap().categories, before);
+}
+
 #[test]
 fn a_built_in_tab_is_not_deleted_and_primary_stays_first() {
     let mut store = open().store;
     let choir = store.add_tab("Choir").unwrap();
     let refused = [
-        store.delete_tab(Category::Forums),
+        store.delete_tab(Category::Forums).map(drop),
         store.set_tab_rules(Category::Forums, &[subject("hi")]),
         store.move_tab(Category::Primary, 2),
         store.move_tab(choir, 0),
@@ -894,6 +964,178 @@ async fn the_rule_that_caught_a_message_can_be_asked_for() {
             None
         ]
     );
+}
+
+/// What `tab` with `rules` would list of the Inbox: each thread's subject, and what took it.
+fn previewed(store: &Store, tab: Category, rules: &[TabRule]) -> Vec<(String, Option<TakenBy>)> {
+    let inbox = mailbox(store, "INBOX").0;
+    let preview = store.preview_tab(tab, rules, &[inbox], || true).unwrap().unwrap();
+    let listed = preview.threads.iter().map(|(thread, _)| {
+        let row = store.thread_rows(thread.0, &[thread.1]).unwrap().remove(0);
+        (row.subject.unwrap(), preview.caught.get(thread).cloned())
+    });
+    listed.collect()
+}
+
+#[tokio::test]
+async fn a_tab_lists_what_its_rules_would_take_and_the_rule_that_caught_it() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    for (id, sender, headers) in [
+        ("rehearsal", "zoe@example.org", ""),
+        ("list", "ann@lists.example", LIST),
+        ("domain", "ann@mail.choir.example", ""),
+        ("other", "no-reply@bank.example", ""),
+        ("rehearsal away", "zoe@example.org", ""),
+        ("moved here", "no-reply@bank.example", ""),
+    ] {
+        arrives(&server, store, &raw(id, sender, headers, "Hi")).await;
+    }
+    let choir = tab(store, "Choir", &[subject("other")]);
+    file(&server, store).await;
+    let all: Vec<_> = messages(store).iter().map(|message| message.id).collect();
+    store.move_to_category(&all[5..6], Category::Social).unwrap();
+    store.move_to_category(&all[6..], choir).unwrap();
+
+    let list = TabRule::List("users@lists.example".into());
+    let rules = [from("@Choir.example"), subject("Rehearsal"), list, from(" ")];
+    let caught = |rule| {
+        Some(TakenBy {
+            tab: choir,
+            rule: Some(rule),
+        })
+    };
+    let filed = store.filed_counts(&[mailbox(store, "INBOX").0]).unwrap();
+
+    assert_eq!(
+        previewed(store, choir, &rules),
+        [
+            ("Hello moved here".to_owned(), None),
+            ("Hello domain".to_owned(), caught(from("choir.example"))),
+            (
+                "Hello list".to_owned(),
+                caught(TabRule::List("users@lists.example".into()))
+            ),
+            ("Hello rehearsal".to_owned(), caught(subject("Rehearsal"))),
+        ]
+    );
+    assert_eq!(store.tab_rules(choir).unwrap(), [subject("other")]);
+    assert_eq!((filed[&choir], filed[&Category::Social]), (2, 1));
+    let stopped = store.preview_tab(choir, &rules, &[mailbox(store, "INBOX").0], || false);
+    assert_eq!(stopped.unwrap(), None);
+}
+
+#[tokio::test]
+async fn what_an_upper_tab_takes_first_is_listed_with_that_tabs_rule() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    for (id, sender, headers) in [
+        ("rehearsal", "zoe@example.org", ""),
+        ("rehearsal bus", "zoe@example.org", ""),
+        ("rehearsal list", "ann@lists.example", LIST),
+    ] {
+        arrives(&server, store, &raw(id, sender, headers, "Hi")).await;
+    }
+    let choir = tab(store, "Choir", &[]);
+    tab(store, "Bus", &[subject("bus")]);
+    let bus = store.settings().unwrap().categories.tabs[1].category;
+    store.move_tab(choir, 6).unwrap();
+    let rules = [subject("rehearsal")];
+    let took = |tab, rule| Some(TakenBy { tab, rule });
+    assert_eq!(
+        previewed(store, choir, &rules),
+        [
+            ("Hello rehearsal list".to_owned(), took(Category::Forums, None)),
+            ("Hello rehearsal bus".to_owned(), took(bus, Some(subject("bus")))),
+            (
+                "Hello rehearsal".to_owned(),
+                took(choir, Some(subject("rehearsal")))
+            ),
+        ]
+    );
+}
+
+/// The body of an order goes by its markup, which only Updates looks at.
+#[tokio::test]
+async fn an_order_goes_to_updates_when_that_stands_above_the_previewed_tab() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let order = "<script type=\"application/ld+json\">{\"@type\":\"Order\"}</script>";
+    arrives(&server, store, &raw("lunch", "zoe@example.org", "", "Hi")).await;
+    let html = "Content-Type: text/html\r\n";
+    arrives(&server, store, &raw("shoes", "zoe@shop.example", html, order)).await;
+    let choir = store.add_tab("Choir").unwrap();
+    let rules = [subject("hello")];
+    let taken_by = |store: &Store| {
+        let listed = previewed(store, choir, &rules).into_iter();
+        listed
+            .map(|(_, taken)| taken.map(|taken| taken.tab))
+            .collect::<Vec<_>>()
+    };
+    let above = taken_by(store);
+    store.move_tab(choir, 5).unwrap();
+    let loaded = mail_store::bodies_loaded();
+    let below = taken_by(store);
+    let loaded = mail_store::bodies_loaded() - loaded;
+    assert_eq!(above, [Some(choir); 3]);
+    assert_eq!(below, [Some(Category::Updates), Some(choir), Some(choir)]);
+    assert_eq!(loaded, 1, "only what is filed under Updates may be an order");
+}
+
+/// An Inbox of 20,000 messages with bodies, and a tab. 400 have "rehearsal" in the subject, 4,800 "at".
+fn large_inbox() -> (common::Fixture, Category) {
+    let mut fixture = open();
+    let mail: Vec<_> = (1..=20_000)
+        .map(|n| match n % 50 {
+            0 => common::message(n, "Rehearsal tonight"),
+            _ if n % 4 == 0 => common::message(n, "Lunch at noon"),
+            _ => common::message(n, "Lunch tomorrow"),
+        })
+        .collect();
+    fixture.store.add_messages(fixture.inbox, &mail).unwrap();
+    let first = messages(&fixture.store)[0].id;
+    fixture
+        .store
+        .save_body(first, &raw("a", "bob@example.com", "", &"word ".repeat(2000)))
+        .unwrap();
+    database(&fixture)
+        .execute_batch(
+            "INSERT INTO bodies (message_id, raw, complete)
+                 SELECT m.id, b.raw, 1 FROM messages m JOIN bodies b WHERE m.id != b.message_id;
+             UPDATE messages SET body_fetched = 1, header_marks = 0, list_id = '', category_due = 0;",
+        )
+        .unwrap();
+    let choir = fixture.store.add_tab("Choir").unwrap();
+    (fixture, choir)
+}
+
+#[test]
+fn perf_a_tab_over_20000_messages_is_previewed_in_under_300_ms() {
+    let (fixture, choir) = large_inbox();
+    let rules = [subject("rehearsal"), from("choir.example")];
+    let preview = || {
+        let store = &fixture.store;
+        store
+            .preview_tab(choir, &rules, &[fixture.inbox], || true)
+            .unwrap()
+    };
+    assert_eq!(preview().unwrap().threads.len(), 400);
+    median_under("preview", Duration::from_millis(300), preview);
+}
+
+#[test]
+fn perf_the_last_tab_with_a_broad_rule_is_previewed_in_under_300_ms() {
+    let (mut fixture, choir) = large_inbox();
+    fixture.store.move_tab(choir, 5).unwrap();
+    let rules = [subject("at")];
+    let preview = || {
+        let store = &fixture.store;
+        store
+            .preview_tab(choir, &rules, &[fixture.inbox], || true)
+            .unwrap()
+    };
+    assert_eq!(preview().unwrap().threads.len(), 4_800);
+    median_under("preview", Duration::from_millis(300), preview);
 }
 
 /// A mail of a kind no rule knows: of [`OFFER`] or of [`THREAD`].

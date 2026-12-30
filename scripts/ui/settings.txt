@@ -2,7 +2,7 @@
 # through each area in the sheet, the sidebar listing the areas (screenshots are named
 # settings-<step>-<area>-<appearance>.png). Open the account, whose last button is Remove. Pick
 # compact rows and a green accent, see "Saved", and see the list change once back in the mail;
-# open a category in Inbox, then another, which closes it, and pick the size that waits (#671);
+# look at the tabs in Inbox, choose whose photos show (#700) and pick the size that waits (#671);
 # write new messages in plain text and switch back (#56); generate a key, find a contact's key
 # online and accept it, and open the import form; turn agents on, look at what they may see and at the question before they see an account (#744);
 # look at About before and after a check for updates, copy the details for a report and scroll to the
@@ -43,17 +43,22 @@ key ctrl-,
 click settings/Inbox
 expect-label settings-title Inbox
 screenshot settings-03b-inbox-dark.png
-click category-row-updates
-expect category-name-updates
-click category-row-forums
-expect-gone category-name-updates
-expect category-name-forums
-screenshot settings-03c-inbox-open-dark.png
 appearance light
-screenshot settings-03c-inbox-open-light.png
-click category-row-forums
-expect-gone category-name-forums
-scroll settings-view/Inbox 900
+screenshot settings-03b-inbox-light.png
+# Whose photos show (#700): the rows beside the choice follow it, and nobody is asked.
+scroll settings-view/Inbox 300
+wait 300
+expect-label sender-photos-keys_only Only from their keys. Nobody is asked. This is how Merle comes.
+expect photo-samples
+click sender-photos-written_to
+wait 300
+screenshot settings-03c-photos-light.png
+appearance dark
+screenshot settings-03c-photos-dark.png
+appearance light
+click sender-photos-keys_only
+wait 300
+scroll settings-view/Inbox 1200
 wait 300
 click max-body
 wait 300
@@ -61,7 +66,7 @@ screenshot settings-03d-inbox-menu-light.png
 click max-body-10485760
 wait 400
 screenshot settings-03e-inbox-junk-light.png
-scroll settings-view/Inbox -900
+scroll settings-view/Inbox -1500
 wait 300
 expect settings-saved
 screenshot settings-03b-inbox-light.png
@@ -231,6 +236,17 @@ click settings/Inbox
 screenshot settings-900x700-inbox-light.png
 appearance dark
 screenshot settings-900x700-inbox-dark.png
+scroll settings-view/Inbox 400
+wait 300
+# A choice saved draws the window in the appearance saved.
+click sender-photos-everyone
+wait 300
+appearance light
+screenshot settings-900x700-photos-light.png
+appearance dark
+screenshot settings-900x700-photos-dark.png
+click sender-photos-keys_only
+appearance dark
 click settings/Notifications
 screenshot settings-900x700-notifications-dark.png
 appearance light

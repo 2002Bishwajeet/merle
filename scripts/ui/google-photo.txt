@@ -8,7 +8,7 @@ google none
 wait-idle
 click account
 wait 300
-click account-photo
+click account-add-photo
 wait 500
 expect-label photo-google Use my Google photo
 appearance light

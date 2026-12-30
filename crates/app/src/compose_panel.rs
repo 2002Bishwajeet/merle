@@ -602,6 +602,10 @@ mod tests {
             window.dispatch_action(Box::new(crate::inbox::AddAccount), cx);
         });
         write_on(cx, "account-page", "two ");
+        opened.act(cx, |window, cx| {
+            opened.inbox.update(cx, |inbox, cx| inbox.edit_tabs(window, cx));
+        });
+        write_on(cx, "tab-editor", "three ");
         let send = opened.act(cx, |window, cx| {
             opened.inbox.update(cx, |inbox, cx| {
                 inbox.focus_main(window, cx);
@@ -614,8 +618,8 @@ mod tests {
             })
         });
         opened.press(cx, &["escape", "escape"]);
-        write_on(cx, "approve-agent-send", "three");
-        assert_eq!(opened.text(cx).as_deref(), Some("one two three"));
+        write_on(cx, "approve-agent-send", "four");
+        assert_eq!(opened.text(cx).as_deref(), Some("one two three four"));
 
         // At 1000 px the panel lies over part of the card, whose email must be seen whole.
         let approvable = |cx: &mut TestAppContext| {
