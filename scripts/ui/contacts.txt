@@ -1,8 +1,8 @@
 # The address book (#162) on a demo account, which never syncs. It is empty at first; a sender is added from
 # their letter, a file of contacts comes in, and each is listed by name with the state of the key Merle keeps
 # for them. The search finds one by their organisation. A contact is written, corrected when an address isn't
-# one, and saved; one is deleted only after a question. Settings > Accounts offers to sync them. Light and
-# dark, in two panes and in one.
+# one, and saved; one is deleted only after a question. Write opens a message to one. Settings > Accounts
+# offers to sync them. Light and dark, in two panes and in one.
 seed 30
 wait-idle
 appearance light
@@ -44,6 +44,15 @@ expect-label contacts-status 10 people
 screenshot contacts-04-contact-light.png
 appearance dark
 screenshot contacts-04-contact-dark.png
+click write-ines@example.org
+wait 1000
+expect compose-panel
+screenshot contacts-04b-write-dark.png
+click compose-close
+wait-idle
+expect-gone compose-panel
+click open-contacts
+wait-idle
 click new-contact
 wait-idle
 type Nora Lindqvist
