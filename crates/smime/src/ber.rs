@@ -13,6 +13,8 @@ const CONSTRUCTED: u8 = 0x20;
 /// `[0] IMPLICIT` of a primitive, and of a constructed value.
 const CONTEXT_0: u8 = 0x80;
 const CONTEXT_0_CONSTRUCTED: u8 = 0xa0;
+/// What every content type of RFC 5652 and S/MIME starts with.
+const PKCS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01];
 /// Deeper nesting than any CMS object has, so hostile input can't exhaust the stack.
 const MAX_DEPTH: usize = 64;
 /// More values than any CMS object has outside the chunks of its octet strings, which are joined
@@ -156,9 +158,12 @@ fn chunks(input: &mut &[u8], length: Option<usize>, depth: usize, octets: &mut V
 }
 
 /// Whether the values read so far are the type and the algorithm of an `EncryptedContentInfo`
-/// (RFC 5652 §6.1), which the `[0] IMPLICIT OCTET STRING` of the content follows.
+/// (RFC 5652 §6.1), which the `[0] IMPLICIT OCTET STRING` of the content follows. After a type
+/// that isn't CMS's, a `[0]` may hold octet strings in DER too.
 fn encrypted_content_next(children: &[Tlv<'_>]) -> bool {
-    matches!(children, [kind, algorithm] if kind.tag == [OID] && algorithm.tag == [SEQUENCE])
+    matches!(children, [kind, algorithm] if kind.tag == [OID]
+        && matches!(&kind.content, Content::Primitive(oid) if oid.starts_with(PKCS))
+        && algorithm.tag == [SEQUENCE])
 }
 
 /// The content of an `EncryptedContentInfo`, which BER may send cut into chunks, joined; a value
@@ -213,21 +218,29 @@ fn write(tlv: &Tlv<'_>, out: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
+    /// `id-data` (RFC 5652 §4), the content type of what S/MIME encrypts.
+    const ID_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
+
     /// `der` as BER the way NSS streams it: every constructed value of indefinite length, and
-    /// octet strings, explicit or implicit, cut into chunks of 3 bytes.
+    /// octet strings, explicit or the implicit one of an `EncryptedContentInfo`, cut into chunks
+    /// of 3 bytes.
     fn streamed(der: &[u8]) -> Vec<u8> {
         let mut rest = der;
         let tlv = read(&mut rest, 0, &mut 0).unwrap();
         let mut out = Vec::new();
-        stream(&tlv, &mut out);
+        stream(&tlv, false, &mut out);
         out
     }
 
-    fn stream(tlv: &Tlv<'_>, out: &mut Vec<u8>) {
+    fn stream(tlv: &Tlv<'_>, encrypted_content: bool, out: &mut Vec<u8>) {
         match &tlv.content {
-            Content::Primitive(content) if tlv.tag == [OCTET_STRING] || tlv.tag == [CONTEXT_0] => {
+            Content::Primitive(content)
+                if tlv.tag == [OCTET_STRING] || encrypted_content && tlv.tag == [CONTEXT_0] =>
+            {
                 out.extend_from_slice(&[tlv.tag[0] | CONSTRUCTED, 0x80]);
                 for chunk in content.chunks(3) {
                     out.push(OCTET_STRING);
@@ -240,17 +253,129 @@ mod tests {
             Content::Constructed(children) => {
                 out.extend_from_slice(tlv.tag);
                 out.push(0x80);
-                children.iter().for_each(|child| stream(child, out));
+                for (at, child) in children.iter().enumerate() {
+                    let encrypted_content = tlv.tag == [SEQUENCE] && encrypted_content_next(&children[..at]);
+                    stream(child, encrypted_content, out);
+                }
                 out.extend_from_slice(&[0, 0]);
             }
         }
     }
 
+    fn value(tag: &[u8], content: &[u8]) -> Vec<u8> {
+        [tag, &length_octets(content.len()), content].concat()
+    }
+
+    /// A DER value with others inside it, among them the content of an `EncryptedContentInfo` and
+    /// its lookalike of another type, whose third value is explicitly tagged octet strings.
+    fn der_tree() -> impl Strategy<Value = Vec<u8>> {
+        const PRIMITIVE: &[&[u8]] = &[
+            &[0x02],
+            &[OCTET_STRING],
+            &[OID],
+            &[0x0c],
+            &[CONTEXT_0],
+            &[0x81],
+            &[0x5f, 0x21],
+            &[0x9f, 0x81, 0x01],
+        ];
+        const NESTING: &[&[u8]] = &[
+            &[SEQUENCE],
+            &[0x31],
+            &[CONTEXT_0_CONSTRUCTED],
+            &[0xa1],
+            &[0x7f, 0x21],
+            &[0xbf, 0x81, 0x01],
+        ];
+        let content = || prop::collection::vec(any::<u8>(), 0..300);
+        let leaf =
+            (prop::sample::select(PRIMITIVE), content()).prop_map(|(tag, content)| value(tag, &content));
+        leaf.prop_recursive(8, 64, 4, move |inner| {
+            let inside = || prop::collection::vec(inner.clone(), 0..4).prop_map(|values| values.concat());
+            let encrypted = (inside(), content(), inside()).prop_map(|(algorithm, content, after)| {
+                let info = [
+                    value(&[OID], ID_DATA),
+                    value(&[SEQUENCE], &algorithm),
+                    value(&[CONTEXT_0], &content),
+                ];
+                value(&[SEQUENCE], &[info.concat(), after].concat())
+            });
+            let octets = content().prop_map(|octets| value(&[OCTET_STRING], &octets));
+            let lookalike = (inside(), prop::collection::vec(octets, 0..3)).prop_map(|(second, octets)| {
+                let third = value(&[CONTEXT_0_CONSTRUCTED], &octets.concat());
+                value(
+                    &[SEQUENCE],
+                    &[value(&[OID], &[0x2a]), value(&[SEQUENCE], &second), third].concat(),
+                )
+            });
+            prop_oneof![
+                3 => (prop::sample::select(NESTING), inside()).prop_map(|(tag, inside)| value(tag, &inside)),
+                1 => encrypted,
+                1 => lookalike,
+            ]
+        })
+    }
+
+    /// Bytes up to 64 KiB, and repeated pieces of BER, which get further than those.
+    fn hostile() -> impl Strategy<Value = Vec<u8>> {
+        const PIECES: &[&[u8]] = &[
+            &[SEQUENCE, 0x80],
+            &[SEQUENCE, 0x03],
+            &[CONTEXT_0_CONSTRUCTED, 0x80],
+            &[OCTET_STRING_CONSTRUCTED, 0x80],
+            &[OCTET_STRING_CONSTRUCTED, 0x05],
+            &[OCTET_STRING, 0x01, 0x07],
+            &[
+                OID, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, SEQUENCE, 0x00,
+            ],
+            &[0x00, 0x00],
+            &[0xbf, 0xff],
+            &[OCTET_STRING, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[SEQUENCE, 0x89, 0x01, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[SEQUENCE, 0xff],
+        ];
+        let piece = prop_oneof![
+            4 => prop::sample::select(PIECES).prop_map(<[u8]>::to_vec),
+            1 => (prop::sample::select(PIECES), 1..8192usize).prop_map(|(piece, times)| piece.repeat(times)),
+            1 => prop::collection::vec(any::<u8>(), 0..16),
+        ];
+        let pieces = prop::collection::vec(piece, 0..64).prop_map(|pieces| {
+            let mut ber = pieces.concat();
+            ber.truncate(64 * 1024);
+            ber
+        });
+        prop_oneof![
+            8 => pieces,
+            1 => prop::collection::vec(any::<u8>(), 0..=64 * 1024),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn prop_to_der_never_panics(ber in hostile()) {
+            to_der(&ber).ok();
+        }
+
+        #[test]
+        fn prop_der_comes_back_unchanged(der in der_tree()) {
+            prop_assert_eq!(to_der(&der).unwrap(), der);
+        }
+
+        #[test]
+        fn prop_a_streamed_tree_becomes_its_der(der in der_tree()) {
+            prop_assert_eq!(to_der(&streamed(&der)).unwrap(), der);
+        }
+    }
+
     #[test]
     fn indefinite_lengths_and_chunked_strings_become_der() {
-        let der = [
-            0x30, 0x0b, 0x06, 0x01, 0x2a, 0x30, 0x00, 0x80, 0x04, 0x01, 0x02, 0x03, 0x04,
-        ];
+        let info = [
+            &value(&[OID], ID_DATA)[..],
+            &[0x30, 0x00],
+            &[0x80, 0x04, 1, 2, 3, 4],
+        ]
+        .concat();
+        let der = value(&[SEQUENCE], &info);
         assert_eq!(to_der(&streamed(&der)).unwrap(), der);
     }
 
