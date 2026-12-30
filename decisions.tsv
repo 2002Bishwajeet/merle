@@ -2,3 +2,4 @@ ts	phase	decision	why	evidence	result
 2026-12-31T01:22:57+05:30	start	new branch from origin/main	no earlier branch or trail	d90c8ce7	-
 2026-12-31T01:22:57+05:30	diagnose	no code change	the test already turns find_keys off, so no lookup thread wakes the test executor; landed after the quarantined sha	0d2b1072, crates/app/src/mail.rs:861	20 runs left to CI (verify.sh)
 2026-12-31T02:37:12+05:30	fix	no code change; released the quarantine	the only listed check passed: 20 of 20 runs on CI, no gate failure or blocker; the issue names flaky.sh --release once repaired	CI run 52827809172, .harness/gate.json	released
+2026-12-31T02:43:16+05:30	start	picked up after the release; merged main, no commits of our own	branch had no diff; compose.rs test unchanged and no quarantine row for it	ca884a9a, .harness/flaky.tsv in main checkout	already repaired by 0d2b1072
