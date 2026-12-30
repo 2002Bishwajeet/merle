@@ -42,6 +42,19 @@ expect-translated
 screenshot language-01c-palette-light.png
 key escape
 wait 300
+# The card about a sender.
+deliver people
+wait-idle
+key k
+key k
+wait-idle
+click reader-avatar
+wait 300
+expect sender-photo-source
+expect-translated
+screenshot language-01d-sender-light.png
+key escape
+wait 300
 appearance dark
 click open-settings
 click settings/Appearance
@@ -69,6 +82,11 @@ click settings/Inbox
 wait 300
 expect-translated
 screenshot language-05-inbox-light.png
+scroll settings-view/Inbox 300
+wait 300
+expect photo-samples
+expect-translated
+screenshot language-05a-photos-light.png
 scroll settings-view/Inbox 2000
 wait 300
 expect-translated

@@ -2,9 +2,9 @@
 # room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
 # before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
 # before printing, an empty folder, each area of Settings, the editor of the tabs, an account being edited and
-# added, by a Homebase too, an email an agent asks to send, mail to a missing key, an invitation, the strips
-# about an account's trouble and a first sync, and an import. The first launch is in language-onboarding.txt and
-# fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
+# added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card about a sender,
+# an invitation, the strips about an account's trouble and a first sync, and an import. The first launch is in
+# language-onboarding.txt and fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
 # what a unit test plays this file for; look at the pictures for one that is cut off.
 seed 30
 own-key backed-up
@@ -147,6 +147,14 @@ click settings/Inbox
 wait 300
 expect-translated
 screenshot language-900x700-17-inbox-light.png
+# Whose photos show in place of their letters (#700).
+scroll settings-view/Inbox 400
+wait 300
+expect photo-samples
+expect-translated
+screenshot language-900x700-17a-photos-light.png
+scroll settings-view/Inbox -400
+wait 300
 # The editor of the tabs: a built-in one, then a new one with a rule that takes nothing.
 click category-row-updates
 wait-idle
@@ -286,6 +294,35 @@ wait-idle
 expect get-key
 expect-translated
 screenshot language-900x700-30b-missing-key-light.png
+click back
+wait-idle
+# The card about a sender: with a photo from gravatar.com, and with one from their key.
+deliver people
+wait-idle
+key k
+key k
+key enter
+wait-idle
+expect avatar-photo
+click reader-avatar
+wait 300
+expect sender-photo-source
+expect-translated
+screenshot language-900x700-30c-sender-gravatar-light.png
+key escape
+wait 300
+click back
+wait-idle
+key k
+key enter
+wait-idle
+click reader-avatar
+wait 300
+expect sender-photo-source
+expect-translated
+screenshot language-900x700-30d-sender-key-light.png
+key escape
+wait 300
 click back
 wait-idle
 # An invitation, answered, then changed and cancelled by its organiser.

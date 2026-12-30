@@ -594,13 +594,19 @@ impl Inbox {
         list.update(cx, |list, cx| {
             list.delegate_mut().focus = Some(list.focus_handle(cx));
         });
-        let downloads = mail.downgrade();
+        let (downloads, photos) = (mail.downgrade(), mail.downgrade());
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
             reader.set_downloader(Rc::new(move |download, cx| {
                 downloads
                     .update(cx, |mail, cx| mail.download(download, cx))
                     .unwrap_or_else(|error| Task::ready(Err(error.to_string())))
+            }));
+            reader.set_photos(Rc::new(move |message, address, cx| {
+                photos
+                    .update(cx, |mail, cx| mail.sender_photo(message, address, cx))
+                    .ok()
+                    .flatten()
             }));
             reader
         });
@@ -1384,11 +1390,6 @@ impl Inbox {
                 let store = self.mail.read(cx).store();
                 store.loads_remote_content(email).unwrap_or(false)
             });
-        if let Some(email) = &sender_email {
-            self.mail.update(cx, |mail, cx| {
-                mail.sender_photo(shown.message, email, cx);
-            });
-        }
         let junk = self.looks_like_junk(key, cx);
         let mut message = OpenMessage {
             key,
@@ -1568,6 +1569,7 @@ impl Inbox {
                 let envelope = &message.envelope;
                 ThreadEntry {
                     message: message.id,
+                    mailbox: message.mailbox,
                     sender: labels::sender(envelope.from.first()).into(),
                     address: envelope
                         .from
@@ -2297,7 +2299,12 @@ impl Inbox {
             }
             &ReaderEvent::GetKey(account) => self.get_new_key(account, window, cx),
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
-            ReaderEvent::PicturesSetting => self.show_settings_at(Area::Inbox, window, cx),
+            ReaderEvent::PicturesSetting => {
+                self.show_settings(window, cx);
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |settings, cx| settings.show_pictures(window, cx));
+                }
+            }
         }
     }
 
@@ -3113,7 +3120,7 @@ impl Inbox {
         });
     }
 
-    fn check_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn check_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.list.update(cx, |list, cx| {
             list.delegate_mut().check_all();
             cx.notify();
@@ -6084,6 +6091,9 @@ impl Inbox {
         let outgoing = self.list.read(cx).delegate().outgoing;
         let (name, person) = thread_list::listed_under(&row, outgoing);
         let address = person.map_or_default(|person| person.email.clone());
+        let photo = self.mail.update(cx, |mail, cx| {
+            mail.sender_photo((row.mailbox, row.message), &address, cx)
+        });
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let unmark = Button::new("unmark")
@@ -6101,7 +6111,7 @@ impl Inbox {
                 .h(theme::marked_row_height())
                 .gap(space.md)
                 .text_role(TextRole::List)
-                .child(Avatar::new(&name, &address))
+                .child(Avatar::new(&name, &address).photo(photo.map(|found| found.photo)))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -11041,6 +11051,34 @@ pub(crate) mod tests {
             (Some(Area::Inbox), true),
             "the bar over the message leads to the setting"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_bar_over_a_message_leads_past_the_photos_of_senders_to_pictures_in_mail(
+        cx: &mut TestAppContext,
+    ) {
+        let (demo, [open]) = pictures_from(cx, ["ada@example.org"]).await;
+        cx.simulate_window_resize(demo.window, theme::window_size());
+        assert!(!loads_when_opened(&demo, cx, open));
+        let in_view = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(demo.window, |_, window, _| {
+                let view = window.find("settings-view/Inbox").bounds();
+                let setting = window.find("pictures-always").bounds();
+                setting.top() >= view.top() && setting.bottom() <= view.bottom()
+            })
+            .unwrap()
+        };
+        click(&demo, cx, "pictures-setting");
+        assert!(in_view(cx), "from the message");
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_settings_at(Area::Inbox, window, cx);
+        });
+        assert!(!in_view(cx), "the photos come first");
     }
 
     #[gpui_kit::test]
