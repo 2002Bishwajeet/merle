@@ -263,7 +263,8 @@ fn is_social(sender: &Address) -> bool {
     SOCIAL_DOMAINS.iter().any(|social| is_under(domain, social))
 }
 
-pub(crate) fn domain_of(email: &str) -> &str {
+/// What follows the last `@` of an address, all of it without one.
+pub fn domain_of(email: &str) -> &str {
     email.rsplit('@').next().unwrap_or_default()
 }
 

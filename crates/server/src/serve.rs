@@ -421,6 +421,7 @@ impl Server<'_> {
             | Report::Inbox(_)
             | Report::Filtered
             | Report::Skipped(_)
+            | Report::Checked(_)
             | Report::Delivering => {}
         }
     }

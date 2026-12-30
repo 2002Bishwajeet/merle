@@ -2,6 +2,9 @@
 //! a server the user trusts says of them, whom the user knows, and the tier that makes. Headers the sender
 //! wrote can only lower a tier.
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD as STANDARD;
+
 use crate::category::{domain_of, is_under};
 use crate::{Address, is_automated, is_valid_email};
 
@@ -335,19 +338,20 @@ pub struct Signature {
     length: Option<usize>,
     /// Whether spaces in the body count as one.
     relaxed: bool,
+    /// The signature itself, in base64, which tells it from another that claims the same key.
+    value: String,
 }
 
 impl Signature {
     fn parse(value: &str) -> Option<Self> {
-        let tag = |wanted: &str| {
+        let written = |wanted: &str| {
             value.split(';').find_map(|tag| {
                 let (name, value) = tag.split_once('=')?;
-                (name.trim() == wanted).then(|| {
-                    let value = value.chars().filter(|c| !c.is_whitespace());
-                    value.collect::<String>().to_lowercase()
-                })
+                (name.trim() == wanted)
+                    .then(|| value.chars().filter(|c| !c.is_whitespace()).collect::<String>())
             })
         };
+        let tag = |wanted: &str| written(wanted).map(|value| value.to_lowercase());
         Some(Self {
             domain: tag("d")?.trim_end_matches('.').to_owned(),
             selector: tag("s")?,
@@ -358,7 +362,13 @@ impl Signature {
                 None => None,
             },
             relaxed: tag("c").is_some_and(|c| c.ends_with("/relaxed")),
+            value: written("b")?,
         })
+    }
+
+    /// Whether this is the signature with the `bytes` that verified.
+    pub fn is(&self, bytes: &[u8]) -> bool {
+        STANDARD.decode(&self.value).is_ok_and(|value| value == bytes)
     }
 
     /// Whether nothing can have been added under `body`, `None` for one that isn't all here.
@@ -372,7 +382,9 @@ impl Signature {
     fn covers(&self, fields: &[(String, String)]) -> bool {
         let signed = |name: &str| self.headers.iter().filter(|header| *header == name).count();
         let there = |name: &str| count(fields, name);
-        there("from") == 1
+        // SHA-1 no longer proves anything (RFC 8301).
+        self.algorithm != "rsa-sha1"
+            && there("from") == 1
             && there("sender") <= 1
             && there("reply-to") <= 1
             && signed("from") > 1
@@ -409,21 +421,22 @@ fn count(fields: &[(String, String)], name: &str) -> usize {
         .count()
 }
 
-/// The first [`MAX_SIGNATURES`] DKIM signatures in the header `fields`; one that can't be read counts too.
-pub fn signatures(fields: &[(String, String)]) -> Vec<Signature> {
+/// The first `at_most` DKIM signatures in the header `fields`; one that can't be read counts too.
+fn signatures(fields: &[(String, String)], at_most: usize) -> Vec<Signature> {
     fields
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("DKIM-Signature"))
-        .take(MAX_SIGNATURES)
+        .take(at_most)
         .filter_map(|(_, value)| Signature::parse(value))
         .collect()
 }
 
-/// The signatures that could vouch for mail from `sender`: those of its own domain.
+/// The signatures that could vouch for mail from `sender`: those of its own domain among the first
+/// [`MAX_SIGNATURES`].
 pub fn aligned_signatures(fields: &[(String, String)], sender: &str) -> Vec<Signature> {
     let sender = sender.trim().to_lowercase();
     let from = domain_of(&sender);
-    let mut aligned = signatures(fields);
+    let mut aligned = signatures(fields, MAX_SIGNATURES);
     aligned.retain(|signature| is_aligned(from, &signature.domain));
     aligned.sort_by_key(|signature| signature.domain != from);
     aligned
@@ -458,20 +471,15 @@ pub fn judge(
 /// What a server the user trusts found, from its Authentication-Results.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerResults {
-    /// The domain and, if it says, the selector of each signature that verified.
-    good: Vec<(String, Option<String>)>,
+    /// The signatures that verified.
+    good: Vec<Signature>,
     /// The sender's domain asks for this mail to be rejected.
     pub rejected: bool,
 }
 
 impl ServerResults {
     pub fn verified(&self, signature: &Signature) -> bool {
-        self.good.iter().any(|(domain, selector)| {
-            *domain == signature.domain
-                && selector
-                    .as_ref()
-                    .is_none_or(|selector| *selector == signature.selector)
-        })
+        self.good.contains(signature)
     }
 }
 
@@ -500,8 +508,12 @@ pub fn server_results(fields: &[(String, String)], trusted: &[String]) -> Option
     let dkim = dkim.unwrap_or_default();
     let answered = dkim.iter().any(|method| method.result != "temperror");
     let good = dkim.iter().filter(|method| method.result == "pass");
+    let signed = signatures(fields, usize::MAX);
     (answered || rejected).then(|| ServerResults {
-        good: good.filter_map(MethodResult::signer).collect(),
+        good: good
+            .filter_map(|method| method.signature(&signed))
+            .cloned()
+            .collect(),
         rejected,
     })
 }
@@ -522,15 +534,20 @@ struct MethodResult {
 }
 
 impl MethodResult {
-    /// The domain and selector of the signature a DKIM result is about.
-    fn signer(&self) -> Option<(String, Option<String>)> {
+    /// The one among `signed` a DKIM result is about, unless it could be about another too: the sender may
+    /// add a signature that claims the key of a good one.
+    fn signature<'a>(&self, signed: &'a [Signature]) -> Option<&'a Signature> {
         let property = |wanted: &str| {
             let found = self.properties.iter().find(|(name, _)| name == wanted);
-            found.map(|(_, value)| value.trim_end_matches('.').to_owned())
+            found.map(|(_, value)| value.trim_end_matches(['.', '=', '_']))
         };
-        let domain = property("header.d")
-            .or_else(|| property("header.i").map(|identity| domain_of(&identity).to_owned()))?;
-        Some((domain, property("header.s")))
+        let domain = property("header.d").or_else(|| property("header.i").map(domain_of))?;
+        let mut meant = signed.iter().filter(|signature| {
+            signature.domain == domain
+                && property("header.s").is_none_or(|selector| signature.selector == selector)
+                && property("header.b").is_none_or(|value| signature.value.to_lowercase().starts_with(value))
+        });
+        meant.next().filter(|_| meant.next().is_none())
     }
 
     fn is_rejection(&self) -> bool {
@@ -645,7 +662,7 @@ mod tests {
     const SIGNED: &str = "from:from:subject:to:date:content-type";
 
     fn signature(tags: &str) -> String {
-        format!("DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; s=one; {tags}; b=AA==; bh=AA==\r\n")
+        format!("DKIM-Signature: v=1; {tags}; a=rsa-sha256; c=relaxed/relaxed; s=one; b=AA==; bh=AA==\r\n")
     }
 
     /// A message from Ada with `extra` fields above her own.
@@ -912,7 +929,7 @@ mod tests {
     #[test]
     fn authentication_results_count_only_from_a_trusted_server() {
         let ours = ["mx.example.net".to_owned()];
-        let pass = "dkim=pass (1024-bit key; ok) header.d=Example.org header.s=one header.b=\"a;b\"";
+        let pass = "dkim=pass (1024-bit key; ok) header.d=Example.org header.s=one header.b=\"AA\"";
         // What the header says: whether the signature is good and whether it is rejected.
         let table = [
             (String::new(), None),
@@ -929,6 +946,9 @@ mod tests {
             // The server's own field first, then what the sender put in the message.
             (format!("Authentication-Results: mx.example.net; dkim=none\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), Some((false, false))),
             (format!("Authentication-Results: mx.example.net; spf=pass\r\nReceived: from evil by mx.example.net\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), None),
+            // A signature that claims the key of a good one may be what passed, unless the server says which did.
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; h=from; b=BBBB\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org header.b=aa\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; h=from; b=BBBB\r\n".into(), Some((true, false))),
             // One field for each check.
             (format!("Authentication-Results: mx.example.net; dmarc=pass (p=REJECT) header.from=example.org\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), Some((true, false))),
             ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; dmarc=fail (p=REJECT sp=NONE dis=NONE) header.from=example.org\r\n".into(), Some((false, true))),
@@ -939,7 +959,8 @@ mod tests {
             let fields = message(&[header.clone(), signature("d=example.org; h=from")].concat());
             let found = server_results(&fields, &ours);
             let signed = aligned_signatures(&fields, ADA);
-            let said = found.map(|found| (found.verified(&signed[0]), found.rejected));
+            let own = signed.last().unwrap();
+            let said = found.map(|found| (found.verified(own), found.rejected));
             assert_eq!(said, expected, "{header}");
             assert_eq!(server_results(&fields, &[]), None, "{header}");
         }

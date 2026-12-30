@@ -186,6 +186,16 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the user knows `email`.
+    pub fn knows(&self, email: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT 1 FROM contacts WHERE address = ?1 AND known IS NOT NULL AND known != ?2",
+            )?
+            .exists(params![email.trim().to_lowercase(), REMOVED])?)
+    }
+
     /// Makes `email` known at `at`, unless it can't be, or was removed and isn't added by hand. Whether it is
     /// known now.
     pub fn know_sender(&mut self, email: &str, by: KnownBy, at: SystemTime) -> Result<bool> {
@@ -194,9 +204,8 @@ impl Store {
         if know(&tx, &email, by, at)? {
             retier(&tx, &email)?;
         }
-        let known = profile(&tx, &email)?.known;
         tx.commit()?;
-        Ok(known)
+        self.knows(&email)
     }
 
     /// Forgets that the user knows `email` and which domains sign for it. Only the user can add it again.

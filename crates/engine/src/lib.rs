@@ -35,7 +35,8 @@ pub use bodies::{
 };
 pub use category::{
     Category, CategoryStore, Filed, Lacking, MAX_TAB_RULES, TabRefused, TabRule, category_by_model,
-    category_by_rules, category_model_is_ready, category_tokens, fallback_category, file_lacking, list_id,
+    category_by_rules, category_model_is_ready, category_tokens, domain_of, fallback_category, file_lacking,
+    list_id,
 };
 pub use compose::{
     Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email,

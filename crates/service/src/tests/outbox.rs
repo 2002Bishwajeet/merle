@@ -41,7 +41,7 @@ fn unheard() -> UnboundedSender<Report> {
 
 /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
 /// server, the store afterwards, and the Message-IDs the server was given.
-fn delivered(answers: Vec<engine::Result<()>>) -> (TempDir, Store, Vec<Sending>, Vec<String>) {
+pub(super) fn delivered(answers: Vec<engine::Result<()>>) -> (TempDir, Store, Vec<Sending>, Vec<String>) {
     let (directory, _profile, store, submission) = handed_over();
     let (directory, store, outcomes, given) = delivered_by(directory, store, &submission, answers);
     let ids = given

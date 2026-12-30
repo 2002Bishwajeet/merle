@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use engine::trust::KnownBy;
 use engine::{
-    Account, AccountId, Action, Credential, Delivery, Error, Identities, LocalDraft, LocalSent, Outbox,
-    Outgoing, Protocol, SentMailbox, Transport,
+    Account, AccountId, Action, Answer, Credential, Delivery, Error, Identities, LocalDraft, LocalSent,
+    Outbox, Outgoing, Protocol, SentMailbox, Transport,
 };
 use mail_mime::{AttachmentUnreadable, Draft, build_message};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{Key, Leave, Store};
+use mail_store::{AGENT_DRAFTS, Key, Leave, Store};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, oneshot};
 
@@ -361,9 +362,26 @@ impl Sender {
             if let Err(error) = store.record_sent(&message_id, &draft.recipients(), SystemTime::now()) {
                 log::warn!("the recipients of draft {} weren't counted: {error}", draft.id);
             }
+            if let Err(error) = know_recipients(store, draft) {
+                log::warn!("the recipients of draft {} aren't known: {error}", draft.id);
+            }
             Waiting { message, tries: 0 }
         })
     }
+}
+
+/// Makes those the user wrote to in `draft` known senders. Not whom they replied to, who only wrote first, nor
+/// whom an agent wrote to, since it reads what strangers write.
+pub(crate) fn know_recipients(store: &mut Store, draft: &LocalDraft) -> mail_store::Result<()> {
+    let reply =
+        draft.in_reply_to.is_some() || matches!(draft.answers, Some((_, Answer::Reply | Answer::ReplyAll)));
+    if reply || draft.id >= AGENT_DRAFTS {
+        return Ok(());
+    }
+    for recipient in draft.recipients() {
+        store.know_sender(&recipient.email, KnownBy::Sent, SystemTime::now())?;
+    }
+    Ok(())
 }
 
 /// Puts `draft` back among the drafts being written, as not sent because of `problem`. An

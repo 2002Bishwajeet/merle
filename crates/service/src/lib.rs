@@ -15,6 +15,7 @@ mod outbox;
 pub mod smime;
 #[cfg(test)]
 mod tests;
+mod trust;
 mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};

@@ -20,6 +20,8 @@ homebase = { path = "../homebase" }
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"
+# Verifies DKIM signatures (src/trust.rs), with the keys looked up here rather than by itself.
+mail-auth = { version = "0.17", default-features = false, features = ["dns-hickory", "rust-crypto"] }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-pop3 = { path = "../pop3" }
@@ -37,6 +39,8 @@ zeroize = "1"
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
+# Keys that sign what the tests verify.
+mail-auth = { version = "0.17", default-features = false, features = ["generate"] }
 # `TestKey`, for a key with a user ID that nothing signed.
 mail-pgp = { path = "../pgp", features = ["testing"] }
 # `Ca`, for an S/MIME certificate of alice's.
