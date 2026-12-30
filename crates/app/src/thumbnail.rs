@@ -428,12 +428,21 @@ pub(crate) mod tests {
 
     /// The side `test`, which calls [`report_growth`], decodes the encoded `image` to, and the peak memory
     /// that added, in a process of its own: in this one, the memory that made the image could be reused
-    /// unseen.
+    /// unseen. It is kept on one CPU, because Linux counts resident memory per CPU and reads it wrong by up
+    /// to a batch of pages for each one the process ran on.
     #[cfg(target_os = "linux")]
     pub(crate) fn decoded_apart(image: &[u8], test: &str) -> (u32, u64) {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), image).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let allowed = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+            .unwrap();
+        let cpu = allowed.trim().split([',', '-']).next().unwrap();
+        let output = std::process::Command::new("taskset")
+            .args(["--cpu-list", cpu])
+            .arg(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(FILE_VARIABLE, file.path())
             .output()
