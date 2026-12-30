@@ -216,6 +216,22 @@ fn a_signer_whose_certificate_does_not_hold_is_unverified() {
 }
 
 #[test]
+fn a_path_length_of_0_lets_that_authority_issue_the_signer_itself() {
+    let ca = Ca::new("Test CA");
+    let issued = ca.intermediate("Last CA", Some(0)).issue(ANN);
+    assert_eq!(
+        validate(
+            issued.certificate(),
+            issued.chain(),
+            std::slice::from_ref(&ca.certificate),
+            &[],
+            SystemTime::now()
+        ),
+        Ok(())
+    );
+}
+
+#[test]
 fn a_certificate_not_for_mail_or_past_what_its_authorities_allow_is_untrusted() {
     let ca = Ca::new("Test CA");
     for (what, issued) in [

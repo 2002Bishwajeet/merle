@@ -618,6 +618,17 @@ mod tests {
     }
 
     #[test]
+    fn a_certificate_is_valid_from_not_before_to_not_after_inclusive() {
+        let cert = crate::testing::Ca::new("Test CA").certificate;
+        let (from, to) = (cert.not_before(), cert.not_after());
+        let second = std::time::Duration::from_secs(1);
+        assert_eq!(
+            [from - second, from, to, to + second].map(|at| cert.valid_at(at)),
+            [false, true, true, false]
+        );
+    }
+
+    #[test]
     fn only_an_rsa_certificate_that_may_encipher_keys_is_encrypted_to() {
         let ca = crate::testing::Ca::new("Test CA");
         assert_eq!(
