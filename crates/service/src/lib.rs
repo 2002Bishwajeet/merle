@@ -12,21 +12,26 @@ mod download;
 mod fetch;
 pub mod homebase;
 mod inbox;
+pub mod later;
+pub mod meeting;
 pub mod openpgp;
 mod outbox;
 pub mod smime;
 #[cfg(test)]
 mod tests;
 pub mod trust;
+pub mod unsubscribe;
 mod worker;
 
-pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
+pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, stream_to_file, write_kept};
 pub use fetch::{NotFetched, fetch_missing, stream_part};
 pub use inbox::run_rules_now;
 pub use outbox::{NotSent, Sending, SmtpLogin, draft_save, wait_for_rounds};
 #[cfg(feature = "testing")]
 pub use worker::next_page;
-pub use worker::{BATCH_PAUSE, IDLE_STORE, Login, Report, Status, Stopped, Worker, runtime, wait_for};
+pub use worker::{
+    BATCH_PAUSE, IDLE_STORE, Login, Report, Status, Stopped, Worker, next_page_on, runtime, wait_for,
+};
 
 /// Why a message can't be protected as its draft asks, worded to follow "Couldn't send …:".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

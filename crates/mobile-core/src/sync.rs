@@ -67,6 +67,7 @@ impl MailStore {
     /// new mail and older mail come here. One that is cut short goes on where it was the next time.
     pub fn sync(&self, account: u64, password: &str) -> Result<(), MailError> {
         let account = self.account(AccountId(account))?;
+        self.wake_snoozed()?;
         let (host, port) = (account.host.clone(), account.port);
         let smtp = trusted(&account.smtp.host).1;
         let runtime = runtime();
@@ -123,8 +124,7 @@ impl MailStore {
         };
         match runtime().block_on(fetching) {
             Ok(_) => Ok(()),
-            Err(Error::Gone | Error::NotFound(_)) => Err(MailError::Gone),
-            Err(error) => Err(explain(&error, &account.host, account.port)),
+            Err(error) => Err(not_fetched(&error, &account)),
         }
     }
 }
@@ -149,6 +149,14 @@ impl MailStore {
         };
         let login = login(&account, &password);
         Ok((account, login))
+    }
+}
+
+/// Why something of an email of `account` didn't download.
+pub(crate) fn not_fetched(error: &Error, account: &Account) -> MailError {
+    match error {
+        Error::Gone | Error::NotFound(_) => MailError::Gone,
+        error => explain(error, &account.host, account.port),
     }
 }
 

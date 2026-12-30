@@ -388,6 +388,45 @@ fn message_in_two_mailboxes_is_one_hit_until_it_is_removed() {
     assert_eq!(found(&fixture, "invoice"), []);
 }
 
+#[test]
+fn a_search_within_a_mailbox_reads_the_copies_there_and_counts_no_others() {
+    let mut fixture = open();
+    let seen = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    let ids = add(
+        &mut fixture,
+        &[
+            with_flags(1, "Invoice", seen),
+            message(2, "Invoice paid"),
+            message(3, "Lunch"),
+        ],
+    );
+    let archive = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Archive"))
+        .unwrap();
+    let copies = [message(1, "Invoice"), message(3, "Lunch")];
+    fixture.store.add_messages(archive, &copies).unwrap();
+    let within = |query: &str, mailbox| {
+        let (mut found, any_word) = fixture
+            .store
+            .search_ids(&Query::parse(query), Order::Newest, mailbox)
+            .unwrap();
+        found.sort();
+        (found, any_word)
+    };
+    assert_eq!(within("invoice", None), (vec![ids[0], ids[1]], false));
+    assert_eq!(within("invoice", Some(archive)), (vec![ids[0]], false));
+    assert_eq!(within("invoice paid", Some(archive)), (vec![ids[0]], true));
+    assert_eq!(within("is:unread", Some(archive)), (vec![ids[0], ids[2]], false));
+    assert_eq!(
+        within("is:unread", Some(fixture.inbox)),
+        (vec![ids[1], ids[2]], false)
+    );
+}
+
 /// The plans pinned in `src/search.rs` are what keeps other queries fast.
 #[test]
 fn perf_searches_ten_thousand_messages_in_under_50_ms() {
@@ -400,6 +439,11 @@ fn perf_searches_ten_thousand_messages_in_under_50_ms() {
             search(&fixture.store, query, 50)
         });
         eprintln!("median search {query:?}: {typical:?}");
+        let every = median_under(query, Duration::from_millis(50), || {
+            let query = Query::parse(query);
+            fixture.store.search_ids(&query, Order::Relevance, None).unwrap()
+        });
+        eprintln!("median search {query:?} for every match: {every:?}");
     }
 }
 

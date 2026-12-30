@@ -11,6 +11,8 @@ import email.merle.core.RemoteImages
 /** A conversation being read: which of its emails are open, and what they say. */
 @Immutable
 data class ReaderUiState(
+    /** Whether a search found it, which Back returns to. */
+    val isFound: Boolean = false,
     val folder: Folder? = null,
     val conversation: Conversation? = null,
     val opened: Map<ULong, OpenedMessage> = emptyMap(),

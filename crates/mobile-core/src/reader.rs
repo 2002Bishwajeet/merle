@@ -12,7 +12,11 @@ use mail_pgp::Fingerprint;
 use mail_service::openpgp;
 use mail_store::{Store, StoredMessage};
 
+use crate::attachments::{AttachedFile, attached_files};
+use crate::filing::Filing;
+use crate::invitation::{Invitation, invitation};
 use crate::protection::{Protection, protection};
+use crate::unsubscribe::{UnsubscribeOffer, offer};
 use crate::{MailError, MailStore, Person, count, holds_junk, role_of, shown};
 
 /// The most an email's inline images come to in one page, in bytes: more stay out, so that one email can't
@@ -61,7 +65,16 @@ pub struct OpenedMessage {
     pub body: Body,
     pub images: RemoteImages,
     pub protection: Option<Protection>,
+    /// Without the images its page shows and the calendar its `invitation` was read from.
     pub attachments: Vec<AttachedFile>,
+    pub invitation: Option<Invitation>,
+    /// How to leave the mailing list it came from.
+    pub unsubscribe: Option<UnsubscribeOffer>,
+    pub can_snooze: bool,
+    pub can_move: bool,
+    pub can_junk: bool,
+    /// It is in Junk, or marked as junk where it is.
+    pub can_unjunk: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -85,12 +98,6 @@ pub enum RemoteImages {
     NeverInEncrypted,
     NeverInJunk,
     Loaded,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AttachedFile {
-    pub name: String,
-    pub size: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -159,7 +166,7 @@ impl MailStore {
         let junk = is_junk(&store, &stored)?;
         let from = stored.envelope.from.first().cloned();
         let Some(raw) = store.body(stored.id)? else {
-            return opened(&store, &stored, Body::NotDownloaded);
+            return opened(&store, &stored, junk, Body::NotDownloaded);
         };
         let smime = mail_mime::smime_payload(&raw).is_some();
         let readable = openpgp::read(raw, from.as_ref(), stored.envelope.date, &mut store);
@@ -175,14 +182,22 @@ impl MailStore {
             (false, false) if asked => RemoteImages::Loaded,
             (false, false) => RemoteImages::Blocked,
         };
-        let (body, images) = body(&readable.message, &readable.raw, policy);
+        let (body, images, laid_out) = body(&readable.message, &readable.raw, policy);
         let subject = readable.message.envelope.subject.clone();
+        let (invitation, calendar) = invitation(&mut store, &stored, &readable)?;
         Ok(OpenedMessage {
             subject: subject.or_else(|| stored.envelope.subject.clone()),
             images,
             protection: protection(&readable.trust, smime, from.as_ref(), &store),
-            attachments: readable.message.attachments.iter().map(attached).collect(),
-            ..opened(&store, &stored, body)?
+            attachments: attached_files(
+                &store,
+                stored.id,
+                &readable.message,
+                &[laid_out, calendar].concat(),
+            )?,
+            invitation,
+            unsubscribe: readable.message.unsubscribe.as_ref().map(offer),
+            ..opened(&store, &stored, junk, body)?
         })
     }
 
@@ -211,7 +226,7 @@ impl MailStore {
 }
 
 /// `stored` with `body` and nothing to say of its protection yet.
-fn opened(store: &Store, stored: &StoredMessage, body: Body) -> Result<OpenedMessage, MailError> {
+fn opened(store: &Store, stored: &StoredMessage, junk: bool, body: Body) -> Result<OpenedMessage, MailError> {
     let envelope = &stored.envelope;
     let mut own = Vec::new();
     for account in store.accounts()? {
@@ -227,6 +242,7 @@ fn opened(store: &Store, stored: &StoredMessage, body: Body) -> Result<OpenedMes
     let to: Vec<&Address> = envelope.to.iter().chain(&envelope.cc).collect();
     let others = to.iter().filter(|address| !is_own(address)).count();
     let from_other = envelope.from.first().is_some_and(|from| !is_own(from));
+    let filing = Filing::of(store, stored)?;
     Ok(OpenedMessage {
         id: stored.id.0,
         subject: envelope.subject.clone(),
@@ -238,6 +254,12 @@ fn opened(store: &Store, stored: &StoredMessage, body: Body) -> Result<OpenedMes
         images: RemoteImages::None,
         protection: None,
         attachments: Vec::new(),
+        invitation: None,
+        unsubscribe: None,
+        can_snooze: filing.snoozes,
+        can_move: filing.moves,
+        can_junk: filing.moves && !junk,
+        can_unjunk: filing.moves && junk,
     })
 }
 
@@ -277,7 +299,7 @@ pub(crate) fn copies_of(id: MessageId, messages: &[StoredMessage]) -> impl Itera
 }
 
 /// The copies of one email in a folder as one: unread or starred while any of them is, as the list counts them.
-fn shown_as<'a>(mut copies: impl Iterator<Item = &'a StoredMessage>) -> Option<StoredMessage> {
+pub(crate) fn shown_as<'a>(mut copies: impl Iterator<Item = &'a StoredMessage>) -> Option<StoredMessage> {
     let mut shown = copies.next()?.clone();
     for copy in copies {
         shown.flags.seen &= copy.flags.seen;
@@ -306,27 +328,22 @@ fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
     Ok(false)
 }
 
-fn attached(file: &Attachment) -> AttachedFile {
-    AttachedFile {
-        name: file.name.clone().unwrap_or_else(|| "Unnamed file".to_owned()),
-        size: count(file.size),
-    }
-}
-
-/// The body to show, and what became of its remote images under `policy`.
-fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, RemoteImages) {
+/// The body to show, what became of its remote images under `policy`, and which attachments it shows.
+fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, RemoteImages, Vec<usize>) {
     let Some(html) = &message.html else {
         let paragraphs = paragraphs(&message.plain_text());
-        return (Body::Text { paragraphs }, RemoteImages::None);
+        return (Body::Text { paragraphs }, RemoteImages::None, Vec::new());
     };
     let safe = mail_mime::sanitize_html(html, &message.attachments);
     let sources = inline_images(&safe.inline, &message.attachments, raw);
     let html = mail_mime::without_window_heights(&safe.html);
     // Counted again here, as one image can be shown many times and its bytes are in the page each time.
     let mut left = INLINE_LIMIT * 4 / 3 + 1024;
+    let mut shown = Vec::new();
     let html = mail_mime::with_image_sources(&html, |index| {
         let (_, source) = sources.iter().find(|(inline, _)| *inline == index)?;
         left = left.checked_sub(source.len())?;
+        shown.push(index);
         Some(source.as_str())
     });
     let images = match safe.remote_resources.is_empty() {
@@ -340,7 +357,7 @@ fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, Rem
         ),
         _ => page(&html, false),
     };
-    (Body::Html { page }, images)
+    (Body::Html { page }, images, shown)
 }
 
 /// The images `inline` points at, as `data:` URLs.
@@ -508,7 +525,7 @@ mod tests {
              Content-Disposition: inline; filename=a.png\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n--b--\r\n",
             "<img src=\"cid:a\">".repeat(100)
         );
-        let (shown, _) = body(
+        let (shown, ..) = body(
             &mail_mime::parse(raw.as_bytes()),
             raw.as_bytes(),
             RemoteImages::Blocked,

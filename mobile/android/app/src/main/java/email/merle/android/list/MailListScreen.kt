@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
 import email.merle.android.data.Unsent
+import email.merle.android.design.Choices
 import email.merle.android.design.dayHeading
 import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
@@ -59,7 +60,6 @@ fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: 
                 session.checkNow()
             }
             MailListAction.SignInAgain -> session.askToSignInAgain()
-            is MailListAction.NotBuilt -> viewModel.sayNotBuilt(action.feature)
         }
     }
     signedIn.signInAgain?.let {
@@ -75,7 +75,7 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
     val isComposeWide by remember { derivedStateOf { scroll.lastScrolledBackward || !scroll.canScrollBackward } }
     var choosesMailbox by rememberSaveable { mutableStateOf(false) }
     Scaffold(
-        topBar = { MailListTopBar(state.account) { onAction(MailListAction.NotBuilt(R.string.search)) } },
+        topBar = { MailListTopBar(state.account) { onAction(MailListAction.Search) } },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 text = { Text(stringResource(R.string.compose)) },
@@ -108,7 +108,7 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
                 }
                 if (folder.role == FolderRole.INBOX && state.tabs.size > 1) {
                     stickyHeader("tabs") {
-                        InboxTabs(state.tabs, state.tab) {
+                        Choices(state.tabs, state.tab, { it.name }) {
                             scroll.requestScrollToItem(0)
                             onAction(MailListAction.ChooseTab(it))
                         }

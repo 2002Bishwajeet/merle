@@ -1,16 +1,28 @@
 //! What the phone apps change: each change is made in the store at once and queued for the server.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use engine::{Action, Flags, MailboxId, MailboxRole, MessageId, Messages, StoreMode, ThreadId, Undo};
 use mail_store::Store;
 
+use crate::filing::take_back_snooze;
 use crate::reader::copies_of;
 use crate::{MailError, MailStore, place_of, role_of};
 
 /// A change that can be taken back with [`MailStore::undo`].
 #[derive(uniffi::Object)]
-pub struct Undoable(Undo);
+pub struct Undoable(pub(crate) Change);
+
+pub(crate) enum Change {
+    Queued(Undo),
+    /// The conversation was snoozed, in place of the time it was to come back `before`.
+    Snoozed {
+        folder: MailboxId,
+        thread: ThreadId,
+        before: Option<SystemTime>,
+    },
+}
 
 #[uniffi::export]
 impl MailStore {
@@ -63,12 +75,20 @@ impl MailStore {
 
     /// Takes a change back: before the server has made it, or after with its opposite.
     pub fn undo(&self, change: &Undoable) -> Result<(), MailError> {
-        Ok(self.lock().undo(&change.0)?)
+        let mut store = self.lock();
+        match &change.0 {
+            Change::Queued(undo) => Ok(store.undo(undo)?),
+            Change::Snoozed {
+                folder,
+                thread,
+                before,
+            } => take_back_snooze(&mut store, *folder, *thread, *before),
+        }
     }
 }
 
 impl MailStore {
-    fn file(
+    pub(crate) fn file(
         &self,
         folder: u64,
         thread: u64,
@@ -77,7 +97,8 @@ impl MailStore {
         let mut store = self.lock();
         let uids = uids_of(&store, MailboxId(folder), ThreadId(thread))?;
         let (account, messages) = addressed(&store, MailboxId(folder), uids)?.ok_or(MailError::Gone)?;
-        Ok(Arc::new(Undoable(store.queue(account, &action(messages))?)))
+        let undo = store.queue(account, &action(messages))?;
+        Ok(Arc::new(Undoable(Change::Queued(undo))))
     }
 }
 

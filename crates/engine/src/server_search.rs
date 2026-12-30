@@ -39,18 +39,27 @@ struct Found {
 impl ServerSearch {
     /// Searches `mailboxes`, the account's as stored.
     pub fn new(account: AccountId, query: &Query, mailboxes: &[Mailbox]) -> Self {
-        let query = query.for_server();
         let mut searched: Vec<&Mailbox> = mailboxes
             .iter()
             .filter(|m| m.purpose() != Some(MailboxRole::Trash) && !holds_junk(&m.name, m.purpose()))
-            .filter(|_| query != Query::Or(Vec::new()))
             .collect();
         searched.sort_by_key(|m| m.role != Some(MailboxRole::Inbox));
+        Self::through(account, query, &searched)
+    }
+
+    /// Searches `mailbox` alone, also when it is Trash or Junk.
+    pub fn of_mailbox(account: AccountId, query: &Query, mailbox: &Mailbox) -> Self {
+        Self::through(account, query, &[mailbox])
+    }
+
+    fn through(account: AccountId, query: &Query, mailboxes: &[&Mailbox]) -> Self {
+        let query = query.for_server();
+        let searched = mailboxes.iter().filter(|_| query != Query::Or(Vec::new()));
         Self {
             account,
-            query,
-            unsearched: searched.iter().rev().map(|m| m.name.clone()).collect(),
+            unsearched: searched.rev().map(|m| m.name.clone()).collect(),
             found: None,
+            query,
         }
     }
 
@@ -302,6 +311,21 @@ mod tests {
         server.change_uid_validity("INBOX").unwrap();
         let hits = search.next_page(&mut imap).await.unwrap();
         assert_eq!(hits, []);
+    }
+
+    #[tokio::test]
+    async fn a_search_of_one_mailbox_asks_no_other_and_may_be_of_the_trash() {
+        let (server, mut imap) = session().await;
+        for mailbox in ["INBOX", "Archive", "Trash"] {
+            server.deliver(mailbox, &invoice(mailbox)).unwrap();
+        }
+        let trash = mailbox("Trash", MailboxRole::Trash);
+        let mut search = ServerSearch::of_mailbox(ACCOUNT, &Query::parse("invoice"), &trash);
+        let hits = search.next_page(&mut imap).await.unwrap();
+        assert_eq!(
+            (subjects(&hits), search.is_done()),
+            (vec!["Trash Trash".to_owned()], true)
+        );
     }
 
     #[tokio::test]

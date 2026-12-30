@@ -5,6 +5,7 @@ struct ReaderView: View {
     @State var reader: Reader
     let list: MailList
     let answer: (UInt64, AnswerKind) -> Void
+    @State private var position = ScrollPosition(idType: UInt64.self)
 
     var body: some View {
         ScrollView {
@@ -18,7 +19,10 @@ struct ReaderView: View {
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                         .padding(.bottom, 8)
-                    ForEach(reader.parts) { ReaderPart(part: $0, reader: reader, list: list) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(reader.parts) { ReaderPart(part: $0, reader: reader, list: list) }
+                    }
+                    .scrollTargetLayout()
                 }
             }
             .padding(EdgeInsets(top: 20, leading: 16, bottom: 12, trailing: 16))
@@ -27,6 +31,10 @@ struct ReaderView: View {
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
             .padding(.horizontal, 8)
             .opacity(reader.conversation == nil && reader.failure == nil ? 0 : 1)
+        }
+        .scrollPosition($position, anchor: .top)
+        .onChange(of: reader.conversation == nil) {
+            if let message = reader.message, message != reader.parts.first?.id { position.scrollTo(id: message, anchor: .top) }
         }
         .foregroundStyle(Color.ink)
         .background(Color.frame)
