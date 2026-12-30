@@ -6,10 +6,11 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use engine::SpellCheck;
-use gpui_kit::{App, BackgroundExecutor, FutureExt as _, GlyphId, TextRun, WindowTextSystem, font, px};
+use gpui_kit::{App, BackgroundExecutor, FutureExt as _, GlyphId, Hsla, TextRun, WindowTextSystem, font, px};
 
 use super::system::{self, Dictionary};
 use super::{Languages, SUGGESTIONS};
+use crate::theme::{REM_SIZE, TextRole};
 
 const WAIT: Duration = Duration::from_secs(60);
 /// How long a word just added may still be marked in a message opened next.
@@ -52,16 +53,17 @@ pub fn check_system_spelling() {
 fn check_letters(cx: &App) -> Result<(), String> {
     crate::assets::load_fonts(cx).map_err(|error| error.to_string())?;
     let text_system = WindowTextSystem::new(cx.text_system().clone());
+    let size = TextRole::Label.size().to_pixels(px(REM_SIZE));
     let lay_out = |text: &'static str| {
         let run = TextRun {
             len: text.len(),
             font: font("Inter"),
-            color: gpui_kit::black(),
+            color: Hsla::default(),
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        let line = text_system.layout_line(text, px(14.), &[run], None);
+        let line = text_system.layout_line(text, size, &[run], None);
         let mut glyphs: Vec<_> = line
             .runs
             .iter()
