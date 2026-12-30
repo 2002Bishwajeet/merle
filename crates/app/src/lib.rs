@@ -32,7 +32,6 @@ mod import_dialog;
 mod inbox;
 mod inbox_tabs;
 mod keys;
-mod labels;
 mod later;
 pub mod mail;
 mod markup;

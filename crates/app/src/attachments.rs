@@ -60,7 +60,7 @@ impl File {
             .as_deref()
             .and_then(|name| Path::new(name).extension()?.to_str())
             .map_or_else(|| self.attachment.content_type.clone(), str::to_ascii_uppercase);
-        format!("{kind} · {}", format::size(self.attachment.size as u64))
+        format!("{kind} · {}", format::format_size(self.attachment.size as u64))
     }
 
     pub fn icon(&self) -> IconName {

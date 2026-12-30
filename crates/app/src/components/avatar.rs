@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(initial("ada Lovelace"), "A");
         assert_eq!(initial("\"Grace\" <grace@example.org>"), "G");
         assert_eq!(initial("élodie"), "É");
-        assert_eq!(initial("(no sender)"), "N");
+        assert_eq!(initial(&crate::format::sender(None)), "N");
         assert_eq!(initial(""), "");
     }
 }

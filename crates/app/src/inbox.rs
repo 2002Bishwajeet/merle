@@ -82,7 +82,7 @@ use crate::tab_editor::{TabEditor, TabEditorEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{format, keys, labels};
+use crate::{format, keys};
 
 #[cfg(test)]
 pub(crate) use crate::keys::COPY as COPY_KEY;
@@ -1402,8 +1402,8 @@ impl Inbox {
         let mut message = OpenMessage {
             key,
             message: shown.message,
-            subject: labels::subject(shown.subject.as_deref()).into(),
-            sender: labels::sender(shown.from.first()).into(),
+            subject: format::subject(shown.subject.as_deref()).into(),
+            sender: format::sender(shown.from.first()).into(),
             date: shown
                 .date
                 .map_or_default(|date| format::sent(date, SystemTime::now(), &self.zone))
@@ -1563,7 +1563,7 @@ impl Inbox {
             .iter()
             .find(|state| state.account.id == account)
             .map_or_default(crate::mail::AccountState::email);
-        labels::addressees(envelope.to.iter().chain(&envelope.cc), &own)
+        format::addressees(&envelope.to, &envelope.cc, &own)
     }
 
     fn thread_entries(&self, messages: &[StoredMessage]) -> Vec<ThreadEntry> {
@@ -1578,7 +1578,7 @@ impl Inbox {
                 ThreadEntry {
                     message: message.id,
                     mailbox: message.mailbox,
-                    sender: labels::sender(envelope.from.first()).into(),
+                    sender: format::sender(envelope.from.first()).into(),
                     address: envelope
                         .from
                         .first()
@@ -3679,7 +3679,7 @@ impl Inbox {
         let (account, id) = (draft.account, draft.id);
         let title = format!(
             "Delete \u{201c}{}\u{201d}?",
-            labels::subject(Some(draft.subject.as_str()))
+            format::subject(Some(draft.subject.as_str()))
         );
         let scheduled = self.listing == Listing::Scheduled;
         let description = match scheduled {
@@ -5322,10 +5322,7 @@ impl Inbox {
         };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let to = labels::recipients(
-            draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-            "(no recipients)",
-        );
+        let to = format::recipients(&draft.recipients());
         v_flex()
             .id(id)
             .flex_1()
@@ -5337,7 +5334,7 @@ impl Inbox {
             .child(
                 div()
                     .text_role(TextRole::Subject)
-                    .child(labels::subject(Some(draft.subject.as_str()))),
+                    .child(format::subject(Some(draft.subject.as_str()))),
             )
             .child(
                 v_flex()
@@ -6017,10 +6014,7 @@ impl Inbox {
     fn render_marked(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let marked = self.list.read(cx).delegate().checked_indices();
         let space = cx.theme().spacing_tokens();
-        let title = match marked.len() {
-            1 => "1 message selected".to_owned(),
-            count => format!("{count} messages selected"),
-        };
+        let title = format!("{} selected", format::count(marked.len(), "message"));
         v_flex()
             .flex_1()
             .min_h_0()
@@ -6086,7 +6080,7 @@ impl Inbox {
                         .min_w_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(labels::subject(row.subject.as_deref())),
+                        .child(format::subject(row.subject.as_deref())),
                 )
                 .child(unmark)
                 .into_any_element(),
@@ -6501,7 +6495,7 @@ fn seen() -> Flags {
 /// The subject of the one thread `targets` holds, for a toast to name.
 fn subject_of(targets: &[Target]) -> Option<String> {
     match targets {
-        [(row, ..)] => Some(labels::subject(row.subject.as_deref())),
+        [(row, ..)] => Some(format::subject(row.subject.as_deref())),
         _ => None,
     }
 }

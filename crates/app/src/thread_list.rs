@@ -29,7 +29,7 @@ use crate::mail::Mail;
 use crate::photo::Photo;
 use crate::quiet::Quiet;
 use crate::theme::{self, StyledText as _, TextRole};
-use crate::{format, labels, tab_editor};
+use crate::{format, tab_editor};
 
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
@@ -863,8 +863,8 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
 /// who it went to.
 pub(crate) fn listed_under(row: &ThreadRow, outgoing: bool) -> (String, Option<&Address>) {
     match outgoing {
-        true => (labels::recipients(&row.to, "(no recipients)"), row.to.first()),
-        false => (labels::sender(row.from.first()), row.from.first()),
+        true => (format::recipients(&row.to), row.to.first()),
+        false => (format::sender(row.from.first()), row.from.first()),
     }
 }
 
@@ -892,7 +892,7 @@ fn outgoing_row(row: &ThreadRow, date: String) -> MessageRow {
 
 /// The row of a thread or message under `name`, with `person`'s avatar.
 fn row_under((name, person): (String, Option<&Address>), row: &ThreadRow, date: String) -> MessageRow {
-    MessageRow::new(name, labels::subject(row.subject.as_deref()), date)
+    MessageRow::new(name, format::subject(row.subject.as_deref()), date)
         .address(person.map_or_default(|person| person.email.clone()))
         .count(row.count)
         .snippet(row.snippet.clone())
@@ -975,8 +975,8 @@ impl ListDelegate for ThreadList {
                 hit.summary.uid.get()
             );
             let message = MessageRow::new(
-                labels::sender(envelope.from.first()),
-                labels::subject(envelope.subject.as_deref()),
+                format::sender(envelope.from.first()),
+                format::subject(envelope.subject.as_deref()),
                 date,
             )
             .address(envelope.from.first().map_or_default(|from| from.email.clone()))
@@ -985,7 +985,7 @@ impl ListDelegate for ThreadList {
             return Some(placed(message).list_item(id, cx));
         }
         if let Some((draft, state)) = self.draft(at) {
-            let to = || draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
+            let to = draft.recipients();
             let (id, date) = match state {
                 DraftState::KeptHere(saved) => ("kept-here", format::time(saved, &zone)),
                 DraftState::Goes(departure) => {
@@ -998,11 +998,11 @@ impl ListDelegate for ThreadList {
                 }
             };
             let message = MessageRow::new(
-                labels::recipients(to(), "(no recipients)"),
-                labels::subject(Some(draft.subject.as_str())),
+                format::recipients(&to),
+                format::subject(Some(draft.subject.as_str())),
                 date,
             )
-            .address(to().next().map_or_default(|to| to.email.clone()))
+            .address(to.first().map_or_default(|to| to.email.clone()))
             .kept_here(matches!(state, DraftState::KeptHere(_)));
             let on_click = cx.listener(|state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
@@ -1030,8 +1030,8 @@ impl ListDelegate for ThreadList {
         let checked = self.is_checked(&row);
         let marked = checked && self.checked.len() > 1;
         let preview = match marked {
-            true => format!("{} messages", self.checked.len()),
-            false => labels::subject(row.subject.as_deref()),
+            true => format::count(self.checked.len(), "message"),
+            false => format::subject(row.subject.as_deref()),
         };
         let dragged = Dragged {
             row: row.clone(),
