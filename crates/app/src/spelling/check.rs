@@ -83,7 +83,9 @@ fn check_letters(cx: &App) -> Result<(), String> {
         return Err(format!("क्ष isn't joined: {joined:?}"));
     }
     if syllable.len() != 2 || syllable.last() != letter.last() {
-        return Err(format!("the sign of कि isn't before its letter: {syllable:?}, {letter:?}"));
+        return Err(format!(
+            "the sign of कि isn't before its letter: {syllable:?}, {letter:?}"
+        ));
     }
     Ok(())
 }

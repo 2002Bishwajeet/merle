@@ -6,8 +6,8 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Axis, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, base, div,
-    prelude::FluentBuilder as _,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, base, div, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
@@ -276,8 +276,8 @@ impl SettingsScreen {
             true => row.note(
                 v_flex()
                     .id("language-beta")
-                    .test_support()
                     .aria_label(text!("language.beta_note"))
+                    .test_support()
                     .items_start()
                     .gap(cx.theme().spacing_tokens().xs)
                     .child(text!("language.beta_note"))

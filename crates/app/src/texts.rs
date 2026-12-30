@@ -499,20 +499,29 @@ pub(crate) mod tests {
     #[test]
     fn each_language_has_every_text_in_every_form_of_a_count() {
         let english = catalogue(&ENGLISH);
-        for language in LANGUAGES.iter().filter(|language| language.tag != TEST_LANGUAGE.tag) {
+        for language in LANGUAGES
+            .iter()
+            .filter(|language| language.tag != TEST_LANGUAGE.tag)
+        {
             let locale: Locale = language.tag.parse().unwrap();
             let rules = PluralRules::try_new((&locale).into(), PluralRulesOptions::default()).unwrap();
             let forms: Vec<_> = rules.categories().map(name_of).collect();
             let wanted: BTreeSet<_> = english
                 .keys()
                 .flat_map(|key| match stem(key) {
-                    counted if counted != *key => forms.iter().map(|form| format!("{counted}.{form}")).collect(),
+                    counted if counted != *key => {
+                        forms.iter().map(|form| format!("{counted}.{form}")).collect()
+                    }
                     _ => vec![(*key).to_owned()],
                 })
                 .collect();
             let has: BTreeSet<_> = catalogue(language).into_keys().map(str::to_owned).collect();
             let differ: Vec<_> = wanted.symmetric_difference(&has).collect();
-            assert!(differ.is_empty(), "{} lacks, or has too much: {differ:?}", language.tag);
+            assert!(
+                differ.is_empty(),
+                "{} lacks, or has too much: {differ:?}",
+                language.tag
+            );
         }
     }
 
@@ -529,7 +538,10 @@ pub(crate) mod tests {
             ("Caixa de entrada", "OK"),
             ("इनबॉक्स", "ठीक है"),
         ];
-        assert_eq!(shown, wanted.map(|(inbox, ok)| (inbox.to_owned(), ok.to_owned(), true)));
+        assert_eq!(
+            shown,
+            wanted.map(|(inbox, ok)| (inbox.to_owned(), ok.to_owned(), true))
+        );
         speak(Some("en"));
         assert!(!in_beta());
     }

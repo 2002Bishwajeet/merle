@@ -1732,7 +1732,13 @@ mod tests {
         opened.click("correct-language", cx);
         let page = cx.opened_url().unwrap();
         let file = page.rsplit_once("/blob/main/").unwrap().1;
-        assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(file).exists(), "{page}");
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(file)
+                .exists(),
+            "{page}"
+        );
     }
 
     #[gpui_kit::test]
