@@ -3,3 +3,7 @@ ts	phase	decision	why	evidence	result
 2026-12-30T08:47:11+05:30	plan	filed follow-up #916 for the re-exported key	the criterion asks for a follow-up issue, not code; none existed	issue #916	done
 2026-12-30T08:47:11+05:30	plan	always discard a new tab in the background and have finish() say which tab it took back	one path for deletes; delete() must not ask for a second delete while the first runs	crates/app/src/tab_editor.rs	chosen
 2026-12-30T08:47:11+05:30	plan	toast names the sender by the whole display name (labels::sender)	the issue allows it; guessing a first name caused the bug	crates/app/src/labels.rs:3	chosen
+2026-12-30T09:03:52+05:30	unit	adapter choice, card_driver module	tests green, also with the real Radeon, NVIDIA and lavapipe drivers	d0030457	17 tests pass, clippy clean
+2026-12-30T09:03:52+05:30	fork	also leave alone VK_ADD_DRIVER_FILES, MESA_VK_DEVICE_SELECT, DRI_PRIME, __VK_LAYER_NV_optimus	prime-run and the like choose the card today and would otherwise stop working	third_party/gpui-pre-wgpu/src/adapter_choice.rs USER_CHOICES	tested
+2026-12-30T09:25:17+05:30	unit	all six code fixes with their tests	engine tests, clippy of app and engine, and the driver flow (toast, new tab deleted once, contact accepted) are clean; the app tests run in CI only	crates/app/src/inbox.rs crates/app/src/desktop.rs crates/app/src/tab_editor.rs	engine 22/22, clippy ok
+2026-12-30T09:25:17+05:30	plan	DESIGN.md example says Always from Marek Dvořák	the button now has the whole name	docs/DESIGN.md:129	done
