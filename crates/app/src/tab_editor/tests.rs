@@ -181,10 +181,14 @@ async fn a_new_tab_left_without_a_name_and_rules_is_gone_again(cx: &mut TestAppC
 async fn asking_again_for_a_new_tab_goes_back_to_the_empty_one(cx: &mut TestAppContext) {
     let demo = sorted_demo(cx, 1).await;
     let before = kept(&demo, cx);
-    click(&demo, cx, "new-tab");
+    let ask = |cx: &mut TestAppContext| {
+        click(&demo, cx, "new-tab");
+        let editor = editor(&demo, cx).unwrap();
+        cx.update(|cx| editor.read(cx).opened())
+    };
+    let made = ask(cx);
     click(&demo, cx, "rule-subject");
-    click(&demo, cx, "new-tab");
-    assert_eq!(kept(&demo, cx).len(), before.len() + 1);
+    assert_eq!((ask(cx), kept(&demo, cx).len()), (made, before.len() + 1));
     type_in(&demo, cx, "Choir");
     demo.press(cx, "enter");
     demo.press(cx, "escape");
