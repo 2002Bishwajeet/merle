@@ -26,6 +26,7 @@ use image::RgbaImage;
 use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::homebase::Kept;
+use mail_service::openpgp::{claim_lookups, find_claimed, find_key};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
     runtime, staged, wait_for, wait_for_rounds, write_kept,
@@ -40,6 +41,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
 use crate::components::initial;
+use crate::compose::NewFiles;
 use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
@@ -328,6 +330,10 @@ pub enum MailEvent {
     Queued(u64),
     /// This draft wasn't sent: a sentence saying why.
     NotSent(u64, String),
+    /// A lookup of recipients' keys online ended: there may be new ones in the store.
+    KeysLookedUp,
+    /// Files for this draft wait in [`Mail::files_waiting`] for the editor it has now.
+    FilesWaiting(u64),
 }
 
 /// A message body, or why it isn't here yet.
@@ -580,6 +586,8 @@ pub struct Mail {
     look_for_agents: async_channel::Sender<()>,
     _watching_agents: Task<()>,
     pub(crate) sender_photos: SenderPhotos,
+    /// Files that came for a draft once the editor that asked for them was gone.
+    pub(crate) files_waiting: HashMap<u64, Vec<NewFiles>>,
     _syncing: SyncLock,
 }
 
@@ -660,6 +668,7 @@ impl Mail {
                 look_for_agents,
                 _watching_agents: watching,
                 sender_photos: SenderPhotos::default(),
+                files_waiting: HashMap::new(),
                 _syncing: syncing,
             };
             mail.load_accounts();
@@ -852,28 +861,12 @@ impl Mail {
         if !self.settings.find_keys {
             return Task::ready(false);
         }
-        let now = SystemTime::now();
-        let due: Vec<String> = emails
-            .into_iter()
-            .filter(|email| {
-                self.store
-                    .claim_key_lookup(email, now)
-                    .inspect_err(|error| log::warn!("a key lookup can't be recorded: {error}"))
-                    .unwrap_or(false)
-            })
-            .collect();
+        let due = claim_lookups(&mut self.store, emails, SystemTime::now());
         if due.is_empty() {
             return Task::ready(false);
         }
         let finding = self.on_key_thread(cx, move |store, client| {
-            for email in &due {
-                if openpgp::find_key(store, client, email).is_err() {
-                    log::warn!("a recipient's key couldn't be looked up");
-                    if let Err(error) = store.release_key_lookup(email) {
-                        log::warn!("a failed key lookup can't be forgotten: {error}");
-                    }
-                }
-            }
+            find_claimed(store, client, &due);
             Ok(String::new())
         });
         cx.background_spawn(async move { finding.await.is_ok() })
@@ -882,7 +875,9 @@ impl Mail {
     /// Looks up `email`'s key online now, as Settings' `Look for a key` asks: whatever the setting and
     /// however recently it was looked up. Says what came of it.
     pub fn find_key(&self, email: String, cx: &App) -> Task<Result<String, String>> {
-        self.on_key_thread(cx, move |store, client| openpgp::find_key(store, client, &email))
+        self.on_key_thread(cx, move |store, client| {
+            find_key(store, client, &email).map(said).map_err(said)
+        })
     }
 
     /// Runs `lookup` on a thread of its own, with a store connection of its own: it waits on the
@@ -1411,6 +1406,19 @@ impl Mail {
         self.store.adopt_draft(draft, copy).map_err(said)
     }
 
+    /// Does `work` off the UI thread, on a store connection of its own.
+    pub(crate) fn on_own_store<T: Send + 'static>(
+        &self,
+        cx: &App,
+        work: impl FnOnce(&mut Store) -> mail_store::Result<T> + Send + 'static,
+    ) -> Task<Result<T, String>> {
+        let bodies = self.bodies.clone();
+        cx.background_spawn(async move {
+            let mut store = bodies.own_store().map_err(said)?;
+            work(&mut store).map_err(said)
+        })
+    }
+
     /// Keeps `draft` in the store, in place of its earlier version.
     pub fn keep_draft(&mut self, draft: &LocalDraft) -> Result<(), String> {
         self.store.put_draft(draft).map_err(said)
@@ -1540,7 +1548,14 @@ impl Mail {
         if let Err(error) = self.store.remove_draft(draft) {
             log::warn!("draft {draft} wasn't removed: {error}");
         }
+        self.files_waiting.remove(&draft);
         self.delete_saved_draft(account, draft, cx);
+    }
+
+    /// Has the editor draft `draft` has now, or the next one, take `files`.
+    pub(crate) fn bring_files(&mut self, draft: u64, files: NewFiles, cx: &mut Context<Self>) {
+        self.files_waiting.entry(draft).or_default().push(files);
+        cx.emit(MailEvent::FilesWaiting(draft));
     }
 
     /// Hands `draft` over to its account's worker to send once the undo-send window is over, and

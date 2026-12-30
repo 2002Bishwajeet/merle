@@ -4,6 +4,9 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+/** The phone's processor. CI's emulator has another (scripts/mobile-android.sh). */
+val processor = providers.gradleProperty("abi").getOrElse("arm64-v8a")
+
 android {
     namespace = "email.merle.android"
     compileSdk {
@@ -19,7 +22,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += processor }
     }
 
     buildTypes {
@@ -43,6 +46,7 @@ android {
 abstract class BuildRust @Inject constructor(private val processes: ExecOperations) : DefaultTask() {
     @get:Internal abstract val script: RegularFileProperty
     @get:Input abstract val profile: Property<String>
+    @get:Input abstract val abi: Property<String>
     @get:OutputDirectory abstract val libraries: DirectoryProperty
     @get:OutputDirectory abstract val bindings: DirectoryProperty
 
@@ -52,7 +56,7 @@ abstract class BuildRust @Inject constructor(private val processes: ExecOperatio
 
     @TaskAction
     fun build() {
-        processes.exec { commandLine(script.get().asFile.path, profile.get(), libraries.get().asFile.path, bindings.get().asFile.path) }
+        processes.exec { commandLine(script.get().asFile.path, profile.get(), libraries.get().asFile.path, bindings.get().asFile.path, abi.get()) }
     }
 }
 
@@ -62,6 +66,7 @@ androidComponents {
         val rust = tasks.register<BuildRust>("buildRust$name") {
             script = layout.projectDirectory.file("../../build-android.sh")
             profile = variant.buildType
+            abi = processor
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(rust, BuildRust::libraries)
         variant.sources.kotlin?.addGeneratedSourceDirectory(rust, BuildRust::bindings)

@@ -3,8 +3,9 @@
 # from the suggestions popover over the fields. Then a reply to the newest newsletter, which stays
 # in view above the draft with the headers summed up in one line: the reply written, a file dropped
 # in, closed with the draft kept and reopened with r. Last a new message that mentions an attachment
-# it lacks and has no subject, and the questions asked before sending. Light and dark at each step,
-# at 1280x800, then a new message at 900x700, in its panel and in Large.
+# it lacks and has no subject, and the questions asked before sending. Then three drafts open at once
+# (#684), as tabs and folded under the list. Light and dark at each step, at 1280x800, then a new
+# message at 900x700, in its panel and in Large, and ten drafts there.
 seed 30
 wait-idle
 appearance light
@@ -86,6 +87,48 @@ key escape
 wait-idle
 expect-gone compose
 screenshot compose-10-kept-light.png
+# The draft kept is still open, folded away.
+expect folded-drafts
+key c
+wait-idle
+click compose-subject
+type Lunch on Friday
+click compose-body
+type At noon?
+key escape
+key c
+wait-idle
+click compose-subject
+type Notes from the harbour meeting
+click compose-body
+type The notes are attached.
+key escape
+key c
+wait-idle
+click compose-subject
+type Tickets for Lisbon
+click compose-body
+type Two seats by the window.
+wait-idle
+expect compose-tabs
+screenshot compose-16-tabs-light.png
+appearance dark
+screenshot compose-16-tabs-dark.png
+key ctrl-tab
+wait-idle
+expect compose-panel
+key ctrl-shift-tab
+key escape
+wait-idle
+expect-gone compose
+expect folded-drafts
+screenshot compose-17-folded-dark.png
+appearance light
+screenshot compose-17-folded-light.png
+click folded-more
+wait 500
+screenshot compose-18-folded-more-light.png
+key escape
 # A new message at 900x700, where one pane shows at a time.
 resize 900x700
 wait-idle
@@ -100,6 +143,85 @@ screenshot compose-15-large-900x700-dark.png
 appearance light
 screenshot compose-15-large-900x700-light.png
 key escape
+# Ten drafts open, with long subjects and without any.
+click compose-subject
+type The minutes of the harbour committee, with every correction asked for since the spring
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-subject
+type Lisbon
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-subject
+type Notes from the harbour meeting, second draft
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-subject
+type Tickets
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-subject
+type The minutes of the harbour committee, with every correction asked for since the spring
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-subject
+type Rent
+click compose-body
+type Hello
+key escape
+key c
+wait-idle
+click compose-subject
+type The minutes of the harbour committee, with every correction asked for since the spring
+click compose-body
+type Hello
+wait-idle
+expect compose-more
+screenshot compose-ten-panel-900x700-light.png
+appearance dark
+screenshot compose-ten-panel-900x700-dark.png
+click compose-more
+wait 500
+screenshot compose-ten-menu-900x700-dark.png
+key escape
+wait 500
+key escape
+wait-idle
+expect-gone compose
+expect folded-more
+screenshot compose-ten-folded-900x700-dark.png
+appearance light
+screenshot compose-ten-folded-900x700-light.png
 # The narrowest the panel gets, about 560 px: the bar with its word and the saved time (#682). The
 # driver's resize opens a new window, so the panel is opened again there.
 resize 626x700
