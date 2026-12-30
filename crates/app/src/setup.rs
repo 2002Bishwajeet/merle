@@ -1468,7 +1468,7 @@ fn error_id(field: AccountField) -> &'static str {
 
 /// Where the app password is kept, by the name the system gives it.
 fn keychain() -> &'static str {
-    match cfg!(target_os = "macos") {
+    match crate::MACOS {
         true => "macOS Keychain",
         false => "system keychain",
     }

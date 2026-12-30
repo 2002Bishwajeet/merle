@@ -1,7 +1,11 @@
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, UNIX_EPOCH};
+
 use common::{Fixture, account, mailbox, message, open};
 use engine::{AccountId, MessageId, MessageSummary, ThreadId};
+use proptest::prelude::*;
 
 fn add(fixture: &mut Fixture, messages: &[MessageSummary]) -> Vec<MessageId> {
     fixture.store.add_messages(fixture.inbox, messages).unwrap()
@@ -119,9 +123,9 @@ fn threads_do_not_cross_accounts() {
 fn thread_lists_its_messages_oldest_first() {
     let mut fixture = open();
     let mut later = reply(2, "Re: Lunch", "1@example.com");
-    later.envelope.date = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(200));
+    later.envelope.date = Some(UNIX_EPOCH + Duration::from_secs(200));
     let mut earlier = message(1, "Lunch");
-    earlier.envelope.date = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100));
+    earlier.envelope.date = Some(UNIX_EPOCH + Duration::from_secs(100));
     let ids = add(&mut fixture, &[later, earlier, message(3, "Unrelated")]);
     let thread = thread_of(&fixture, ids[0]);
     let listed: Vec<MessageId> = fixture
@@ -132,4 +136,56 @@ fn thread_lists_its_messages_oldest_first() {
         .map(|m| m.id)
         .collect();
     assert_eq!(listed, [ids[1], ids[0]]);
+}
+
+/// Two to six messages that name each other and two that never arrive, or share a subject, with
+/// dates that are often the same or missing.
+fn related() -> impl Strategy<Value = Vec<MessageSummary>> {
+    let parent = || prop::option::weighted(0.4, 1..=8u32);
+    let subject = prop::sample::select(&["Lunch", "Re: Lunch", "Fwd: Plans", "Plans", "Re:"][..]);
+    let one = (subject, prop::option::of(0..6u64), parent(), parent());
+    prop::collection::vec(one, 2..=6).prop_map(|messages| {
+        (1..)
+            .zip(messages)
+            .map(|(uid, (subject, date, in_reply_to, reference))| {
+                let mut m = message(uid, subject);
+                let id = |uid: u32| format!("{uid}@example.com");
+                m.envelope.date = date.map(|day| UNIX_EPOCH + Duration::from_secs(day * 86_400));
+                m.envelope.in_reply_to = in_reply_to.map(id);
+                m.envelope.references = reference.map(id).into_iter().collect();
+                m
+            })
+            .collect()
+    })
+}
+
+/// The UIDs of `messages`, by thread, once they arrived in that order.
+fn grouping(messages: &[MessageSummary]) -> BTreeSet<Vec<u32>> {
+    let mut fixture = open();
+    let mut threads: BTreeMap<ThreadId, Vec<u32>> = BTreeMap::new();
+    let ids = add(&mut fixture, messages);
+    for (id, m) in ids.into_iter().zip(messages) {
+        threads
+            .entry(thread_of(&fixture, id))
+            .or_default()
+            .push(m.uid.get());
+    }
+    threads
+        .into_values()
+        .map(|mut uids| {
+            uids.sort_unstable();
+            uids
+        })
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn prop_grouping_does_not_depend_on_arrival_order(
+        (sent, arrived) in related().prop_flat_map(|sent| (Just(sent.clone()), Just(sent).prop_shuffle()))
+    ) {
+        prop_assert_eq!(grouping(&arrived), grouping(&sent));
+    }
 }

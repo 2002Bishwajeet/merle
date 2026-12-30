@@ -47,6 +47,10 @@ key enter
 wait-idle 60000
 expect first-sync
 click first-sync-continue
+wait 500
+# Whose photos show (#764): Esc keeps the keys only.
+key escape
+wait 500
 wait-idle 60000
 key ctrl-k
 type add an account

@@ -12,7 +12,7 @@ use engine::{
     MessageSummary, Messages, Pacing, Query, Result, ServerSearch, StoreMode, SyncEvent, Uid, UidRange,
     UidValidity, Wake, fetch_bodies, fetch_source, replay, sync_account, watch_inbox,
 };
-use fixture::{ALICE, Account, BOB};
+use fixture::{ALICE, Account, BOB, message, multiappend};
 use imap::Session;
 use mail_store::{Order, Store, StoredMessage};
 use tokio::sync::Mutex;
@@ -55,14 +55,6 @@ async fn sync(imap: &mut impl ImapSession, store: &mut Store) -> Vec<SyncEvent> 
         .await
         .unwrap();
     events
-}
-
-fn message(n: usize) -> Vec<u8> {
-    format!(
-        "From: Load <load@rust-mail.test>\r\nTo: Bob <bob@rust-mail.test>\r\n\
-         Subject: Load {n}\r\nMessage-ID: <load-{n}@rust-mail.test>\r\n\r\nBody {n}\r\n"
-    )
-    .into_bytes()
 }
 
 fn corpus(path: &str) -> Vec<u8> {

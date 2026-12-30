@@ -15,6 +15,11 @@
 #   scripts/rss.sh --gpu <pid>    on a computer with a GPU: no budget, and after the split the GPU memory, the driver
 #                                 files, whether the software renderer draws, and the reading of --idle
 #   scripts/rss.sh growth <file with the reading after a first sync> <the same after a restart> <allowed MB>
+#   scripts/rss.sh spec <file with a reading> <MB of a real driver's code> <target MB> <what is measured>
+#                                 a reading of the software renderer against the target in docs/SPEC.md, which is for a
+#                                 computer with a GPU: with a real driver's code in place of the renderer's code and heap
+#   scripts/rss.sh row <client> <file with a reading of --gpu>...    a row for docs/BENCHMARKS.md: the median of the
+#                                 readings, with the lowest and the highest. Fails when one of them was swapped out
 #
 # With --idle it watches the process, without its children, for 60 seconds instead: the CPU time it used, how often its
 # threads woke (a thread wakes once for each time it waited) and the bytes it read and wrote outside sockets. It fails
@@ -68,6 +73,39 @@ if [ "$1" = growth ]; then
   [ "$grown" -le "$4" ]
   exit
 fi
+if [ "$1" = spec ]; then
+  awk -v driver="$3" -v target="$4" -v what="$5" '
+    /^ *in use by the rest / { own += $NF; rows++ }
+    /^ *(Merle.s own binary|everything else) / { own += $(NF - 3); rows++ }
+    END {
+      if (rows != 3) { print "memory: no reading of the software renderer " what; exit 2 }
+      printf "memory %s, as with a GPU: %d MB, %d of it the driver\n", what, own + driver, driver
+      if (own + driver >= target) { printf "FAIL memory: docs/SPEC.md asks for under %d MB %s\n", target, what; exit 1 }
+    }' "$2"
+  exit
+fi
+if [ "$1" = row ]; then
+  client=$2 pss=() private=() rss=() gpu=()
+  shift 2
+  for reading; do
+    read -r p v r < <(awk '$1 == "total" { print $2, $3, $5 }' "$reading")
+    [ -n "$r" ] || { echo "memory: a reading of $client is missing"; exit 2; }
+    pss+=("$p") private+=("$v") rss+=("$r")
+    gpu+=("$(awk '$1 == "all" { mb = $2 } END { print mb + 0 }' "$reading")")
+    drawn=$(sed -nE 's/^software renderer: (not in use|in use).*/\1/p' "$reading")
+  done
+  median() {
+    printf '%s\n' "$@" | sort -n | awk '
+      { n[NR] = $1 }
+      END {
+        printf "%s", NR % 2 ? n[(NR + 1) / 2] : (n[NR / 2] + n[NR / 2 + 1]) / 2
+        if (n[1] != n[NR]) printf " (%s-%s)", n[1], n[NR]
+      }'
+  }
+  echo "| $client | $# | $(median "${pss[@]}") | $(median "${private[@]}") | $(median "${rss[@]}") | $(median "${gpu[@]}") | $drawn |"
+  ! grep -q '^warning: .* swapped out' "$@"
+  exit
+fi
 if [ "$1" = --gpu ]; then
   gpu=1 pid=$2 budget='' what="of process $2"
 else
@@ -95,7 +133,8 @@ split_kb() {
     $1 == "SwapPss:" { print row, "swap", $2 }' "$root/proc/$1/smaps"
 }
 [ -r "$root/proc/$pid/smaps" ] || { echo "memory: no process $pid to measure${budget:+ $what}"; exit 2; }
-pids="$pid $(pgrep -P "$pid")"
+tree() { echo "$1"; for child in $(pgrep -P "$1"); do tree "$child"; done; }
+pids=$(tree "$pid")
 for p in $pids; do split_kb "$p" 2>/dev/null; done |
   awk -v budget="$budget" -v what="$what" -v thp="$(cat "$root/sys/kernel/mm/transparent_hugepage/enabled" 2>/dev/null)" \
     -v renderer="$([ -r "${RENDERER_HEAP:-}" ] && od -An -t d8 -N16 "$RENDERER_HEAP")" '

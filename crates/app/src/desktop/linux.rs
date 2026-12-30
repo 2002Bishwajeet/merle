@@ -24,6 +24,9 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// The click on a notification's body; a server reports it only when it was declared as an
 /// action (Desktop Notifications Specification 1.2, "Actions").
 const DEFAULT_ACTION: &str = "default";
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const MEMORY_MONITOR: &str = "org.freedesktop.portal.MemoryMonitor";
 
 /// Shows `notice` from a thread of its own, which waits for a click until the notification closes.
 pub(super) fn show(notice: Notice, requests: Sender<Request>) {
@@ -80,6 +83,30 @@ pub(super) async fn close(ids: Vec<u32>) {
             log::warn!("can't close notification {id}: {error}");
         }
     }
+}
+
+/// Gives memory back when the desktop portal says that the system runs short of it, however short.
+pub(super) fn heed_memory_warnings(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let warnings = async { memory_warnings(&zbus::Connection::session().await?).await };
+        match warnings.await {
+            Ok(warnings) => crate::memory::heed(warnings, cx).await,
+            Err(error) => log::warn!("can't hear when memory runs low: {error}"),
+        }
+    })
+    .detach();
+}
+
+/// The portal's `LowMemoryWarning` signals on `connection`, one message each.
+async fn memory_warnings(connection: &zbus::Connection) -> zbus::Result<zbus::MessageStream> {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(PORTAL)
+        .path(PORTAL_PATH)
+        .interface(MEMORY_MONITOR)
+        .member("LowMemoryWarning")
+        .build()?;
+    zbus::MessageStream::for_match_rule(rule, connection, None).await
 }
 
 /// The paper of the first of these that is set, as the C library reads them.
@@ -246,10 +273,40 @@ impl ksni::Tray for Tray {
 mod tests {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::net::UnixStream;
 
+    use futures_util::StreamExt as _;
     use ksni::Tray as _;
 
     use super::*;
+
+    #[test]
+    fn the_portals_low_memory_warning_is_heard() {
+        zbus::block_on(async {
+            let (ours, portals) = UnixStream::pair()?;
+            let portal = zbus::connection::Builder::unix_stream(portals)
+                .server(zbus::Guid::generate())
+                .p2p();
+            let app = zbus::connection::Builder::unix_stream(ours).p2p();
+            let (portal, app) = futures_util::try_join!(portal.build(), app.build())?;
+            let mut warnings = memory_warnings(&app).await?;
+            for (interface, signal, level) in [
+                ("org.freedesktop.portal.Settings", "SettingChanged", 0_u8),
+                (MEMORY_MONITOR, "LowMemoryWarning", 50),
+                (MEMORY_MONITOR, "LowMemoryWarning", 255),
+            ] {
+                portal
+                    .emit_signal(None::<&str>, PORTAL_PATH, interface, signal, &level)
+                    .await?;
+            }
+            for level in [50, 255] {
+                let warning = warnings.next().await.expect("the portal is connected")?;
+                assert_eq!(warning.body().deserialize::<u8>()?, level);
+            }
+            zbus::Result::Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn the_tray_pauses_until_tomorrow_and_resumes() {

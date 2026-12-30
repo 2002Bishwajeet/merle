@@ -19,7 +19,7 @@ use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signat
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 
-pub use client::{Connection, Imap, Reply, Untagged};
+pub use client::{Connection, Imap, Reply, Untagged, message, multiappend};
 pub use http::HttpServer;
 pub use leak::shows;
 

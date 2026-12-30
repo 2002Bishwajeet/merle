@@ -60,6 +60,7 @@ mail-mcp = { path = ".", features = ["testing"] }
 mail-pgp = { path = "../pgp", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }
+proptest.workspace = true
 rmcp = { version = "3.13", default-features = false, features = ["client", "server", "macros", "transport-io", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }

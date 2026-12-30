@@ -1,10 +1,11 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): adapt device queues and sRGB detection to wgpu 30.0.1.
-// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window, and
-// give the memory of large textures back.
+// Modified by Merle (see third_party/README.md): start only the driver of the card the display server draws on, start
+// OpenGL only when no Vulkan GPU can draw to the window, and give the memory of large textures back.
 #[cfg(not(target_family = "wasm"))]
 use crate::{
     CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig,
-    adapter_choice::{Attempt, SoftwareAdapters, attempts, priority},
+    adapter_choice::{Attempt, SoftwareAdapters, attempts, card_drivers, priority},
+    card_driver,
     wgpu_renderer::create_surface,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -148,13 +149,12 @@ impl WgpuContext {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
-        let window_handle = window
-            .window_handle()
-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?
-            .as_raw();
-        let try_backends = |attempt: Attempt| {
-            let instance = Self::instance_with(attempt.backends, Some(Box::new(window.clone())));
-            let surface = create_surface(&instance, window_handle)?;
+        let try_attempt = |attempt: &Attempt| {
+            let instance = match &attempt.only_driver {
+                Some(driver) => card_driver::start(driver)?,
+                None => Self::instance_with(attempt.backends, Some(Box::new(window.clone()))),
+            };
+            let surface = create_surface(&instance, window)?;
             let context = Self::new_with_options(
                 instance,
                 &surface,
@@ -164,11 +164,20 @@ impl WgpuContext {
             )?;
             Ok((context, surface))
         };
-        let [vulkan, vulkan_and_opengl] = attempts(reject_software);
-        try_backends(vulkan).or_else(|error: anyhow::Error| {
-            log::info!("No Vulkan GPU for this window, starting OpenGL too: {error:#}");
-            try_backends(vulkan_and_opengl)
-        })
+        let card_drivers = card_drivers(
+            compositor_gpu,
+            |name| std::env::var_os(name).is_some(),
+            card_driver::installed,
+        );
+        let mut result = Err(anyhow::anyhow!("nothing to draw with"));
+        for attempt in attempts(card_drivers, reject_software) {
+            result = try_attempt(&attempt);
+            match &result {
+                Ok(_) => break,
+                Err(error) => log::info!("No GPU for this window with {attempt:?}: {error:#}"),
+            }
+        }
+        result
     }
 
     #[cfg(not(target_family = "wasm"))]
