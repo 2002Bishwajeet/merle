@@ -218,12 +218,10 @@ fn write(tlv: &Tlv<'_>, out: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    use const_oid::db::rfc5911::ID_DATA;
     use proptest::prelude::*;
 
     use super::*;
-
-    /// `id-data` (RFC 5652 §4), the content type of what S/MIME encrypts.
-    const ID_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
 
     /// `der` as BER the way NSS streams it: every constructed value of indefinite length, and
     /// octet strings, explicit or the implicit one of an `EncryptedContentInfo`, cut into chunks
@@ -294,7 +292,7 @@ mod tests {
             let inside = || prop::collection::vec(inner.clone(), 0..4).prop_map(|values| values.concat());
             let encrypted = (inside(), content(), inside()).prop_map(|(algorithm, content, after)| {
                 let info = [
-                    value(&[OID], ID_DATA),
+                    value(&[OID], ID_DATA.as_bytes()),
                     value(&[SEQUENCE], &algorithm),
                     value(&[CONTEXT_0], &content),
                 ];
@@ -370,7 +368,7 @@ mod tests {
     #[test]
     fn indefinite_lengths_and_chunked_strings_become_der() {
         let info = [
-            &value(&[OID], ID_DATA)[..],
+            &value(&[OID], ID_DATA.as_bytes())[..],
             &[0x30, 0x00],
             &[0x80, 0x04, 1, 2, 3, 4],
         ]
