@@ -1,4 +1,4 @@
-use engine::{AccountId, BookContact, ContactId};
+use engine::{Account, AccountId, BookContact, ContactId};
 use mail_mime::vcard;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use unicode_normalization::UnicodeNormalization;
@@ -15,6 +15,14 @@ pub(crate) const SUGGEST: &str = "SELECT nullif(b.name, ''), e.email
        AND NOT EXISTS (SELECT 1 FROM forgotten_contacts f WHERE f.address = e.address)
      GROUP BY e.address
      ORDER BY coalesce(c.sent_count, 0) > 0 DESC, coalesce(c.rank, 0) DESC, b.sorts, e.position LIMIT ?2";
+
+const SAME_CARD: &str = "SELECT id, card FROM address_book WHERE uid = ?1 AND waiting != 2";
+
+/// The contact a card of the server is of: the one at its href, or else one with its UID the server doesn't have.
+const HAD_CARD: &str = "SELECT id, card, served, waiting, href IS NULL FROM address_book
+     WHERE account_id = ?1 AND href = ?2
+        OR href IS NULL AND uid = ?3 AND (account_id IS NULL OR account_id = ?1)
+     ORDER BY href IS NULL LIMIT 1";
 
 const NOTHING: u8 = 0;
 const UPLOAD: u8 = 1;
@@ -200,7 +208,7 @@ impl Store {
             };
             let uid = vcard::uid(card);
             let same = tx
-                .prepare_cached("SELECT id, card FROM address_book WHERE uid = ?1 AND waiting != 2")?
+                .prepare_cached(SAME_CARD)?
                 .query_row([&uid], |row| {
                     Ok((ContactId(row.get(0)?), row.get::<_, String>(1)?))
                 })
@@ -250,17 +258,7 @@ impl Store {
     /// are the same ones if it syncs again.
     pub fn set_contacts_server(&mut self, account: AccountId, url: Option<&str>) -> Result<()> {
         let tx = self.write()?;
-        tx.execute("DELETE FROM contacts_servers WHERE account_id = ?1", [account.0])?;
-        tx.execute(
-            "DELETE FROM address_book WHERE account_id = ?1 AND waiting = 2",
-            [account.0],
-        )?;
-        tx.execute(
-            "UPDATE address_book SET served = CASE WHEN href IS NULL THEN NULL ELSE coalesce(served, card) END,
-                 account_id = NULL, href = NULL, etag = NULL, waiting = 0
-             WHERE account_id = ?1",
-            [account.0],
-        )?;
+        end_sync(&tx, account)?;
         if let Some(url) = url {
             tx.execute(
                 "INSERT INTO contacts_servers (account_id, url) VALUES (?1, ?2)",
@@ -293,12 +291,7 @@ impl Store {
         for ServedCard { href, etag, card } in cards {
             let Some(theirs) = vcard::read(card) else { continue };
             let had = tx
-                .prepare_cached(
-                    "SELECT id, card, served, waiting, href IS NULL FROM address_book
-                     WHERE account_id = ?1 AND href = ?2
-                        OR href IS NULL AND uid = ?3 AND (account_id IS NULL OR account_id = ?1)
-                     ORDER BY href IS NULL LIMIT 1",
-                )?
+                .prepare_cached(HAD_CARD)?
                 .query_row(params![account.0, href, vcard::uid(card)], Had::read)
                 .optional()?;
             let mut mine = None;
@@ -445,6 +438,33 @@ impl Store {
     }
 }
 
+/// Ends the sync of `account`'s contacts if it is about to sign in as `next`: the password kept for that login
+/// was never meant for the server its contacts are on, and an OAuth token is no password.
+pub(crate) fn end_sync_of_another_login(tx: &Transaction, next: &Account) -> Result<()> {
+    let ends = tx
+        .prepare_cached(
+            "SELECT 1 FROM contacts_servers s JOIN accounts a ON a.id = s.account_id
+             WHERE a.id = ?1 AND (?4 OR lower(a.host) != lower(?2) OR a.username != ?3)",
+        )?
+        .exists(params![next.id.0, next.host, next.username, next.oauth.is_some()])?;
+    if ends { end_sync(tx, next.id) } else { Ok(()) }
+}
+
+fn end_sync(tx: &Transaction, account: AccountId) -> Result<()> {
+    tx.execute("DELETE FROM contacts_servers WHERE account_id = ?1", [account.0])?;
+    tx.execute(
+        "DELETE FROM address_book WHERE account_id = ?1 AND waiting = 2",
+        [account.0],
+    )?;
+    tx.execute(
+        "UPDATE address_book SET served = CASE WHEN href IS NULL THEN NULL ELSE coalesce(served, card) END,
+             account_id = NULL, href = NULL, etag = NULL, waiting = 0
+         WHERE account_id = ?1",
+        [account.0],
+    )?;
+    Ok(())
+}
+
 struct Had {
     id: ContactId,
     card: String,
@@ -572,7 +592,7 @@ pub fn random_name() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use engine::Address;
+    use engine::{Address, Identities, Identity, Protocol, Provider, SmtpServer, TlsMode};
     use tempfile::TempDir;
 
     use super::*;
@@ -843,6 +863,80 @@ mod tests {
             ("While apart", "2")
         );
         assert_eq!(book.waiting().len(), 1);
+    }
+
+    #[test]
+    fn contacts_sync_ends_when_the_account_signs_in_as_another() {
+        let account = |change: &dyn Fn(&mut Account)| {
+            let mut account = Account {
+                id: ACCOUNT,
+                name: None,
+                protocol: Protocol::Pop3 {
+                    delete_after_days: None,
+                },
+                host: "Mail.example".to_owned(),
+                port: 995,
+                tls: TlsMode::Implicit,
+                username: "me".to_owned(),
+                smtp: SmtpServer::named_like("mail.example", "me"),
+                identities: Identities::new(Identity {
+                    name: None,
+                    email: "me@mail.example".to_owned(),
+                    reply_to: None,
+                    signature: String::new(),
+                }),
+                oauth: None,
+            };
+            change(&mut account);
+            account
+        };
+        for (how, next, ends) in [
+            ("a new port", account(&|next| next.port = 1995), false),
+            (
+                "the same host",
+                account(&|next| next.host.make_ascii_lowercase()),
+                false,
+            ),
+            (
+                "another host",
+                account(&|next| next.host = "new.example".to_owned()),
+                true,
+            ),
+            (
+                "another user",
+                account(&|next| next.username = "Me".to_owned()),
+                true,
+            ),
+            (
+                "OAuth",
+                account(&|next| next.oauth = Some(Provider::Google)),
+                true,
+            ),
+        ] {
+            let mut book = Book::new();
+            book.store.save_account(&account(&|_| ())).unwrap();
+            let url = "https://dav.example/book/";
+            book.store.set_contacts_server(ACCOUNT, Some(url)).unwrap();
+            book.serve("/a.vcf", "1", &card("Ada", "1"));
+            book.edit(|contact| contact.phone = "2".to_owned());
+            book.store.save_account(&next).unwrap();
+            let server = book.store.contacts_server(ACCOUNT).unwrap();
+            assert_eq!(server.as_deref(), (!ends).then_some(url), "{how}");
+            assert_eq!(book.waiting().len(), usize::from(!ends), "{how}");
+            assert_eq!(book.only().contact.phone, "2", "{how}");
+        }
+    }
+
+    #[test]
+    fn a_card_is_looked_up_without_reading_the_whole_book() {
+        let book = Book::new();
+        for (sql, params) in [(SAME_CARD, 1), (HAD_CARD, 3)] {
+            let plan = crate::query_plan(&book.store, sql, vec!["1"; params]).join("\n");
+            assert!(
+                !plan.contains("SCAN") && plan.contains("address_book_uid"),
+                "{plan}"
+            );
+        }
     }
 
     #[test]

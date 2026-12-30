@@ -22,6 +22,7 @@ CREATE TABLE address_book (
     waiting INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX address_book_sorts ON address_book (sorts, id);
+CREATE INDEX address_book_uid ON address_book (uid);
 CREATE UNIQUE INDEX address_book_href ON address_book (account_id, href) WHERE href IS NOT NULL;
 
 CREATE TABLE address_book_emails (

@@ -138,8 +138,10 @@ impl Mail {
 
     /// The accounts whose contacts sync.
     pub(crate) fn syncs_contacts(&self) -> Vec<AccountId> {
-        let accounts = self.accounts.iter().map(|state| state.account.id);
+        let accounts = self.accounts.iter().map(|state| &state.account);
         accounts
+            .filter(|account| account.oauth.is_none())
+            .map(|account| account.id)
             .filter(|&id| self.store.contacts_server(id).is_ok_and(|url| url.is_some()))
             .collect()
     }
@@ -162,7 +164,7 @@ impl Mail {
     }
 
     pub(crate) fn sync_contacts_of(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        let Some((username, password)) = self.contacts_login(account, cx) else {
+        let Some((login, password)) = self.contacts_login(account, cx) else {
             return;
         };
         if !self.contacts.running.insert(account) {
@@ -173,7 +175,12 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let syncing = cx.background_spawn(async move {
             let password = password.await?;
-            contacts::sync(&mut Store::open(&database, &key)?, account, &username, &password)
+            contacts::sync(
+                &mut Store::open(&database, &key)?,
+                account,
+                &login.username,
+                &password,
+            )
         });
         cx.spawn(async move |this, cx| {
             let synced = syncing.await;
@@ -200,19 +207,27 @@ impl Mail {
         .detach();
     }
 
-    /// The username of `account`, and its password, which is read off the UI thread.
+    /// `account`, and its password, which is read off the UI thread. `None` for one signed in with OAuth, whose
+    /// token isn't for the contacts server.
     fn contacts_login(
         &self,
         account: AccountId,
         cx: &Context<Self>,
-    ) -> Option<(String, Task<Result<Secret, Error>>)> {
-        let saved = self.account(account)?;
-        let (host, username) = (saved.host.clone(), saved.username.clone());
+    ) -> Option<(Account, Task<Result<Secret, Error>>)> {
+        let login = self
+            .account(account)
+            .filter(|saved| saved.oauth.is_none())?
+            .clone();
+        let (host, username) = (login.host.clone(), login.username.clone());
         let passwords = self.profile.passwords.clone();
-        let user = username.clone();
-        let password = cx
-            .background_spawn(async move { passwords.get(&host, &user).ok().flatten().ok_or(Error::SignIn) });
-        Some((username, password))
+        let password = cx.background_spawn(async move {
+            passwords
+                .get(&host, &username)
+                .ok()
+                .flatten()
+                .ok_or(Error::SignIn)
+        });
+        Some((login, password))
     }
 
     /// Finds `account`'s address book on `server` and syncs its contacts from now on.
@@ -222,9 +237,10 @@ impl Mail {
         server: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
-        let Some((username, password)) = self.contacts_login(account, cx) else {
+        let Some((login, password)) = self.contacts_login(account, cx) else {
             return Task::ready(Err(Error::SignIn));
         };
+        let username = login.username.clone();
         let finding = cx.background_spawn(async move {
             let password = password.await?;
             contacts::find_book(&server, &username, &password)
@@ -232,6 +248,10 @@ impl Mail {
         cx.spawn(async move |this, cx| {
             let book = finding.await?;
             this.update(cx, |mail, cx| {
+                let now = mail.account(account).filter(|now| now.oauth.is_none());
+                if !now.is_some_and(|now| now.same_login(&login)) {
+                    return Err(Error::SignIn);
+                }
                 mail.store.set_contacts_server(account, Some(&book))?;
                 mail.contacts.failed.remove(&account);
                 mail.sync_contacts(cx);
@@ -248,11 +268,15 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let stopped = self.store.set_contacts_server(account, None);
+        self.contacts_sync_ended(account, cx);
+        stopped.map_err(said)
+    }
+
+    pub(super) fn contacts_sync_ended(&mut self, account: AccountId, cx: &mut Context<Self>) {
         self.contacts.failed.remove(&account);
         self.contacts.synced_at.remove(&account);
         cx.emit(MailEvent::Contacts);
         cx.notify();
-        stopped.map_err(said)
     }
 }
 

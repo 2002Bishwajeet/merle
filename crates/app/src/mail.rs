@@ -2859,6 +2859,9 @@ impl Mail {
                 self.accounts[index].account = account;
                 self.accounts[index].worker = None;
                 self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Pending));
+                if !self.syncs_contacts().contains(&id) {
+                    self.contacts_sync_ended(id, cx);
+                }
                 index
             }
             None => {
@@ -5064,6 +5067,98 @@ pub(crate) mod tests {
         });
         drop(server);
         assert_eq!((protocol, kept, known), (account.protocol, 1, [1, 0]));
+    }
+
+    const CONTACTS: &str = r#"<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><response>
+        <href>/book/</href><propstat><prop><resourcetype><collection/><C:addressbook/></resourcetype></prop>
+        <status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#;
+
+    /// Waits, in real time, for the contacts sync of `account` to be over.
+    fn contacts_synced(mail: &Entity<Mail>, account: AccountId, cx: &mut TestAppContext) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.update(|cx| mail.read(cx).contacts_sync().running(account)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the contacts sync never ended");
+    }
+
+    #[gpui_kit::test]
+    async fn the_contacts_server_of_before_is_asked_nothing_with_a_new_login(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let elsewhere = Account {
+            host: "localhost".into(),
+            ..account.clone()
+        };
+        let oauth = Account {
+            oauth: Some(Provider::Google),
+            ..account.clone()
+        };
+        for (how, before, after) in [
+            ("another host", account.clone(), elsewhere.clone()),
+            ("another host over POP3", pop3(account.clone()), pop3(elsewhere)),
+            ("OAuth", account, oauth),
+        ] {
+            let (_directory, mail) = open(cx);
+            let contacts = fixture::HttpServer::start(vec![("/book/".into(), 207, CONTACTS.into())]);
+            let id = before.id;
+            let book = format!("{}/book/", contacts.base());
+            mail.update(cx, |mail, cx| {
+                let passwords = &mail.profile.passwords;
+                for host in [&before.host, &after.host] {
+                    passwords.set(host, "ada", "secret").unwrap();
+                }
+                mail.save_account(before, "secret".into(), cx).unwrap();
+                mail.store.set_contacts_server(id, Some(&book)).unwrap();
+                mail.sync_contacts(cx);
+            });
+            contacts_synced(&mail, id, cx);
+            let asked = contacts.requested();
+            assert!(!asked.is_empty(), "{how}: the sync was on");
+
+            let kept = mail.update(cx, |mail, cx| {
+                mail.save_account(after, "secret".into(), cx).unwrap();
+                mail.sync_contacts(cx);
+                mail.sync_contacts_of(id, cx);
+                mail.store.contacts_server(id).unwrap()
+            });
+            contacts_synced(&mail, id, cx);
+            assert_eq!((kept, contacts.requested()), (None, asked), "{how}");
+            mail.update(cx, |mail, _| mail.runtime = None);
+        }
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn a_contacts_server_found_with_the_login_of_before_is_not_kept(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let contacts = fixture::HttpServer::start(vec![("/book/".into(), 207, CONTACTS.into())]);
+        let starting = mail.update(cx, |mail, cx| {
+            let passwords = &mail.profile.passwords;
+            passwords.set(&account.host, "ada", "secret").unwrap();
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            let starting = mail.start_contacts_sync(account.id, format!("{}/book/", contacts.base()), cx);
+            let moved = Account {
+                host: "localhost".into(),
+                ..account.clone()
+            };
+            mail.save_account(moved, "new".into(), cx).unwrap();
+            starting
+        });
+        assert_eq!(starting.await, Err(mail_service::contacts::Error::SignIn));
+        let kept = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            mail.store.contacts_server(account.id).unwrap()
+        });
+        drop(server);
+        assert_eq!((kept, contacts.requested().is_empty()), (None, false));
     }
 
     #[test]

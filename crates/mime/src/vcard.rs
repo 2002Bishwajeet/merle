@@ -42,40 +42,7 @@ pub fn read(card: &str) -> Option<BookContact> {
     if kind("KIND") || kind("X-ADDRESSBOOKSERVER-KIND") {
         return None;
     }
-    let mut emails: Vec<_> = card.all("EMAIL").collect();
-    emails.sort_by_key(|email| preference(email));
-    let mut addresses: Vec<String> = Vec::new();
-    for email in emails {
-        let address = one_line(without_scheme(&email.value(), "mailto:"));
-        if !address.is_empty() && !addresses.iter().any(|had| had.eq_ignore_ascii_case(&address)) {
-            addresses.push(address);
-        }
-    }
-    let mut contact = BookContact {
-        name: card
-            .text("FN")
-            .map(|name| one_line(&name))
-            .filter(|name| !name.is_empty())
-            .or_else(|| {
-                let parts = parts(card.all("N").next()?.property().value);
-                let part = |at: usize| parts.get(at).map_or_default(|part| unescaped(part));
-                Some(one_line(&format!("{} {}", part(1), part(0))))
-            })
-            .unwrap_or_default(),
-        emails: addresses,
-        phone: card.phone().map_or_default(Line::phone_number),
-        organisation: card
-            .all("ORG")
-            .next()
-            .and_then(|line| Some(one_line(&unescaped(parts(line.property().value).first()?))))
-            .unwrap_or_default(),
-        notes: card.text("NOTE").unwrap_or_default(),
-    };
-    // A card needs a name, so one without has what else there is to call them by (`new`).
-    let name = std::mem::take(&mut contact.name);
-    if name != contact.called() {
-        contact.name = name;
-    }
+    let contact = card.contact();
     (contact != BookContact::default()).then_some(contact)
 }
 
@@ -117,10 +84,22 @@ pub fn edited(card: &str, before: &BookContact, after: &BookContact) -> String {
     let Some(mut card) = Card::of(card).filter(|_| before != after) else {
         return card.to_owned();
     };
-    if before.name != after.name {
-        card.set_name(after.called());
-    }
+    let had = card.contact();
     card.change(before, after);
+    let renamed = before.name != after.name;
+    let name = if renamed {
+        after.name.clone()
+    } else {
+        had.name.clone()
+    };
+    let now = BookContact {
+        name,
+        ..card.contact()
+    };
+    // One without a name goes by what it is called now.
+    if renamed || now.name.is_empty() && now.called() != had.called() {
+        card.set_name(now.called());
+    }
     card.lines.retain(|line| !line.is("REV"));
     card.written()
 }
@@ -206,6 +185,45 @@ impl Card {
 
     fn written(&self) -> String {
         self.lines.iter().map(|line| line.written.as_str()).collect()
+    }
+
+    /// What Merle shows of it.
+    fn contact(&self) -> BookContact {
+        let mut emails: Vec<_> = self.all("EMAIL").collect();
+        emails.sort_by_key(|email| preference(email));
+        let mut addresses: Vec<String> = Vec::new();
+        for email in emails {
+            let address = one_line(without_scheme(&email.value(), "mailto:"));
+            if !address.is_empty() && !addresses.iter().any(|had| had.eq_ignore_ascii_case(&address)) {
+                addresses.push(address);
+            }
+        }
+        let mut contact = BookContact {
+            name: self
+                .text("FN")
+                .map(|name| one_line(&name))
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    let parts = parts(self.all("N").next()?.property().value);
+                    let part = |at: usize| parts.get(at).map_or_default(|part| unescaped(part));
+                    Some(one_line(&format!("{} {}", part(1), part(0))))
+                })
+                .unwrap_or_default(),
+            emails: addresses,
+            phone: self.phone().map_or_default(Line::phone_number),
+            organisation: self
+                .all("ORG")
+                .next()
+                .and_then(|line| Some(one_line(&unescaped(parts(line.property().value).first()?))))
+                .unwrap_or_default(),
+            notes: self.text("NOTE").unwrap_or_default(),
+        };
+        // A card needs a name, so one without has what else there is to call them by (`new`).
+        let name = std::mem::take(&mut contact.name);
+        if name != contact.called() {
+            contact.name = name;
+        }
+        contact
     }
 
     fn all<'c>(&'c self, name: &'c str) -> impl Iterator<Item = &'c Line> {
@@ -304,8 +322,9 @@ impl Card {
                 }
             }
         }
-        for email in gone {
-            if let Some(at) = self.email(email) {
+        // A card may have one twice.
+        for email in before.iter().filter(|email| !has(after, email)) {
+            while let Some(at) = self.email(email) {
                 self.lines.remove(at);
             }
         }
@@ -512,6 +531,18 @@ mod tests {
             },
         );
         assert_eq!(read(&taken).unwrap().emails, [second], "the card has it already");
+        let twice = FASTMAIL.replace("maya.chen@home.example", "MAYA@northstar.example");
+        let before = read(&twice).unwrap();
+        assert_eq!(before.emails, [first]);
+        let after = BookContact {
+            emails: vec![second.to_owned()],
+            ..before.clone()
+        };
+        assert_eq!(
+            read(&edited(&twice, &before, &after)),
+            Some(after),
+            "it had it twice"
+        );
     }
 
     #[test]
@@ -532,6 +563,41 @@ mod tests {
             "{card}"
         );
         assert_eq!(read(&card), Some(nameless));
+    }
+
+    #[test]
+    fn a_contact_without_a_name_goes_by_what_it_is_called_after_an_edit() {
+        let nameless = |emails: &[&str], organisation: &str| BookContact {
+            emails: emails.iter().map(ToString::to_string).collect(),
+            organisation: organisation.to_owned(),
+            ..BookContact::default()
+        };
+        let old = nameless(&["old@x.example"], "");
+        let acme = nameless(&[], "Acme");
+        for (before, after, called) in [
+            (&old, nameless(&["new@x.example"], ""), "new@x.example"),
+            (&old, nameless(&["old@x.example"], "Acme"), "Acme"),
+            (&acme, nameless(&[], "Acme Labs"), "Acme Labs"),
+        ] {
+            let card = edited(&new(before, "abc"), before, &after);
+            assert!(card.contains(&format!("FN:{called}\r\n")), "{card}");
+            assert_eq!(read(&card), Some(after));
+        }
+
+        // Its address changed on the server while it got an organisation here.
+        let moved = new(&nameless(&["moved@x.example"], ""), "abc");
+        let both = edited(&moved, &old, &nameless(&["old@x.example"], "Acme"));
+        assert_eq!(read(&both), Some(nameless(&["moved@x.example"], "Acme")));
+        // It was named there.
+        let named = new(
+            &BookContact {
+                name: "Bea".to_owned(),
+                ..old.clone()
+            },
+            "abc",
+        );
+        let bea = edited(&named, &old, &nameless(&["new@x.example"], ""));
+        assert_eq!(read(&bea).unwrap().name, "Bea");
     }
 
     #[test]

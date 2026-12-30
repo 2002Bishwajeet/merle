@@ -191,7 +191,23 @@ proptest! {
         let said = (after != BookContact::default()).then_some(after);
         prop_assert_eq!(vcard::read(&vcard::new(&contact, "a")), said);
         prop_assert_eq!(vcard::edited(&card, &before, &before), &*card);
-        vcard::edited(&card, &before, &contact);
+        let edited = vcard::edited(&card, &before, &contact);
+        if vcard::uid(&vcard::with_uid(&card, "a")).is_none() {
+            prop_assert_eq!(edited, card, "it is no card");
+            return Ok(());
+        }
+        let edited = vcard::read(&edited).unwrap_or_default();
+        let nameless = BookContact { name: String::new(), ..edited.clone() };
+        let name = if contact.name == nameless.called() { "" } else { &contact.name };
+        // Without the one shown, the next of the card is.
+        let or_next = |set: &String, shown: &String| if set.is_empty() { shown.clone() } else { set.clone() };
+        prop_assert_eq!(&edited, &BookContact {
+            name: name.to_owned(),
+            emails: contact.emails.clone(),
+            phone: or_next(&contact.phone, &edited.phone),
+            organisation: or_next(&contact.organisation, &edited.organisation),
+            notes: or_next(&contact.notes, &edited.notes),
+        });
     }
 
     #[test]
