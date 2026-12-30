@@ -48,6 +48,8 @@ To see the app in light, dark or at 200% text without changing the phone's setti
 adb shell am start -n email.merle.android/.DarkActivity
 ```
 
+CI runs the tests with `scripts/mobile-android.sh`, in an emulator with Android 11.
+
 Test on a phone. The emulator `merle` is for what an older phone doesn't have, such as 16 KB memory pages: `emulator -avd merle`.
 
 ## Sync
