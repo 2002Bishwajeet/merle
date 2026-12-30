@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use engine::document::Block;
+use engine::document::{Block, Document};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{TextDecoration, default_context_menu};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem, ShowContextMenu};
@@ -85,6 +85,20 @@ fn typed_to(text: &str, at: Range<usize>) -> Option<usize> {
     Some(caret - apostrophe.map_or(0, char::len_utf8))
 }
 
+/// The lines of `text` that are quoted, which aren't the user's to correct.
+fn quoted_lines(text: &Document) -> Vec<Range<usize>> {
+    text.lines()
+        .filter(|line| line.block == Block::Quote)
+        .map(|line| line.range)
+        .collect()
+}
+
+/// Whether `word` is in one of `lines`, which are in order.
+fn is_in_one_of(lines: &[Range<usize>], word: &Range<usize>) -> bool {
+    let line = lines.get(lines.partition_point(|line| line.end < word.end));
+    line.is_some_and(|line| line.start <= word.start)
+}
+
 impl Compose {
     fn text_of(&self, field: TextField, cx: &App) -> SharedString {
         match field {
@@ -100,12 +114,13 @@ impl Compose {
 
     /// Underlines the words known to be misspelt, but for one still being typed.
     pub(super) fn underline_misspelt(&mut self, cx: &mut Context<Self>) {
+        let quoted = quoted_lines(self.body.read(cx).document());
         let misspelt = self.spelling.read(cx).misspelt();
         let [subject, body]: [Vec<Range<usize>>; 2] = [TextField::Subject, TextField::Body].map(|field| {
             let words = misspelt[field as usize].iter();
             words
                 .filter(|word| !self.is_typed(field, word))
-                .filter(|word| field == TextField::Subject || !self.is_quoted(word, cx))
+                .filter(|word| field == TextField::Subject || !is_in_one_of(&quoted, word))
                 .cloned()
                 .collect()
         });
@@ -121,13 +136,6 @@ impl Compose {
             .update(cx, |field, cx| field.set_decorations(subject, cx));
         self.body.update(cx, |field, cx| field.set_misspelt(body, cx));
         cx.notify();
-    }
-
-    /// Whether `word` of the text is in a quoted line, which isn't the user's to correct. One found before the text
-    /// changed may not be there any more.
-    fn is_quoted(&self, word: &Range<usize>, cx: &App) -> bool {
-        let text = self.body.read(cx).document();
-        text.as_str().get(word.clone()).is_some() && text.block_over(word) == Some(Block::Quote)
     }
 
     fn is_typed(&self, field: TextField, word: &Range<usize>) -> bool {
@@ -512,6 +520,26 @@ mod tests {
             marked,
             [vec!["teh"], vec!["teh"], left.clone(), left.clone(), left]
         );
+    }
+
+    #[test]
+    fn perf_quoted_words_are_told_from_50_000_within_a_second() {
+        let mut text = Document::from("teh wrod teh wrod teh\n".repeat(10_000));
+        for line in [0, 5_000] {
+            text.set_block(&(line * 22..line * 22 + 21), Block::Quote);
+        }
+        let words: Vec<_> = text
+            .as_str()
+            .unicode_word_indices()
+            .map(|(at, word)| at..at + word.len())
+            .collect();
+        let started = std::time::Instant::now();
+        let lines = quoted_lines(&text);
+        let quoted: Vec<_> = words.iter().filter(|word| is_in_one_of(&lines, word)).collect();
+        let took = started.elapsed();
+        let expected: Vec<_> = words[..5].iter().chain(&words[25_000..25_005]).collect();
+        assert_eq!((words.len(), quoted), (50_000, expected));
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[gpui_kit::test]
