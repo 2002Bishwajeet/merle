@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+1798627067	start	new branch from origin/main	no earlier work	git ls-remote	ok
+1798627067	design	Ask builder plus confirm and ask_text; helper always defers on_ok	chained questions and the guard need it	crates/app/src/components/confirm.rs	ok
+1798627067	verify	line-count block now counts every line of the diff and runs last	the first form excluded test lines, which did not test the criterion	.harness/verify.sh	changed
+1798627067	blocker	net -120 lines not met: sites shrink about 197 lines, the helper costs about 150 plus tests	15 sites each still need their title, texts and action; helper under 77 lines would be needed	git diff --numstat origin/main...HEAD	criterion unmet

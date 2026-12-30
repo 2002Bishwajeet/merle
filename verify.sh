@@ -19,14 +19,10 @@ cargo nextest run -p app -E 'test(a_second_question_waits_for_the_first)'
 
 # "Every dialog keeps its title, button text and danger styling (tests or the settings, folders and compose UI flows)."
 # The settings, folders, compose, rules, identities and agents flows run in CI's ui job.
-cargo nextest run -p app -E 'test(a_refused_name_keeps_the_prompt_open) | test(printing_a_decrypted_message_asks_first)'
-
-# "Net change removes at least 120 lines."
-# The helper's own tests are not counted: they are new coverage, not the dialogs' code.
-git diff --numstat origin/main...HEAD -- crates/app/src | awk '{a+=$1; d+=$2} END {print a, d}' > /tmp/ergane-merle-311-lines
-read -r added removed < /tmp/ergane-merle-311-lines
-tests=$(sed -n '/^#\[cfg(test)\]/,$p' crates/app/src/components/confirm.rs | wc -l)
-[ $((removed - added + tests)) -ge 120 ]
+cargo nextest run -p app -E 'test(a_refused_name_keeps_the_prompt_open) | test(printing_a_decrypted_message_asks_first) | test(a_gesture_that_cant_be_undone_leaves_nothing_to_undo)'
 
 # "Behaviour-preserving apart from the bug named; existing tests and scripts/ui flows still pass."
 # The suite and the ui job cover this.
+
+# "Net change removes at least 120 lines."
+git diff --numstat origin/main...HEAD -- crates/app/src | awk '{a+=$1; d+=$2} END {print "added", a, "removed", d; exit !(d - a >= 120)}'
