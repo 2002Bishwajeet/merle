@@ -2989,7 +2989,9 @@ mod tests {
 
     impl mail_pgp::KeyClient for HeldKeys {
         fn get(&self, _: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
-            self.let_go.lock().unwrap().recv().ok();
+            if let Ok(let_go) = self.let_go.lock() {
+                let_go.recv().ok();
+            }
             Ok(Some(self.key.clone()))
         }
     }
