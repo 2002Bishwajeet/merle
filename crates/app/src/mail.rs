@@ -41,6 +41,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
 use crate::components::initial;
+use crate::compose::NewFiles;
 use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
@@ -333,6 +334,10 @@ pub enum MailEvent {
     Queued(u64),
     /// This draft wasn't sent: a sentence saying why.
     NotSent(u64, String),
+    /// A lookup of recipients' keys online ended: there may be new ones in the store.
+    KeysLookedUp,
+    /// Files for this draft wait in [`Mail::files_waiting`] for the editor it has now.
+    FilesWaiting(u64),
 }
 
 /// A message body, or why it isn't here yet.
@@ -586,6 +591,8 @@ pub struct Mail {
     _watching_agents: Task<()>,
     pub(crate) sender_photos: SenderPhotos,
     contacts: ContactsSync,
+    /// Files that came for a draft once the editor that asked for them was gone.
+    pub(crate) files_waiting: HashMap<u64, Vec<NewFiles>>,
     _syncing: SyncLock,
 }
 
@@ -667,6 +674,7 @@ impl Mail {
                 _watching_agents: watching,
                 sender_photos: SenderPhotos::default(),
                 contacts: ContactsSync::default(),
+                files_waiting: HashMap::new(),
                 _syncing: syncing,
             };
             mail.load_accounts();
@@ -1405,6 +1413,19 @@ impl Mail {
         self.store.adopt_draft(draft, copy).map_err(said)
     }
 
+    /// Does `work` off the UI thread, on a store connection of its own.
+    pub(crate) fn on_own_store<T: Send + 'static>(
+        &self,
+        cx: &App,
+        work: impl FnOnce(&mut Store) -> mail_store::Result<T> + Send + 'static,
+    ) -> Task<Result<T, String>> {
+        let bodies = self.bodies.clone();
+        cx.background_spawn(async move {
+            let mut store = bodies.own_store().map_err(said)?;
+            work(&mut store).map_err(said)
+        })
+    }
+
     /// Keeps `draft` in the store, in place of its earlier version.
     pub fn keep_draft(&mut self, draft: &LocalDraft) -> Result<(), String> {
         self.store.put_draft(draft).map_err(said)
@@ -1534,7 +1555,14 @@ impl Mail {
         if let Err(error) = self.store.remove_draft(draft) {
             log::warn!("draft {draft} wasn't removed: {error}");
         }
+        self.files_waiting.remove(&draft);
         self.delete_saved_draft(account, draft, cx);
+    }
+
+    /// Has the editor draft `draft` has now, or the next one, take `files`.
+    pub(crate) fn bring_files(&mut self, draft: u64, files: NewFiles, cx: &mut Context<Self>) {
+        self.files_waiting.entry(draft).or_default().push(files);
+        cx.emit(MailEvent::FilesWaiting(draft));
     }
 
     /// Hands `draft` over to its account's worker to send once the undo-send window is over, and

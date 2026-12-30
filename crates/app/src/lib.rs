@@ -170,7 +170,9 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
         | MailEvent::Contacts
         | MailEvent::Sent(_)
         | MailEvent::Queued(_)
-        | MailEvent::NotSent(..) => {}
+        | MailEvent::NotSent(..)
+        | MailEvent::KeysLookedUp
+        | MailEvent::FilesWaiting(_) => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));

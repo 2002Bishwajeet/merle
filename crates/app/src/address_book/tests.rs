@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use engine::{Acceptance, AccountId, BookContact};
+use engine::{Acceptance, AccountId, Address, BookContact};
 use fixture::HttpServer;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{ElementId, SharedString, TestAppContext};
@@ -8,8 +8,8 @@ use mail_pgp::testing::{TestKey, day};
 use mail_store::Store;
 
 use super::*;
-use crate::inbox::OpenContacts;
 use crate::inbox::tests::{Demo, click};
+use crate::inbox::{NewMessage, OpenContacts};
 use crate::{demo, keys};
 
 fn contact(name: &str, emails: &[&str]) -> BookContact {
@@ -208,6 +208,47 @@ async fn the_sender_of_a_message_is_added_from_the_reader(cx: &mut TestAppContex
     let offered = find(&demo, cx, "add-to-contacts").is_some();
     assert_eq!((said.as_deref(), offered), (Some("In your contacts"), false));
     assert_eq!(kept(&demo, cx), [contact("Grace Hopper", &["grace@example.org"])]);
+}
+
+#[gpui_kit::test]
+async fn write_opens_a_message_to_the_contact_that_stays_theirs_beside_a_new_one(cx: &mut TestAppContext) {
+    let demo = Demo::open_on(cx, |store| {
+        demo::seed(store, 2).unwrap();
+        store
+            .add_to_book(&contact("Zoe Marsh", &["zoe@example.org"]))
+            .unwrap();
+    })
+    .await;
+    let new_message = |cx: &mut TestAppContext| {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.new_message(&NewMessage, window, cx);
+        });
+        draw(&demo, cx);
+    };
+    let front = |cx: &mut TestAppContext| {
+        let draft = cx.update(|cx| {
+            let open = demo.inbox.read(cx).compose().expect("a message is open");
+            open.read(cx).draft(cx)
+        });
+        (draft.id, draft.to)
+    };
+    new_message(cx);
+    let blank = front(cx);
+    press(&demo, cx, "escape");
+    go_to_contacts(&demo, cx);
+    press_button(&demo, cx, "write-zoe@example.org");
+    let theirs = front(cx);
+    let zoe = Address {
+        name: Some("Zoe Marsh".to_owned()),
+        email: "zoe@example.org".to_owned(),
+    };
+    assert_eq!((&blank.1, &theirs.1), (&vec![], &vec![zoe]));
+    assert_ne!(blank.0, theirs.0);
+
+    new_message(cx);
+    assert_eq!(front(cx), blank, "a new message is still to nobody");
+    press(&demo, cx, keys::NEXT_DRAFT);
+    assert_eq!(front(cx), theirs, "nobody wrote in it, and it is still to them");
 }
 
 #[gpui_kit::test]

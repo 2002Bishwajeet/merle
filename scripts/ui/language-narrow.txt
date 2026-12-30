@@ -1,6 +1,6 @@
 # Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the least
-# room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
-# before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
+# room: the list, its menu, rows checked, the reader and its menu, a reply, a new message, the question
+# before sending it, folded and beside another, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
 # before printing, an empty folder, the address book, each area of Settings, the editor of the tabs, an account
 # being edited and added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card
 # about a sender, an invitation, a search, the Junk folder, a message to go out later, the strips about an
@@ -81,6 +81,19 @@ key escape
 wait 300
 key escape
 wait-idle
+expect folded-drafts
+expect-translated
+screenshot language-900x700-07b-folded-light.png
+key c
+wait-idle
+expect compose-tabs
+expect-translated
+screenshot language-900x700-07c-tabs-light.png
+click compose-close
+wait-idle
+click compose-close
+wait-idle
+expect-gone compose-panel
 key ctrl-k
 wait 300
 expect-translated
