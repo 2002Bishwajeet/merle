@@ -23,8 +23,8 @@ final class MailList {
     /// In Drafts, those that only this phone has.
     private(set) var draftsHere: [ThreadSummary] = []
     var toast: Toast?
-    /// The positions of the lines on screen, for the way back from a search.
-    @ObservationIgnored var onScreen: Set<Int> = []
+    /// The lines on screen, for the way back from a search.
+    @ObservationIgnored var onScreen: Set<Line.ID> = []
 
     private var loading: Set<UInt64> = []
 
@@ -75,8 +75,8 @@ final class MailList {
 
     /// The line at the top of the screen; nil while that is the first.
     var top: Line.ID? {
-        guard let first = onScreen.min(), first > 0, lines.indices.contains(first) else { return nil }
-        return lines[first].id
+        let top = lines.first { onScreen.contains($0.id) }?.id
+        return top == lines.first?.id ? nil : top
     }
 
     private func threads(_ positions: Range<Int>) -> [UInt64] {

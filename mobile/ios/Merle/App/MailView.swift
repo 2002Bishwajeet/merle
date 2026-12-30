@@ -51,7 +51,7 @@ struct MailView: View {
         guard folder.role == .drafts else { return path.append(place) }
         Task {
             do {
-                try await show(list.mail.draft(thread, in: folder))
+                try await show(list.mail.draft(thread, in: folder, at: message))
             } catch {
                 // One that can't be edited here can still be read.
                 list.toast = Toast(text: error.words)

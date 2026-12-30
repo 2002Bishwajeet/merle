@@ -40,6 +40,9 @@ final class Search {
     private var typed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var place: UInt64? { scope == .folder ? folder?.id : nil }
 
+    /// Whether `found` is what is asked for now.
+    private var isFound: Bool { found.map { $0.text == typed && $0.folder == place } ?? false }
+
     private func look() {
         looking?.cancel()
         guard !typed.isEmpty else { return found = nil }
@@ -48,14 +51,14 @@ final class Search {
                 try await Task.sleep(for: Self.pause)
                 await find()
                 try await Task.sleep(for: Self.serverPause)
-                found?.begin()
+                if isFound { found?.begin() }
             } catch {}
         }
     }
 
     private func find() async {
+        if isFound { return }
         let (text, folder) = (typed, place)
-        if let found, found.text == text, found.folder == folder { return }
         await attempt {
             let answer = try await mail.search(text, in: folder)
             // Something else was typed meanwhile, or the search was left.
@@ -69,6 +72,8 @@ final class Search {
         looking?.cancel()
         guard !typed.isEmpty else { return }
         await find()
+        // Not after more was typed meanwhile, or when it couldn't be searched for: the one before is still there.
+        guard isFound else { return }
         found?.begin()
         await remember()
     }

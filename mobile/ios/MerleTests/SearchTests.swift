@@ -45,6 +45,14 @@ struct SearchTests {
         return try #require(search.found)
     }
 
+    /// Keeps the store busy for `seconds`, from when this returns.
+    private func hold(_ mail: Mail, for seconds: TimeInterval) async -> Task<Void, Never> {
+        let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
+        let held = Task { await mail.hold(for: seconds) { beginning.finish() } }
+        for await _ in begun {}
+        return held
+    }
+
     private func until(_ holds: () -> Bool) async throws {
         for _ in 0..<500 where !holds() { try await Task.sleep(for: .milliseconds(20)) }
         try #require(holds())
@@ -74,13 +82,12 @@ struct SearchTests {
     @Test func anAnswerThatComesAfterTheTextChangedIsIgnored() async throws {
         let list = try await samples()
         let search = list.search
-        async let held: Void = list.mail.hold(for: 1)
-        try await Task.sleep(for: .milliseconds(100))
+        let held = await hold(list.mail, for: 1)
         search.text = "lisbon"
         // Its search waits behind what holds the store up.
         try await Task.sleep(for: Search.pause + .milliseconds(200))
         search.text = ""
-        await held
+        await held.value
         try await Task.sleep(for: .milliseconds(200))
         #expect(search.found == nil)
     }
@@ -270,6 +277,21 @@ struct SearchTests {
         #expect(search.found == nil && search.recent.count == 2)
     }
 
+    @Test func searchPressedForWhatIsNoLongerTypedDoesNothing() async throws {
+        let list = try await samples()
+        let search = list.search
+        let before = try await find("lis", in: search)
+        let held = await hold(list.mail, for: 0.5)
+        search.text = "lisbon"
+        async let pressed: Void = search.submit()
+        try await Task.sleep(for: .milliseconds(100))
+        search.text = "lisbon m"
+        await held.value
+        await pressed
+        #expect(before.asking.isEmpty && before.refusals.isEmpty, "the server was asked for the search before")
+        #expect(try await list.mail.recentSearches().isEmpty)
+    }
+
     @Test func theLastFiveAreOfferedAndOneOrAllAreRemoved() async throws {
         let list = try await samples()
         for text in ["one", "two", "three", "four", "five", "six"] { await list.search.run(text) }
@@ -287,6 +309,30 @@ struct SearchTests {
 
     // MARK: Opening one
 
+    @Test func ofTwoDraftsInOneConversationTheOneFoundOpens() async throws {
+        let list = try await samples()
+        let found = try await find("the inventory", in: list.search)
+        await found.show(found.ids[0])
+        let row = try #require(found.rows[found.ids[0]])
+        let (opens, folder) = (try #require(row.opens), try #require(list.folders.first { $0.id == row.folder }))
+        let older = try await list.mail.draft(opens.thread, in: folder, at: opens.message)
+        #expect(try older.draft().fields.subject == "The list of furniture")
+        let newest = try await list.mail.draft(opens.thread, in: folder, at: nil)
+        #expect(try newest.draft().fields.subject == "Questions about the lease")
+    }
+
+    @Test func theLineOnTopIsFoundAgainAfterTheListMoved() async throws {
+        let list = try await samples()
+        #expect(list.top == nil)
+        list.onScreen = Set(list.lines[0...3].map(\.id))
+        #expect(list.top == nil, "there is nothing to scroll back to")
+        list.onScreen = Set(list.lines[8...12].map(\.id))
+        let top = list.lines[8].id
+        let above = try #require(list.lines.lazy.compactMap { if case .thread(let id) = $0.id { id } else { nil } }.first)
+        await list.archive(above, in: try #require(list.folder))
+        #expect(list.lines[8].id != top && list.top == top)
+    }
+
     @Test func aConversationOpensAtTheEmailFound() async throws {
         let list = try await samples()
         let found = try await find("eleven hours changes twice", in: list.search)
@@ -301,6 +347,8 @@ struct SearchTests {
 }
 
 private extension Mail {
-    /// Keeps the store busy.
-    func hold(for seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+    func hold(for seconds: TimeInterval, begun: @Sendable () -> Void) {
+        begun()
+        Thread.sleep(forTimeInterval: seconds)
+    }
 }

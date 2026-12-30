@@ -56,6 +56,32 @@ final class SearchUITests: XCTestCase {
         app.buttons["close"].tap()
         XCTAssert(app.row(from: row).waitForExistence(timeout: 5))
         XCTAssertFalse(app.row(from: "Inès").exists)
+
+        // Only once: an email read further down leaves the list there.
+        app.swipeUp()
+        app.swipeUp()
+        XCTAssertFalse(app.row(from: row).exists)
+        let further = app.collectionViews.buttons.element(boundBy: 3)
+        let words = further.label
+        further.tap()
+        XCTAssert(app.buttons["Star"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(app.buttons["Compose"].waitForExistence(timeout: 5))
+        XCTAssert(app.row(from: words).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.row(from: row).exists)
+    }
+
+    /// With text so large that what is above it fills the screen.
+    func testAConversationOpensAtTheEmailFound() {
+        let app = XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.search(for: "book and a half\n")
+        let row = app.row(from: "Eleven hours is a book and a half")
+        XCTAssert(row.waitForExistence(timeout: 5))
+        row.tap()
+        let words = app.text(containing: "Eleven hours is a book and a half")
+        XCTAssert(words.waitForExistence(timeout: 10))
+        XCTAssert(words.wait(for: \.isHittable, toEqual: true, timeout: 5), "it is off the screen")
+        XCTAssertLessThan(app.staticTexts["Lisbon in March"].firstMatch.frame.maxY, 0, "it opened at the top")
     }
 
     func testNothingInOneFolderOffersEveryFolder() {

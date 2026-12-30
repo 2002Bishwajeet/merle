@@ -20,8 +20,8 @@ struct MailLineView: View {
                     .task(id: row == nil) { await list.show(line.position) }
             }
         }
-        .onAppear { list.onScreen.insert(line.position) }
-        .onDisappear { list.onScreen.remove(line.position) }
+        .onAppear { list.onScreen.insert(line.id) }
+        .onDisappear { list.onScreen.remove(line.id) }
         .swipeActions(edge: .trailing) {
             if case .thread(let id) = line.id, let folder = list.folder, folder.canArchive {
                 Button("Archive", image: .archive) { Task { await list.archive(id, in: folder) } }.tint(.swipe)

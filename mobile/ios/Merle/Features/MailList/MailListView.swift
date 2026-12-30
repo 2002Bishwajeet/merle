@@ -24,10 +24,17 @@ struct MailListView: View {
                 SearchView(search: search, isTyping: $isTyping, open: openFound)
             } else {
                 ScrollViewReader { scroll in
-                    lines.onAppear { if let left { scroll.scrollTo(left, anchor: .top) } }
+                    lines.onAppear {
+                        // Once: the list also appears again each time an email is closed.
+                        if let left { scroll.scrollTo(left, anchor: .top) }
+                        left = nil
+                    }
                 }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
         .foregroundStyle(Color.ink)
         .background(Color.frame)
         .navigationTitle(list.folder?.title ?? String(localized: "Inbox"))
@@ -71,9 +78,6 @@ struct MailListView: View {
             if !list.draftsHere.isEmpty { DraftsHere(drafts: list.draftsHere, open: openDraft).plainRow() }
             ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 0)
         .refreshable { await session.checkNow() }
     }
 }

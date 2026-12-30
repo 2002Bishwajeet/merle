@@ -23,11 +23,7 @@ struct SearchView: View {
                 }
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 0)
         .scrollDismissesKeyboard(.immediately)
-        .foregroundStyle(Color.ink)
         .safeAreaBar(edge: .top, spacing: 0) {
             TabStrip(tabs: [Search.Scope.everywhere, .folder], selected: search.scope, name: name) { search.scope = $0 }
         }

@@ -183,7 +183,10 @@ actor Mail {
     }
 
     func draft(_ id: UInt64) throws -> Writing { try store.openDraft(id: id) }
-    func draft(_ thread: UInt64, in folder: Folder) throws -> Writing { try store.editDraft(folder: folder.id, thread: thread) }
+    /// The one at `message` in a conversation of Drafts, or its newest.
+    func draft(_ thread: UInt64, in folder: Folder, at message: UInt64?) throws -> Writing {
+        try store.editDraft(folder: folder.id, thread: thread, message: message)
+    }
 
     /// The drafts of `account` that only this phone has.
     func draftsHere(_ account: UInt64) throws -> [ThreadSummary] { try store.draftsHere(account: account) }

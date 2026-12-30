@@ -353,7 +353,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     let thread = saved().expect("the closed message is in Drafts").id;
     assert!(store.drafts_here(account).unwrap().is_empty());
     let drafts = folder_of(&store, FolderRole::Drafts);
-    let writing = store.clone().edit_draft(drafts, thread).unwrap();
+    let writing = store.clone().edit_draft(drafts, thread, None).unwrap();
     let path = directory.path().join("picked");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     writing.attach("Plan.pdf", &path.to_string_lossy()).unwrap();

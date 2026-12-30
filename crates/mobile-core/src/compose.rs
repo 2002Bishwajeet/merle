@@ -222,14 +222,23 @@ impl MailStore {
         self.writing(draft, true)
     }
 
-    /// Goes on with the newest message of conversation `thread` in `folder`, a Drafts folder: also one that was
-    /// begun in another mail app, as long as it is plain text.
-    pub fn edit_draft(self: Arc<Self>, folder: u64, thread: u64) -> Result<Arc<Writing>, MailError> {
+    /// Goes on with `message` of conversation `thread` in `folder`, a Drafts folder, or with the newest there:
+    /// also one that was begun in another mail app, as long as it is plain text.
+    pub fn edit_draft(
+        self: Arc<Self>,
+        folder: u64,
+        thread: u64,
+        message: Option<u64>,
+    ) -> Result<Arc<Writing>, MailError> {
         let draft = {
             let mut store = self.lock();
             let folder = MailboxId(folder);
             let (account, mailbox) = place_of(&store, folder)?.ok_or(MailError::Gone)?;
-            let saved = store.thread_messages(folder, ThreadId(thread))?.pop();
+            let mut drafts = store.thread_messages(folder, ThreadId(thread))?.into_iter();
+            let saved = match message {
+                Some(id) => drafts.find(|draft| draft.id.0 == id),
+                None => drafts.next_back(),
+            };
             let (Some(saved), Some(sync), Some(MailboxRole::Drafts)) =
                 (saved, &mailbox.sync, mailbox.purpose())
             else {

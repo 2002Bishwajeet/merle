@@ -4,6 +4,8 @@ struct ThreadRow: View {
     let thread: ThreadSummary?
     /// Whether a day other than today shows in place of the time, where no heading says it.
     var isDated = false
+    /// Takes the place of the preview, and shows at any text size.
+    var note: String?
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var unread: Bool { thread?.unread == true }
@@ -50,6 +52,7 @@ struct ThreadRow: View {
             name.lineLimit(2)
             time
             subject.font(.subheadline).lineLimit(3)
+            if let note { Text(note).font(.subheadline).foregroundStyle(Color.mute) }
         }
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -58,6 +61,7 @@ struct ThreadRow: View {
     private var name: some View { Text(thread?.person.name ?? "Someone").fontWeight(weight) }
     private var subject: Text { Text(thread?.subject ?? String(localized: "No subject")).fontWeight(weight) }
     private var preview: String {
+        if let note { return note }
         guard let thread else { return "The start of the message" }
         return thread.encrypted ? String(localized: "Encrypted message") : thread.snippet
     }
