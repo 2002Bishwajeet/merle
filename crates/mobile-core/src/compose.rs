@@ -713,7 +713,7 @@ fn discard(store: &mut Store, draft: &LocalDraft) -> Result<(), MailError> {
 }
 
 /// Email `message`, decrypted, with what it says of its protection.
-fn readable(store: &mut Store, message: MessageId) -> Result<Readable, MailError> {
+pub(crate) fn readable(store: &mut Store, message: MessageId) -> Result<Readable, MailError> {
     let stored = store.message(message)?.ok_or(MailError::Gone)?;
     let raw = store.body(message)?.ok_or(MailError::NotHereYet)?;
     let from = stored.envelope.from.first();

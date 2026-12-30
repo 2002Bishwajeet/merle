@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use fixture::{ALICE, BOB};
 use mobile_core::{
-    Body, FolderRole, Look, MailError, MailStore, Mark, RichText, Servers, SyncNews, SyncWatcher, Syncing,
-    typed_people,
+    Body, FileDownload, FolderRole, InvitationAnswer, Look, MailError, MailStore, Mark, OpenedMessage,
+    RichText, Servers, SyncNews, SyncWatcher, Syncing, typed_people,
 };
 use tempfile::TempDir;
 
@@ -339,26 +339,8 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     let back = store.clone().open_draft(id).unwrap().draft().unwrap();
     assert_eq!(back.fields.subject, "To nobody");
 
-    let (_bobs, phone) = empty();
-    let bob = Servers {
-        username: BOB.email.to_owned(),
-        smtp_username: BOB.email.to_owned(),
-        ..servers(fixture::IMAPS_PORT)
-    };
-    let account = phone.add_account(BOB.email, BOB.password, bob).unwrap();
-    phone.sync(account, BOB.password).unwrap();
-    let inbox = folder_of(&phone, FolderRole::Inbox);
-    let ids = phone.conversations(inbox, None).unwrap();
-    let ids = ids.into_iter().map(|listed| listed.id).collect();
-    let mut rows = phone.threads(inbox, ids).unwrap().into_iter();
-    let row = rows
-        .find(|row| row.subject.as_deref() == Some("The plan"))
-        .unwrap();
-    let message = phone.conversation(inbox, row.id).unwrap().messages[0].id;
-    if phone.open_message(message, false).unwrap().body == Body::NotDownloaded {
-        phone.download(message, Some(BOB.password.to_owned())).unwrap();
-    }
-    let arrived = phone.open_message(message, false).unwrap();
+    let (_bobs, phone) = bobs_phone();
+    let arrived = opened(&phone, BOB.password, "The plan");
     assert_eq!(arrived.attachments[0].name, "Plan.pdf");
     let Body::Html { page } = arrived.body else {
         panic!("{:?}", arrived.body);
@@ -367,6 +349,143 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
         page.contains("<b>Thursday</b>") && page.contains("<li>the map</li>"),
         "{page}"
     );
+}
+
+#[test]
+fn an_answered_invitation_reaches_the_organiser() {
+    if !fresh_fixture() {
+        return;
+    }
+    let invitation = format!(
+        "From: Bob <{bob}>\r\nTo: Alice <{alice}>\r\nSubject: Invitation: Rowing\r\n\
+         Message-ID: <rowing@rust-mail.test>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: text/calendar; charset=UTF-8; method=REQUEST\r\n\r\n\
+         BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:rowing@rust-mail.test\r\n\
+         DTSTAMP:20261228T093000Z\r\nDTSTART:20270112T140000Z\r\nDTEND:20270112T150000Z\r\nSEQUENCE:0\r\n\
+         SUMMARY:Rowing\r\nORGANIZER:mailto:{bob}\r\nATTENDEE;RSVP=TRUE:mailto:{alice}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n",
+        bob = BOB.email,
+        alice = ALICE.email,
+    );
+    fixture::Imap::login(&ALICE)
+        .run(
+            &format!("APPEND INBOX {{{}}}", invitation.len()),
+            Some(invitation.as_bytes()),
+        )
+        .unwrap();
+    let (_directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    let message = opened(&store, ALICE.password, "Invitation: Rowing");
+    assert!(message.invitation.unwrap().answers.is_some());
+
+    let (syncing, next) = watch(&store, account, ALICE.password);
+    let id = store
+        .answer_invitation(message.id, InvitationAnswer::Accepted)
+        .unwrap();
+    syncing.wake();
+    loop {
+        match next() {
+            SyncNews::Sent { draft } if draft == id => break,
+            SyncNews::NotSent { words, .. } => panic!("{words}"),
+            _ => {}
+        }
+    }
+    syncing.stop();
+
+    let (directory, phone) = bobs_phone();
+    let answer = opened(&phone, BOB.password, "Accepted: Rowing");
+    assert_eq!(answer.sender.email, ALICE.email);
+    let calendar = answer.attachments.iter();
+    let calendar = calendar
+        .filter(|file| file.content_type == "text/calendar")
+        .collect::<Vec<_>>();
+    let path = directory.path().join("reply.ics");
+    let saved = phone.save_attachment(
+        answer.id,
+        calendar[0].id,
+        &path.to_string_lossy(),
+        Some(BOB.password.to_owned()),
+        &FileDownload::new(),
+    );
+    assert!(saved.unwrap());
+    let calendar = std::fs::read_to_string(path).unwrap().replace("\r\n ", "");
+    assert!(
+        calendar.contains("METHOD:REPLY") && calendar.contains("PARTSTAT=ACCEPTED"),
+        "{calendar}"
+    );
+}
+
+#[test]
+fn a_file_too_large_to_come_with_its_email_is_downloaded_when_asked() {
+    if !fresh_fixture() {
+        return;
+    }
+    // Three megabytes, over what comes with an email.
+    let lines = "All work and no play makes a file large.\r\n".repeat(75_000);
+    let letter = format!(
+        "From: Bob <{}>\r\nTo: Alice <{}>\r\nSubject: The log\r\nMessage-ID: <log@rust-mail.test>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nHere.\r\n--b\r\nContent-Type: text/plain\r\n\
+         Content-Disposition: attachment; filename=day.log\r\n\r\n{lines}\r\n--b--\r\n",
+        BOB.email, ALICE.email
+    );
+    fixture::Imap::login(&ALICE)
+        .run(
+            &format!("APPEND INBOX {{{}}}", letter.len()),
+            Some(letter.as_bytes()),
+        )
+        .unwrap();
+    let (directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    let message = opened(&store, ALICE.password, "The log");
+    let file = &message.attachments[0];
+    assert!(!file.here);
+    let path = directory.path().join(&file.name);
+    let save = |password: Option<&str>| {
+        let (path, password) = (path.to_string_lossy(), password.map(str::to_owned));
+        store.save_attachment(message.id, file.id, &path, password, &FileDownload::new())
+    };
+    assert!(matches!(save(None), Err(MailError::NoPassword { .. })));
+    assert!(matches!(
+        save(Some(BOB.password)),
+        Err(MailError::SignInRefused { .. })
+    ));
+    assert!(!path.exists());
+    assert!(save(Some(ALICE.password)).unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
+}
+
+/// Bob's account, in step, on a phone of his own.
+fn bobs_phone() -> (TempDir, MailStore) {
+    let (directory, phone) = empty();
+    let bob = Servers {
+        username: BOB.email.to_owned(),
+        smtp_username: BOB.email.to_owned(),
+        ..servers(fixture::IMAPS_PORT)
+    };
+    let account = phone.add_account(BOB.email, BOB.password, bob).unwrap();
+    phone.sync(account, BOB.password).unwrap();
+    (directory, phone)
+}
+
+/// The first email in the Inbox about `subject`, downloaded and opened.
+fn opened(store: &MailStore, password: &str, subject: &str) -> OpenedMessage {
+    let inbox = folder_of(store, FolderRole::Inbox);
+    let ids = store.conversations(inbox, None).unwrap();
+    let ids = ids.into_iter().map(|listed| listed.id).collect();
+    let mut rows = store.threads(inbox, ids).unwrap().into_iter();
+    let row = rows.find(|row| row.subject.as_deref() == Some(subject)).unwrap();
+    let message = store.conversation(inbox, row.id).unwrap().messages[0].id;
+    if store.open_message(message, false).unwrap().body == Body::NotDownloaded {
+        store.download(message, Some(password.to_owned())).unwrap();
+    }
+    store.open_message(message, false).unwrap()
 }
 
 fn folder_of(store: &MailStore, role: FolderRole) -> u64 {
