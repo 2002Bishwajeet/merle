@@ -270,11 +270,13 @@ mod tests {
     fn an_installed_driver_brings_no_other() {
         let drivers = installed();
         let loaded = |driver: &Path| {
-            // What a link points to has a longer version at its end.
+            // What a link points to has a longer version at its end, and `libvulkan_intel` is also the
+            // start of `libvulkan_intel_hasvk`.
             let file = driver.file_name().unwrap().to_str().unwrap();
+            let name = file.split(".so").next().unwrap();
             fs::read_to_string("/proc/self/maps")
                 .unwrap()
-                .contains(file.split(".so").next().unwrap())
+                .contains(&format!("/{name}.so"))
         };
         for driver in &drivers {
             let before: Vec<_> = drivers.iter().map(|other| loaded(other)).collect();
