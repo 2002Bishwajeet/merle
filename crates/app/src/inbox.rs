@@ -66,7 +66,7 @@ use crate::inbox_tabs::CarriedOver;
 use crate::inbox_tabs::EditTabs;
 use crate::keyboard_sheet;
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
-use crate::meeting::{self, Card};
+use crate::meeting::Card;
 use crate::memory;
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::openpgp::Protection;
@@ -1480,7 +1480,7 @@ impl Inbox {
             {
                 mail.delete_scheduled(account, draft, cx)?;
             }
-            meeting::answer(mail, key.account, message, &invitation, encrypted, answer, cx)
+            mail.answer_invitation(key.account, (message, &invitation), encrypted, answer, cx)
         });
         match sent {
             Ok((draft, hold)) => {
