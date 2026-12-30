@@ -6789,7 +6789,9 @@ dependencies = [
 name = "mail-service"
 version = "0.2.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
+ "ed25519-dalek",
  "engine",
  "env_logger",
  "fixture",
@@ -6806,6 +6808,7 @@ dependencies = [
  "mail-smime",
  "mail-smtp",
  "mail-store",
+ "rsa 0.10.0",
  "rusqlite",
  "rustls",
  "tempfile",

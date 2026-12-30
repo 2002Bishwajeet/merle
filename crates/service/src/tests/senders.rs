@@ -4,14 +4,20 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use engine::trust::{AccountTrust, AuthStatus, KnownBy, Tier};
 use engine::{Account, Answer, Attendance, Envelope, Flags, Mailbox, MailboxId, MessageSummary, Uid};
-use mail_auth::crypto::Ed25519Key;
+use mail_auth::AuthenticatedMessage;
+use mail_auth::crypto::{DkimKey, Ed25519Key, RsaKey, Sha256, SigningKey as _};
 use mail_auth::dkim::DkimSigner;
 use mail_auth::dkim::generate::DkimKeyPair;
 use mail_auth::headers::HeaderWriter as _;
 use mail_parser::DateTime;
 use mail_store::AGENT_DRAFTS;
+use rsa::pkcs1::DecodeRsaPublicKey as _;
+use rsa::pkcs8::EncodePublicKey as _;
+use rustls::pki_types::PrivateKeyDer;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -57,26 +63,70 @@ impl Records for MadeUp {
 
 /// A key of a domain, and the record it publishes for it.
 struct DomainKey {
-    pkcs8: Vec<u8>,
+    private: DkimKeyPair,
+    read: fn(&[u8]) -> DkimKey,
     record: String,
 }
 
 fn domain_key() -> DomainKey {
-    let pair = DkimKeyPair::generate_ed25519().unwrap();
+    let private = DkimKeyPair::generate_ed25519().unwrap();
     DomainKey {
-        record: format!("v=DKIM1; k=ed25519; p={}", pair.encoded_public_key()),
-        pkcs8: pair.private_key().to_vec(),
+        record: format!("v=DKIM1; k=ed25519; p={}", private.encoded_public_key()),
+        private,
+        read: |key| Ed25519Key::from_pkcs8_der(key).unwrap().into(),
+    }
+}
+
+fn rsa_key() -> DomainKey {
+    let private = DkimKeyPair::generate_rsa(1024).unwrap();
+    let public = rsa::PublicKey::from_pkcs1_der(private.public_key()).unwrap();
+    let public = public.to_public_key_der().unwrap();
+    DomainKey {
+        record: format!("v=DKIM1; p={}", BASE64_STANDARD.encode(public.as_bytes())),
+        private,
+        read: |key| {
+            let key = PrivateKeyDer::Pkcs1(key.into());
+            RsaKey::<Sha256>::from_key_der(key).unwrap().into()
+        },
     }
 }
 
 impl DomainKey {
+    fn key(&self) -> DkimKey {
+        (self.read)(self.private.private_key())
+    }
+
     fn sign(&self, domain: &str, headers: &[&str], whole: bool, message: &str) -> String {
-        let key = Ed25519Key::from_pkcs8_der(&self.pkcs8).unwrap();
-        let signer = DkimSigner::from_key(key).domain(domain).selector("one");
+        let signer = DkimSigner::from_key(self.key()).domain(domain).selector("one");
         let signature = signer.headers(headers.iter().copied()).body_length(!whole);
         let signature = signature.sign(message.as_bytes()).unwrap().to_header();
         format!("{signature}{message}")
     }
+
+    /// The message from Bob, signed at the time `at` until `until`.
+    fn sign_until(&self, at: u64, until: u64) -> String {
+        let signed = self.sign("example.net", &COVERED, true, &from_bob());
+        let (above, rest) = signed.split_once(" t=").unwrap();
+        let (_, under) = rest.split_once(';').unwrap();
+        let limited = format!("{above} t={at}; x={until};{under}");
+        let message = AuthenticatedMessage::parse(limited.as_bytes()).unwrap();
+        let Some(covered) = message.canonicalized_dkim_headers() else {
+            return limited;
+        };
+        let value = self.key().sign(covered.as_slice()).unwrap();
+        let (above, _) = limited.split_once("b=").unwrap();
+        format!("{above}b={};\r\n{}", BASE64_STANDARD.encode(value), from_bob())
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// The hop where a message came in at the time `at`.
+fn came_in(at: u64) -> String {
+    let at = DateTime::from_timestamp(at.cast_signed()).to_rfc822();
+    format!("Received: from out.example.net by mx.example.org; {at}\r\n")
 }
 
 fn from(sender: &str, header: &str, body: &str) -> String {
@@ -304,70 +354,218 @@ async fn dkim_is_verified_with_mocked_dns() {
 
 #[tokio::test]
 async fn a_signature_that_ran_out_since_the_message_came_says_nothing() {
-    let key = domain_key();
-    let dns = MadeUp::with(&[
-        ("one._domainkey.example.net", &key.record),
-        ("_dmarc.example.net", "v=DMARC1; p=reject"),
-    ]);
-    let hop = |day: u8| {
-        format!("Received: from out.example.net by mx.example.org; {day:02} Dec 2020 10:00:00 +0000\r\n")
-    };
-    // Signed on 1 December 2020, until the 3rd.
-    let limited = |until: u64| {
-        let signed = key.sign("example.net", &COVERED, true, &from_bob());
-        let (above, rest) = signed.split_once(" t=").unwrap();
-        let (_, under) = rest.split_once(';').unwrap();
-        format!("{above} t=1606816800; x={until};{under}")
-    };
+    use AuthStatus::{Unchecked, Unverified};
+    const HOUR: u64 = 60 * 60;
+    let (key, rsa, other) = (domain_key(), rsa_key(), domain_key());
+    let signed_at = now() - 3 * HOUR;
+    let until = signed_at + HOUR;
+    let in_time = came_in(signed_at + 1);
+    let long_ago = now() - 30 * 24 * HOUR;
+    let good = key.sign_until(signed_at, until);
     let table = [
-        ("came in time", hop(2), 1_606_989_600, AuthStatus::Unchecked),
+        ("came in time", &key, &in_time, good.clone(), Unchecked),
+        (
+            "by RSA",
+            &rsa,
+            &in_time,
+            rsa.sign_until(signed_at, until),
+            Unchecked,
+        ),
         (
             "nobody says when it came",
-            String::new(),
-            1_606_989_600,
-            AuthStatus::Unchecked,
+            &key,
+            &String::new(),
+            good.clone(),
+            Unchecked,
         ),
-        ("came too late", hop(4), 1_606_989_600, AuthStatus::Unverified),
-        ("was never good", hop(2), 1_606_816_800, AuthStatus::Unverified),
+        (
+            "came too late",
+            &key,
+            &came_in(until + 1),
+            good.clone(),
+            Unverified,
+        ),
+        (
+            "was never good",
+            &key,
+            &in_time,
+            key.sign_until(signed_at, signed_at),
+            Unverified,
+        ),
+        (
+            "changed on the way",
+            &key,
+            &in_time,
+            good.replace("Hello.", "Pay me."),
+            Unverified,
+        ),
+        (
+            "by another key",
+            &key,
+            &in_time,
+            other.sign_until(signed_at, until),
+            Unverified,
+        ),
+        (
+            "by another key, which it may have had when the message came",
+            &key,
+            &came_in(long_ago),
+            other.sign_until(long_ago, long_ago + HOUR),
+            Unchecked,
+        ),
     ];
-    for (what, hop, until, expected) in table {
-        let raw = format!("{hop}{}", limited(until));
+    for (what, key, hop, signed, expected) in table {
+        let dns = MadeUp::with(&[
+            ("one._domainkey.example.net", &key.record),
+            ("_dmarc.example.net", "v=DMARC1; p=reject"),
+        ]);
         let mut checked = Checked::trusting(&[], true);
-        assert_eq!(checked.opened(&dns, &raw).await, expected, "{what}");
+        let found = checked.opened(&dns, &format!("{hop}{signed}")).await;
+        assert_eq!(found, expected, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_junk_signature_hides_no_forged_sender() {
+    use AuthStatus::{Forged, Pass, Unverified};
+    let (key, forger) = (domain_key(), domain_key());
+    let long = "s".repeat(64);
+    let nowhere = format!("{long}._domainkey.example.net");
+    let signed = forger.sign("example.net", &COVERED, true, &from_bob());
+    let expired = forger.sign_until(now() - 60, now() - 30);
+    let junk = [
+        ("none", String::new()),
+        (
+            "a selector too long to ask for",
+            signature_of(&signed).replacen("s=one", &format!("s={long}"), 1),
+        ),
+        (
+            "a selector that is no name",
+            signature_of(&signed).replacen("s=one", "s=a..b", 1),
+        ),
+        ("a signature that ran out", signature_of(&expired).to_owned()),
+    ];
+    for (what, junk) in junk {
+        for (policy, rest, expected) in [
+            ("v=DMARC1; p=none", from_bob(), Unverified),
+            ("v=DMARC1; p=reject", from_bob(), Unverified),
+            ("v=DMARC1; p=none", signed.clone(), Unverified),
+            ("v=DMARC1; p=reject", signed.clone(), Forged),
+        ] {
+            let dns = MadeUp::with(&[
+                ("one._domainkey.example.net", &key.record),
+                (&nowhere, NOBODY),
+                ("a..b._domainkey.example.net", NOBODY),
+                ("_dmarc.example.net", policy),
+            ]);
+            let mut checked = Checked::trusting(&[], true);
+            checked
+                .store
+                .know_sender(BOB, KnownBy::Added, SystemTime::now())
+                .unwrap();
+            let genuine = key.sign("example.net", &COVERED, true, &from_bob());
+            assert_eq!(checked.opened(&dns, &genuine).await, Pass);
+            let forged = checked.fetched(&format!("{}{junk}{rest}", came_in(now() - 50)));
+            assert_eq!(
+                checked.check(&dns, forged, true).await,
+                expected,
+                "{what}, {policy}"
+            );
+            let tier = checked.store.trust(forged).unwrap().tier;
+            assert_eq!(tier, Tier::KnownMismatch, "{what}, {policy}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_key_kept_from_before_is_looked_up_again_when_it_fails() {
+    use AuthStatus::{Forged, Pass, Unchecked};
+    const NAME: &str = "one._domainkey.example.net";
+    let (older, newer) = (domain_key(), domain_key());
+    let signed = newer.sign("example.net", &COVERED, true, &from_bob());
+    let table = [
+        (
+            "replaced",
+            older.record.as_str(),
+            newer.record.as_str(),
+            true,
+            Pass,
+        ),
+        ("not there before", "", &newer.record, true, Pass),
+        ("the same still", &older.record, &older.record, true, Forged),
+        ("nobody answers", &older.record, NOBODY, true, Unchecked),
+        (
+            "nobody may be asked",
+            &older.record,
+            &newer.record,
+            false,
+            Unchecked,
+        ),
+        (
+            "nobody may be asked, and none before",
+            "",
+            &newer.record,
+            false,
+            Unchecked,
+        ),
+    ];
+    for (what, kept, record, lookups, expected) in table {
+        let dns = MadeUp::with(&[(NAME, record), ("_dmarc.example.net", "v=DMARC1; p=reject")]);
+        let mut checked = Checked::trusting(&[], lookups);
+        checked
+            .store
+            .keep_txt_record(NAME, kept, SystemTime::now())
+            .unwrap();
+        assert_eq!(checked.opened(&dns, &signed).await, expected, "{what}");
+        let asked = dns.asked().iter().filter(|name| *name == NAME).count();
+        assert_eq!(asked, usize::from(lookups), "{what}");
     }
 }
 
 #[tokio::test]
 async fn a_key_gone_since_the_message_came_says_nothing() {
     use AuthStatus::{Forged, Unchecked, Unverified};
+    const DAY: u64 = 24 * 60 * 60;
     let (key, newer) = (domain_key(), domain_key());
     let signed = key.sign("example.net", &COVERED, true, &from_bob());
     let changed = signed.replace("Hello.", "Pay me.");
-    let came_in = |days_ago: i64| {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let at = DateTime::from_timestamp(now.cast_signed() - days_ago * 24 * 60 * 60);
-        format!(
-            "Received: from out.example.net by mx.example.org; {}\r\n",
-            at.to_rfc822()
-        )
-    };
+    let [month, day] = [30, 1].map(|days| came_in(now() - days * DAY));
+    // The sender's address is written before the date.
+    let dated = day.replacen(
+        ';',
+        " (envelope-from <\"a; Tue, 01 Dec 2020 10:00:00 +0000\"@evil.example>);",
+        1,
+    );
     let revoked = "v=DKIM1; k=ed25519; p=";
     let table = [
-        ("no key any more", 30, "", &signed, Unchecked),
-        ("a key taken back", 30, revoked, &signed, Unchecked),
-        ("another key in its place", 30, &newer.record, &signed, Unchecked),
-        ("changed on the way", 30, &key.record, &changed, Forged),
-        ("just in, and no such key", 1, "", &signed, Unverified),
-        ("just in, by a key taken back", 1, revoked, &signed, Unverified),
-        ("just in, by another key", 1, &newer.record, &signed, Forged),
+        ("no key any more", &month, "", &signed, Unchecked),
+        ("a key taken back", &month, revoked, &signed, Unchecked),
+        (
+            "another key in its place",
+            &month,
+            &newer.record,
+            &signed,
+            Unchecked,
+        ),
+        ("changed on the way", &month, &key.record, &changed, Forged),
+        ("just in, and no such key", &day, "", &signed, Unverified),
+        ("just in, by a key taken back", &day, revoked, &signed, Unverified),
+        ("just in, by another key", &day, &newer.record, &signed, Forged),
+        (
+            "just in, by another key, from an address with a date",
+            &dated,
+            &newer.record,
+            &signed,
+            Forged,
+        ),
     ];
-    for (what, days_ago, record, signed, expected) in table {
+    for (what, hop, record, signed, expected) in table {
         let dns = MadeUp::with(&[
             ("one._domainkey.example.net", record),
             ("_dmarc.example.net", "v=DMARC1; p=reject"),
         ]);
         let mut checked = Checked::trusting(&[], true);
-        let raw = format!("{}{signed}", came_in(days_ago));
+        let raw = format!("{hop}{signed}");
         assert_eq!(checked.opened(&dns, &raw).await, expected, "{what}");
     }
 }
@@ -606,8 +804,29 @@ async fn forged_authentication_results_are_ignored() {
     let pass = "dkim=pass header.d=example.net header.s=one";
     let reject = "dkim=fail header.d=example.net; dmarc=fail (p=REJECT) header.from=example.net";
     let ours = |result| says("mx.example.org", result);
+    // Servers write down the address the mail is sent from, which in quotes may hold the words of a hop.
+    let sent_from = |server: &str, address: &str| {
+        format!(
+            "Received: from evil.example by {server} (envelope-from <{address}>); Tue, 01 Dec 2026 10:00:00 +0000\r\n"
+        )
+    };
+    let as_delivery = sent_from(
+        "mx.example.org with esmtp",
+        r#""a) by mx.example.org with lmtp "@evil.example"#,
+    );
+    let delivered = sent_from("4f2a1c with LMTP", r#""a) by evil.example "@evil.example"#);
     let table = [
         ("the server's own", [ours(pass), hop.into()].concat(), Pass),
+        (
+            "the sender's, whose address passes the server's hop off as a delivery",
+            [as_delivery, ours(pass), hop.into()].concat(),
+            Unverified,
+        ),
+        (
+            "the server's, of mail to reject, under a delivery with such an address",
+            [delivered, ours(reject), hop.into()].concat(),
+            Forged,
+        ),
         (
             "another server's",
             [says("mx.evil.example", pass), hop.into()].concat(),

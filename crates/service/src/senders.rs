@@ -7,22 +7,25 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use engine::trust::{
-    AuthStatus, Authentication, Signature, aligned_signatures, judge, own_server_ids, server_results,
-    tag_value,
+    AuthStatus, Authentication, Signature, aligned_signatures, canonical_body, judge, own_server_ids,
+    server_results, tag_value,
 };
 use engine::{Account, MessageId, domain_of};
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
 use hickory_resolver::net::{DnsError, NetError};
 use hickory_resolver::proto::op::ResponseCode;
-use hickory_resolver::proto::rr::RData;
-use mail_auth::crypto::CryptoError;
-use mail_auth::dkim::{self, DkimError, DomainKey, VerifySignature as _};
+use hickory_resolver::proto::rr::{Name, RData};
+use mail_auth::crypto::{Algorithm, CryptoError, HashAlgorithm};
+use mail_auth::dkim::{self, Canonicalization, DkimError, DomainKey, VerifySignature as _};
 use mail_auth::dns::{DnsCache, NoCache, Parameters, ResolverCache, TxtRecord, TxtRecordParser as _};
 use mail_auth::headers::Header;
 use mail_auth::{AuthenticatedMessage, DkimOutput, DkimResult, Error, MessageAuthenticator};
-use mail_parser::MessageParser;
+use mail_parser::{DateTime, MessageParser};
 use mail_store::{Key, Store};
+use rsa::pkcs8::DecodePublicKey as _;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -180,17 +183,23 @@ pub(crate) async fn check(
         match aligned_signatures(&fields, sender).as_slice() {
             [] => Authentication::of(AuthStatus::Unverified),
             _ if !stored.complete => Authentication::default(),
-            signatures => {
-                let arrived = read.all_received().next().and_then(|hop| hop.date());
-                let arrived = arrived.and_then(|at| u64::try_from(at.to_timestamp()).ok());
-                verify(&mut keys, signed, signatures, &fields, (sender, arrived)).await?
-            }
+            signatures => verify(&mut keys, signed, signatures, &fields, (sender, arrived(&fields))).await?,
         }
     } else {
         Authentication::of(AuthStatus::Unverified)
     };
     store.save_authentication(message, &found, SystemTime::now())?;
     Ok(found.status != AuthStatus::Unchecked)
+}
+
+/// When the topmost server took the message in. It writes that last: any date before it may be the sender's, in
+/// what they call themselves or the address they mail from.
+fn arrived(fields: &[(String, String)]) -> Option<u64> {
+    let (_, hop) = fields
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("Received"))?;
+    let (_, date) = hop.rsplit_once(';')?;
+    u64::try_from(DateTime::parse_rfc822(date)?.to_timestamp()).ok()
 }
 
 /// A name or a value of the header on one line.
@@ -229,14 +238,14 @@ async fn verify(
         Some(true) => Ok(()),
         _ => Err(DkimError::UnsupportedAlgorithm),
     });
-    let mut known = Known::default();
-    let mut missing = false;
-    for signature in message.dkim_signatures() {
-        let name = signature.header.domain_key();
-        match keys.txt(&name.trim_end_matches('.').to_lowercase()).await? {
-            Some(record) => known.0.push((name, key_of(&record))),
-            None => missing = true,
-        }
+    let names: Vec<String> = message
+        .dkim_signatures()
+        .iter()
+        .map(|signature| signature.header.domain_key())
+        .collect();
+    let mut records = Vec::with_capacity(names.len());
+    for name in &names {
+        records.push(keys.txt(&asked_for(name)).await?);
     }
     // Without a server to ask: every answer is in `known`.
     static AUTHENTICATOR: OnceLock<Option<MessageAuthenticator>> = OnceLock::new();
@@ -245,33 +254,71 @@ async fn verify(
     else {
         return Ok(Authentication::default());
     };
-    let outputs = authenticator
-        .verify_dkim(Parameters::new(&message).with_cache(&known))
-        .await;
-    // Those left out come first, without a signature; the others are in the order of the header.
-    let outputs = outputs.iter().filter(|output| output.signature().is_some());
-    let outputs: Vec<_> = outputs.zip(message.dkim_signatures()).collect();
-    let good: Vec<Signature> = outputs
-        .iter()
-        .filter(|(output, _)| *output.result() == DkimResult::Pass)
-        .filter_map(|(_, field)| signature_in(field))
-        .collect();
-    let body = Some(message.raw_body());
-    let found = judge(fields, Some(sender), body, |signature| good.contains(signature));
-    if found.status == AuthStatus::Pass || found.domain.is_some() {
-        return Ok(found);
+    loop {
+        let known = names.iter().zip(&records).filter_map(|(name, record)| {
+            let key = key_of(&record.as_ref()?.text);
+            Some((name.clone(), key))
+        });
+        let known = Known(known.collect());
+        let outputs = authenticator
+            .verify_dkim(Parameters::new(&message).with_cache(&known))
+            .await;
+        // Those left out come first, without a signature; the others are in the order of the header.
+        let outputs = outputs.iter().filter(|output| output.signature().is_some());
+        let outputs: Vec<_> = outputs.zip(message.dkim_signatures()).collect();
+        let good: Vec<Signature> = outputs
+            .iter()
+            .filter(|(output, _)| *output.result() == DkimResult::Pass)
+            .filter_map(|(_, field)| signature_in(field))
+            .collect();
+        let body = Some(message.raw_body());
+        let found = judge(fields, Some(sender), body, |signature| good.contains(signature));
+        if found.status == AuthStatus::Pass || found.domain.is_some() {
+            return Ok(found);
+        }
+        let failures: Vec<Failure> = outputs
+            .iter()
+            .zip(&records)
+            .map(|((output, field), record)| {
+                let record = record.as_ref().map_or("", |record| record.text.as_str());
+                failure(&message, (output, field), record, arrived)
+            })
+            .collect();
+        // A key from before may have been replaced, even under its name.
+        let is_kept = |record: &Option<Record>| record.as_ref().is_some_and(|record| record.kept);
+        let outdated: Vec<usize> = failures
+            .iter()
+            .zip(&records)
+            .enumerate()
+            .filter(|(_, (failure, record))| **failure == Failure::Key && is_kept(record))
+            .map(|(at, _)| at)
+            .collect();
+        if !outdated.is_empty() {
+            for at in outdated {
+                records[at] = keys.look_up(&asked_for(&names[at])).await?;
+            }
+            continue;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_secs());
+        let long_ago = arrived.is_some_and(|arrived| now.saturating_sub(arrived) > KEY_KEPT);
+        let says_nothing = |failure: &Failure| match failure {
+            Failure::RanOut => true,
+            Failure::Key => long_ago,
+            Failure::Message => false,
+        };
+        if records.contains(&None) || failures.iter().any(says_nothing) {
+            return Ok(Authentication::default());
+        }
+        let broken = outputs.iter().any(|(output, _)| {
+            matches!(
+                output.result(),
+                DkimResult::Fail(Error::Crypto(CryptoError::FailedVerification))
+                    | DkimResult::Neutral(Error::Dkim(DkimError::BodyHashMismatch))
+            )
+        });
+        return Ok(forged_if(broken && keys.rejects(domain_of(sender)).await?, found));
     }
-    if missing || outputs.iter().any(|checked| was_good_once(checked, arrived)) {
-        return Ok(Authentication::default());
-    }
-    let broken = outputs.iter().any(|(output, _)| {
-        matches!(
-            output.result(),
-            DkimResult::Fail(Error::Crypto(CryptoError::FailedVerification))
-                | DkimResult::Neutral(Error::Dkim(DkimError::BodyHashMismatch))
-        )
-    });
-    Ok(forged_if(broken && keys.rejects(domain_of(sender)).await?, found))
 }
 
 type SignatureField<'a> = Header<'a, dkim::Signature>;
@@ -280,22 +327,77 @@ fn signature_in(field: &SignatureField<'_>) -> Option<Signature> {
     Signature::parse(&unfolded(field.value))
 }
 
-/// Whether a signature may have been good when its message came in at `arrived`, if that is known, so that it says
-/// nothing against the message: it ran out only since (RFC 6376 §3.5), or its key may have been taken back or
-/// replaced since.
-fn was_good_once((output, field): &(&DkimOutput<'_>, &SignatureField<'_>), arrived: Option<u64>) -> bool {
+/// The name of a key as the DNS is asked for it.
+fn asked_for(name: &str) -> String {
+    name.trim_end_matches('.').to_lowercase()
+}
+
+/// Why a signature doesn't count.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// It ran out only since the message came in, and was good until then (RFC 6376 §3.5).
+    RanOut,
+    /// The key isn't there or isn't the one it was made with, as when that was taken back or replaced since.
+    Key,
+    /// The message isn't what was signed.
+    Message,
+}
+
+/// What is wrong with a signature of `message` by the key in `record`, when the message came in at `arrived`, if
+/// that is known.
+fn failure(
+    message: &AuthenticatedMessage<'_>,
+    (output, field): (&DkimOutput<'_>, &SignatureField<'_>),
+    record: &str,
+    arrived: Option<u64>,
+) -> Failure {
     match output.result() {
         DkimResult::Neutral(Error::Dkim(DkimError::SignatureExpired)) => {
             let until = field.header.x;
-            until > field.header.t && arrived.is_none_or(|arrived| until > arrived)
+            if until <= field.header.t || arrived.is_some_and(|arrived| until <= arrived) {
+                Failure::Message
+            } else if was_good(message, &field.header, record) {
+                Failure::RanOut
+            } else {
+                Failure::Key
+            }
         }
-        DkimResult::PermError(_) | DkimResult::Fail(Error::Crypto(_)) => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let now = now.map_or(0, |now| now.as_secs());
-            arrived.is_some_and(|arrived| now.saturating_sub(arrived) > KEY_KEPT)
+        DkimResult::PermError(_) | DkimResult::Fail(Error::Crypto(_)) => Failure::Key,
+        _ => Failure::Message,
+    }
+}
+
+/// Whether `signature`, which ran out, is good but for that: `mail_auth` looks no further at such a one, and anyone
+/// can write one that never was.
+fn was_good(message: &AuthenticatedMessage<'_>, signature: &dkim::Signature, record: &str) -> bool {
+    let mut alone = message.clone();
+    alone.retain_dkim_signatures(|other| match other == signature {
+        true => Ok(()),
+        false => Err(DkimError::SignatureExpired),
+    });
+    let Some(signed) = alone.canonicalized_dkim_headers() else {
+        return false;
+    };
+    let hash = |signed: &[u8]| HashAlgorithm::Sha256.hash(signed);
+    let body = canonical_body(message.raw_body(), signature.cb == Canonicalization::Relaxed);
+    let is_by = |key: &[u8]| match signature.a {
+        Algorithm::RsaSha256 => rsa::PublicKey::from_public_key_der(key).is_ok_and(|key| {
+            let scheme = rsa::Pkcs1v15Sign::new::<rsa::sha2::Sha256>();
+            key.verify(scheme, hash(&signed).as_ref(), &signature.b).is_ok()
+        }),
+        Algorithm::Ed25519Sha256 => {
+            let key = key.try_into().map(ed25519_dalek::VerifyingKey::from_bytes);
+            let made = ed25519_dalek::Signature::from_slice(&signature.b);
+            matches!((key, made), (Ok(Ok(key)), Ok(made)) if key.verify_strict(hash(&signed).as_ref(), &made).is_ok())
         }
         _ => false,
-    }
+    };
+    let keys = record.lines().filter_map(|record| tag_value(record, "p"));
+    let mut keys = keys.filter_map(|key| {
+        let key: String = key.split_whitespace().collect();
+        BASE64_STANDARD.decode(key).ok()
+    });
+    hash(&body).as_ref() == signature.bh && keys.any(|key| is_by(&key))
 }
 
 /// The records kept from before, and the DNS when it may be asked.
@@ -305,20 +407,38 @@ struct Keys<'a, D> {
     ask: bool,
 }
 
+/// What a name in the DNS has.
+#[derive(Debug, PartialEq, Eq)]
+struct Record {
+    /// Each record on a line, '' when there are none.
+    text: String,
+    /// It is from before, and may not be what the name has now.
+    kept: bool,
+}
+
 impl<D: Records> Keys<'_, D> {
-    async fn txt(&mut self, name: &str) -> mail_store::Result<Option<String>> {
-        let now = SystemTime::now();
-        if let Some(kept) = self.store.txt_record(name, now)? {
-            return Ok(Some(kept));
+    /// What `name` has, or had when it was last looked up. `None` when that isn't known.
+    async fn txt(&mut self, name: &str) -> mail_store::Result<Option<Record>> {
+        match self.store.txt_record(name, SystemTime::now())? {
+            Some(text) => Ok(Some(Record { text, kept: true })),
+            None => self.look_up(name).await,
         }
-        if !self.ask {
-            return Ok(None);
+    }
+
+    /// What `name` has now. `None` when nobody answers or may be asked.
+    async fn look_up(&mut self, name: &str) -> mail_store::Result<Option<Record>> {
+        // The sender chooses the name. One that can't be asked for has no record, rather than no answer.
+        let found = if Name::from_utf8(name).is_err() {
+            Some(String::new())
+        } else if self.ask {
+            self.dns.txt(name).await
+        } else {
+            None
+        };
+        if let Some(text) = &found {
+            self.store.keep_txt_record(name, text, SystemTime::now())?;
         }
-        let found = self.dns.txt(name).await;
-        if let Some(record) = &found {
-            self.store.keep_txt_record(name, record, now)?;
-        }
-        Ok(found)
+        Ok(found.map(|text| Record { text, kept: false }))
     }
 
     /// Whether `domain` asks for mail that fails to be rejected (DMARC): by its own policy, or for domains under it
@@ -330,6 +450,7 @@ impl<D: Records> Keys<'_, D> {
                 return Ok(false);
             };
             if let Some(policy) = records
+                .text
                 .lines()
                 .find(|record| record.trim_start().starts_with("v=DMARC1"))
             {
@@ -354,7 +475,6 @@ fn key_of(records: &str) -> TxtRecord {
 
 /// The only answers `mail_auth` gets, by name: it would otherwise ask the DNS for a key, and for records of who else
 /// may sign and where to report to.
-#[derive(Default)]
 struct Known(Vec<(String, TxtRecord)>);
 
 impl DnsCache for Known {

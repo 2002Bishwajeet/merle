@@ -41,6 +41,10 @@ hickory-resolver = "0.26"
 mail-auth = { version = "0.17", default-features = false, features = ["dns-hickory", "rust-crypto"] }
 # Reads the header of what is verified as `mail-mime` does for the reader.
 mail-parser = "1"
+# A signature that ran out, which mail-auth doesn't verify; the versions it already builds.
+base64 = "0.22"
+ed25519-dalek = "3"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }

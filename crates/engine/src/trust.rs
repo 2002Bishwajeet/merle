@@ -364,7 +364,7 @@ impl Signature {
     /// Whether nothing can have been added under `body`, `None` for one that isn't all here.
     fn covers_body(&self, body: Option<&[u8]>) -> bool {
         self.length
-            .is_none_or(|length| body.is_some_and(|body| length == canonical_length(body, self.relaxed)))
+            .is_none_or(|length| body.is_some_and(|body| length == canonical_body(body, self.relaxed).len()))
     }
 
     /// Whether it signs all that a reader goes by, with one more From than there is, so that none can be
@@ -393,23 +393,43 @@ pub fn tag_value<'a>(list: &'a str, wanted: &str) -> Option<&'a str> {
     })
 }
 
-/// How long `body` is once a signature evens it out (RFC 6376 §3.4).
-fn canonical_length(body: &[u8], relaxed: bool) -> usize {
-    let mut length = 0;
+/// `body` as a signature evens it out (RFC 6376 §3.4).
+pub fn canonical_body(body: &[u8], relaxed: bool) -> Vec<u8> {
+    let is_blank = |byte: &u8| b" \t".contains(byte);
+    let mut even: Vec<u8> = Vec::with_capacity(body.len() + 2);
     let mut with_text = 0;
-    let body = body.strip_suffix(b"\r\n").unwrap_or(body);
-    for line in body.split(|&byte| byte == b'\n') {
+    for line in body
+        .strip_suffix(b"\r\n")
+        .unwrap_or(body)
+        .split(|&byte| byte == b'\n')
+    {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let line = if relaxed { line.trim_ascii_end() } else { line };
-        let doubled = line
-            .windows(2)
-            .filter(|pair| pair.iter().all(|byte| b" \t".contains(byte)));
-        length += line.len() - if relaxed { doubled.count() } else { 0 } + 2;
-        if !line.is_empty() {
-            with_text = length;
+        let start = even.len();
+        if relaxed {
+            for word in line.split_inclusive(is_blank) {
+                match word {
+                    [blank] if is_blank(blank) && even.last() == Some(&b' ') && even.len() > start => {}
+                    [text @ .., blank] if is_blank(blank) => {
+                        even.extend_from_slice(text);
+                        even.push(b' ');
+                    }
+                    text => even.extend_from_slice(text),
+                }
+            }
+            if even.len() > start && even.last() == Some(&b' ') {
+                even.pop();
+            }
+        } else {
+            even.extend_from_slice(line);
+        }
+        let is_empty = even.len() == start;
+        even.extend_from_slice(b"\r\n");
+        if !is_empty {
+            with_text = even.len();
         }
     }
-    if with_text == 0 && !relaxed { 2 } else { with_text }
+    even.truncate(if with_text == 0 && !relaxed { 2 } else { with_text });
+    even
 }
 
 fn count(fields: &[(String, String)], name: &str) -> usize {
@@ -469,6 +489,9 @@ pub fn judge(
 
 const RESULTS: &str = "Authentication-Results";
 
+/// Fields of a header, by name.
+type Fields = [(String, String)];
+
 /// What a server the user trusts found, from its Authentication-Results.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerResults {
@@ -485,8 +508,8 @@ impl ServerResults {
 }
 
 /// What the servers in `trusted` found, from the Authentication-Results only they can have written: a sender may
-/// write their name too, and not every server takes such a field out. `own` as for [`own_server_ids`]. `None`
-/// when they say nothing of DKIM.
+/// write their name too, and not every server takes such a field out. One that may be the sender's counts only
+/// against them. `own` as for [`own_server_ids`]. `None` when they say nothing of DKIM.
 pub fn server_results(
     fields: &[(String, String)],
     trusted: &[String],
@@ -497,28 +520,31 @@ pub fn server_results(
         .copied()
         .chain(trusted.iter().map(String::as_str))
         .collect();
-    let results = own_fields(fields, &own)
-        .iter()
-        .chain(gmail_results(fields, &own))
-        .filter(|field| is_named(field, RESULTS))
-        .filter_map(|(_, value)| parse_results(value))
-        .filter(|(id, _)| trusted.contains(id))
-        .map(|(_, methods)| methods);
+    let (above, doubtful) = own_fields(fields, &own);
+    let sure = above.iter().chain(gmail_results(fields, &own));
+    let results = sure
+        .map(|field| (field, true))
+        .chain(doubtful.iter().map(|field| (field, false)))
+        .filter(|(field, _)| is_named(field, RESULTS))
+        .filter_map(|((_, value), sure)| Some((parse_results(value)?, sure)))
+        .filter(|((id, _), _)| trusted.contains(id))
+        .map(|((_, methods), sure)| (methods, sure));
     let mut dkim = None;
     let mut rejected = None;
     // A server adds a field for each check it makes, so the first that names a check is its own.
-    for methods in results {
+    for (methods, sure) in results {
         let dmarc = methods.iter().find(|method| method.name == "dmarc");
         rejected = rejected.or(dmarc.map(MethodResult::is_rejection));
         if dkim.is_none() {
             let found = methods.into_iter().filter(|method| method.name == "dkim");
-            dkim = Some(found.collect::<Vec<_>>()).filter(|found| !found.is_empty());
+            let found: Vec<_> = found.collect();
+            dkim = (!found.is_empty()).then_some((found, sure));
         }
     }
     let rejected = rejected.unwrap_or_default();
-    let dkim = dkim.unwrap_or_default();
+    let (dkim, sure) = dkim.unwrap_or_default();
     let answered = dkim.iter().any(|method| method.result != "temperror");
-    let good = dkim.iter().filter(|method| method.result == "pass");
+    let good = dkim.iter().filter(|method| sure && method.result == "pass");
     let signed = signatures(fields, usize::MAX);
     (answered || rejected).then(|| ServerResults {
         good: good
@@ -590,7 +616,8 @@ impl MethodResult {
 
 /// The server an Authentication-Results names (RFC 8601 §2.2) and what its checks found.
 fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
-    let mut parts = split_remarks(value).into_iter();
+    let (parts, is_closed) = split_remarks(value);
+    let mut parts = parts.into_iter();
     let (id, _) = parts.next()?;
     let id = id.split_whitespace().next()?.to_owned();
     // Without a name of its own, as Microsoft writes them, the first part is a result.
@@ -601,6 +628,12 @@ fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
         let part = part.replace(" =", "=").replace("= ", "=");
         let mut words = part.split_whitespace().filter_map(|word| word.split_once('='));
         let (name, result) = words.next()?;
+        // Words of the sender's may have come out of the quotes the server put them in.
+        let result = if is_closed || result != "pass" {
+            result
+        } else {
+            "neutral"
+        };
         Some(MethodResult {
             name: name.split('/').next()?.to_owned(),
             result: result.to_owned(),
@@ -614,8 +647,9 @@ fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
 }
 
 /// `value` in lower case, split at the semicolons outside quotes and remarks, each part apart from its remarks
-/// in brackets.
-fn split_remarks(value: &str) -> Vec<(String, String)> {
+/// in brackets, and whether every quote and remark ends. Quotes count in remarks too: servers write the address
+/// the mail is sent from there, which may have brackets of its own in quotes.
+fn split_remarks(value: &str) -> (Vec<(String, String)>, bool) {
     let mut parts = vec![(String::new(), String::new())];
     let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
     for c in value.chars().flat_map(char::to_lowercase) {
@@ -629,7 +663,7 @@ fn split_remarks(value: &str) -> Vec<(String, String)> {
                 into.push(c);
             }
             '\\' => escaped = true,
-            '"' if depth == 0 => quoted = !quoted,
+            '"' => quoted = !quoted,
             _ if quoted => into.push(if c.is_whitespace() || c == '=' { '_' } else { c }),
             '(' => {
                 depth += 1;
@@ -643,13 +677,14 @@ fn split_remarks(value: &str) -> Vec<(String, String)> {
             _ => into.push(c),
         }
     }
-    parts
+    (parts, depth == 0 && !quoted)
 }
 
 /// The names of the servers whose Authentication-Results only the account's own mail server can have written.
 /// `own`: its host, and the domain of the account's address.
 pub fn own_server_ids(fields: &[(String, String)], own: &[&str]) -> Vec<String> {
-    let mut ids: Vec<String> = own_fields(fields, own)
+    let (above, _) = own_fields(fields, own);
+    let mut ids: Vec<String> = above
         .iter()
         .filter(|field| is_named(field, RESULTS))
         .filter_map(|(_, value)| parse_results(value))
@@ -661,16 +696,20 @@ pub fn own_server_ids(fields: &[(String, String)], own: &[&str]) -> Vec<String> 
 }
 
 /// The `fields` above the hop where a server of the `own` hosts and domains took the message in, below which the
-/// sender wrote. None when the topmost hop but for deliveries within isn't one of theirs.
-fn own_fields<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(String, String)] {
+/// sender wrote. None when the topmost hop but for deliveries within isn't one of theirs. Then all the others, if
+/// the words in that hop leave open whether it is such a delivery: some may still be the own servers'.
+fn own_fields<'a>(fields: &'a Fields, own: &[&str]) -> (&'a Fields, &'a Fields) {
     let mut hops = fields.iter().enumerate();
     let hop = hops.find_map(|(at, field)| {
-        let hop = Hop::of(field).filter(|hop| !hop.protocol.starts_with("lmtp"))?;
+        let hop = Hop::of(field).filter(|hop| !hop.is_delivery())?;
         Some((at, hop))
     });
-    let own = |host: &str| own.iter().any(|own| same_house(host, &own.to_lowercase()));
-    let above = hop.filter(|(_, hop)| own(&hop.host)).map(|(at, _)| at);
-    &fields[..above.unwrap_or_default()]
+    let Some((at, hop)) = hop else {
+        return (&[], &[]);
+    };
+    let is_own = |host: &String| own.iter().any(|own| same_house(host, &own.to_lowercase()));
+    let (above, rest) = fields.split_at(if hop.hosts.iter().any(is_own) { at } else { 0 });
+    (above, if hop.is_doubtful() { rest } else { &[] })
 }
 
 /// The field with what Gmail found, in the mail of an account there: the first under the hop where it took the
@@ -685,9 +724,10 @@ fn gmail_results<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(Stri
     let mut hops = fields.iter().enumerate();
     let hop = hops.find_map(|(at, field)| {
         let hop = Hop::of(field).filter(|hop| hop.says_from)?;
-        Some((at, hop.host))
+        Some((at, hop))
     });
-    let Some((hop, _)) = hop.filter(|(_, host)| own.iter().any(gmail) && host == "mx.google.com") else {
+    let is_gmails = |hop: &Hop| !hop.quoted && hop.hosts.last().is_some_and(|host| host == "mx.google.com");
+    let Some((hop, _)) = hop.filter(|(_, hop)| own.iter().any(gmail) && is_gmails(hop)) else {
         return &[];
     };
     let below = &fields[hop + 1..];
@@ -697,33 +737,53 @@ fn gmail_results<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(Stri
     first.map_or(&[], |first| &below[first..=first])
 }
 
-/// What the server that wrote a Received field says of itself there, in lower case.
+/// What a Received field says, in lower case. The server that wrote it also wrote down what the sending server
+/// calls itself and, often, the address it mails from: any words of the sender's, whose brackets may not match.
 struct Hop {
-    host: String,
-    protocol: String,
+    /// The host after each `by`, the server's own among them.
+    hosts: Vec<String>,
+    /// It came by LMTP, going by the last of them.
+    lmtp: bool,
+    /// Something in it is in quotes, as a sender's address with blanks is.
+    quoted: bool,
     /// It says where the message came from.
     says_from: bool,
 }
 
 impl Hop {
-    /// `None` when `field` is another one. What stands before the last `by` is what the sending server calls
-    /// itself, which may be any words, those of a clause too.
+    /// `None` when `field` is another one.
     fn of(field: &(String, String)) -> Option<Self> {
         if !is_named(field, "Received") {
             return None;
         }
-        let parts = split_remarks(&field.1);
-        let words = parts.iter().flat_map(|(text, _)| text.split_whitespace());
-        let words: Vec<&str> = words.collect();
-        let by = words.iter().rposition(|word| *word == "by");
-        let mut own = words[by.map_or(words.len(), |by| by + 1)..].iter();
-        let host = own.next().map_or("", |host| host.trim_end_matches('.'));
-        let protocol = own.skip_while(|word| **word != "with").nth(1);
+        let value = field.1.to_lowercase();
+        let words = value.split(|c: char| c.is_whitespace() || "();".contains(c));
+        let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+        let clauses: Vec<_> = words.split(|word| *word == "by").skip(1).collect();
+        let host = |clause: &&[&str]| clause.first().map(|host| host.trim_end_matches('.').to_owned());
+        let protocol = clauses.last().and_then(|clause| {
+            let mut words = clause.iter().skip_while(|word| **word != "with");
+            words.nth(1)
+        });
         Some(Self {
-            host: host.to_owned(),
-            protocol: protocol.map_or_default(|protocol| (*protocol).to_owned()),
+            hosts: clauses
+                .iter()
+                .map(|clause| host(clause).unwrap_or_default())
+                .collect(),
+            lmtp: protocol.is_some_and(|protocol| protocol.starts_with("lmtp")),
+            quoted: value.contains('"'),
             says_from: words.first() == Some(&"from"),
         })
+    }
+
+    /// Whether this is surely a delivery within, of mail the own servers already had.
+    fn is_delivery(&self) -> bool {
+        self.lmtp && self.hosts.len() == 1 && !self.quoted
+    }
+
+    /// Whether this may be a delivery within, or the hop where the message came in dressed up as one.
+    fn is_doubtful(&self) -> bool {
+        !self.is_delivery() && (self.lmtp || self.hosts.len() > 1)
     }
 }
 
@@ -984,16 +1044,18 @@ mod tests {
     }
 
     #[test]
-    fn the_length_of_a_body_is_that_of_its_even_form() {
-        let lengths = [
-            b"".as_slice(),
-            b"\r\n\r\n",
-            b"a  b \t\r\n\r\n",
-            b"a",
-            b"\r\n a\r\n",
-        ]
-        .map(|body| (canonical_length(body, false), canonical_length(body, true)));
-        assert_eq!(lengths, [(2, 0), (2, 0), (8, 5), (3, 3), (6, 6)]);
+    fn a_body_is_signed_in_its_even_form() {
+        let table = [
+            ("", "\r\n", ""),
+            ("\r\n\r\n", "\r\n", ""),
+            ("a  b \t\r\n\r\n", "a  b \t\r\n", "a b\r\n"),
+            ("a", "a\r\n", "a\r\n"),
+            ("\r\n \ta\tb\r\n \r\n", "\r\n \ta\tb\r\n \r\n", "\r\n a b\r\n"),
+        ];
+        for (body, simple, relaxed) in table {
+            let even = [false, true].map(|relaxed| canonical_body(body.as_bytes(), relaxed));
+            assert_eq!(even, [simple.as_bytes(), relaxed.as_bytes()], "{body:?}");
+        }
     }
 
     #[test]
@@ -1050,6 +1112,10 @@ mod tests {
             // A signature that claims the key of a good one may be what passed, unless the server says which did.
             ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; h=from; b=BBBB\r\n".into(), Some((false, false))),
             ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org header.b=aa\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; h=from; b=BBBB\r\n".into(), Some((true, false))),
+            // The address the mail is sent from, in a remark of the server's.
+            ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; spf=pass (domain of \"a) x; dkim=pass header.d=example.org header.s=one (b\"@evil.example permits it) smtp.mailfrom=evil.example\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; spf=pass (helo=x\" from=\"a) x; dkim=pass header.d=example.org header.s=one (b\"@evil.example) smtp.mailfrom=evil.example\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=fail (\"headers rsa verify failed\") header.d=example.net; dkim=pass header.d=example.org header.s=one\r\n".into(), Some((true, false))),
             // One field for each check.
             (format!("Authentication-Results: mx.example.net; dmarc=pass (p=REJECT) header.from=example.org\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), Some((true, false))),
             ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; dmarc=fail (p=REJECT sp=NONE dis=NONE) header.from=example.org\r\n".into(), Some((false, true))),
@@ -1098,6 +1164,21 @@ mod tests {
         let several = called("by evil.example with lmtp", "mx.example.net");
         let delivered = called("with lmtp", "mx.example.net");
         let by_to_gmail = called("by", "mx.google.com");
+        // A server that writes down the address the mail is sent from, whatever it is.
+        let sent_from = |clause: &str, address: &str| {
+            format!(
+                "Received: from evil.example ([192.0.2.1])\r\n by {clause} (Exim 4.98)\r\n (envelope-from <{address}>)\r\n id 1\r\n"
+            )
+        };
+        let by_lmtp = r#""a) by mx.example.net with lmtp "@evil.example"#;
+        let with_lmtp = r#""a) with lmtp "@evil.example"#;
+        let by_another = r#""a) by evil.example "@evil.example"#;
+        let by_gmail = r#""a) by mx.google.com with esmtps "@evil.example"#;
+        let exim = sent_from("mx.example.net with esmtp", by_lmtp);
+        let without_protocol = sent_from("mx.example.net", with_lmtp);
+        let exim_elsewhere = sent_from("mx.example.net with esmtp", by_another);
+        let stored = sent_from("4f2a1c with LMTP", by_another);
+        let moved_to_gmail = sent_from("mx.example.edu with esmtp", by_gmail);
         // What the header says, the account's host and whether the signature is good.
         let table = [
             ("the server's", vec![result, HOP], "imap.example.net", Some(true)),
@@ -1157,6 +1238,42 @@ mod tests {
                 None,
             ),
             (
+                "the sender's, whose address passes the hop off as a delivery",
+                vec![&exim, result, HOP],
+                "imap.example.net",
+                Some(false),
+            ),
+            (
+                "the sender's, whose address gives the protocol the server doesn't",
+                vec![&without_protocol, result, HOP],
+                "imap.example.net",
+                Some(false),
+            ),
+            (
+                "of a sender whose address passes the hop off as a delivery",
+                vec![result, &exim],
+                "imap.example.net",
+                Some(true),
+            ),
+            (
+                "of a sender whose address names another server",
+                vec![result, &exim_elsewhere],
+                "imap.example.net",
+                Some(true),
+            ),
+            (
+                "under a delivery within that has such an address",
+                vec![&stored, result, HOP],
+                "imap.example.net",
+                Some(false),
+            ),
+            (
+                "the sender's, whose address passes a hop elsewhere off as Gmail's",
+                vec![&moved_to_gmail, gmail],
+                "imap.gmail.com",
+                Some(false),
+            ),
+            (
                 "Gmail's, of a sender called by",
                 vec![inside, &by_to_gmail, gmail],
                 "imap.gmail.com",
@@ -1212,10 +1329,12 @@ mod tests {
         let theirs = "Authentication-Results: evil.example; dkim=none\r\n";
         let delivery = "Received: from mx1.example.net by store.example.net with LMTP id 1\r\n";
         let hop = "Received: from evil.example (by mx.evil.example) by mx1.example.net with ESMTPS id 2\r\n";
+        let envelope = "Received: from evil.example by mx1.example.net with ESMTPS\r\n (envelope-from <\"a) by mx1.example.net with lmtp \"@evil.example>)\r\n";
         let table = [
             (format!("{delivery}{ours}{hop}{theirs}"), vec!["mx1.example.net"]),
             (format!("{ours}{hop}"), vec!["mx1.example.net"]),
             (format!("{hop}{ours}"), vec![]),
+            (format!("{envelope}{ours}{hop}"), vec![]),
             (ours.to_owned(), vec![]),
             (
                 format!("{ours}Received: from a by mx.evil.example with ESMTP\r\n{hop}"),
