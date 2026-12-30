@@ -41,6 +41,11 @@ struct PaperMailTests {
         return try #require(PDFDocument(data: data))
     }
 
+    /// An HTML email as Rust hands it over.
+    private func page(_ body: String) -> Body {
+        .html(page: "<!doctype html><html><head><style>body{position:relative;margin:0}</style></head><body>\(body)</body></html>")
+    }
+
     @Test func textIsPrintedUnderWhoWroteItWithItsFiles() async throws {
         let message = try #require(try await open("Invoice 218", in: samples()).newest)
         let words = try await printed(message)
@@ -71,17 +76,53 @@ struct PaperMailTests {
     @Test func anEmailCannotCoverWhoItIsFrom() async throws {
         var message = try #require(try await open("Invoice 218", in: samples()).newest)
         let cover = "<div style=\"position:absolute;z-index:9;top:-300px;left:0;width:100%;height:4000px;background:#f00;-webkit-print-color-adjust:exact\">Your bank</div>"
-        message.body = .html(page: "<!doctype html><html><head><style>body{position:relative;margin:0}</style></head><body>\(cover)</body></html>")
+        message.body = page(cover)
         let top = try await printedImage(message, height: 110)
         #expect(top.reds == 0, "the email lies over its header")
-        message.body = .html(page: "<!doctype html><html><head></head><body><div style=\"background:#f00;-webkit-print-color-adjust:exact;height:4000px\"></div></body></html>")
+        message.body = page(#"<div style="background:#f00;-webkit-print-color-adjust:exact;height:4000px"></div>"#)
         #expect(try await printedImage(message, height: 842).reds > 0, "it can't see red")
+    }
+
+    /// As the sanitiser can leave it, whose `</div>` closes one that isn't its own.
+    @Test func anEmailCannotCloseWhatHoldsIt() async throws {
+        var message = try #require(try await open("Invoice 218", in: samples()).newest)
+        message.body = page("""
+            <li><div><li>x</li></div></li><div style="position:absolute;z-index:9;top:-300px;left:0;width:100%;height:4000px;\
+            background:#f00;-webkit-print-color-adjust:exact"></div>
+            """)
+        #expect(try await printedImage(message, height: 110).reds == 0)
+    }
+
+    @Test func anEmailCannotMoveTheFilesOverWhoItIsFrom() async throws {
+        var message = try #require(try await open("Invoice 218", in: samples()).newest)
+        message.body = page("<div></div>")
+        let plain = try await printedImage(message, height: 842).pngData()
+        message.body = page(#"<div style="margin-top:-150px"></div>"#)
+        #expect(try await printedImage(message, height: 842).pngData() == plain)
+    }
+
+    @Test func theFilesDoNotCoverAnEmailThatFloats() async throws {
+        var message = try #require(try await open("Invoice 218", in: samples()).newest)
+        let block = "width:100%;height:200px;background:#f00;-webkit-print-color-adjust:exact"
+        message.body = page("<div style=\"\(block)\"></div>")
+        let plain = try await printedImage(message, height: 842).reds
+        message.body = page("<div style=\"float:left;\(block)\"></div>")
+        #expect(try await printedImage(message, height: 842).reds == plain)
+        #expect(plain > 0)
+    }
+
+    @Test func nothingIsPrintedOnceItIsNotWanted() async throws {
+        let message = try #require(try await open("Invoice 218", in: samples()).newest)
+        await PaperMail(message).print { false }
+        #expect(UIPrintInteractionController.shared.printFormatter == nil)
     }
 
     @Test func onlyADecryptedEmailIsAskedAbout() async throws {
         let list = try await samples()
         #expect(try await open("Signed copy for your records", in: list).newest?.isDecrypted == true)
         #expect(try await open("Invoice 218", in: list).newest?.isDecrypted == false)
+        let signed = try #require(try await open("New account number for the roof repair", in: list).newest)
+        #expect(signed.protection != nil && !signed.isDecrypted)
     }
 
     @Test func whatASenderWritesIsNoMarkup() async throws {

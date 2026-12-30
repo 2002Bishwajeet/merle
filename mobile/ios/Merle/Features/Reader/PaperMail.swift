@@ -55,9 +55,10 @@ final class PaperMail: NSObject, WKNavigationDelegate {
     var page: String {
         switch message.body {
         case .html(var page):
-            if let end = page.range(of: "</body>", options: .backwards) { page.insert(contentsOf: "</div>\(foot)", at: end.lowerBound) }
+            if let end = page.range(of: "</body>", options: .backwards) { page.insert(contentsOf: "</section>\(foot)", at: end.lowerBound) }
             if let start = page.range(of: "<body>") {
-                page.insert(contentsOf: "\(head)<div style=\"position:relative;z-index:0\">", at: start.upperBound)
+                // No email has a `section`, so nothing in it can close this one. Its margins and floats stay inside.
+                page.insert(contentsOf: "\(head)<section style=\"display:flow-root;position:relative;z-index:0\">", at: start.upperBound)
             }
             if let start = page.range(of: "<head>") { page.insert(contentsOf: Self.policy, at: start.upperBound) }
             return page
@@ -74,8 +75,8 @@ final class PaperMail: NSObject, WKNavigationDelegate {
 
     private static let policy =
         #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">"#
-    /// What Merle says around the email, above anything in it. A background is left off paper unless asked for.
-    private static let ours = "position:relative;z-index:1;background:#fff;-webkit-print-color-adjust:exact"
+    /// What Merle says around the email, above anything in it.
+    private static let ours = "position:relative;z-index:1;background:#fff"
 
     private var head: String {
         let (name, email) = (message.sender.name, message.sender.email)

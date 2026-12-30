@@ -148,6 +148,11 @@ final class ReaderUITests: XCTestCase {
     func testAnEmailIsPrinted() {
         let app = XCUIApplication.merle(samples: 50)
         app.openEmail(invoice, in: "Updates")
+        // Also after something else covered the reader.
+        app.buttons["Reply"].firstMatch.tap()
+        XCTAssert(app.textViews["Message"].waitForExistence(timeout: 5))
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssert(app.buttons["More"].waitForExistence(timeout: 5))
         app.more("Print…")
         XCTAssert(app.text(containing: "Printer").waitForExistence(timeout: 20), "the print sheet didn't open")
     }

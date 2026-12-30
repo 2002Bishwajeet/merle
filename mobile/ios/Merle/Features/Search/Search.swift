@@ -61,8 +61,9 @@ final class Search {
         let (text, folder) = (typed, place)
         await attempt {
             let answer = try await mail.search(text, in: folder)
-            // Something else was typed meanwhile, or the search was left.
-            guard text == typed, folder == place else { return }
+            // Something else was typed meanwhile, or the search was left. Or it is found already, as when Search was
+            // pressed the moment the typing had rested: that one asks the servers.
+            guard text == typed, folder == place, !isFound else { return }
             found = answer.map { Found($0.search, $0.results, text: text, folder: folder, mail: mail) }
         }
     }

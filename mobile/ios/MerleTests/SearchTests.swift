@@ -239,6 +239,22 @@ struct SearchTests {
         #expect(search.found == nil && search.recent.count == 2)
     }
 
+    private func busy(for seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+
+    @Test func searchPressedAsTheTypingRestsSearchesOnce() async throws {
+        let search = try await samples().search
+        search.text = "lisbon"
+        try await Task.sleep(for: .milliseconds(50))
+        // The rest ends while the main thread is busy, and Search comes before what waited for it.
+        busy(for: 0.4)
+        await search.submit()
+        let found = try #require(search.found)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(search.found === found, "another took its place")
+        try await until { !found.isSearching }
+        #expect(!found.refusals.isEmpty)
+    }
+
     @Test func searchPressedForWhatIsNoLongerTypedDoesNothing() async throws {
         let list = try await samples()
         let search = list.search
