@@ -1627,16 +1627,12 @@ async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_a
     let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
     mail.update(cx, |_, cx| cx.emit(MailEvent::Body(message)));
     settle(cx, opened.window);
-    let text = cx
-        .update_window(opened.window, |_, window, _| {
-            window.try_find(("plain-text", message.0)).is_some()
-                && window.try_find(("text-piece", 0usize)).is_some()
-        })
-        .unwrap();
+    let text = texts_in(cx, opened.window, ("plain-text", message.0)).concat();
     assert_eq!(
-        (offline.as_deref(), cx.update(|cx| reader.read(cx).notice()), text),
-        (Some("Not downloaded – you're offline."), None, true)
+        (offline.as_deref(), cx.update(|cx| reader.read(cx).notice())),
+        (Some("Not downloaded – you're offline."), None)
     );
+    assert!(text.contains("Here at last."), "{text}");
 }
 
 #[gpui_kit::test]
