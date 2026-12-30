@@ -44,6 +44,7 @@ fun Suggestions(suggestions: List<Suggestion>, typed: String, choose: (Person) -
             onClick = { choose(suggestion.person) },
             shapes = ListItemDefaults.segmentedShapes(position, suggestions.size),
             modifier = Modifier.fillMaxWidth(),
+            colors = ListItemDefaults.segmentedColors(selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
             leadingContent = if (isLarge) null else ({ Avatar(suggestion.person) }),
             supportingContent = {
                 Column {

@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.data.PickedFile
@@ -125,8 +124,6 @@ private fun Encryption(state: ComposeUiState, encrypt: (Boolean) -> Unit) {
                 stringResource(if (draft.encrypted) R.string.encrypted else R.string.not_encrypted),
                 Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Mark(R.drawable.ic_chevron_down, color, size = 14.dp)
         }

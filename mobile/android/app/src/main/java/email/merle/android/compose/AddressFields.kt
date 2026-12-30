@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -96,8 +97,9 @@ private fun AddressField(
     onAction: (ComposeAction) -> Unit,
 ) {
     val name = stringResource(field.label)
-    Row(Modifier.heightIn(min = 52.dp).padding(vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Text(name, Modifier.clearAndSetSemantics {}, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.heightIn(min = 52.dp).padding(vertical = 2.dp), Arrangement.spacedBy(8.dp)) {
+        // Beside the first line, however many there are.
+        Text(name, Modifier.clearAndSetSemantics {}.heightIn(min = 48.dp).wrapContentHeight(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             for (person in state.people[field].orEmpty()) PersonChip(person) { onAction(ComposeAction.Remove(person, field)) }
             BasicTextField(
