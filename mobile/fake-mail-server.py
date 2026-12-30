@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """A mail server for the iPhone app's UI tests, which scripts/mobile-ios.sh starts: the simulator shares the Mac's
 network. IMAP on port 31994 and SMTP on 31466 of 127.0.0.1, with a certificate made here, which only debug builds take
-and only from this computer. It has one account, whose password is "right-password", with one email in its inbox. It
-takes any message to send, but none to refused@example.org. It prints what it hears, and refuses a command it doesn't
-know. How sync copes with a real server is tested in
-crates/mobile-core/tests/fixture_sync.rs.
+and only from this computer. Any account signs in with the password "right-password" and has one email in its inbox.
+Searching for a word finds 39 more that a sync doesn't get; for an account whose name starts with "later", the first of
+them is in the inbox from then on. An answer to a search for "slowly" takes three seconds. It takes any message to
+send, but none to refused@example.org. It prints what it hears, and refuses a command it doesn't know. How sync copes
+with a real server is tested in crates/mobile-core/tests/fixture_sync.rs.
 """
 
 from __future__ import annotations
@@ -16,50 +17,91 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 PASSWORD = "right-password"
 TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 CAPABILITIES = "CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE"
-HEAD = (
-    "From: Ada Lovelace <ada@example.org>\r\nTo: bea@merle.invalid\r\nSubject: The engine is ready\r\n"
-    "Date: Tue, 29 Dec 2026 09:00:00 +0000\r\nMessage-ID: <ready@example.org>\r\n"
-    "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
-)
 TEXT = "Come and see it turn on Thursday.\r\n"
-SELECTED = (
-    "* 1 EXISTS\r\n* 0 RECENT\r\n* FLAGS (\\Seen \\Flagged \\Deleted \\Answered \\Draft)\r\n"
-    "* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted \\Answered \\Draft \\*)] kept\r\n"
-    "* OK [UIDVALIDITY 1] valid\r\n* OK [UIDNEXT 2] next\r\n"
-)
 ADA = '(("Ada Lovelace" NIL "ada" "example.org"))'
-ITEMS = {
-    "FLAGS": "()",
-    "INTERNALDATE": '"29-Dec-2026 09:00:00 +0000"',
-    "RFC822.SIZE": str(len(HEAD + TEXT)),
-    "ENVELOPE": f'("Tue, 29 Dec 2026 09:00:00 +0000" "The engine is ready" {ADA} {ADA} {ADA} '
-    '((NIL NIL "bea" "merle.invalid")) NIL NIL NIL "<ready@example.org>")',
-    "BODYSTRUCTURE": f'("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" {len(TEXT)} 1 NIL NIL NIL NIL)',
-}
+LAST = 40
+# The accounts whose inbox has a second email.
+later: set[str] = set()
 
 
-def section(name: str, start: int | None, length: int | None) -> str:
+def subject(uid: int) -> str:
+    return "The engine is ready" if uid == 1 else f"The engine, letter {uid}"
+
+
+def date(uid: int) -> str:
+    return f"Tue, 29 Dec 2026 09:{uid - 1:02}:00 +0000"
+
+
+def head(uid: int) -> str:
+    return (
+        f"From: Ada Lovelace <ada@example.org>\r\nTo: bea@merle.invalid\r\nSubject: {subject(uid)}\r\n"
+        f"Date: {date(uid)}\r\nMessage-ID: <ready{uid}@example.org>\r\n"
+        "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+    )
+
+
+def items(uid: int) -> dict[str, str]:
+    return {
+        "FLAGS": "()",
+        "INTERNALDATE": f'"29-Dec-2026 09:{uid - 1:02}:00 +0000"',
+        "RFC822.SIZE": str(len(head(uid) + TEXT)),
+        "ENVELOPE": f'("{date(uid)}" "{subject(uid)}" {ADA} {ADA} {ADA} '
+        f'((NIL NIL "bea" "merle.invalid")) NIL NIL NIL "<ready{uid}@example.org>")',
+        "BODYSTRUCTURE": f'("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" {len(TEXT)} 1 NIL NIL NIL NIL)',
+    }
+
+
+def selected(count: int) -> str:
+    return (
+        f"* {count} EXISTS\r\n* 0 RECENT\r\n* FLAGS (\\Seen \\Flagged \\Deleted \\Answered \\Draft)\r\n"
+        "* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted \\Answered \\Draft \\*)] kept\r\n"
+        f"* OK [UIDVALIDITY 1] valid\r\n* OK [UIDNEXT {count + 1}] next\r\n"
+    )
+
+
+def searched(key: str, count: int) -> list[int]:
+    """The emails with every word of `key`, or those in the inbox when it has none."""
+    words = [word.lower() for word in re.findall(r'TEXT "?([^" )]+)', key)]
+    if "slowly" in words:
+        time.sleep(3)
+    if not words:
+        return list(range(1, count + 1))
+    return [uid for uid in range(1, LAST + 1) if all(word in (head(uid) + TEXT).lower() for word in words)]
+
+
+def named(uids: str, count: int) -> list[int]:
+    """The emails of a set like 2,5:9 or 1:*, where * is the last in the inbox."""
+    found: set[int] = set()
+    for part in uids.replace("*", str(count)).split(","):
+        ends = [int(end) for end in part.split(":")]
+        found.update(range(min(ends), max(ends) + 1))
+    return sorted(found & set(range(1, LAST + 1)))
+
+
+def section(uid: int, name: str, start: int | None, length: int | None) -> str:
     """The part of the email that BODY[name]<start.length> asks for."""
-    text = HEAD + TEXT if name == "" else HEAD if name.startswith("HEADER") else TEXT
+    text = head(uid) + TEXT if name == "" else head(uid) if name.startswith("HEADER") else TEXT
     label = f"BODY[{name}]"
     if start is not None:
         text, label = text[start : start + (length or 0)], f"{label}<{start}>"
     return f"{label} {{{len(text)}}}\r\n{text}"
 
 
-def fetched(wanted: str) -> str:
-    answers = ["UID 1"]
+def fetched(uid: int, wanted: str) -> str:
+    answers = [f"UID {uid}"]
+    known = items(uid)
     for name, start, length, item in re.findall(r"BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?|([A-Z0-9.]+)", wanted):
-        if item in ITEMS:
-            answers.append(f"{item} {ITEMS[item]}")
+        if item in known:
+            answers.append(f"{item} {known[item]}")
         elif not item:
-            answers.append(section(name, int(start) if start else None, int(length) if length else None))
-    return f"* 1 FETCH ({' '.join(answers)})\r\n"
+            answers.append(section(uid, name, int(start) if start else None, int(length) if length else None))
+    return f"* {uid} FETCH ({' '.join(answers)})\r\n"
 
 
 class Mail(socketserver.StreamRequestHandler):
@@ -75,28 +117,33 @@ class Imap(Mail):
     def handle(self) -> None:
         self.encrypt()
         self.say(f"* OK [{CAPABILITIES}] ready\r\n")
+        account = ""
         while line := self.rfile.readline().decode().rstrip("\r\n"):
             print("IMAP", line, flush=True)
             tag, _, command = line.partition(" ")
             name = command.upper()
             data = ""
+            count = 2 if account in later else 1
             if name.startswith("LOGIN"):
                 if PASSWORD not in command:
                     self.say(f"{tag} NO [AUTHENTICATIONFAILED] wrong password\r\n")
                     continue
+                account = command.split()[1].strip('"')
             elif name.startswith("CAPABILITY"):
                 data = f"* {CAPABILITIES}\r\n"
             elif name.startswith("LIST"):
                 data = '* LIST (\\HasNoChildren) "/" INBOX\r\n'
             elif name.startswith(("SELECT", "EXAMINE")):
-                data = SELECTED
+                data = selected(count)
             elif name.startswith("STATUS"):
-                data = "* STATUS INBOX (MESSAGES 1 UIDNEXT 2 UIDVALIDITY 1 UNSEEN 1)\r\n"
+                data = f"* STATUS INBOX (MESSAGES {count} UIDNEXT {count + 1} UIDVALIDITY 1 UNSEEN {count})\r\n"
             elif name.startswith("UID SEARCH"):
-                data = "* SEARCH 1\r\n"
+                found = searched(command, count)
+                data = f"* SEARCH {' '.join(map(str, found))}\r\n"
+                if found[count:] and account.startswith("later"):
+                    later.add(account)
             elif fetch := re.match(r"UID FETCH (\S+) (.*)", name):
-                # Only the first UID exists, and `*` is the last one there is.
-                data = fetched(fetch[2]) if fetch[1].startswith("1") or "*" in fetch[1] else ""
+                data = "".join(fetched(uid, fetch[2]) for uid in named(fetch[1], count))
             elif name == "IDLE":
                 self.say("+ waiting\r\n")
                 self.rfile.readline()

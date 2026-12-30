@@ -11,9 +11,10 @@ final class MailList {
 
     let mail: Mail
     let account: MailAccount
+    let search: Search
     private(set) var folders: [Folder] = []
     private(set) var tabs: [InboxTab] = []
-    private(set) var folder: Folder?
+    private(set) var folder: Folder? { didSet { search.folder = folder } }
     private(set) var tab: InboxTab?
     /// False until `lines` are this mailbox's own.
     private(set) var isRead = false
@@ -22,12 +23,15 @@ final class MailList {
     /// In Drafts, those that only this phone has.
     private(set) var draftsHere: [ThreadSummary] = []
     var toast: Toast?
+    /// The positions of the lines on screen, for the way back from a search.
+    @ObservationIgnored var onScreen: Set<Int> = []
 
     private var loading: Set<UInt64> = []
 
     init(mail: Mail, account: MailAccount) {
         self.mail = mail
         self.account = account
+        search = Search(mail: mail)
     }
 
     func choose(_ folder: Folder) async {
@@ -69,14 +73,25 @@ final class MailList {
         }
     }
 
+    /// The line at the top of the screen; nil while that is the first.
+    var top: Line.ID? {
+        guard let first = onScreen.min(), first > 0, lines.indices.contains(first) else { return nil }
+        return lines[first].id
+    }
+
     private func threads(_ positions: Range<Int>) -> [UInt64] {
         lines[positions.clamped(to: lines.indices)].compactMap { line in
             if case .thread(let id) = line.id { id } else { nil }
         }
     }
 
-    /// Reads everything shown again: the mailboxes, the list and the rows held. Opens on the Inbox.
+    /// Reads everything shown again: the mailboxes, the list, the rows held and those of a search. Opens on the Inbox.
     func refresh() async {
+        await refreshList()
+        await search.found?.refresh()
+    }
+
+    private func refreshList() async {
         let (shown, chosen, held) = (folder?.id, tab?.id, Array(rows.keys))
         do {
             let folders = try await mail.folders()
@@ -129,10 +144,5 @@ final class MailList {
             self.toast = Toast(text: error.words)
         }
         await refresh()
-    }
-
-    /// For what the mockups show and nobody has built yet.
-    func notBuilt(_ name: String) {
-        toast = Toast(text: "\(name) isn't built yet")
     }
 }

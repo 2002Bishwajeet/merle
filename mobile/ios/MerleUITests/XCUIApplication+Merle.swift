@@ -27,6 +27,13 @@ extension XCUIApplication {
         XCTAssert(staticTexts["Your mail is here"].waitForExistence(timeout: 30))
     }
 
+    /// Types `text` in the search field in place of what it holds.
+    func search(for text: String) {
+        XCTAssert(searchFields.firstMatch.waitForExistence(timeout: 15))
+        if buttons["Clear text"].exists { buttons["Clear text"].tap() } else { searchFields.firstMatch.tap() }
+        searchFields.firstMatch.typeText(text)
+    }
+
     func row(from name: String) -> XCUIElement {
         buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
     }
@@ -55,6 +62,8 @@ extension XCTestCase {
             let element = issue.element
             // The keyboard is the system's.
             if app.keyboards.count > 0, let element, element.frame.minY >= app.keyboards.firstMatch.frame.minY - 50 { return true }
+            // So is the button in a search field.
+            if element?.label == "Clear text" { return true }
             // The step mark only informs, and an address is as readable as its owner made it.
             if issue.auditType == .hitRegion, element?.elementType == .other { return true }
             if issue.auditType == .sufficientElementDescription, element?.label.contains("@") == true { return true }

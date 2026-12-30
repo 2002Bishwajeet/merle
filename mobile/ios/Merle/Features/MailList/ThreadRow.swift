@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ThreadRow: View {
     let thread: ThreadSummary?
+    /// Whether a day other than today shows in place of the time, where no heading says it.
+    var isDated = false
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var unread: Bool { thread?.unread == true }
@@ -60,8 +62,13 @@ struct ThreadRow: View {
         return thread.encrypted ? String(localized: "Encrypted message") : thread.snippet
     }
 
+    private var when: String? {
+        guard let date = thread?.date else { return nil }
+        return isDated && !Calendar.current.isDateInToday(date) ? date.shortDay : date.formatted(date: .omitted, time: .shortened)
+    }
+
     private var time: some View {
-        Text(thread?.date?.formatted(date: .omitted, time: .shortened) ?? "")
+        Text(when ?? "")
             .font(.footnote.monospacedDigit())
             .foregroundStyle(unread ? Color.ink : Color.mute)
             .fixedSize()
@@ -74,7 +81,7 @@ struct ThreadRow: View {
             thread.person.name,
             thread.subject ?? String(localized: "No subject"),
             preview,
-            thread.date?.formatted(date: .omitted, time: .shortened),
+            when,
             thread.messages > 1 ? String(localized: "\(thread.messages) messages") : nil,
             thread.starred ? String(localized: "Starred") : nil,
         ].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")

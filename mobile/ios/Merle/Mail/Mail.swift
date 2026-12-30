@@ -107,6 +107,43 @@ actor Mail {
         try store.decideKey(email: key.email, fingerprint: key.fingerprint, decision: decision)
     }
 
+    // MARK: Searching
+
+    /// Searches the phone, in `folder` or else in every folder; nil when `text` has nothing to search for.
+    func search(_ text: String, in folder: UInt64?) throws -> (search: MailSearch, results: SearchResults)? {
+        try store.search(text: text, folder: folder).map { ($0, $0.results()) }
+    }
+
+    func rows(_ ids: [UInt64], of search: MailSearch) throws -> [FoundEmail] {
+        // The most a store answers at once.
+        let page = 2 * MailList.kept
+        return try stride(from: 0, to: ids.count, by: page).flatMap { try search.rows(ids: Array(ids[$0...].prefix(page))) }
+    }
+
+    /// Asks the server of `account` for more, which can take minutes.
+    nonisolated func askServer(_ account: UInt64, for search: MailSearch) async throws -> SearchResults {
+        try await blocking { [passwords] in try search.askServer(account: account, password: passwords.load(account)) }
+    }
+
+    func recentSearches() throws -> [String] { try store.recentSearches() }
+
+    // Each of these answers with the searches kept after it.
+
+    func remember(_ search: MailSearch) throws -> [String] {
+        try search.remember()
+        return try store.recentSearches()
+    }
+
+    func forgetSearch(_ text: String) throws -> [String] {
+        try store.forgetSearch(text: text)
+        return try store.recentSearches()
+    }
+
+    func forgetSearches() throws -> [String] {
+        try store.forgetSearches()
+        return try store.recentSearches()
+    }
+
     // MARK: Changes, which a running sync takes to the server at once
 
     func mark(_ message: MessageSummary, read: Bool) throws {
