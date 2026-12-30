@@ -9,10 +9,7 @@ struct UnsubscribeTests {
         let list = try await samples()
         let session = Session { [mail = list.mail] in mail }
         await session.load()
-        guard case .signedIn(let shown) = session.phase else {
-            Issue.record("\(session.phase)")
-            return
-        }
+        let shown = try #require(session.shownList, "\(session.phase)")
         let message = try #require(try await open("Two proofs of the winter poster", in: shown).newest)
         #expect(message.leaving?.way == .mail(to: "leave@vasseur.example"))
         await session.unsubscribe(from: message.id)

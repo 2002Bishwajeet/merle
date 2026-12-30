@@ -43,8 +43,13 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
     }
 
-    func testReading() throws {
-        let app = XCUIApplication.merle(samples: 50)
+    func testReading() throws { try read(XCUIApplication.merle(samples: 50)) }
+
+    func testReadingAtTheLargestText() throws {
+        try read(XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL"))
+    }
+
+    private func read(_ app: XCUIApplication) throws {
         app.openEmail("Sketch of the programme")
         XCTAssert(app.buttons["Accept"].waitForExistence(timeout: 10))
         try audit(app)

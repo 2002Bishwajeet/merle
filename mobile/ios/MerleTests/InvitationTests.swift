@@ -54,10 +54,7 @@ struct InvitationTests {
         let list = try await samples()
         let session = Session { [mail = list.mail] in mail }
         await session.load()
-        guard case .signedIn(let shown) = session.phase else {
-            Issue.record("\(session.phase)")
-            return
-        }
+        let shown = try #require(session.shownList, "\(session.phase)")
         let reader = try await open("Sketch of the programme", in: shown)
         let message = try #require(reader.newest)
         let invitation = try #require(message.invitation)

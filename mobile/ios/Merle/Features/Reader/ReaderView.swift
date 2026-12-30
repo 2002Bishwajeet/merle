@@ -11,6 +11,7 @@ struct ReaderView: View {
     @State private var showsMore = false
     @State private var chosen: MoreChoice?
     @State private var asksToUnsubscribe = false
+    @State private var asksToPrint = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -61,6 +62,10 @@ struct ReaderView: View {
             Button(message.leaving?.button ?? "") { unsubscribe(from: message) }
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.leaving?.question ?? "") }
+        .alert(printing, isPresented: $asksToPrint, presenting: reader.newest) { message in
+            Button("Print…") { print(message) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("This message was encrypted. The paper won't be: anyone who finds it can read it.") }
         .quickLookPreview($files.opened)
         .sheet(item: $files.shared) { copy in ShareSheet(file: copy.url) { files.shared = nil }.presentationDetents([.medium, .large]) }
         .onDisappear {
@@ -74,6 +79,7 @@ struct ReaderView: View {
     }
 
     private var unsubscribing: LocalizedStringKey { "Unsubscribe from \(reader.newest?.sender.name ?? "")?" }
+    private var printing: LocalizedStringKey { "Print “\(reader.newest?.subject ?? String(localized: "No subject"))”?" }
 
     private func performChosen() {
         if let chosen { perform(chosen) }
@@ -94,12 +100,18 @@ struct ReaderView: View {
         case .unsubscribe: asksToUnsubscribe = true
         case .junk: leave { await list.junk(thread, in: folder) }
         case .notJunk: leave { await list.notJunk(thread, in: folder) }
-        case .print: if let newest = reader.newest { Task { await PaperMail(newest).print() } }
+        case .print:
+            guard let newest = reader.newest else { return }
+            if newest.isDecrypted { asksToPrint = true } else { print(newest) }
         }
     }
 
     private func answerNewest(_ kind: AnswerKind) {
         if let newest = reader.conversation?.messages.last { answer(newest.id, kind) }
+    }
+
+    private func print(_ message: OpenedMessage) {
+        Task { await PaperMail(message).print { reader.isShown } }
     }
 
     private func leave(_ work: @escaping () async -> Void) {

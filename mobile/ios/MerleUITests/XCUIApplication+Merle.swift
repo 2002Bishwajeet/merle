@@ -53,10 +53,16 @@ extension XCUIApplication {
         let row = row(from: words)
         XCTAssert(buttons["Compose"].waitForExistence(timeout: 15))
         if let tab { buttons[tab].tap() }
-        for _ in 0..<6 where !(row.exists && row.isHittable) { swipeUp(velocity: .slow) }
+        for _ in 0..<12 where !(row.exists && row.isHittable) { scroll() }
         XCTAssert(row.waitForExistence(timeout: 5), "no email \(words)")
         row.tap()
         XCTAssert(buttons["More"].waitForExistence(timeout: 10))
+    }
+
+    /// Scrolls half a screen on and stops there: a swipe goes on by itself, further the busier the Mac is.
+    func scroll() {
+        let from = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        from.press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0.2)
     }
 
     /// Chooses `action` in the reader's More sheet.

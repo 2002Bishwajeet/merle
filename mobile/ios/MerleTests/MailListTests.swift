@@ -62,8 +62,8 @@ struct MailListTests {
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }))
         window.isHidden = false
+        try await until { !list.rows.isEmpty }
         try await Task.sleep(for: .seconds(2))
-        #expect(!list.rows.isEmpty)
         #expect(footprint() - before < 40_000_000)
         window.isHidden = true
     }

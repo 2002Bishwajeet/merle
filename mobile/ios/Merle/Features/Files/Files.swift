@@ -35,15 +35,17 @@ final class Files {
         self.copies = copies
     }
 
-    /// Gets the file at `place`, called `name`, unless it is stopped meanwhile or another is asked for.
+    /// Gets the file at `place`, called `name`, unless it is stopped meanwhile or another is asked for. One already on
+    /// its way goes on as it was asked for.
     func get(_ place: Place, named name: String, to purpose: Purpose) async {
+        guard getting != place else { return }
         stop()
         failure = nil
         let download = FileDownload()
         self.download = download
         (getting, written) = (place, 0)
         let watching = Task {
-            while !Task.isCancelled {
+            while !Task.isCancelled, self.download === download {
                 written = download.written()
                 try? await Task.sleep(for: .milliseconds(100))
             }

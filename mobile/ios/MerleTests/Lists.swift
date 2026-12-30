@@ -55,3 +55,7 @@ import Testing
     #expect(reader.failure == nil && reader.newest != nil)
     return reader
 }
+
+extension Session {
+    var shownList: MailList? { if case .signedIn(let list) = phase { list } else { nil } }
+}

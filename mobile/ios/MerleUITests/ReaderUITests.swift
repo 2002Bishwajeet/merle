@@ -151,6 +151,21 @@ final class ReaderUITests: XCTestCase {
         app.more("Print…")
         XCTAssert(app.text(containing: "Printer").waitForExistence(timeout: 20), "the print sheet didn't open")
     }
+
+    func testPrintingAnEncryptedEmailAsksFirst() {
+        let app = XCUIApplication.merle(samples: 50)
+        app.openEmail("Signed copy for your records")
+        app.more("Print…")
+        let asked = app.alerts["Print “Signed copy for your records”?"]
+        XCTAssert(asked.waitForExistence(timeout: 5))
+        XCTAssert(asked.staticTexts["This message was encrypted. The paper won't be: anyone who finds it can read it."].exists)
+        XCTAssert(asked.buttons["Cancel"].tap(untilGone: asked))
+        XCTAssertFalse(app.text(containing: "Printer").waitForExistence(timeout: 3), "it went on all the same")
+
+        app.more("Print…")
+        XCTAssert(asked.buttons["Print…"].tap(untilGone: asked))
+        XCTAssert(app.text(containing: "Printer").waitForExistence(timeout: 20), "the print sheet didn't open")
+    }
 }
 
 private extension XCUIApplication {

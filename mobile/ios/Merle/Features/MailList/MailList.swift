@@ -163,7 +163,7 @@ final class MailList {
             return next
         } catch {
             toast = Toast(text: error.words)
-            return nil
+            return .now.addingTimeInterval(60)
         }
     }
 
@@ -185,5 +185,7 @@ final class MailList {
             self.toast = Toast(text: error.words)
         }
         await refresh()
+        // It may be snoozed again until an earlier time.
+        wakeSnoozed()
     }
 }

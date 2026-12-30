@@ -67,6 +67,18 @@ struct FilingTests {
         #expect(list.rows[reader.thread]?.unread == true)
     }
 
+    @Test func undoOfALaterTimeBringsItBackAtTheEarlierOne() async throws {
+        let list = try await samples()
+        let reader = try await open("Invoice 218", in: list)
+        await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(4))
+        await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(3600))
+        // By now it waits for the later time.
+        try await Task.sleep(for: .milliseconds(500))
+        await list.undo(try #require(list.toast))
+        #expect(!isListed(reader, in: list))
+        try await until { isListed(reader, in: list) }
+    }
+
     @Test func aTimeThatPassedIsRefusedAndTheConversationStays() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)
@@ -84,23 +96,19 @@ struct FilingTests {
         if moment == "front" {
             await session.load()
             // Nothing is snoozed yet, so what the start began is over.
-            await shown(by: session)?.waking?.value
+            await session.shownList?.waking?.value
         }
         let due = Date.now.addingTimeInterval(1)
         _ = try await list.mail.snooze(reader.thread, in: reader.folder, until: due)
-        if let shown = shown(by: session) {
+        if let shown = session.shownList {
             await shown.refresh()
             #expect(!isListed(reader, in: shown))
         }
         try await until { due.addingTimeInterval(0.1) < .now }
         if moment == "front" { session.isOnScreen(true) } else { await session.load() }
-        let shown = try #require(shown(by: session))
+        let shown = try #require(session.shownList)
         try await until { isListed(reader, in: shown) }
         session.isOnScreen(false)
-    }
-
-    private func shown(by session: Session) -> MailList? {
-        if case .signedIn(let list) = session.phase { list } else { nil }
     }
 
     @Test func aTimeToComeIsSaidWithItsDayUnlessItIsToday() throws {

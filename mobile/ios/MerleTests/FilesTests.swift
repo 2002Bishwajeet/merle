@@ -62,23 +62,38 @@ struct FilesTests {
         #expect(files.getting == film && files.written < file.size)
         files.stop()
         #expect(files.getting == nil)
-        await getting.value
+        let rest = await ContinuousClock().measure { await getting.value }
         #expect(files.opened == nil && files.failure == nil)
-        #expect(files.written < file.size * 2 / 3, "it went on")
+        #expect(rest < .seconds(2.5), "it went on")
         #expect(left.isEmpty, "\(left)")
+    }
+
+    @Test func askingAgainForTheFileOnItsWayLeavesItAlone() async throws {
+        let list = try await signedIn(as: "files")
+        let message = try #require(try await open("The engine is ready", in: list).newest)
+        let film = try place("Rehearsal.mov", in: message).place
+        let files = files(of: list)
+        let first = Task { await files.get(film, named: "Rehearsal.mov", to: .open) }
+        try await until { files.written > 0 }
+        await files.get(film, named: "Rehearsal.mov", to: .share)
+        #expect(files.getting == film && files.written > 0, "it began again")
+        await first.value
+        #expect(files.opened != nil && files.shared == nil)
     }
 
     @Test func anotherFileTakesThePlaceOfTheOneOnItsWay() async throws {
         let list = try await signedIn(as: "files")
         let message = try #require(try await open("The engine is ready", in: list).newest)
-        let (film, programme) = (try place("Rehearsal.mov", in: message).place, try place("Programme.pdf", in: message).place)
+        let film = try place("Rehearsal.mov", in: message).place
+        let (programme, file) = try place("Programme.pdf", in: message)
         let files = files(of: list)
         let first = Task { await files.get(film, named: "Rehearsal.mov", to: .open) }
-        try await until { files.getting == film }
+        try await until { files.written > file.size }
         await files.get(programme, named: "Programme.pdf", to: .open)
         #expect(files.opened?.lastPathComponent == "Programme.pdf")
         await first.value
         #expect(files.opened?.lastPathComponent == "Programme.pdf" && files.failure == nil)
+        #expect(files.written <= file.size, "it shows how far the film came")
         #expect(left.count == 2, "\(left)")
     }
 
@@ -92,6 +107,11 @@ struct FilesTests {
         await files.get(place, named: file.name, to: .open)
         #expect(files.failure?.place == place && files.failure?.words.contains("password") == true)
         #expect(files.opened == nil && files.getting == nil && left.isEmpty)
+    }
+
+    /// Without this line iOS ends the app when "Save Image" is chosen in the share sheet.
+    @Test func theSystemMayBeAskedToSaveAPicture() {
+        #expect(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") != nil)
     }
 
     @Test func whatAnEndedAppLeftIsRemovedAtTheStart() async throws {

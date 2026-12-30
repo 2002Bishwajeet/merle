@@ -9,13 +9,15 @@ final class PaperMail: NSObject, WKNavigationDelegate {
 
     init(_ message: OpenedMessage) { self.message = message }
 
-    /// Lays it out and shows the system's print sheet.
-    func print() async {
+    /// Lays it out and shows the system's print sheet, unless it isn't wanted any more by then.
+    func print(if isWanted: () -> Bool) async {
+        let formatter = await formatter()
+        guard isWanted() else { return }
         let job = UIPrintInteractionController.shared
         let info = UIPrintInfo.printInfo()
         info.jobName = message.subject ?? String(localized: "No subject")
         job.printInfo = info
-        job.printFormatter = await formatter()
+        job.printFormatter = formatter
         // The formatter draws from the web view, which stays until then.
         job.present(animated: true) { [self] _, _, _ in
             job.printFormatter = nil
@@ -48,17 +50,20 @@ final class PaperMail: NSObject, WKNavigationDelegate {
     func webView(_ view: WKWebView, didFailProvisionalNavigation _: WKNavigation?, withError _: any Error) { goOn() }
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) { goOn() }
 
-    /// The page Rust made safe keeps its policy, which lets nothing run and loads only the images the reader has.
+    /// The page Rust made safe keeps its policy, which lets nothing run. Of two policies only what both allow loads,
+    /// so images from the network stay off the paper. Nothing in the email can lie over what Merle says around it.
     var page: String {
         switch message.body {
         case .html(var page):
-            if let start = page.range(of: "<body>") { page.insert(contentsOf: head, at: start.upperBound) }
-            if let end = page.range(of: "</body>", options: .backwards) { page.insert(contentsOf: foot, at: end.lowerBound) }
+            if let end = page.range(of: "</body>", options: .backwards) { page.insert(contentsOf: "</div>\(foot)", at: end.lowerBound) }
+            if let start = page.range(of: "<body>") {
+                page.insert(contentsOf: "\(head)<div style=\"position:relative;z-index:0\">", at: start.upperBound)
+            }
+            if let start = page.range(of: "<head>") { page.insert(contentsOf: Self.policy, at: start.upperBound) }
             return page
         case .text(let paragraphs):
             return """
-                <!doctype html><html><head><meta charset="utf-8">\
-                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">\
+                <!doctype html><html><head>\(Self.policy)<meta charset="utf-8">\
                 <style>body{margin:0;color:#19202a;font:16px/1.5 system-ui,sans-serif;overflow-wrap:break-word}\
                 p{white-space:pre-wrap}</style></head><body>\(head)\(paragraphs.map { "<p>\($0.asHTML)</p>" }.joined())\(foot)</body></html>
                 """
@@ -66,6 +71,11 @@ final class PaperMail: NSObject, WKNavigationDelegate {
             return ""
         }
     }
+
+    private static let policy =
+        #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">"#
+    /// What Merle says around the email, above anything in it. A background is left off paper unless asked for.
+    private static let ours = "position:relative;z-index:1;background:#fff;-webkit-print-color-adjust:exact"
 
     private var head: String {
         let (name, email) = (message.sender.name, message.sender.email)
@@ -75,16 +85,16 @@ final class PaperMail: NSObject, WKNavigationDelegate {
             message.date?.formatted(date: .complete, time: .shortened),
         ]
         return """
-            <h1 style="margin:0 0 8px;font:600 22px/1.3 system-ui,sans-serif">\((message.subject ?? String(localized: "No subject")).asHTML)</h1>\
+            <div style="\(Self.ours)"><h1 style="margin:0;padding:0 0 8px;font:600 22px/1.3 system-ui,sans-serif">\((message.subject ?? String(localized: "No subject")).asHTML)</h1>\
             <div style="margin:0 0 16px;padding:0 0 12px;border-bottom:1px solid #ccc;font:14px/1.5 system-ui,sans-serif">\
-            \(about.compactMap(\.self).map(\.asHTML).joined(separator: "<br>"))</div>
+            \(about.compactMap(\.self).map(\.asHTML).joined(separator: "<br>"))</div></div>
             """
     }
 
     private var foot: String {
         guard !message.attachments.isEmpty else { return "" }
         return """
-            <div style="margin:16px 0 0;padding:12px 0 0;border-top:1px solid #ccc;font:14px/1.5 system-ui,sans-serif">\
+            <div style="\(Self.ours);margin:16px 0 0;padding:12px 0 0;border-top:1px solid #ccc;font:14px/1.5 system-ui,sans-serif">\
             \(message.attachments.map { "\($0.name), \($0.detail)".asHTML }.joined(separator: "<br>"))</div>
             """
     }
