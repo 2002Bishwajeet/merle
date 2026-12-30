@@ -12,8 +12,13 @@ export JAVA_HOME=${JAVA_HOME_21_X64:-${JAVA_HOME:-}}
 command -v cargo-ndk >/dev/null || cargo install --quiet --locked cargo-ndk@4.1.2
 # Android 11, which the owner's phone has.
 image="system-images;android-30;google_apis;x86_64"
-connected() { adb devices | grep -qE '[[:space:]]device$'; }
-if ! connected; then
+abi=x86_64
+if adb devices | grep -qE '[[:space:]]device$'; then
+  # With several, adb asks which one: ANDROID_SERIAL says.
+  abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+elif [ "$(uname -m)" != x86_64 ]; then
+  echo "connect a phone or start an emulator first, and allow this computer on it (adb devices lists them)"; exit 1
+else
   sdkmanager --install "ndk;27.1.12297006" emulator platform-tools "$image" >/dev/null < <(yes 2>/dev/null)
   # Without it, avdmanager on GitHub's runners writes to a folder the emulator doesn't read.
   export ANDROID_AVD_HOME="$HOME/.android/avd"
@@ -25,7 +30,6 @@ if ! connected; then
   trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 fi
 # Built while the emulator starts.
-abi=$(uname -m | sed 's/^aarch64$/arm64-v8a/; s/^arm64$/arm64-v8a/')
 cd mobile/android
 ./gradlew --quiet "-Pabi=$abi" assembleDebug assembleDebugAndroidTest
 timeout=300
@@ -48,5 +52,6 @@ for file in glob.glob("app/build/outputs/androidTest-results/connected/**/TEST-*
         for failure in case.findall("failure") + case.findall("error"):
             print("FAILED", case.get("classname"), case.get("name"), (failure.text or "")[:1500], sep="\n  ")
 print(counts["tests"], "run,", counts["skipped"], "skipped,", counts["failures"] + counts["errors"], "failed")
+raise SystemExit(counts["tests"] == 0)
 P
 exit "$status"
