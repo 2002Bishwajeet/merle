@@ -313,7 +313,7 @@ fn peak_rss(pid: u32) -> u64 {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
+async fn perf_a_twenty_mb_send_keeps_the_servers_memory_bounded() {
     use base64::Engine as _;
     let data_home = TempDir::new().unwrap();
     store_with_encrypted_message(data_home.path(), false);
@@ -379,7 +379,7 @@ const FORWARDING_DRAFT_PEAK: u64 = 60 << 20;
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_draft_forwarding_twenty_mb_keeps_the_servers_memory_bounded() {
+async fn perf_a_draft_forwarding_twenty_mb_keeps_the_servers_memory_bounded() {
     let data_home = TempDir::new().unwrap();
     store_with_encrypted_message(data_home.path(), false);
     let database = data_home.path().join("mail.db");

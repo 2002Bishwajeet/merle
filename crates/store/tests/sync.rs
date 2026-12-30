@@ -21,13 +21,13 @@ use engine::{
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
 
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
+
 const ACCOUNT: AccountId = AccountId(1);
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
-
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
-}
 
 fn all() -> UidRange {
     UidRange::new(uid(1), uid(u32::MAX)).unwrap()

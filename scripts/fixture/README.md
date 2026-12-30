@@ -38,7 +38,7 @@ python3 scripts/fixture/gen-corpus.py
 
 ## Tests
 
-Use the `fixture` crate (`crates/fixture`): `fixture::start()` runs `up.sh` and returns `false` with a `SKIP` message when podman isn't installed; `fixture::reset()` runs `seed.sh`; `fixture::add_account` runs `account.sh`; `fixture::stop()` runs `stop.sh`; `fixture::seeded("INBOX")` is the expected count; `HOST`, `IMAPS_PORT`, `SMTPS_PORT`, `POP3S_PORT`, `POP3_PORT`, `ALICE` and `BOB` are the connection settings; `fixture::Imap` is a blocking IMAP client for checking what a mailbox holds.
+Use the `fixture` crate (`crates/fixture`): `fixture::start()` runs `up.sh` and returns `false` with a `SKIP` message when podman isn't installed (on CI, where `CI` is set, it panics unless `FIXTURE_OPTIONAL=1`); `fixture::reset()` runs `seed.sh`; `fixture::add_account` runs `account.sh`; `fixture::stop()` runs `stop.sh`; `fixture::seeded("INBOX")` is the expected count; `HOST`, `IMAPS_PORT`, `SMTPS_PORT`, `POP3S_PORT`, `POP3_PORT`, `ALICE` and `BOB` are the connection settings; `fixture::Imap` is a blocking IMAP client for checking what a mailbox holds; `fixture::multiappend` fills an INBOX in a single MULTIAPPEND.
 
 ```rust
 #[test]

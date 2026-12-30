@@ -18,11 +18,11 @@ use mail_store::{Order, Store, StoredMessage};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-const ACCOUNT: AccountId = AccountId(1);
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
 
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
-}
+const ACCOUNT: AccountId = AccountId(1);
 
 fn all() -> UidRange {
     UidRange::new(uid(1), uid(u32::MAX)).unwrap()
@@ -634,7 +634,7 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync() 
 
 #[tokio::test]
 #[allow(clippy::print_stderr)] // guard: the test reports its measured growth
-async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb() {
+async fn perf_syncing_2000_messages_grows_peak_rss_by_less_than_50_mb() {
     if !fresh_fixture() {
         return;
     }
