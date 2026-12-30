@@ -293,15 +293,37 @@ fn a_message_begun_elsewhere_goes_on_here_and_stays_one_message() {
     let (_directory, store) = samples();
     let drafts = folder(&store, FolderRole::Drafts);
     let (thread, _) = conversation(&store, FolderRole::Drafts, "Questions about the lease");
-    let begun = store.clone().edit_draft(drafts, thread).unwrap();
+    let begun = store.clone().edit_draft(drafts, thread, None).unwrap();
     let draft = begun.draft().unwrap();
     assert_eq!(emails(&draft.fields.to), ["carol@example.net"]);
     assert!(draft.fields.body.text.starts_with("Hello Carol,"));
-    let again = store.clone().edit_draft(drafts, thread).unwrap();
+    let again = store.clone().edit_draft(drafts, thread, None).unwrap();
     assert_eq!(again.draft().unwrap().id, draft.id);
     let inbox = folder(&store, FolderRole::Inbox);
     let (thread, _) = conversation(&store, FolderRole::Inbox, "Minutes");
-    assert!(matches!(store.edit_draft(inbox, thread), Err(MailError::Gone)));
+    assert!(matches!(
+        store.edit_draft(inbox, thread, None),
+        Err(MailError::Gone)
+    ));
+}
+
+#[test]
+fn of_two_drafts_in_one_conversation_the_one_asked_for_opens() {
+    let (_directory, store) = samples();
+    let drafts = folder(&store, FolderRole::Drafts);
+    let (thread, newest) = conversation(&store, FolderRole::Drafts, "Questions about the lease");
+    let messages = store.conversation(drafts, thread).unwrap().messages;
+    assert_eq!(messages.len(), 2);
+    let subject = |message: Option<u64>| {
+        let writing = store.clone().edit_draft(drafts, thread, message).unwrap();
+        writing.draft().unwrap().fields.subject
+    };
+    assert_eq!(subject(Some(messages[0].id)), "The list of furniture");
+    assert_eq!(subject(Some(newest)), "Questions about the lease");
+    assert_eq!(subject(None), "Questions about the lease");
+    let (_, elsewhere) = conversation(&store, FolderRole::Inbox, "Minutes");
+    let refused = store.clone().edit_draft(drafts, thread, Some(elsewhere));
+    assert!(matches!(refused, Err(MailError::Gone)));
 }
 
 #[test]

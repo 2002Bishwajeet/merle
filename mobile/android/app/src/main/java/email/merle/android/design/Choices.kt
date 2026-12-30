@@ -1,4 +1,4 @@
-package email.merle.android.list
+package email.merle.android.design
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,22 +18,21 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import email.merle.core.InboxTab
 
-/** The Inbox's tabs, as buttons that change shape when they are chosen. */
+/** One of [all] is chosen, with buttons that change shape as they are. */
 @Composable
-fun InboxTabs(tabs: List<InboxTab>, selected: InboxTab?, choose: (InboxTab) -> Unit) = Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+fun <T> Choices(all: List<T>, selected: T?, name: @Composable (T) -> String, choose: (T) -> Unit) = Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp, vertical = 4.dp),
         Arrangement.spacedBy(8.dp),
     ) {
-        for (tab in tabs) {
+        for (one in all) {
             ToggleButton(
-                tab == selected,
-                { if (tab != selected) choose(tab) },
+                one == selected,
+                { if (one != selected) choose(one) },
                 Modifier.semantics { role = Role.RadioButton },
                 colors = ToggleButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-            ) { Text(tab.name) }
+            ) { Text(name(one)) }
         }
     }
 }

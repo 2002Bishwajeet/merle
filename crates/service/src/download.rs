@@ -194,7 +194,7 @@ pub fn kept(store: &mut Store, message: MessageId, part: &[u32]) -> Option<Vec<u
 
 /// Streams `download`'s attachment from the server to its file, untouched if that fails, and
 /// then keeps a copy of what it streamed.
-pub(crate) async fn stream_to_file(
+pub async fn stream_to_file(
     imap: &mut impl ImapSession,
     store: &mut Store,
     (database, key): (&Path, &Key),

@@ -1,6 +1,5 @@
 package email.merle.android.list
 
-import androidx.annotation.StringRes
 import email.merle.core.Folder
 import email.merle.core.InboxTab
 
@@ -22,11 +21,12 @@ sealed interface MailListAction {
 
     data object Compose : Go
 
+    /** Searches, from the mailbox shown. */
+    data object Search : Go
+
     data class Archive(val thread: ULong, val folder: ULong) : MailListAction
 
     data object CheckNow : MailListAction
 
     data object SignInAgain : MailListAction
-
-    data class NotBuilt(@StringRes val feature: Int) : MailListAction
 }

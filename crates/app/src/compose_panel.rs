@@ -1352,6 +1352,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn closing_a_tab_reads_its_neighbour_off_the_ui_thread(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.compose(cx, "Lisbon", "At noon");
+        let second = opened.compose(cx, "Lunch", "At one");
+        // Read back from the store, the one in front has nothing to keep and closes at once.
+        opened.press(cx, &["ctrl-tab"]);
+        cx.update_window(opened.window, |_, window, cx| {
+            window.click("compose-close", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(opened.front(cx), None, "not read yet");
+        let strip = cx.update(|cx| opened.inbox.read(cx).folded(cx));
+        assert!(
+            !strip,
+            "the panel's place is held, the drafts don't fold meanwhile"
+        );
+        cx.run_until_parked();
+        assert_eq!(opened.open(cx), [second]);
+        assert_eq!((opened.front(cx), opened.focus(cx)), (Some(second), "panel"));
+        let rises = cx.update(|cx| opened.inbox.read(cx).panel_rises);
+        assert!(!rises, "the panel was there already");
+    }
+
+    #[gpui_kit::test]
     async fn typing_while_the_draft_is_kept_for_a_switch_is_kept_too(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         let first = opened.compose(cx, "Lisbon", "At noon");
