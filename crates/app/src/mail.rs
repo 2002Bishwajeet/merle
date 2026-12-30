@@ -1374,7 +1374,11 @@ impl Mail {
         account: AccountId,
         trust: &AccountTrust,
     ) -> mail_store::Result<()> {
-        self.store.set_account_trust(account, trust)
+        self.store.set_account_trust(account, trust)?;
+        if let Some(worker) = self.worker(account) {
+            worker.check_senders();
+        }
+        Ok(())
     }
 
     /// An id for a new draft, above any the store tracks.

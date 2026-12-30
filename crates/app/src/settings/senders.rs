@@ -1,6 +1,7 @@
 //! Settings: the senders the user knows, in Inbox, and in an account's row what tells who its mail is from
 //! (ADR-0008).
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -12,14 +13,14 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, scroll::ScrollableElement as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
 use jiff::tz::TimeZone;
 use mail_store::KnownSender;
 
 use super::SettingsScreen;
-use super::controls::{Group, Row, add_field, labelled, removable_chip, rows};
+use super::controls::{Group, Row, add_field, fold_button, labelled, removable_chip, reveal, rows};
 use crate::components::{first_button, muted_line, small_button};
 use crate::format;
 use crate::mail::Mail;
@@ -62,6 +63,9 @@ pub(super) struct Checks {
     /// A server that looks like the one checking the account's mail, for the user to confirm.
     suggested: Option<String>,
     server: Entity<InputState>,
+    /// Whether they show, and were scrolled into view since.
+    open: bool,
+    in_view: Rc<Cell<bool>>,
 }
 
 impl Checks {
@@ -73,7 +77,14 @@ impl Checks {
             trust: trust.unwrap_or_default(),
             suggested: store.suggested_server(account).ok().flatten(),
             server: cx.new(|cx| InputState::new(window, cx).placeholder("mx.example.org")),
+            open: false,
+            in_view: Rc::default(),
         }
+    }
+
+    fn show(&mut self, open: bool) {
+        self.open = open;
+        self.in_view = Rc::default();
     }
 }
 
@@ -142,8 +153,8 @@ impl SettingsScreen {
         self.senders.read(self.mail.read(cx));
     }
 
-    /// Who tells the user who the account's mail is from: its own servers once the user trusts them, and the
-    /// DNS if it may be asked.
+    /// Who tells the user who the account's mail is from, behind a button: its own servers once the user trusts
+    /// them, and the DNS if it may be asked. A server to trust is offered beside it.
     pub(super) fn sender_checks(&self, checks: &Checks, cx: &Context<Self>) -> Div {
         let space = cx.theme().spacing_tokens();
         let suggested = checks.suggested.clone().map(|id| {
@@ -153,11 +164,38 @@ impl SettingsScreen {
                     first_button("trust-suggested", text!("sender_check.trust"), cx).on_click(cx.listener(
                         move |this, _, _, cx| {
                             let id = id.clone();
-                            this.change_trust(|trust| trust.authserv_ids.push(id), cx);
+                            if this.change_trust(|trust| trust.authserv_ids.push(id), cx)
+                                && let Some(open) = &mut this.account
+                            {
+                                open.checks.show(true);
+                            }
                         },
                     )),
                 )
         });
+        let button = fold_button(
+            "sender-checks",
+            text!("sender_check.title"),
+            checks.open,
+            cx.listener(|this, _, _, cx| {
+                if let Some(open) = &mut this.account {
+                    open.checks.show(!open.checks.open);
+                    cx.notify();
+                }
+            }),
+            cx,
+        );
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .children(suggested.map(|row| rows([row], cx)))
+            .child(button)
+            .children(checks.open.then(|| self.trusted_servers(checks, cx)))
+            .children(self.failed(TRUST, cx))
+    }
+
+    fn trusted_servers(&self, checks: &Checks, cx: &Context<Self>) -> Div {
+        let space = cx.theme().spacing_tokens();
         let lookups = Row::new(text!("sender_check.lookups"))
             .note(text!("sender_check.lookups_note"))
             .control(
@@ -189,15 +227,16 @@ impl SettingsScreen {
             cx,
         );
         v_flex()
+            .relative()
             .w_full()
             .gap(space.sm)
-            .child(rows(suggested.into_iter().chain([lookups]), cx))
+            .child(rows([lookups], cx))
             .child(
                 labelled(text!("sender_check.servers"), add, cx)
                     .child(muted_line(text!("sender_check.servers_note"), cx))
-                    .child(h_flex().w_full().flex_wrap().gap(space.sm).children(servers))
-                    .children(self.failed(TRUST, cx)),
+                    .child(h_flex().w_full().flex_wrap().gap(space.sm).children(servers)),
             )
+            .child(reveal(&self.scroll, &checks.in_view, Rems::default(), cx))
     }
 
     fn trust_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {

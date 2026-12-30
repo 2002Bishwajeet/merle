@@ -6808,6 +6808,7 @@ fn delete_folder_warning(count: usize, account: AccountId) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use engine::trust::Authentication;
     use engine::{SyncEvent, SyncState, Wake};
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
@@ -9522,6 +9523,29 @@ pub(crate) mod tests {
             (Some(key), true),
             "a message, from a search without it"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn who_the_open_message_is_from_shows_once_it_was_checked(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let key = oldest(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
+        assert_eq!(label_of(&demo, cx, "sender-line"), None);
+        demo.mail.update(cx, |mail, cx| {
+            let store = mail.store_mut();
+            let message = store.message_at(key.mailbox, key.uid).unwrap().unwrap().id;
+            let found = Authentication {
+                status: AuthStatus::Unverified,
+                ..Authentication::default()
+            };
+            store
+                .save_authentication(message, &found, SystemTime::now())
+                .unwrap();
+            cx.emit(MailEvent::Checked(message));
+        });
+        cx.run_until_parked();
+        let said = label_of(&demo, cx, "sender-line").unwrap_or_default();
+        assert!(said.starts_with("Domain not confirmed · "), "{said}");
     }
 
     /// Saves the demo account over POP3, with an empty store, and answers with its id.

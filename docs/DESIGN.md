@@ -196,8 +196,8 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - the photo at 88 px, `Name others see`, and `Change photo…`;
 - a `field` band, "Email carries no photo, so each person's app looks for one.", with two circles as others see them: `Apps that ask Gravatar`, `Everyone else`. A circle is the photo only where Merle knows it is there, and the letter otherwise;
 - `On Gravatar` ("Found for this address. Change it at gravatar.com.", or "Not found." or "Not looked up yet." with `Look now`). Merle puts no photo in the user's key: Autocrypt has no room for one and public key directories strip it (`docs/PRIOR-ART.md`, "Photos inside OpenPGP keys");
-- who tells the user who the account's mail is from, nobody at first: a server that seems to check it, with `Trust it`; the switch `Look up signing keys`, which says that the network learns whom they get mail from; and the names of the servers trusted, as chips;
-- `Servers and password…`, `Test the connection`, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button.
+- `Servers and password…`, `Test the connection` with how it went under it, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button;
+- who tells the user who the account's mail is from, nobody at first: a server that seems to check it, with `Trust it`; and folded behind `How senders are checked`, the switch `Look up signing keys`, which says that the network learns whom they get mail from, and the names of the servers trusted, as chips.
 
 `Add account` and `Import mail…` are the last rows.
 

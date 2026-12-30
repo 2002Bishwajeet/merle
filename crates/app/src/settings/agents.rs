@@ -19,7 +19,9 @@ use gpui_kit::{
     Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use super::controls::{Choice, Group, Row, add_field, done, labelled, radios, removable_chip, reveal, rows};
+use super::controls::{
+    Choice, Group, Row, add_field, done, fold_button, labelled, radios, removable_chip, reveal, rows,
+};
 use super::{Area, SettingsEvent, SettingsScreen};
 use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label, in_a_row};
 use crate::components::{Avatar, muted_line, small_button};
@@ -486,29 +488,21 @@ impl SettingsScreen {
 
     /// What no level allows, behind a button: the folders agents see, encrypted mail and changes.
     fn agents_extras(&self, id: AccountId, folders: &[Mailbox], cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
         let open = self.extras_open;
-        let icon = match open {
-            true => IconName::ChevronDown,
-            false => IconName::ChevronRight,
-        };
-        let button = Button::new(SharedString::from(format!("agents-extras-{}", id.0)))
-            .ghost()
-            .ml(-space.sm)
-            .px(space.sm)
-            .icon(Icon::new(icon))
-            .label(text!("agents.extras"))
-            .text_color(theme.muted_foreground)
-            .aria_expanded(open)
-            .on_click(cx.listener(|this, _, _, cx| {
+        let button = fold_button(
+            format!("agents-extras-{}", id.0),
+            text!("agents.extras"),
+            open,
+            cx.listener(|this, _, _, cx| {
                 this.extras_open = !this.extras_open;
                 cx.notify();
-            }));
+            }),
+            cx,
+        );
         v_flex()
             .w_full()
-            .gap(space.lg)
-            .child(h_flex().child(button))
+            .gap(cx.theme().spacing_tokens().lg)
+            .child(button)
             .when(open, |extras| extras.children(self.extras(id, folders, cx)))
     }
 

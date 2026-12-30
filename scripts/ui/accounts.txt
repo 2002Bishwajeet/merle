@@ -1,13 +1,14 @@
 # Accounts on demo accounts, which never sync: the account button of one whose password was refused,
-# its tooltip and menu; that account open in Settings (#681), with its Gravatar found, with no name and
-# with an address of 60 characters, whose Gravatar was never looked up; then five accounts, in the menu
-# and in Settings, each in another state, one of them given another name in its open row; the
-# page for a new password, whose server no lookup finds; editing an account; and adding one, which
-# asks for the address, then signs in with a password, at Google (its button under the pointer, and
-# while the browser is open), at Microsoft, at servers that have to be checked first or at ones typed
-# in, over IMAP or POP3; a sixth account, whose POP3 mailbox another app holds; and ten accounts in
-# Settings, the last one open. The mail of an account that is in shows in fixture/alice.txt.
-# At 1280x800, then at 900x700 without the etching. Light and dark.
+# its tooltip and menu; that account open in Settings (#681), with its Gravatar found, with no name
+# and with an address of 60 characters, whose Gravatar was never looked up; then five accounts, in
+# the menu and in Settings, each in another state, one of them given another name in its open row,
+# then with how its senders are checked unfolded; the page for a new password, whose server no
+# lookup finds; editing an account; and adding one, which asks for the address, then signs in with a
+# password, at Google (its button under the pointer, and while the browser is open), at Microsoft,
+# at servers that have to be checked first or at ones typed in, over IMAP or POP3; a sixth account,
+# whose POP3 mailbox another app holds; and ten accounts in Settings, the last one open. The mail of
+# an account that is in shows in fixture/alice.txt. At 1280x800, then at 900x700 without the
+# etching. Light and dark.
 resize 1280x800
 seed 30
 status refused
@@ -113,6 +114,15 @@ expect-gone account-name
 screenshot accounts-05-five-light.png
 appearance dark
 screenshot accounts-05-five-dark.png
+click account-2
+expect-gone sender-lookups
+click sender-checks
+expect sender-lookups
+expect trusted-server-address
+screenshot accounts-05-checks-dark.png
+appearance light
+screenshot accounts-05-checks-light.png
+appearance dark
 click settings/Inbox
 scroll settings-view/Inbox 1200
 wait 300

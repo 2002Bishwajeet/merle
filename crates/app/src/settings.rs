@@ -524,14 +524,12 @@ impl SettingsScreen {
                     Ok(()) => Check::Passed,
                     Err(error) => Check::Failed(error.into()),
                 };
-                this.checks.insert(account, check);
-                cx.notify();
+                this.tested(account, check, cx);
             })
             .ok();
         })
         .detach();
-        self.checks.insert(account, Check::Running);
-        cx.notify();
+        self.tested(account, Check::Running, cx);
     }
 
     fn confirm_remove(
@@ -838,7 +836,9 @@ mod tests {
         };
         opened.click(&format!("account-{}", account.0), cx);
         assert_eq!(trust(cx), (Vec::new(), false));
+        assert!(opened.find("sender-lookups", cx).is_none(), "folded away");
 
+        // It shows with the others the account trusts.
         opened.click("trust-suggested", cx);
         assert_eq!(trust(cx).0, ["mx.example.org"]);
         assert!(opened.find("trust-suggested", cx).is_none());
@@ -848,6 +848,8 @@ mod tests {
         opened.click("trusted-server-mx.example.org", cx);
         opened.click("sender-lookups", cx);
         assert_eq!(trust(cx), (vec!["relay.example.org".to_owned()], true));
+        opened.click("sender-checks", cx);
+        assert!(opened.find("sender-lookups", cx).is_none(), "folded again");
     }
 
     #[gpui_kit::test]

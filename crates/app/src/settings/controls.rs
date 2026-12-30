@@ -844,6 +844,33 @@ pub(super) fn labelled(label: impl Into<SharedString>, control: impl IntoElement
         .child(control)
 }
 
+/// The button that shows and hides what is under it, shown while `open`.
+pub(super) fn fold_button(
+    id: impl Into<SharedString>,
+    label: SharedString,
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let icon = match open {
+        true => IconName::ChevronDown,
+        false => IconName::ChevronRight,
+    };
+    h_flex().child(
+        Button::new(id.into())
+            .ghost()
+            .ml(-space.sm)
+            .px(space.sm)
+            .icon(Icon::new(icon))
+            .label(label)
+            .text_color(theme.muted_foreground)
+            .aria_expanded(open)
+            .on_click(on_click),
+    )
+}
+
 /// A field, `{id}-address`, and `{id}-add`, which adds what is typed in it.
 pub(super) fn add_field(
     id: &str,

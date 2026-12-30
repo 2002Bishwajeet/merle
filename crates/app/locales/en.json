@@ -803,6 +803,7 @@
   "sender_check.stop_trusting": "Stop trusting %{server}",
   "sender_check.suggested": "%{server} seems to check your mail",
   "sender_check.suggested_note": "Its results are on mail from many senders, your own domain among them. Trust it if it is your provider's.",
+  "sender_check.title": "How senders are checked",
   "sender_check.trust": "Trust it",
   "sender_photos.everyone": "Also ask Gravatar about everyone",
   "sender_photos.everyone_line": "Gravatar can tell who writes to you, and when.",
