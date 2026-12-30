@@ -545,4 +545,23 @@ mod tests {
         assert_eq!(stopped.unwrap(), before);
         assert_eq!(ask(&search, &server).unwrap(), before);
     }
+
+    #[test]
+    fn the_recent_searches_leave_with_the_last_account() {
+        let (_directory, phone, _server) = phone(3);
+        let first = {
+            let mut store = phone.lock();
+            store.remember_search("saturday").unwrap();
+            let mut other = store.accounts().unwrap().remove(0);
+            let first = other.id.0;
+            other.username = "ada".into();
+            store.add_account(&other).unwrap();
+            first
+        };
+        phone.remove_account(first).unwrap();
+        assert_eq!(phone.recent_searches().unwrap(), ["saturday"]);
+        let last = phone.accounts().unwrap().remove(0);
+        phone.remove_account(last.id).unwrap();
+        assert!(phone.recent_searches().unwrap().is_empty());
+    }
 }
