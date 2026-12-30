@@ -1246,6 +1246,7 @@ mod tests {
     use std::future::pending;
 
     use super::*;
+    use crate::shared_uid::uid;
 
     const RAW: &[u8] = b"From: \"Ada Lovelace\" <ada@example.org>\r\n\
 To: bob@example.org, Carol <carol@example.org>\r\n\
@@ -1256,10 +1257,6 @@ In-Reply-To: <0@example.org>\r\n\
 References: <a@example.org> <0@example.org>\r\n\
 \r\n\
 Hello.\r\n";
-
-    fn uid(n: u32) -> Uid {
-        Uid::new(n).unwrap()
-    }
 
     fn all() -> UidRange {
         UidRange::new(uid(1), uid(u32::MAX)).unwrap()

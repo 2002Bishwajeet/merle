@@ -541,6 +541,8 @@ pub struct Mail {
     removing: HashSet<AccountId>,
     /// Closed as each app password of a removed account has been revoked, or couldn't be.
     revoking: Vec<mpsc::Receiver<()>>,
+    /// New tabs taken back, until each is deleted or couldn't be.
+    discarding: Vec<Category>,
     /// Rules running on a folder.
     ruling: Option<Task<()>>,
     runtime: Option<Runtime>,
@@ -627,6 +629,7 @@ impl Mail {
                 announced_waiting: HashSet::new(),
                 removing: HashSet::new(),
                 revoking: Vec::new(),
+                discarding: Vec::new(),
                 ruling: None,
                 runtime: None,
                 reports,
@@ -635,7 +638,9 @@ impl Mail {
                 _listening: listening,
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| {
                     let (sending, revoking) = (mail.send_held_now(), mail.finish_revoking());
+                    let discarding = mail.finish_discarding();
                     async move {
+                        discarding.await;
                         sending.await;
                         revoking.await;
                     }
@@ -2919,7 +2924,7 @@ impl Mail {
                         SyncEvent::TooLarge { uidl, size } => {
                             if self.announced_failures.insert((account, uidl)) {
                                 let email = self.email(account).unwrap_or_default();
-                                let size = format::size(size);
+                                let size = format::format_size(size);
                                 let problem = text!("sync.too_large", size = size, email = email);
                                 cx.emit(MailEvent::Problem(problem.into()));
                             }

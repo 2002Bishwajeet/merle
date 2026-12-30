@@ -432,7 +432,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
-    let recipients = draft.to.iter().chain(&draft.cc);
+    let recipients = [&draft.to, &draft.cc].into_iter().flatten();
     let usable = usable_keys(store, &own, &draft.from.email, recipients);
     let mut lines = Vec::new();
     if draft.sign {
@@ -705,9 +705,10 @@ pub(crate) mod tests {
 
     #[test]
     fn reading_mail_keeps_the_key_its_autocrypt_header_offers() {
-        let (raw, mut bob_store, _, _dirs) = ann_to_bob(false, false);
+        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, false);
         read(raw, Some(&ann()), None, &mut bob_store);
-        assert!(contact_key(&bob_store, "ann@example.org").is_some());
+        let kept = contact_key(&bob_store, "ann@example.org").map(|contact| contact.key.fingerprint());
+        assert_eq!(kept, Some(ann_key.fingerprint()));
     }
 
     #[test]
@@ -721,7 +722,8 @@ pub(crate) mod tests {
         let raw = [format!("Autocrypt: {header}\r\n").into_bytes(), signed].concat();
         let (_bob_dir, mut bob_store) = store();
         read(raw, Some(&ann()), None, &mut bob_store);
-        assert!(contact_key(&bob_store, "ann@example.org").is_some());
+        let kept = contact_key(&bob_store, "ann@example.org").map(|contact| contact.key.fingerprint());
+        assert_eq!(kept, Some(ann_key.fingerprint()));
     }
 
     #[test]

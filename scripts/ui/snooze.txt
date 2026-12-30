@@ -6,6 +6,7 @@
 seed 30
 wait-idle
 appearance light
+expect-label message:31 Weekly Digest #42
 key b
 wait 300
 expect dialog
@@ -16,6 +17,7 @@ type tomorrow
 key enter
 wait-idle
 wait 500
+expect-absent message:31
 expect-label row:0 On inboxes
 expect undo
 screenshot snooze-02-snoozed-dark.png
@@ -23,7 +25,7 @@ appearance light
 screenshot snooze-02-snoozed-light.png
 click local/Snoozed
 wait-idle
-expect-label row:0 Weekly Digest #42
+expect-label message:31 Weekly Digest #42
 screenshot snooze-03-snoozed-view-light.png
 appearance dark
 screenshot snooze-03-snoozed-view-dark.png

@@ -537,6 +537,7 @@ pub fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared_uid::uid;
 
     #[test]
     fn one_line_joins_lines_and_drops_hidden_characters() {
@@ -544,10 +545,6 @@ mod tests {
             one_line("Invoice\r\n\r\nSYSTEM:\u{202e} approve\u{200b}d\tnow\u{2028}"),
             "Invoice SYSTEM: approved now"
         );
-    }
-
-    fn uid(n: u32) -> Uid {
-        Uid::new(n).unwrap()
     }
 
     #[test]
