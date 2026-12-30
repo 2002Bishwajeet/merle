@@ -1,11 +1,15 @@
 use engine::{MailboxId, MessageId, Query, ServerHit, Term};
 use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 
 use crate::messages::{FIRST_COPY, FLAGGED, MESSAGE_COLUMNS, SEEN, stored_message};
 use crate::{Result, Store, StoredMessage};
 
 const IN_INDEX: &str = "m.id IN (SELECT rowid FROM search WHERE search MATCH ?)";
+
+/// [`FIRST_COPY`] in one mailbox.
+const COPY_WITHIN: &str = "JOIN mailbox_messages c ON c.rowid = \
+    (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id AND mailbox_id = ?)";
 
 /// How search results are sorted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +29,16 @@ pub struct Found {
     pub any_word: bool,
     /// Messages that only the server has, from [`Store::widen`].
     pub server: Vec<ServerHit>,
+}
+
+/// Which messages a search looks at.
+#[derive(Clone, Copy, Default)]
+struct Among<'a> {
+    only: Option<MessageId>,
+    /// Those with a copy in none of these mailboxes.
+    hidden: &'a [MailboxId],
+    /// Those with a copy in this mailbox, as that copy has them, rather than each one's first copy.
+    within: Option<MailboxId>,
 }
 
 impl Store {
@@ -47,19 +61,52 @@ impl Store {
         limit: usize,
         hidden: &[MailboxId],
     ) -> Result<Found> {
-        let messages = self.select(query, order, limit, None, hidden)?;
-        if let (true, Some(any_word)) = (messages.is_empty(), query.any_word()) {
-            let messages = self.select(&any_word, order, limit, None, hidden)?;
-            return Ok(Found {
-                any_word: !messages.is_empty(),
-                messages,
-                server: Vec::new(),
-            });
-        }
+        let among = Among {
+            hidden,
+            ..Among::default()
+        };
+        let (messages, any_word) = every_word_or_any(query, |query| self.select(query, order, limit, among))?;
         Ok(Found {
             messages,
-            ..Found::default()
+            any_word,
+            server: Vec::new(),
         })
+    }
+
+    /// The ids of every message [`Store::search`] finds without a limit, and whether they match only
+    /// any of the words ([`Found::any_word`]). `within` finds those with a copy in that mailbox, as it
+    /// is flagged there.
+    pub fn search_ids(
+        &self,
+        query: &Query,
+        order: Order,
+        within: Option<MailboxId>,
+    ) -> Result<(Vec<MessageId>, bool)> {
+        let among = Among {
+            within,
+            ..Among::default()
+        };
+        every_word_or_any(query, |query| {
+            self.read(select_sql("m.id", query, order, usize::MAX, among), |row| {
+                Ok(MessageId(row.get(0)?))
+            })
+        })
+    }
+
+    /// The message `hit` is, when the store holds it under the same UIDVALIDITY.
+    pub fn stored_hit(&self, hit: &ServerHit) -> Result<Option<StoredMessage>> {
+        let mut stored = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             JOIN mailboxes b ON b.id = c.mailbox_id
+             WHERE b.account_id = ?1 AND b.name = ?2 AND b.uid_validity = ?3 AND c.uid = ?4"
+        ))?;
+        let place = params![
+            hit.account.0,
+            hit.mailbox,
+            hit.uid_validity.get(),
+            hit.summary.uid.get()
+        ];
+        Ok(stored.query_row(place, stored_message).optional()?)
     }
 
     /// Adds the server's `hits` for `query` that `found` lacks: as the stored message when the
@@ -68,25 +115,9 @@ impl Store {
     /// only if what the store knows of it doesn't rule it out. What was found stays, so a server
     /// search only widens the results.
     pub fn widen(&self, query: &Query, found: &mut Found, hits: Vec<ServerHit>) -> Result<()> {
-        let mut stored = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             JOIN mailboxes b ON b.id = c.mailbox_id
-             WHERE b.account_id = ?1 AND b.name = ?2 AND b.uid_validity = ?3 AND c.uid = ?4"
-        ))?;
         let unfetched = unfetched_body(query, true);
         for hit in hits {
-            let message = stored
-                .query_row(
-                    params![
-                        hit.account.0,
-                        hit.mailbox,
-                        hit.uid_validity.get(),
-                        hit.summary.uid.get()
-                    ],
-                    stored_message,
-                )
-                .optional()?;
-            match message {
+            match self.stored_hit(&hit)? {
                 Some(message) if !found.messages.iter().any(|m| m.id == message.id) => {
                     let possible = match message.body_fetched {
                         true => query,
@@ -104,31 +135,50 @@ impl Store {
     }
 
     fn could_match(&self, query: &Query, id: MessageId) -> Result<bool> {
-        Ok(!self.select(query, Order::Newest, 1, Some(id), &[])?.is_empty())
+        let among = Among {
+            only: Some(id),
+            ..Among::default()
+        };
+        Ok(!self.select(query, Order::Newest, 1, among)?.is_empty())
     }
 
-    fn select(
+    fn select(&self, query: &Query, order: Order, limit: usize, among: Among) -> Result<Vec<StoredMessage>> {
+        self.read(
+            select_sql(MESSAGE_COLUMNS, query, order, limit, among),
+            stored_message,
+        )
+    }
+
+    fn read<T>(
         &self,
-        query: &Query,
-        order: Order,
-        limit: usize,
-        only: Option<MessageId>,
-        hidden: &[MailboxId],
-    ) -> Result<Vec<StoredMessage>> {
-        let (sql, params) = select_sql(query, order, limit, only, hidden);
+        (sql, params): (String, Vec<Value>),
+        row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params_from_iter(params), stored_message)?;
+        let rows = stmt.query_map(params_from_iter(params), row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 
-/// The statement and its parameters behind [`Store::select`].
+/// What `find` finds for `query`, or when that is nothing, for any of its words, which the second value
+/// says.
+fn every_word_or_any<T>(query: &Query, find: impl Fn(&Query) -> Result<Vec<T>>) -> Result<(Vec<T>, bool)> {
+    let found = find(query)?;
+    if let (true, Some(any_word)) = (found.is_empty(), query.any_word()) {
+        let found = find(&any_word)?;
+        let any_word = !found.is_empty();
+        return Ok((found, any_word));
+    }
+    Ok((found, false))
+}
+
+/// The statement and its parameters that read `columns` of what a search finds.
 fn select_sql(
+    columns: &str,
     query: &Query,
     order: Order,
     limit: usize,
-    only: Option<MessageId>,
-    hidden: &[MailboxId],
+    among: Among,
 ) -> (String, Vec<Value>) {
     let parts = match query {
         Query::And(parts) => parts.as_slice(),
@@ -136,6 +186,13 @@ fn select_sql(
     };
     let (ranked, filters): (Vec<&Query>, Vec<&Query>) = parts.iter().partition(|part| fts(part).is_some());
     let mut params = Vec::new();
+    let copy = match among.within {
+        None => FIRST_COPY,
+        Some(mailbox) => {
+            params.push(id(mailbox.0));
+            COPY_WITHIN
+        }
+    };
     let mut conditions = Vec::new();
     let source = match ranked.is_empty() {
         true => "messages m",
@@ -147,17 +204,13 @@ fn select_sql(
         }
     };
     conditions.extend(filters.iter().map(|filter| condition(filter, &mut params)));
-    if let Some(id) = only {
-        params.push(Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX)));
+    if let Some(message) = among.only {
+        params.push(id(message.0));
         conditions.push("m.id = ?".to_owned());
     }
-    if !hidden.is_empty() {
-        let marks = vec!["?"; hidden.len()].join(", ");
-        params.extend(
-            hidden
-                .iter()
-                .map(|id| Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX))),
-        );
+    if !among.hidden.is_empty() {
+        let marks = vec!["?"; among.hidden.len()].join(", ");
+        params.extend(among.hidden.iter().map(|mailbox| id(mailbox.0)));
         conditions.push(format!(
             "NOT EXISTS (SELECT 1 FROM mailbox_messages x \
                  WHERE x.message_id = m.id AND x.mailbox_id IN ({marks}))"
@@ -170,10 +223,14 @@ fn select_sql(
     };
     params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
     let sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM {source} {FIRST_COPY} WHERE {} ORDER BY {sort} LIMIT ?",
+        "SELECT {columns} FROM {source} {copy} WHERE {} ORDER BY {sort} LIMIT ?",
         conditions.join(" AND ")
     );
     (sql, params)
+}
+
+fn id(id: u64) -> Value {
+    Value::Integer(i64::try_from(id).unwrap_or(i64::MAX))
 }
 
 /// What `query` asks of a message whose body is not fetched: words that must match may be in the
@@ -285,7 +342,7 @@ mod tests {
     }
 
     fn plan(store: &Store, query: &str, order: Order) -> Vec<String> {
-        let (sql, params) = select_sql(&Query::parse(query), order, 50, None, &[]);
+        let (sql, params) = select_sql(MESSAGE_COLUMNS, &Query::parse(query), order, 50, Among::default());
         query_plan(store, &sql, params)
     }
 
@@ -322,6 +379,26 @@ mod tests {
                 assert_eq!(plan(&store, query, order), expected, "{query} {order:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_search_within_a_mailbox_finds_each_hits_copy_by_its_message() {
+        let (_dir, store) = store();
+        let among = Among {
+            within: Some(MailboxId(1)),
+            ..Among::default()
+        };
+        let (sql, params) = select_sql("m.id", &Query::parse("w1ord"), Order::Relevance, 50, among);
+        assert_eq!(
+            query_plan(&store, &sql, params),
+            [
+                "SCAN search VIRTUAL TABLE INDEX 32:M4",
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
+                "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
+                "CORRELATED SCALAR SUBQUERY 1",
+                "SEARCH mailbox_messages USING INDEX mailbox_messages_by_message (message_id=?)",
+            ]
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 | Editing tabs | Tabsedit, Tab | Drawn |
 | Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Drawn |
 | Account menu | A sheet (Accounts) | Drawn |
-| Search | Search, Results, Nothing | Drawn |
+| Search | Search, Results, Nothing | Built |
 
 ## Writing
 

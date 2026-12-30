@@ -6,9 +6,13 @@ import kotlinx.serialization.Serializable
 @Serializable
 data object MailListRoute
 
-/** The ids are the store's, which navigation can't carry unsigned. */
+/** Searching, from [folder]. */
 @Serializable
-data class ReaderRoute(val folder: Long, val thread: Long)
+data class SearchRoute(val folder: Long?)
+
+/** Reading a conversation, at [message] where that isn't its newest. The ids are the store's, which navigation can't carry unsigned. */
+@Serializable
+data class ReaderRoute(val folder: Long, val thread: Long, val message: Long? = null)
 
 /** Writing a new message. */
 @Serializable
@@ -18,9 +22,9 @@ data object WriteRoute
 @Serializable
 data class DraftRoute(val draft: Long)
 
-/** Going on with a conversation of Drafts, perhaps begun elsewhere. */
+/** Going on with [message] of a conversation of Drafts, or with its newest; perhaps begun elsewhere. */
 @Serializable
-data class SavedDraftRoute(val folder: Long, val thread: Long)
+data class SavedDraftRoute(val folder: Long, val thread: Long, val message: Long? = null)
 
 /** Answering [message]. */
 @Serializable

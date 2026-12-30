@@ -16,8 +16,8 @@ import javax.net.ssl.SSLServerSocket
 import kotlin.concurrent.thread
 
 /**
- * An IMAP and an SMTP server on this phone that take one password and have an empty inbox. Any message can be sent, but none to
- * refused@example.org. Debug builds take their self-signed certificate on 127.0.0.1.
+ * An IMAP and an SMTP server on this phone that take one password. The inbox is empty until something is put in it, and can
+ * be searched for a word of a subject. Any message can be sent, but none to refused@example.org. Debug builds take their self-signed certificate on 127.0.0.1.
  */
 class FakeMailServer(private val password: String) : AutoCloseable {
     private val connected = AtomicInteger()
@@ -28,8 +28,9 @@ class FakeMailServer(private val password: String) : AutoCloseable {
             "LOGIN" -> if (password in line) "$tag OK [CAPABILITY IMAP4rev1] signed in" else "$tag NO [AUTHENTICATIONFAILED] wrong password"
             "LOGOUT" -> "* BYE\r\n$tag OK done"
             "LIST" -> "* LIST () \"/\" INBOX\r\n$tag OK done"
-            "SELECT", "EXAMINE" -> "* 0 EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 1] valid\r\n* OK [UIDNEXT 1] next\r\n$tag OK done"
-            "UID", "NOOP" -> "$tag OK done"
+            "SELECT", "EXAMINE" -> "* ${inbox.size} EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 1] valid\r\n* OK [UIDNEXT ${inbox.size + 1}] next\r\n$tag OK done"
+            "UID" -> uid(line) + "$tag OK done"
+            "NOOP" -> "$tag OK done"
             else -> "$tag BAD this server doesn't know $command"
         }
     }
@@ -48,6 +49,44 @@ class FakeMailServer(private val password: String) : AutoCloseable {
             "refused@example.org" in line -> "550 5.1.1 nobody here has that address"
             else -> "250 fine"
         }
+    }
+
+    /** The subjects of what is in the inbox, all from Ada and the last the newest. The first has UID 1. */
+    val inbox = CopyOnWriteArrayList<String>()
+
+    /** What was searched for. */
+    val searched = CopyOnWriteArrayList<String>()
+
+    @Volatile private var searches = CountDownLatch(0)
+
+    /** From now on no search is answered, until that is counted down. */
+    fun searchesStall() = CountDownLatch(1).also { searches = it }
+
+    private fun uid(line: String): String {
+        val (_, _, command, rest) = line.split(" ", limit = 4)
+        val everything = inbox.withIndex().map { (index, subject) -> index + 1 to subject }
+        return when {
+            command == "FETCH" -> {
+                val asked = rest.substringBefore(" ").split(",").map { part ->
+                    val (from, to) = part.split(":").let { it.first() to it.last() }
+                    from.toInt()..(to.toIntOrNull() ?: inbox.size)
+                }
+                everything.filter { (uid, _) -> asked.any { uid in it } }.joinToString("") { (uid, subject) -> fetched(uid, subject) }
+            }
+            command != "SEARCH" -> ""
+            rest == "ALL" -> "* SEARCH ${everything.joinToString(" ") { "${it.first}" }}\r\n"
+            else -> {
+                searched += rest
+                searches.await()
+                "* SEARCH ${everything.filter { (_, subject) -> subject.split(" ").any { it.lowercase() in rest.lowercase() } }.joinToString(" ") { "${it.first}" }}\r\n"
+            }
+        }
+    }
+
+    private fun fetched(uid: Int, subject: String): String {
+        val ada = "((\"Ada Lovelace\" NIL \"ada\" \"example.org\"))"
+        val date = "Tue, 29 Dec 2026 %02d:%02d:00 +0000".format(uid / 60, uid % 60)
+        return "* $uid FETCH (UID $uid FLAGS () ENVELOPE (\"$date\" \"$subject\" $ada $ada $ada NIL NIL NIL NIL \"<$uid@fake>\") BODY[HEADER.FIELDS (REFERENCES)] {2}\r\n\r\n)\r\n"
     }
 
     /** The message a client is sending; each client has its own thread. */

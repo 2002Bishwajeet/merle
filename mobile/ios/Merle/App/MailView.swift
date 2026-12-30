@@ -12,15 +12,22 @@ struct MailView: View {
     private struct Place: Hashable {
         let thread: UInt64
         let folder: Folder
+        /// The email to open the conversation at, if it isn't the newest.
+        let message: UInt64?
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            MailListView(list: list, session: session, open: open, compose: compose) { draft in
-                write { try await list.mail.draft(draft) }
-            }
+            MailListView(
+                list: list,
+                session: session,
+                open: { thread in if let folder = list.folder { open(thread, in: folder) } },
+                compose: compose,
+                openDraft: { draft in write { try await list.mail.draft(draft) } },
+                openFound: open
+            )
             .navigationDestination(for: Place.self) { place in
-                ReaderView(reader: Reader(thread: place.thread, folder: place.folder, mail: list.mail), list: list) { message, kind in
+                ReaderView(reader: Reader(thread: place.thread, folder: place.folder, at: place.message, mail: list.mail), list: list) { message, kind in
                     answer(message, kind, of: place.folder.account)
                 }
             }
@@ -30,16 +37,25 @@ struct MailView: View {
         .task { await goOn() }
     }
 
-    private func open(_ thread: UInt64) {
-        guard let folder = list.folder else { return }
-        guard folder.role == .drafts else { return path.append(Place(thread: thread, folder: folder)) }
+    private func open(_ found: FoundEmail) {
+        guard let folder = list.folders.first(where: { $0.id == found.folder }) else { return }
+        guard let place = found.opens else {
+            return list.toast = Toast(text: String(localized: "This one is still on the server. It opens once \(folder.title) has it on this iPhone."))
+        }
+        Task { await list.search.remember() }
+        open(place.thread, in: folder, at: place.message)
+    }
+
+    private func open(_ thread: UInt64, in folder: Folder, at message: UInt64? = nil) {
+        let place = Place(thread: thread, folder: folder, message: message)
+        guard folder.role == .drafts else { return path.append(place) }
         Task {
             do {
-                try await show(list.mail.draft(thread, in: folder))
+                try await show(list.mail.draft(thread, in: folder, at: message))
             } catch {
                 // One that can't be edited here can still be read.
                 list.toast = Toast(text: error.words)
-                path.append(Place(thread: thread, folder: folder))
+                path.append(place)
             }
         }
     }
