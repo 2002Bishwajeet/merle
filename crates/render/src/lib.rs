@@ -33,8 +33,8 @@ use peniko::kurbo::Rect as KurboRect;
 
 pub use document::{Document, Found, open, open_on};
 pub use markdown::to_markdown;
-pub use net::unsubscribe_one_click;
-pub use print::{PrintedBody, Printout, Sheet, print};
+pub use net::{NotUnsubscribed, unsubscribe_one_click};
+pub use print::{PrintedBody, Printout, Sheet, Words, print};
 
 /// Physical pixel rows per tile. The reader holds the tiles on screen and one either side, so
 /// at scale 2 a full-height reader 720 logical pixels wide holds at most ten tiles, 14 MiB of

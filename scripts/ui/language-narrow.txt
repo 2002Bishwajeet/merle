@@ -1,0 +1,498 @@
+# Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the least
+# room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
+# before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
+# before printing, an empty folder, each area of Settings, the editor of the tabs, an account being edited and
+# added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card about a sender, an
+# invitation, a search, the Junk folder, a message to go out later, the strips about an account's trouble and a
+# first sync, and an import. The first launch is in language-onboarding.txt and
+# fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
+# what a unit test plays this file for; look at the pictures for one that is cut off.
+seed 30
+own-key backed-up
+wait-idle
+resize 900x700
+appearance light
+language en-XA
+wait-idle
+wait 500
+expect-label open-settings [Šééţţîîñĝš]
+expect-translated
+screenshot language-900x700-01-list-light.png
+click list-options
+wait 300
+expect-translated
+screenshot language-900x700-02-list-menu-light.png
+key escape
+key x
+key j
+key x
+wait-idle
+expect clear-selection
+expect-translated
+screenshot language-900x700-03-checked-light.png
+click clear-selection
+wait-idle
+key k
+key enter
+wait-idle
+expect message-body
+expect-translated
+screenshot language-900x700-04-reader-light.png
+click message-options
+wait 500
+expect-translated
+screenshot language-900x700-04b-reader-menu-light.png
+key escape
+wait 500
+key r
+wait-idle
+expect compose
+expect-translated
+screenshot language-900x700-05-reply-light.png
+key escape
+wait-idle
+click back
+wait-idle
+key c
+wait-idle
+click compose-show-cc
+click compose-show-bcc
+click compose-formatting
+wait 300
+expect-translated
+screenshot language-900x700-06-compose-light.png
+click compose-large
+wait-idle
+expect-translated
+screenshot language-900x700-06b-compose-large-light.png
+click compose-large
+wait-idle
+click compose-to
+type grace
+key enter
+click compose-body
+type The notes are attached.
+key ctrl-enter
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-07-before-sending-light.png
+key escape
+wait 300
+key escape
+wait-idle
+key ctrl-k
+wait 300
+expect-translated
+screenshot language-900x700-08-palette-light.png
+key escape
+wait 300
+key b
+wait 300
+expect-translated
+screenshot language-900x700-09-snooze-light.png
+type Pîîçķ
+wait 300
+key enter
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-10-pick-a-day-light.png
+key escape
+wait 300
+key e
+wait 500
+expect undo
+expect-translated
+screenshot language-900x700-11-archived-light.png
+wait 12000
+expect-gone undo
+click account
+wait 300
+expect-translated
+screenshot language-900x700-12-account-menu-light.png
+click account-add-photo
+wait 500
+click photo-gravatar
+wait-idle
+expect photo-again
+expect-translated
+screenshot language-900x700-13-photo-light.png
+key escape
+wait 500
+deliver encrypted
+click demo1@example.org/Inbox
+wait-idle
+key enter
+wait-idle
+key ctrl-p
+wait-idle
+wait 500
+expect dialog
+expect-translated
+screenshot language-900x700-13b-print-light.png
+key escape
+wait 500
+click back
+wait-idle
+click local/Snoozed
+wait-idle
+expect quiet
+expect-translated
+screenshot language-900x700-14-snoozed-light.png
+click open-settings
+wait-idle
+click account-1
+wait 300
+expect-translated
+screenshot language-900x700-15-accounts-light.png
+click settings/Appearance
+wait 300
+expect-translated
+screenshot language-900x700-16-appearance-light.png
+click settings/Inbox
+wait 300
+expect-translated
+screenshot language-900x700-17-inbox-light.png
+# Whose photos show in place of their letters (#700).
+scroll settings-view/Inbox 400
+wait 300
+expect photo-samples
+expect-translated
+screenshot language-900x700-17a-photos-light.png
+scroll settings-view/Inbox -400
+wait 300
+# The editor of the tabs: a built-in one, then a new one with a rule that takes nothing.
+click category-row-updates
+wait-idle
+expect tab-editor
+expect-translated
+screenshot language-900x700-17b-tab-editor-light.png
+click add-tab
+wait-idle
+type Slides
+click rule-subject
+type nothing like it,
+wait 500
+wait-idle
+expect tab-summary
+expect-translated
+screenshot language-900x700-17c-new-tab-light.png
+click delete-tab
+wait 500
+expect dialog
+expect-translated
+screenshot language-900x700-17d-delete-tab-light.png
+key enter
+wait 500
+expect undo
+expect-translated
+screenshot language-900x700-17e-tab-deleted-light.png
+wait 12000
+expect-gone undo
+click open-settings
+wait-idle
+click settings/Inbox
+wait 300
+scroll settings-view/Inbox 2000
+wait 300
+expect-translated
+screenshot language-900x700-18-inbox-end-light.png
+click settings/Rules
+click add-rule-1
+wait 300
+expect-translated
+screenshot language-900x700-19-rule-light.png
+type Reports
+click finish-rule
+wait 300
+expect rule-error
+expect-translated
+screenshot language-900x700-19b-unfinished-rule-light.png
+click settings/Notifications
+wait 300
+expect-translated
+screenshot language-900x700-20-notifications-light.png
+click settings/Compose
+wait 300
+expect-translated
+screenshot language-900x700-21-compose-light.png
+click settings/Encryption
+wait-idle
+expect-translated
+screenshot language-900x700-22-encryption-light.png
+scroll settings-view/Encryption 2000
+wait 300
+expect-translated
+screenshot language-900x700-23-encryption-end-light.png
+click settings/Agents
+wait 300
+click agents-enabled
+wait 300
+expect-translated
+screenshot language-900x700-24-agents-light.png
+scroll settings-view/Agents 2000
+wait 300
+expect-translated
+screenshot language-900x700-25-agents-end-light.png
+click settings/About
+wait-idle
+expect-translated
+screenshot language-900x700-26-about-light.png
+click settings/Accounts
+click account-1
+wait 300
+click edit-account-1
+wait-idle
+expect setup-servers
+expect-translated
+screenshot language-900x700-27-edit-account-light.png
+key escape
+wait-idle
+click settings-add-account
+wait-idle
+expect setup-address
+expect-translated
+screenshot language-900x700-28-add-account-light.png
+# By a Homebase, whose made-up names say what they do: it is asked for, waited for, and refuses.
+click setup-homebase
+wait-idle
+expect setup-homebase-name
+expect-translated
+screenshot language-900x700-28b-homebase-light.png
+type waits.example.com
+key enter
+wait 300
+expect setup-cancel
+expect-translated
+screenshot language-900x700-28c-homebase-waiting-light.png
+click setup-cancel
+wait-idle
+click setup-identity
+key ctrl-a
+type declines.example.com
+key enter
+wait-idle
+expect setup-error
+expect-translated
+screenshot language-900x700-28d-homebase-declined-light.png
+key escape
+wait 300
+key escape
+wait 300
+key escape
+wait-idle
+# What an agent asks to send, under a message being written and alone.
+click sidebar-compose
+wait 1000
+agent-send
+wait-idle
+expect compose-panel
+expect-translated
+screenshot language-900x700-28e-approval-under-message-light.png
+click compose-close
+wait-idle
+expect-gone compose-panel
+expect agent-send
+expect-translated
+screenshot language-900x700-29-approval-light.png
+scroll message-body 10000
+wait 300
+expect-translated
+screenshot language-900x700-30-approval-end-light.png
+click reject-agent-send
+wait-idle
+wait 12000
+expect-gone agent-send
+# Mail to a key that only the account's Homebase has.
+click demo1@example.org/Inbox
+wait-idle
+deliver missing-key
+wait-idle
+key k
+key enter
+wait-idle
+expect get-key
+expect-translated
+screenshot language-900x700-30b-missing-key-light.png
+click back
+wait-idle
+# The card about a sender: with a photo from gravatar.com, and with one from their key.
+deliver people
+wait-idle
+key k
+key k
+key enter
+wait-idle
+expect avatar-photo
+click reader-avatar
+wait 300
+expect sender-photo-source
+expect-translated
+screenshot language-900x700-30c-sender-gravatar-light.png
+key escape
+wait 300
+click back
+wait-idle
+key k
+key enter
+wait-idle
+click reader-avatar
+wait 300
+expect sender-photo-source
+expect-translated
+screenshot language-900x700-30d-sender-key-light.png
+key escape
+wait 300
+click back
+wait-idle
+# An invitation, answered, then changed and cancelled by its organiser.
+deliver invitation
+wait-idle
+key k
+key enter
+wait-idle
+expect answer-accept
+expect-translated
+screenshot language-900x700-31-invitation-light.png
+click answer-accept
+wait 300
+expect-translated
+screenshot language-900x700-32-accepted-light.png
+wait 12000
+deliver invitation-update
+wait-idle
+expect-gone answer-accept
+expect-translated
+screenshot language-900x700-33-superseded-light.png
+click back
+wait-idle
+# Search: what it found, that the server needs a connection, messages with only some of the words, and none.
+key /
+type invoice
+wait-idle
+expect search-on-server
+expect-translated
+screenshot language-900x700-33b-search-light.png
+key ctrl-enter
+wait-idle
+expect server-search-status
+expect-translated
+screenshot language-900x700-33c-server-offline-light.png
+key escape
+key /
+type invoice shipped
+wait-idle
+expect any-word-notice
+expect-translated
+screenshot language-900x700-33d-any-word-light.png
+key escape
+key /
+type quarterly zebra
+wait-idle
+expect no-match
+expect-translated
+screenshot language-900x700-33e-no-match-light.png
+key escape
+wait-idle
+# Junk, and taking a message out of it.
+click demo1@example.org/Junk
+wait-idle
+expect-translated
+screenshot language-900x700-33f-junk-folder-light.png
+key enter
+wait-idle
+expect junk-bar
+expect-translated
+screenshot language-900x700-33g-junk-light.png
+click not-junk-banner
+wait 500
+expect undo
+expect-translated
+screenshot language-900x700-33h-not-junk-light.png
+wait 12000
+expect-gone undo
+# A message to go out later: the times, its place in Scheduled, and the question before it is deleted.
+click sidebar-compose
+wait-idle
+click compose-to
+type grace
+key enter
+click compose-subject
+type Lunch
+click compose-body
+type At noon?
+key ctrl-shift-enter
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-33i-send-later-light.png
+type Ñééxţ
+wait 300
+key enter
+wait 500
+expect-gone compose
+expect undo
+expect-translated
+screenshot language-900x700-33j-scheduled-light.png
+wait 12000
+expect-gone undo
+click local/Scheduled
+wait-idle
+expect-translated
+screenshot language-900x700-33k-scheduled-list-light.png
+key #
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-33l-delete-scheduled-light.png
+key escape
+wait 300
+click demo1@example.org/Inbox
+wait-idle
+# What the strip over the mail says when an account has a problem, and how far a first sync is.
+status offline
+expect sync-strip
+expect-translated
+screenshot language-900x700-34-offline-light.png
+status refused
+expect-translated
+screenshot language-900x700-35-refused-light.png
+status no-password
+expect-translated
+screenshot language-900x700-36-no-password-light.png
+status in-use
+expect-translated
+screenshot language-900x700-37-in-use-light.png
+status stopped
+expect-translated
+screenshot language-900x700-38-stopped-light.png
+progress INBOX 2000 5040
+wait 500
+expect-translated
+screenshot language-900x700-39-first-sync-light.png
+synced
+wait-idle
+# Importing mail: what it reads, what it found, and what it imported.
+click open-settings
+wait-idle
+click settings-import-mail
+wait 500
+expect import-files
+expect-translated
+screenshot language-900x700-40-import-light.png
+click import-cancel
+wait 500
+key escape
+wait-idle
+# The folders it lists have the names they had, "Sent" among them, so `expect-translated` can't tell.
+import thunderbird
+wait 500
+expect import-found
+screenshot language-900x700-41-import-found-light.png
+click import-start
+wait 500
+expect import-skipped
+screenshot language-900x700-42-imported-light.png
+click import-close
+wait 500

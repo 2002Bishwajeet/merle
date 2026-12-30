@@ -12,7 +12,7 @@ use mail_pgp::{
 use mail_store::Store;
 use zeroize::Zeroizing;
 
-use crate::trust::{Signature, Trust};
+use crate::trust::{Signature, Trust, Undecryptable};
 use crate::{Unprotected, smime};
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
@@ -128,7 +128,7 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
             raw,
             trust: Trust {
                 encrypted: true,
-                undecryptable: Some(undecryptable(&error).into()),
+                undecryptable: Some(undecryptable(&error)),
                 missing_key: matches!(error, Error::NoDecryptionKey),
                 ..Trust::default()
             },
@@ -136,11 +136,11 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
     }
 }
 
-fn undecryptable(error: &Error) -> &'static str {
+fn undecryptable(error: &Error) -> Undecryptable {
     match error {
-        Error::NoDecryptionKey => "none of your keys opens it",
-        Error::TooLarge => "it is too large",
-        _ => "it is damaged",
+        Error::NoDecryptionKey => Undecryptable::NoKey,
+        Error::TooLarge => Undecryptable::TooLarge,
+        _ => Undecryptable::Damaged,
     }
 }
 
@@ -195,7 +195,7 @@ fn trust_of(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact:
                         Acceptance::Verified => Signature::Verified(name()),
                         Acceptance::Accepted => Signature::Accepted(name()),
                         Acceptance::Rejected => Signature::Rejected(name()),
-                        Acceptance::Undecided => Signature::Undecided(name(), origin_name(origin).to_owned()),
+                        Acceptance::Undecided => Signature::Undecided(name(), origin),
                     },
                     Some((key, _, _)) => {
                         Signature::OtherSigner(key.emails().first().cloned().unwrap_or_default())

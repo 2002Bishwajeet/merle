@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use engine::{Address, Envelope, MessageId};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, AppContext as _, Window};
+use gpui_kit::{App, AppContext as _, SharedString, Window};
 use jiff::tz::TimeZone;
 use mail_mime::display_address;
-use mail_render::{Bytes, PrintedBody, Printout, Sheet};
+use mail_render::{Bytes, PrintedBody, Printout, Sheet, Words};
 use mail_store::StoredMessage;
 
 use crate::attachments::{File, download_dir, sanitize_filename};
@@ -19,6 +19,7 @@ use crate::format;
 use crate::mail::Bodies;
 use crate::openpgp::Readable;
 use crate::reader::{Body, Parsed};
+use crate::texts::paragraph;
 
 /// Where the pages go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +54,7 @@ impl Job {
         if let [message] = &self.messages[..]
             && !message.body_fetched
         {
-            return Err("it isn't downloaded yet".to_owned());
+            return Err(text!("print.not_downloaded").into());
         }
         let subject = self.messages.first().map(|message| &message.envelope.subject);
         let title = format::subject(subject.and_then(|subject| subject.as_deref()));
@@ -62,7 +63,12 @@ impl Job {
             decrypted |= was_encrypted;
             printout
         });
-        let pdf = mail_render::print(&title, sheet, printouts).map_err(|error| error.to_string())?;
+        let (attachments, cut) = (text!("print.attachments"), text!("print.cut"));
+        let words = Words {
+            attachments: &attachments,
+            cut: &cut,
+        };
+        let pdf = mail_render::print(&title, sheet, words, printouts).map_err(|error| error.to_string())?;
         Ok(Pages {
             title,
             pdf: pdf.into(),
@@ -101,14 +107,8 @@ impl Job {
                 Body::read(&readable.raw, readable.message),
                 readable.trust.encrypted && readable.trust.undecryptable.is_none(),
             ),
-            Ok(None) => (
-                Body::text("This message isn't downloaded, so its text isn't printed.").into(),
-                false,
-            ),
-            Err(error) => (
-                Body::text(format!("This message can't be read: {error}")).into(),
-                false,
-            ),
+            Ok(None) => (Body::text(text!("print.left_out")).into(), false),
+            Err(error) => (Body::text(text!("print.unreadable", error = error)).into(), false),
         };
         let Parsed {
             body,
@@ -136,23 +136,27 @@ impl Job {
 }
 
 /// The lines under the subject, those with nothing to say left out.
-fn header(envelope: &Envelope, zone: &TimeZone) -> Vec<(&'static str, String)> {
+fn header(envelope: &Envelope, zone: &TimeZone) -> Vec<(String, String)> {
     let people = |people: &[Address]| {
         let people: Vec<String> = people.iter().map(display_address).collect();
         people.join(", ")
     };
     let lines = [
-        ("From", people(&envelope.from)),
-        ("To", people(&envelope.to)),
-        ("Cc", people(&envelope.cc)),
+        (text!("mail.from"), people(&envelope.from)),
+        (text!("mail.to"), people(&envelope.to)),
+        (text!("mail.cc"), people(&envelope.cc)),
         (
-            "Date",
+            text!("mail.date"),
             envelope
                 .date
                 .map_or_default(|date| format::sent_in_full(date, zone)),
         ),
     ];
-    lines.into_iter().filter(|(_, value)| !value.is_empty()).collect()
+    lines
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| (name.into(), value))
+        .collect()
 }
 
 /// `body` to print, without the quoted history at its end when `cut_history`.
@@ -175,34 +179,30 @@ pub(crate) fn hand_over(pages: Pages, to: To, window: &mut Window, cx: &mut App)
     if !pages.decrypted {
         return send(pages, to, window, cx);
     }
-    let (title, copy, reader) = match to {
+    let (title, readable, ok) = match to {
         To::Printer => (
-            format!("Print “{}”?", pages.title),
-            "paper",
-            "anyone who finds it",
+            text!("print.ask", subject = pages.title),
+            text!("print.paper_readable"),
+            text!("menu.print"),
         ),
         To::File => (
-            format!("Save “{}” as a PDF?", pages.title),
-            "PDF",
-            "anyone who opens the file",
+            text!("print.ask_pdf", subject = pages.title),
+            text!("print.pdf_readable"),
+            text!("menu.save_pdf"),
         ),
     };
-    let mail = match pages.conversation {
-        true => "Mail in this conversation",
-        false => "This message",
+    let encrypted = match pages.conversation {
+        true => text!("print.conversation_encrypted"),
+        false => text!("print.message_encrypted"),
     };
+    let warning: SharedString = paragraph(&[encrypted, readable]).into();
     window.open_alert_dialog(cx, move |alert, _, _| {
         let pages = pages.clone();
         alert
             .title(title.clone())
-            .description(format!(
-                "{mail} was encrypted. The {copy} won't be: {reader} can read it."
-            ))
-            .ok_text(match to {
-                To::Printer => "Print…",
-                To::File => "Save as PDF…",
-            })
-            .cancel_text("Cancel")
+            .description(warning.clone())
+            .ok_text(ok.clone())
+            .cancel_text(text!("dialog.cancel"))
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 let pages = pages.clone();
@@ -242,11 +242,11 @@ fn save(Pages { title, pdf, .. }: Pages, window: &mut Window, cx: &mut App) {
                     let name = to.file_name().unwrap_or_default().display().to_string();
                     let written = cx.background_spawn(async move { std::fs::write(to, pdf) });
                     match written.await {
-                        Ok(()) => format!("Saved {name}."),
-                        Err(error) => format!("{name} wasn't saved: {error}"),
+                        Ok(()) => text!("print.saved", name = name),
+                        Err(error) => text!("print.file_not_saved", name = name, error = error),
                     }
                 }
-                Ok(Err(error)) => format!("{name} wasn't saved: {error}"),
+                Ok(Err(error)) => text!("print.file_not_saved", name = name, error = error),
                 Ok(Ok(None)) | Err(_) => return,
             };
             cx.update(|window, cx| window.push_notification(notice, cx)).ok();
@@ -259,12 +259,11 @@ pub(crate) fn not_done(to: To, error: &str, window: &mut Window, cx: &mut App) {
     window.push_notification(failure(to, error), cx);
 }
 
-fn failure(to: To, error: &str) -> String {
-    let done = match to {
-        To::Printer => "printed",
-        To::File => "saved",
-    };
-    format!("The message wasn't {done}: {error}.")
+fn failure(to: To, error: &str) -> SharedString {
+    match to {
+        To::Printer => text!("print.not_printed", error = error),
+        To::File => text!("print.not_saved", error = error),
+    }
 }
 
 /// The countries that print on Letter; the others print on A4 (CLDR, "paperSize").
@@ -418,9 +417,9 @@ mod tests {
         assert_eq!(
             printout.header,
             [
-                ("From", "Grace Hopper <grace@example.org>".to_owned()),
-                ("To", "Ada Lovelace <ada@example.org>".to_owned()),
-                ("Date", "Tuesday 16 December 2025, 13:00".to_owned()),
+                ("From".to_owned(), "Grace Hopper <grace@example.org>".to_owned()),
+                ("To".to_owned(), "Ada Lovelace <ada@example.org>".to_owned()),
+                ("Date".to_owned(), "Tuesday 16 December 2025, 13:00".to_owned()),
             ]
         );
         assert_eq!(
@@ -458,7 +457,7 @@ mod tests {
         assert_eq!(said(&all), ["Shall we eat at eight?", "Eight is fine."]);
         assert_eq!(
             all.printouts().next().unwrap().0.header[2],
-            ("Cc", "Alan Turing <alan@example.org>".to_owned())
+            ("Cc".to_owned(), "Alan Turing <alan@example.org>".to_owned())
         );
 
         show(&demo, cx, 0);

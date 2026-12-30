@@ -1,0 +1,43 @@
+# The steps of the first launch that need a server, in the made-up test language at 900x700 (#831), against the
+# local mail fixture: the offer of a key, the key, and the first sync halfway and done. No text of our own may
+# show in English (`expect-translated`), and none may be cut off.
+resize 900x700
+appearance light
+language en-XA
+wait-idle
+key enter
+wait-idle
+type alice@rust-mail.test
+key enter
+wait-idle
+expect setup-sign-in
+click setup-host
+type 127.0.0.1
+click setup-port
+key ctrl-a
+type 31993
+click setup-password
+type alice-fixture-pw
+key enter
+wait-idle 60000
+expect seal
+wait 600
+expect-translated
+screenshot language-first-launch-01-seal-light.png
+click seal-go
+wait 600
+expect seal-ready
+wait-idle
+expect-translated
+screenshot language-first-launch-02-key-light.png
+click seal-continue
+wait-idle 60000
+wait 600
+expect first-sync
+expect-translated
+screenshot language-first-launch-03-synced-light.png
+progress INBOX 3120 5040
+wait 500
+expect-translated
+screenshot language-first-launch-04-syncing-light.png
+synced

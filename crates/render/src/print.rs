@@ -47,7 +47,6 @@ const NEAR: f32 = 0.05;
 /// Logical pixels left out at the foot of a page that ends within a message: a box moved to the next
 /// page starts on that row, which would show as a hairline.
 const HAIRLINE: f32 = 0.5;
-const TRUNCATED_NOTE: &str = "Part of this message is too long to print and is left out here.";
 
 /// A sheet of paper, in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,10 +81,19 @@ impl Sheet {
 pub struct Printout {
     pub subject: String,
     /// The header lines under the subject, each a name and what it says.
-    pub header: Vec<(&'static str, String)>,
+    pub header: Vec<(String, String)>,
     pub body: PrintedBody,
     /// The names of its attachments.
     pub attachments: Vec<String>,
+}
+
+/// What a printed page says of itself, in the language of the app.
+#[derive(Debug, Clone, Copy)]
+pub struct Words<'w> {
+    /// Over the names of a message's attachments.
+    pub attachments: &'w str,
+    /// Where a message too long to print is cut.
+    pub cut: &'w str,
 }
 
 #[derive(Debug, Clone)]
@@ -104,23 +112,29 @@ pub enum PrintedBody {
 pub fn print(
     title: &str,
     sheet: Sheet,
+    words: Words<'_>,
     messages: impl Iterator<Item = Printout> + Send,
 ) -> Result<Vec<u8>, Error> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("mail-print".into())
             .stack_size(RENDER_STACK_BYTES)
-            .spawn_scoped(scope, || write_pdf(title, sheet, messages))
+            .spawn_scoped(scope, || write_pdf(title, sheet, words, messages))
             .map_err(|error| Error(error.to_string()))?
             .join()
             .unwrap_or_else(|panic| Err(Error(panic_message(panic.as_ref()))))
     })
 }
 
-fn write_pdf(title: &str, sheet: Sheet, messages: impl Iterator<Item = Printout>) -> Result<Vec<u8>, Error> {
+fn write_pdf(
+    title: &str,
+    sheet: Sheet,
+    words: Words<'_>,
+    messages: impl Iterator<Item = Printout>,
+) -> Result<Vec<u8>, Error> {
     let mut parts = messages
-        .flat_map(sources)
-        .flat_map(|source| source.lay_out(sheet.content_width()));
+        .flat_map(|message| sources(message, words.attachments))
+        .flat_map(|source| source.lay_out(sheet.content_width(), words.cut));
     let settings = PageSettings::from_wh(sheet.width, sheet.height)
         .ok_or_else(|| Error(format!("no page is {} by {} points", sheet.width, sheet.height)))?;
     let mut pdf = krilla::Document::new();
@@ -153,8 +167,8 @@ struct Source {
     under: f32,
 }
 
-/// What `message` prints, in order: its header, its body and its attachments.
-fn sources(message: Printout) -> impl Iterator<Item = Source> {
+/// What `message` prints, in order: its header, its body and its attachments under their `heading`.
+fn sources(message: Printout, heading: &str) -> impl Iterator<Item = Source> {
     let markup = |html: String| PrintedBody::Html {
         html: Arc::new(SanitizedHtml {
             html,
@@ -168,7 +182,7 @@ fn sources(message: Printout) -> impl Iterator<Item = Source> {
         under: UNDER_HEADER,
     };
     let attachments = (!message.attachments.is_empty()).then(|| Source {
-        body: markup(attachments_html(&message.attachments)),
+        body: markup(attachments_html(heading, &message.attachments)),
         above: 18.,
         under: 1.,
     });
@@ -201,8 +215,9 @@ fn header_html(message: &Printout) -> String {
         .iter()
         .map(|(name, value)| {
             format!(
-                "<tr><td style=\"color:#555;padding:0 14px 3px 0;vertical-align:top;width:48px\">{name}</td>\
+                "<tr><td style=\"color:#555;padding:0 14px 3px 0;vertical-align:top;width:48px\">{}</td>\
                  <td style=\"padding:0 0 3px\">{}</td></tr>",
+                escape_html(name),
                 escape_html(value)
             )
         })
@@ -216,14 +231,15 @@ fn header_html(message: &Printout) -> String {
     )
 }
 
-fn attachments_html(names: &[String]) -> String {
+fn attachments_html(heading: &str, names: &[String]) -> String {
     let names: String = names
         .iter()
         .map(|name| format!("<div>{}</div>", escape_html(name)))
         .collect();
     format!(
         "<div style=\"color:#000;font-size:13px;line-height:1.5\">\
-         <div style=\"border-top:1px solid #999;padding-top:8px;color:#555\">Attachments</div>{names}</div>"
+         <div style=\"border-top:1px solid #999;padding-top:8px;color:#555\">{heading}</div>{names}</div>",
+        heading = escape_html(heading),
     )
 }
 
@@ -244,9 +260,9 @@ fn text_pieces(text: String) -> impl Iterator<Item = String> {
 }
 
 impl Source {
-    /// It laid out `width` logical pixels wide, and after it a note when it is cut off. HTML that Blitz
+    /// It laid out `width` logical pixels wide, and after it the note `cut` when it is cut off. HTML that Blitz
     /// can't lay out is printed as simplified text, as the reader then shows it.
-    fn lay_out(self, width: f32) -> VecDeque<Part> {
+    fn lay_out(self, width: f32, cut: &str) -> VecDeque<Part> {
         let (above, under) = (self.above, self.under);
         let content = match self.body {
             PrintedBody::Html { html, images } => Content {
@@ -275,11 +291,11 @@ impl Source {
                 if page.truncated {
                     part.flow.height = page.height;
                 }
-                let note = page.truncated.then(|| Part::text(TRUNCATED_NOTE, width, 0., 0.));
+                let note = page.truncated.then(|| Part::text(cut, width, 0., 0.));
                 std::iter::once(part).chain(note).collect()
             }
             Ok(None) => VecDeque::new(),
-            Err(_) => text_pieces(to_markdown(&content.html.html))
+            Err(_) => text_pieces(to_markdown(&content.html.html, cut))
                 .map(|text| Part::text(&text, width, above, under))
                 .collect(),
         }
@@ -648,6 +664,11 @@ mod tests {
     use super::*;
     use crate::net::tests::{GREEN_PNG, image_server};
 
+    const WORDS: Words = Words {
+        attachments: "Attachments",
+        cut: "The rest is left out.",
+    };
+
     fn html(html: &str, images: Vec<Option<Bytes>>) -> PrintedBody {
         PrintedBody::Html {
             html: Arc::new(mail_mime::sanitize_html(html, &[])),
@@ -659,9 +680,9 @@ mod tests {
         Printout {
             subject: subject.to_owned(),
             header: vec![
-                ("From", "Ada Lovelace <ada@example.org>".to_owned()),
-                ("To", "Grace Hopper <grace@example.org>".to_owned()),
-                ("Date", "Tuesday 8 December 2026, 18:00".to_owned()),
+                ("From".to_owned(), "Ada Lovelace <ada@example.org>".to_owned()),
+                ("To".to_owned(), "Grace Hopper <grace@example.org>".to_owned()),
+                ("Date".to_owned(), "Tuesday 8 December 2026, 18:00".to_owned()),
             ],
             body,
             attachments: Vec::new(),
@@ -669,7 +690,7 @@ mod tests {
     }
 
     fn printed(messages: Vec<Printout>) -> lopdf::Document {
-        let pdf = print("Test", Sheet::A4, messages.into_iter()).unwrap();
+        let pdf = print("Test", Sheet::A4, WORDS, messages.into_iter()).unwrap();
         lopdf::Document::load_mem(&pdf).unwrap()
     }
 
@@ -774,7 +795,7 @@ mod tests {
     fn pages_are_the_size_of_the_sheet() {
         let size = |sheet| {
             let text = message("Notes", PrintedBody::Text("Hello".to_owned()));
-            let pdf = print("Test", sheet, std::iter::once(text)).unwrap();
+            let pdf = print("Test", sheet, WORDS, std::iter::once(text)).unwrap();
             let pdf = lopdf::Document::load_mem(&pdf).unwrap();
             let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
             let media = page.get(b"MediaBox").unwrap().as_array().unwrap();
@@ -794,7 +815,7 @@ mod tests {
             above: 0.,
             under: 0.,
         };
-        let parts = wide.lay_out(width);
+        let parts = wide.lay_out(width, WORDS.cut);
         assert!(
             parts[0].width >= 1400. && (parts[0].width * parts[0].fit - width).abs() < 1.,
             "{} wide, shrunk by {}",
@@ -902,6 +923,22 @@ mod tests {
     }
 
     #[test]
+    fn a_message_too_long_to_print_says_so_where_it_is_cut() {
+        let long = PrintedBody::Html {
+            html: Arc::new(SanitizedHtml {
+                html: "<p>Above</p><div style=\"height: 300000px\"></div><p>Below</p>".to_owned(),
+                ..SanitizedHtml::default()
+            }),
+            images: Vec::new(),
+        };
+        let text = pages(&printed(vec![message("Long", long)])).join(" ");
+        assert!(
+            in_order(&text, &["Above", WORDS.cut]) && !text.contains("Below"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn the_text_of_a_newsletter_can_be_searched() {
         let raw = include_bytes!("../../mime/tests/corpus/29-newsletter-essay.eml");
         let essay = mail_mime::parse(raw).html.unwrap();
@@ -949,7 +986,7 @@ mod tests {
                 .map(|at| format!("{open}part-{at}. {words}{close}"))
                 .collect();
             let long = message("Long", html(&format!("{before}{parts}{after}"), Vec::new()));
-            let bodies = sources(long.clone()).skip(1);
+            let bodies = sources(long.clone(), WORDS.attachments).skip(1);
             let longest = bodies.map(|source| match source.body {
                 PrintedBody::Html { html, .. } => html.html.len(),
                 PrintedBody::Text(text) => text.len(),
