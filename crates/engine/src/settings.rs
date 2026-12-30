@@ -558,7 +558,8 @@ impl Categories {
             .map_or(category.label(), |tab| tab.name.as_str())
     }
 
-    /// `name` as the tab `category`, or with `None` a new one, may be called.
+    /// `name` as the tab `category`, or with `None` a new one, may be called. The names compared are
+    /// those in `tabs`, so a caller that shows them in another language gives them as shown.
     pub fn free_name(&self, category: Option<Category>, name: &str) -> Result<String, TabRefused> {
         let name = name.trim();
         if name.is_empty() {
