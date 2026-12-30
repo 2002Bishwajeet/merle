@@ -7,6 +7,7 @@ use gpui_kit::SharedString;
 use mail_mime::Uneditable;
 use mail_pgp::Unusable;
 use mail_render::NotUnsubscribed;
+use mail_service::compose::{KeyFix, KeyLack, Note, Unsendable};
 use mail_service::trust::{Doubt, Undecryptable};
 use mail_service::{NotSent, Stopped, Unprotected, homebase};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
@@ -14,6 +15,7 @@ use mail_store::{PasswordError, Place, Skipped, Unimportable};
 use crate::format;
 use crate::mail::NotKept;
 use crate::photo::NoPhoto;
+use crate::texts::{listed, paragraph};
 
 /// An error the screens can show.
 pub(crate) trait Said {
@@ -421,6 +423,107 @@ impl Said for Stopped {
     }
 }
 
+impl Said for Unsendable {
+    fn said(&self) -> String {
+        match self {
+            Self::NoRecipient => text!("compose.no_recipient"),
+            Self::NotAnAddress(address) => text!("compose.not_an_address", address = address),
+        }
+        .into()
+    }
+}
+
+/// `addresses` as the language lists them in a line about keys.
+fn addresses(addresses: &[String]) -> SharedString {
+    listed(addresses.iter().map(Into::into)).unwrap_or_default()
+}
+
+impl Said for KeyLack {
+    fn said(&self) -> String {
+        match self {
+            Self::Missing {
+                addresses: missing,
+                smime: true,
+            } => text!("compose.key.missing_certificate", addresses = addresses(missing)),
+            Self::Missing {
+                addresses: missing, ..
+            } => text!("compose.key.missing", addresses = addresses(missing)),
+            Self::Unaccepted(unaccepted) => {
+                text!("compose.key.unaccepted", addresses = addresses(unaccepted))
+            }
+            Self::Unusable(address, why) => match why {
+                Unusable::Revoked => text!("compose.key.revoked", address = address),
+                Unusable::Expired => text!("compose.key.expired", address = address),
+                Unusable::NotForAddress => text!("compose.key.not_for_address", address = address),
+                Unusable::NoEncryptionSubkey => text!("compose.key.no_encryption", address = address),
+            },
+        }
+        .into()
+    }
+}
+
+impl Said for KeyFix {
+    fn said(&self) -> String {
+        match self {
+            Self::AskForSignedMail => text!("compose.key.ask_signed"),
+            Self::ImportNew => text!("compose.key.import_new"),
+            Self::Import => text!("compose.key.import"),
+            Self::Check => text!("compose.key.check"),
+        }
+        .into()
+    }
+}
+
+impl Said for Note {
+    fn said(&self) -> String {
+        match self {
+            Self::Lapsed {
+                address,
+                encrypt,
+                sign,
+            } => {
+                let fix = match (encrypt, sign) {
+                    (true, true) => text!("compose.key.lapsed_both"),
+                    (true, false) => text!("compose.key.lapsed_encrypt"),
+                    (false, true) => text!("compose.key.lapsed_sign"),
+                    (false, false) => text!("compose.key.lapsed_neither"),
+                };
+                paragraph(&[text!("compose.key.lapsed", address = address), fix])
+            }
+            Self::NoKeyOfYours(address) => text!("compose.key.none_for", address = address).into(),
+            Self::CannotEncrypt(address) => text!("compose.key.cant_encrypt", address = address).into(),
+            Self::CannotSign(address) => text!("compose.key.none_signs", address = address).into(),
+            Self::Bcc => text!("compose.key.bcc").into(),
+            Self::Lacking(lacking, fix) => {
+                let lacking = lacking.iter().map(|lack| lack.said().into());
+                let sentences: Vec<SharedString> = lacking.chain([fix.said().into()]).collect();
+                paragraph(&sentences)
+            }
+            Self::NewKeyOffered(offered) => {
+                text!("compose.key.new_offered", addresses = addresses(offered)).into()
+            }
+            Self::WontEncryptWithout {
+                addresses: missing,
+                smime: true,
+            } => text!(
+                "compose.key.wont_encrypt_no_certificate",
+                addresses = addresses(missing)
+            )
+            .into(),
+            Self::WontEncryptWithout {
+                addresses: missing, ..
+            } => text!("compose.key.wont_encrypt_no_key", addresses = addresses(missing)).into(),
+            Self::WontEncrypt(lacking) => {
+                let sentences: Vec<SharedString> = [text!("compose.key.wont_encrypt")]
+                    .into_iter()
+                    .chain(lacking.iter().map(|lack| lack.said().into()))
+                    .collect();
+                paragraph(&sentences)
+            }
+        }
+    }
+}
+
 impl<T: Said> Said for &T {
     fn said(&self) -> String {
         (**self).said()
@@ -556,6 +659,62 @@ pub(crate) mod tests {
         in_the_test_language();
         for told in told() {
             assert!(told.starts_with('[') && !told.contains("sign-in"), "{told}");
+        }
+    }
+
+    #[test]
+    fn what_stops_or_questions_a_draft_is_told_in_the_language_in_use() {
+        let ann = || "ann@example.org".to_owned();
+        let lacking = || {
+            vec![
+                KeyLack::Missing {
+                    addresses: vec![ann(), "bob@example.org".into()],
+                    smime: false,
+                },
+                KeyLack::Unaccepted(vec![ann()]),
+                KeyLack::Unusable(ann(), Unusable::Expired),
+            ]
+        };
+        let lapsed = |encrypt, sign| Note::Lapsed {
+            address: ann(),
+            encrypt,
+            sign,
+        };
+        let without = |smime| Note::WontEncryptWithout {
+            addresses: vec![ann()],
+            smime,
+        };
+        let notes = [
+            lapsed(false, false),
+            lapsed(true, false),
+            lapsed(false, true),
+            lapsed(true, true),
+            Note::NoKeyOfYours(ann()),
+            Note::CannotEncrypt(ann()),
+            Note::CannotSign(ann()),
+            Note::Bcc,
+            Note::Lacking(lacking(), KeyFix::AskForSignedMail),
+            Note::Lacking(lacking(), KeyFix::ImportNew),
+            Note::Lacking(lacking(), KeyFix::Import),
+            Note::Lacking(lacking(), KeyFix::Check),
+            Note::NewKeyOffered(vec![ann()]),
+            without(false),
+            without(true),
+            Note::WontEncrypt(lacking()),
+        ];
+        let unsendable = [Unsendable::NoRecipient, Unsendable::NotAnAddress("ann".into())];
+        let errors: Vec<(String, &dyn Said)> = notes
+            .iter()
+            .map(|note| (note.to_string(), note as &dyn Said))
+            .chain(unsendable.iter().map(|why| (why.to_string(), why as &dyn Said)))
+            .collect();
+        for (english, error) in &errors {
+            assert_eq!(&error.said(), english);
+        }
+        in_the_test_language();
+        for (english, error) in &errors {
+            let told = error.said();
+            assert!(told.starts_with('[') && told != *english, "{told}");
         }
     }
 

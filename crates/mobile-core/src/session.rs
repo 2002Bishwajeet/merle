@@ -3,11 +3,13 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{AccountId, Error, SyncEvent, Wake};
-use mail_service::{Report, Status, Worker, runtime};
+use engine::{Account, AccountId, Error, SyncEvent, Wake};
+use mail_service::{Report, Sending, Status, Worker, runtime};
+use mail_store::Store;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::compose::save_to_server;
 use crate::sync::{explain, trusted};
 use crate::{MailError, MailStore};
 
@@ -22,6 +24,10 @@ pub enum SyncNews {
     InStep,
     /// Something to tell once: the server didn't take a change, or a mailbox couldn't be read.
     Problem { words: String },
+    /// A message that was handed over is on its way to who it is for.
+    Sent { draft: u64 },
+    /// A message wasn't sent, or may not have been. It is being written again, and `words` say why.
+    NotSent { draft: u64, words: String },
     /// The server can't be reached or trusted. The sync tries again by itself.
     Waiting { reason: String },
     /// The server refused the password, which ended the sync.
@@ -54,6 +60,7 @@ impl MailStore {
         watcher: Arc<dyn SyncWatcher>,
     ) -> Result<Arc<Syncing>, MailError> {
         let (account, login) = self.login(AccountId(account), password)?;
+        save_owed(&mut self.lock(), &account)?;
         let runtime = runtime();
         let (sender, mut reports) = unbounded_channel();
         let worker = Worker::start(
@@ -63,9 +70,20 @@ impl MailStore {
             self.place.clone(),
             sender,
         );
+        let (wake, place) = (worker.waker(), self.place.clone());
         runtime.spawn(async move {
             let mut failed = HashSet::new();
             while let Some(report) = reports.recv().await {
+                if let Report::Sending(_, drafts) = report {
+                    let news: Vec<SyncNews> = drafts.into_iter().filter_map(of_sending).collect();
+                    // What can't be tidied now is by the next sync.
+                    if let Ok(mut store) = Store::open(&place.0, &place.1) {
+                        tidy(&mut store, &account, &news).ok();
+                    }
+                    wake();
+                    news.into_iter().for_each(|news| watcher.heard(news));
+                    continue;
+                }
                 // Every round tries it again, and fails the same way.
                 if let Report::Sync(_, SyncEvent::Failed { mailbox, .. }) = &report
                     && !failed.insert(mailbox.clone())
@@ -90,9 +108,12 @@ impl MailStore {
 
 #[uniffi::export]
 impl Syncing {
-    /// Sends what was done on the phone now, or connects again now rather than after a pause.
+    /// Sends what was done and written on the phone now, or connects again now rather than after a pause.
     pub fn wake(&self) {
         self.ask(Wake::Replay);
+        if let Some((worker, _)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+            worker.send_due();
+        }
     }
 
     /// Checks every folder for new mail now.
@@ -117,6 +138,52 @@ impl Syncing {
             worker.ask(wake);
         }
     }
+}
+
+/// Queues saving to the server what was written since it was last saved there, as when the app was ended.
+fn save_owed(store: &mut Store, account: &Account) -> Result<(), MailError> {
+    for draft in store.drafts_owed()? {
+        // One whose file can't be read stays owed, and doesn't keep the others or the sync.
+        if draft.account == account.id {
+            save_to_server(store, &account.identities, &draft).ok();
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the server's copy of what was sent, and saves there what wasn't.
+fn tidy(store: &mut Store, account: &Account, news: &[SyncNews]) -> Result<(), MailError> {
+    for news in news {
+        if let SyncNews::Sent { draft } = news {
+            store.delete_draft_saves(account.id, *draft)?;
+        }
+    }
+    save_owed(store, account)
+}
+
+fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {
+    let words = match sending {
+        Sending::Sent => return Some(SyncNews::Sent { draft }),
+        Sending::Waiting => return None,
+        Sending::Failed { subject, why } => {
+            let message = match subject.as_str() {
+                "" => "the message".to_owned(),
+                subject => format!("\u{201c}{subject}\u{201d}"),
+            };
+            format!("Couldn't send {message}: {why}. It's in your drafts.")
+        }
+        Sending::Unconfirmed { subject } => {
+            let message = match subject.as_str() {
+                "" => "The message".to_owned(),
+                subject => format!("\u{201c}{subject}\u{201d}"),
+            };
+            format!(
+                "{message} may have gone out: the server didn't confirm it. Check Sent before sending it \
+                 again; it's in your drafts."
+            )
+        }
+    };
+    Some(SyncNews::NotSent { draft, words })
 }
 
 fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {

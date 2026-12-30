@@ -1,8 +1,13 @@
 //! An account added on the phone against the local mail fixture (scripts/fixture/). Each test resets the
 //! server, so nextest runs them one at a time (`.config/nextest.toml`).
 
+use std::sync::Arc;
+
 use fixture::{ALICE, BOB};
-use mobile_core::{Body, FolderRole, MailError, MailStore, Servers, SyncNews, SyncWatcher, Syncing};
+use mobile_core::{
+    Body, FolderRole, Look, MailError, MailStore, Mark, RichText, Servers, SyncNews, SyncWatcher, Syncing,
+    typed_people,
+};
 use tempfile::TempDir;
 
 fn servers(port: u16) -> Servers {
@@ -184,18 +189,10 @@ impl SyncWatcher for Heard {
 }
 
 /// Starts to sync `account` and gives what it says, a minute's silence being a failure.
-fn watch(
-    store: &MailStore,
-    account: u64,
-    password: &str,
-) -> (std::sync::Arc<Syncing>, impl Fn() -> SyncNews + use<>) {
+fn watch(store: &MailStore, account: u64, password: &str) -> (Arc<Syncing>, impl Fn() -> SyncNews + use<>) {
     let (sender, news) = std::sync::mpsc::channel();
     let syncing = store
-        .start_sync(
-            account,
-            Some(password.to_owned()),
-            std::sync::Arc::new(Heard(sender)),
-        )
+        .start_sync(account, Some(password.to_owned()), Arc::new(Heard(sender)))
         .unwrap();
     let next = move || news.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
     (syncing, next)
@@ -261,4 +258,116 @@ fn a_sync_with_a_refused_password_ends_and_asks_to_sign_in() {
     syncing.stop();
     store.remove_account(account).unwrap();
     assert!(store.accounts().unwrap().is_empty());
+}
+
+#[test]
+fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refused_comes_back() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (directory, store) = empty();
+    let store = Arc::new(store);
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    let write = |to: &str, subject: &str| {
+        let writing = store.clone().write(account).unwrap();
+        let mut fields = writing.draft().unwrap().fields;
+        fields.to = typed_people(Vec::new(), to, true).people;
+        fields.subject = subject.to_owned();
+        fields.body = RichText {
+            text: "See you Thursday\n• the map".to_owned(),
+            marks: vec![Mark {
+                start: 8,
+                end: 16,
+                look: Look::Bold,
+            }],
+        };
+        writing.change(fields).unwrap();
+        writing
+    };
+
+    // Closed first, so that the server has a copy in Drafts for sending to delete.
+    assert!(write(BOB.email, "The plan").put_away().unwrap());
+    store.sync(account, ALICE.password).unwrap();
+    let saved = || {
+        let drafts = folder_of(&store, FolderRole::Drafts);
+        let ids = store.conversations(drafts, None).unwrap();
+        let ids = ids.into_iter().map(|listed| listed.id).collect();
+        let mut rows = store.threads(drafts, ids).unwrap().into_iter();
+        rows.find(|row| row.subject.as_deref() == Some("The plan"))
+    };
+    let thread = saved().expect("the closed message is in Drafts").id;
+    assert!(store.drafts_here(account).unwrap().is_empty());
+    let drafts = folder_of(&store, FolderRole::Drafts);
+    let writing = store.clone().edit_draft(drafts, thread).unwrap();
+    let path = directory.path().join("picked");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    writing.attach("Plan.pdf", &path.to_string_lossy()).unwrap();
+
+    let (syncing, next) = watch(&store, account, ALICE.password);
+    let id = writing.draft().unwrap().id;
+    writing.send().unwrap();
+    syncing.wake();
+    loop {
+        match next() {
+            SyncNews::Sent { draft } if draft == id => break,
+            SyncNews::NotSent { words, .. } => panic!("{words}"),
+            _ => {}
+        }
+    }
+    while saved().is_some() {
+        next();
+    }
+
+    let refused = write("nobody@rust-mail.test", "To nobody");
+    let id = refused.draft().unwrap().id;
+    refused.send().unwrap();
+    syncing.wake();
+    let words = loop {
+        match next() {
+            SyncNews::NotSent { draft, words } if draft == id => break words,
+            SyncNews::Sent { .. } => panic!("it was sent"),
+            _ => {}
+        }
+    };
+    assert!(words.contains("\u{201c}To nobody\u{201d}"), "{words}");
+    syncing.stop();
+    let back = store.clone().open_draft(id).unwrap().draft().unwrap();
+    assert_eq!(back.fields.subject, "To nobody");
+
+    let (_bobs, phone) = empty();
+    let bob = Servers {
+        username: BOB.email.to_owned(),
+        smtp_username: BOB.email.to_owned(),
+        ..servers(fixture::IMAPS_PORT)
+    };
+    let account = phone.add_account(BOB.email, BOB.password, bob).unwrap();
+    phone.sync(account, BOB.password).unwrap();
+    let inbox = folder_of(&phone, FolderRole::Inbox);
+    let ids = phone.conversations(inbox, None).unwrap();
+    let ids = ids.into_iter().map(|listed| listed.id).collect();
+    let mut rows = phone.threads(inbox, ids).unwrap().into_iter();
+    let row = rows
+        .find(|row| row.subject.as_deref() == Some("The plan"))
+        .unwrap();
+    let message = phone.conversation(inbox, row.id).unwrap().messages[0].id;
+    if phone.open_message(message, false).unwrap().body == Body::NotDownloaded {
+        phone.download(message, Some(BOB.password.to_owned())).unwrap();
+    }
+    let arrived = phone.open_message(message, false).unwrap();
+    assert_eq!(arrived.attachments[0].name, "Plan.pdf");
+    let Body::Html { page } = arrived.body else {
+        panic!("{:?}", arrived.body);
+    };
+    assert!(
+        page.contains("<b>Thursday</b>") && page.contains("<li>the map</li>"),
+        "{page}"
+    );
+}
+
+fn folder_of(store: &MailStore, role: FolderRole) -> u64 {
+    let mut folders = store.folders().unwrap().into_iter();
+    folders.find(|folder| folder.role == role).unwrap().id
 }

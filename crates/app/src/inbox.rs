@@ -3870,35 +3870,25 @@ impl Inbox {
         let identities = state.account.identities.clone();
         let rich = !mail.settings().compose_plain;
         let bodies = mail.bodies();
+        let id = self.mail.update(cx, |mail, _| mail.new_draft_id());
         let preparing = cx.background_spawn(async move {
             let original = bodies.open(message)?.ok_or(text!("reader.answer_undownloaded"))?;
-            let encrypted = original.trust.encrypted;
-            let (raw, original) = (original.raw, original.message);
-            let draft = match answer {
-                Answer::Reply => mail_mime::Draft::reply(&original, &identities, false),
-                Answer::ReplyAll => mail_mime::Draft::reply(&original, &identities, true),
-                Answer::Forward => {
-                    mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
-                }
-            };
-            let mut draft = mail_mime::Draft { rich, ..draft };
-            if rich {
-                draft = draft.with_quoted_images(&original, &raw);
-            }
-            Ok::<_, String>((draft, encrypted))
+            let answers = (message, answer);
+            Ok::<_, String>(compose::answer(
+                id,
+                account,
+                answers,
+                &original,
+                &identities,
+                rich,
+            ))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
             this.update_in(cx, |this, window, cx| {
                 this.opening = None;
                 match prepared {
-                    Ok((draft, encrypted)) => {
-                        let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
-                        let mut draft = compose::local_draft(id, account, Some((message, answer)), draft);
-                        draft.encrypt = encrypted;
-                        draft.sign = encrypted;
-                        this.open_compose(draft, window, cx);
-                    }
+                    Ok(draft) => this.open_compose(draft, window, cx),
                     Err(problem) => window.push_notification(problem, cx),
                 }
             })
@@ -3950,7 +3940,7 @@ impl Inbox {
         let bodies = mail.bodies();
         let preparing = cx.background_spawn(async move {
             let saved = bodies.open(message)?.ok_or(text!("reader.edit_undownloaded"))?;
-            editable(&saved, &identities).map_err(said)
+            compose::editable(&saved, &identities).map_err(said)
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
@@ -6569,18 +6559,6 @@ pub(crate) fn toolbar_rule(beside: Pixels) -> AnyElement {
         .h(TextRole::Meta.line_height())
         .mx(beside)
         .into_any_element()
-}
-
-/// The draft a saved message in Drafts opens as. Decrypting PGP/MIME hands back the inner entity,
-/// so only the read's trust says the saved copy was encrypted.
-pub(crate) fn editable(
-    saved: &crate::openpgp::Readable,
-    identities: &engine::Identities,
-) -> Result<mail_mime::Draft, mail_mime::Uneditable> {
-    if saved.trust.encrypted {
-        return Err(mail_mime::Uneditable::Encrypted);
-    }
-    mail_mime::Draft::edit(&saved.message, identities)
 }
 
 fn seen() -> Flags {
