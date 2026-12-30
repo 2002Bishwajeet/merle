@@ -12,6 +12,13 @@ import Testing
     return list
 }
 
+/// The samples as the app shows them.
+@MainActor func samplesInASession() async throws -> (Session, MailList) {
+    let session = Session { [mail = try await samples().mail] in mail }
+    await session.load()
+    return (session, try #require(session.shownList, "\(session.phase)"))
+}
+
 /// Signed in to mobile/fake-mail-server.py, which scripts/mobile-ios.sh runs, with the one email of its inbox here.
 @MainActor func signedIn(as name: String = "search", store: String = UUID().uuidString) async throws -> MailList {
     let mail = try Mail.forTests(name: store)

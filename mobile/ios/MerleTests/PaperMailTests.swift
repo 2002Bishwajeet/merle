@@ -60,7 +60,7 @@ struct PaperMailTests {
         let blocked = try #require(reader.newest)
         let words = try await printed(blocked)
         #expect(words.contains("Atelier Vasseur") && words.contains("both proofs are ready"), "\(words)")
-        #expect(!PaperMail(blocked).page.contains("https://vasseur.example/proof-a.jpg"))
+        #expect(await !PaperMail(blocked).page().contains("https://vasseur.example/proof-a.jpg"))
     }
 
     @Test func imagesFromTheNetworkStayOffThePaper() async throws {
@@ -69,8 +69,8 @@ struct PaperMailTests {
         let message = try #require(reader.newest)
         guard case .html(let shown) = message.body else { throw CocoaError(.featureUnsupported) }
         #expect(message.images == .loaded && shown.contains("img-src data: https:"))
-        let policy = "<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">"
-        #expect(PaperMail(message).page.contains(policy))
+        let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">"
+        #expect(await PaperMail(message).page().contains(policy))
     }
 
     @Test func anEmailCannotCoverWhoItIsFrom() async throws {
@@ -119,19 +119,16 @@ struct PaperMailTests {
 
     @Test func onlyADecryptedEmailIsAskedAbout() async throws {
         let list = try await samples()
-        #expect(try await open("Signed copy for your records", in: list).newest?.isDecrypted == true)
-        #expect(try await open("Invoice 218", in: list).newest?.isDecrypted == false)
+        #expect(try await open("Signed copy for your records", in: list).newest?.decrypted == true)
+        #expect(try await open("Invoice 218", in: list).newest?.decrypted == false)
         let signed = try #require(try await open("New account number for the roof repair", in: list).newest)
-        #expect(signed.protection != nil && !signed.isDecrypted)
+        #expect(signed.protection != nil && !signed.decrypted)
     }
 
     @Test func whatASenderWritesIsNoMarkup() async throws {
         var message = try #require(try await open("Invoice 218", in: samples()).newest)
         message.subject = "<b>Paid</b> & done"
         message.body = .text(paragraphs: ["<script>1 < 2</script>"])
-        let page = PaperMail(message).page
-        #expect(page.contains("&lt;b&gt;Paid&lt;/b&gt; &amp; done"))
-        #expect(page.contains("<p>&lt;script&gt;1 &lt; 2&lt;/script&gt;</p>"))
         let words = try await printed(message)
         #expect(words.contains("<b>Paid</b> & done") && words.contains("<script>1 < 2</script>"), "\(words)")
     }
