@@ -463,6 +463,15 @@ pub fn toast_left(window: &Window) -> Pixels {
     }
 }
 
+/// How far from the window's bottom edge a toast sits: above the drafts `folded` under the list.
+pub fn toast_bottom(folded: bool, window: &Window) -> Pixels {
+    let edge = px(16.);
+    match folded {
+        true => compose_strip_height().to_pixels(window.rem_size()) + edge,
+        false => edge,
+    }
+}
+
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
 pub fn sidebar_width() -> Pixels {
     px(232.)
@@ -974,7 +983,22 @@ pub fn compose_strip_height() -> Rems {
     rems(44. / REM_SIZE)
 }
 
-/// How far a new message's panel rises as it fades in, and how long it takes.
+/// The height of a draft's tab in that strip.
+pub fn compose_tab_height() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The widest a draft's name is on its tab before it is cut short.
+pub fn compose_tab_max_width() -> Rems {
+    rems(140. / REM_SIZE)
+}
+
+/// The most the strip of the drafts folded under the list takes.
+pub fn folded_drafts_width() -> Rems {
+    rems(376. / REM_SIZE)
+}
+
+/// How far a new message's panel rises as it fades in or sinks as it is folded, and how long it takes.
 pub fn compose_panel_rise() -> (Pixels, std::time::Duration) {
     (px(12.), std::time::Duration::from_millis(160))
 }

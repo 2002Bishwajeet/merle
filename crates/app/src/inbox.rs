@@ -60,7 +60,7 @@ use crate::components::{
     undo_toast, with_message, with_offer, wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
-use crate::compose_panel;
+use crate::compose_panel::{self, Motion, OpenDrafts, StripEvent};
 use crate::format;
 use crate::import_dialog;
 use crate::inbox_tabs::CarriedOver;
@@ -440,8 +440,19 @@ pub struct Inbox {
     /// The message being written: an answer in the sheet, under its original, and a new message in
     /// the panel over the window.
     compose: Option<Entity<Compose>>,
-    /// Where that panel stands, as of the last render.
+    /// The new messages that are open: the one in the panel, and those only its strip names.
+    pub(crate) open_drafts: OpenDrafts,
+    /// On the strip of the drafts folded away, and on its first draft.
+    pub(crate) folded_focus: FocusHandle,
+    pub(crate) first_folded: FocusHandle,
+    /// The reader had the focus after the list last did.
+    read_last: bool,
+    /// Where the panel stands, as of the last render.
     panel_place: Option<Bounds<Pixels>>,
+    /// The panel was opened with the pointer, so it rises into place.
+    panel_rises: bool,
+    /// The panel on its way out, folded with the pointer.
+    sinking: Option<Sinking>,
     /// How far the agent-send card is scrolled: Approve waits for the end of the text.
     agent_scroll: ScrollHandle,
     /// The send `agent_scroll` belongs to, so a different card starts at the top, unseen.
@@ -449,6 +460,8 @@ pub struct Inbox {
     /// A new message's panel has lain over the card since it was last taken back to its top.
     agent_card_covered: bool,
     compose_events: Vec<Subscription>,
+    /// Keeping the draft in front, or reading the one to come, before another takes its place.
+    leaving: Option<Task<()>>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
     /// Making the pages of what is printed.
@@ -473,6 +486,13 @@ pub struct Inbox {
     /// Gives back what the window draws with, while it is hidden.
     hidden: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A panel folded with the pointer, while it sinks away.
+struct Sinking {
+    panel: Entity<Compose>,
+    place: Bounds<Pixels>,
+    _gone: Task<()>,
 }
 
 /// The HTML email of the send that waits for approval, laid out by a reader of its own as the
@@ -571,6 +591,16 @@ impl Inbox {
                 inbox.follow_marks(window, cx);
                 cx.notify();
             }),
+            cx.on_focus_in(&list.focus_handle(cx), window, |inbox, _, _| {
+                inbox.read_last = false;
+            }),
+            cx.on_focus_in(&reader.focus_handle(cx), window, |inbox, _, _| {
+                inbox.read_last = true;
+            }),
+            cx.on_release(|inbox, cx| {
+                inbox.note_front(cx);
+                cx.set_global(std::mem::take(&mut inbox.open_drafts));
+            }),
             theme::follow_system_appearance(window, cx),
             crate::settings::on_change(window, cx, |inbox: &mut Self, window, cx| {
                 inbox.search.update(cx, |search, cx| {
@@ -620,11 +650,18 @@ impl Inbox {
             moved_on: false,
             marked: false,
             compose: None,
+            open_drafts: std::mem::take(cx.default_global()),
+            folded_focus: cx.focus_handle(),
+            first_folded: cx.focus_handle(),
+            read_last: false,
+            panel_rises: false,
+            sinking: None,
             panel_place: None,
             agent_scroll: ScrollHandle::new(),
             agent_scroll_for: None,
             agent_card_covered: false,
             compose_events: Vec::new(),
+            leaving: None,
             opening: None,
             printing: None,
             last_undo: None,
@@ -640,6 +677,7 @@ impl Inbox {
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
+        inbox.drop_gone_drafts(window, cx);
         inbox.preview_agent_send(cx);
         if inbox.onboarding.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
@@ -1635,12 +1673,13 @@ impl Inbox {
             return;
         }
         self.show_selected(cx);
-        self.uncover_reader(window, cx);
-        self.open_reader(window, cx);
-        if !self.reader_hidden(cx) {
-            self.reader.focus_handle(cx).focus(window, cx);
-        }
-        self.mark_shown_read(window, cx);
+        self.uncover_reader(window, cx, |this, window, cx| {
+            this.open_reader(window, cx);
+            if !this.reader_hidden(cx) {
+                this.reader.focus_handle(cx).focus(window, cx);
+            }
+            this.mark_shown_read(window, cx);
+        });
     }
 
     /// Selects the message at `key` in its mailbox's list, which takes the focus, as a click on
@@ -1897,8 +1936,8 @@ impl Inbox {
                 }
                 SettingsEvent::ReadAgentSend => {
                     this.close_settings(window, cx);
-                    if this.answer_open(cx).is_some() && this.leave_compose(window, cx) {
-                        this.compose_events.clear();
+                    if this.answer_open(cx).is_some() {
+                        this.leave_compose(window, cx, |_, _, _| {});
                     }
                 }
             },
@@ -2057,6 +2096,7 @@ impl Inbox {
         match event {
             MailEvent::Changed => {
                 self.reload(window, cx);
+                self.drop_gone_drafts(window, cx);
                 self.preview_agent_send(cx);
             }
             MailEvent::Body(_) => self.show_selected(cx),
@@ -2092,7 +2132,7 @@ impl Inbox {
                 self.end_send_window(*draft, window, cx);
                 window.push_notification(problem.clone(), cx);
             }
-            MailEvent::Inbox(_) => {}
+            MailEvent::Inbox(_) | MailEvent::KeysLookedUp | MailEvent::FilesWaiting(_) => {}
         }
     }
 
@@ -2131,11 +2171,14 @@ impl Inbox {
             self.edit_draft(&EditDraft, window, cx);
             return;
         }
-        if !marking {
-            self.uncover_reader(window, cx);
+        let open = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.open_reader(window, cx);
+            this.mark_shown_read(window, cx);
+        };
+        match marking {
+            true => open(self, window, cx),
+            false => self.uncover_reader(window, cx, open),
         }
-        self.open_reader(window, cx);
-        self.mark_shown_read(window, cx);
     }
 
     /// Opens the list row after the selected one, or with `next` false the one before it, leaving
@@ -3633,14 +3676,17 @@ impl Inbox {
         let Some(id) = self.selected_draft(cx).map(|(draft, _)| draft.id) else {
             return;
         };
-        if !self.leave_compose(window, cx) {
+        if self.open_drafts.get(id).is_some() {
+            self.show_draft(id, window, cx);
             return;
         }
-        let latest = self.mail.read(cx).store().draft(id).ok().flatten();
-        match latest.filter(|draft| !draft.sending) {
-            Some(draft) => self.open_compose(draft, window, cx),
-            None => self.refresh(window, cx),
-        }
+        self.leave_compose(window, cx, move |this, window, cx| {
+            let latest = this.mail.read(cx).store().draft(id).ok().flatten();
+            match latest.filter(|draft| !draft.sending) {
+                Some(draft) => this.open_compose(draft, window, cx),
+                None => this.refresh(window, cx),
+            }
+        });
     }
 
     /// Takes the selected scheduled message back from being sent and opens it to edit.
@@ -3734,7 +3780,6 @@ impl Inbox {
     ) {
         let written = |compose: &Entity<Compose>| compose.read(cx).draft_id() == draft;
         if self.compose.as_ref().is_some_and(written) {
-            self.compose_events.clear();
             self.close_compose(cx);
             self.list.update(cx, |list, cx| list.focus(window, cx));
         }
@@ -3825,9 +3870,10 @@ impl Inbox {
         sends.or(accounts.first()).map(|state| state.account.id)
     }
 
-    /// Opens a new message in the panel over the window, but not over the first launch. The message in
-    /// the reader stays; Settings, the account page, the tab editor and a message already being written
-    /// are left for it. That account's new message nobody has written in yet stays.
+    /// Opens a new message in the panel over the window, beside those already open there, but not over
+    /// the first launch. The message in the reader stays; Settings, the account page, the tab editor and
+    /// an answer being written are left for it. That account's new message nobody has written in yet is
+    /// gone to instead, and another account's makes way: there is never more than one.
     pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
             return;
@@ -3837,26 +3883,43 @@ impl Inbox {
         };
         self.leave_settings(cx);
         if let Some(open) = &self.compose
-            && open.read(cx).is_untouched_new(account, cx)
+            && open.read(cx).is_untouched_new(account)
         {
             open.update(cx, |open, cx| open.edit_recipients(window, cx));
             cx.notify();
             return;
         }
-        if !self.leave_compose(window, cx) {
-            return;
-        }
-        let draft = self.mail.update(cx, |mail, _| {
-            let state = mail.accounts().iter().find(|state| state.account.id == account)?;
-            let draft = mail_mime::Draft {
-                rich: !mail.settings().compose_plain,
-                ..mail_mime::Draft::new(&state.account.identities.default_identity())
-            };
-            Some(compose::local_draft(mail.new_draft_id(), account, None, draft))
+        self.leave_compose(window, cx, move |this, window, cx| {
+            this.open_blank(account, window, cx);
         });
-        if let Some(draft) = draft {
+    }
+
+    /// Opens the new message of `account` nobody has written in yet, or another.
+    fn open_blank(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let blank = self.open_drafts.all().iter().find(|draft| draft.blank);
+        let id = match blank.map(|draft| (draft.id, draft.account)) {
+            Some((id, own)) if own == account => id,
+            other => {
+                if let Some((id, _)) = other {
+                    self.open_drafts.remove(id);
+                }
+                self.mail.update(cx, |mail, _| mail.new_draft_id())
+            }
+        };
+        if let Some(draft) = self.blank_draft(id, account, cx) {
             self.open_compose(draft, window, cx);
         }
+    }
+
+    /// A new message of `account` with nothing in it.
+    fn blank_draft(&self, id: u64, account: AccountId, cx: &App) -> Option<LocalDraft> {
+        let mail = self.mail.read(cx);
+        let state = mail.accounts().iter().find(|state| state.account.id == account)?;
+        let draft = mail_mime::Draft {
+            rich: !mail.settings().compose_plain,
+            ..mail_mime::Draft::new(&state.account.identities.default_identity())
+        };
+        Some(compose::local_draft(id, account, None, draft))
     }
 
     /// Opens the draft answering the message in the reader that way, the one being written or a
@@ -3868,9 +3931,20 @@ impl Inbox {
         let Some(account) = self.writes_from(Some(key.account), cx) else {
             return;
         };
-        if !self.leave_compose(window, cx) {
-            return;
-        }
+        self.leave_compose(window, cx, move |this, window, cx| {
+            this.open_answer(account, message, answer, window, cx);
+        });
+    }
+
+    /// [`Self::answer`] to `message`, from `account`.
+    fn open_answer(
+        &mut self,
+        account: AccountId,
+        message: MessageId,
+        answer: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mail = self.mail.read(cx);
         if let Some(draft) = mail.draft_for(account, Some((message, answer))) {
             self.open_compose(draft, window, cx);
@@ -3929,9 +4003,20 @@ impl Inbox {
             self.edit_handed_over(draft.id, window, cx);
             return;
         }
-        if !self.leave_compose(window, cx) {
-            return;
-        }
+        self.leave_compose(window, cx, move |this, window, cx| {
+            this.open_saved(key, message, copy, window, cx);
+        });
+    }
+
+    /// [`Self::edit_draft`] on `message`, the save at `key` of `copy`.
+    fn open_saved(
+        &mut self,
+        key: MailKey,
+        message: MessageId,
+        copy: InDrafts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mail = self.mail.read(cx);
         // Closing the pane may have just kept newer typing in this very draft.
         let copy = match mail.in_drafts(key).unwrap_or(copy) {
@@ -4043,46 +4128,107 @@ impl Inbox {
             || self.one_pane && !self.reading
     }
 
-    /// Closes an answer that hides the message shown, keeping its draft. A new message stays, in
-    /// its panel.
-    fn uncover_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes an answer that hides the message shown, keeping its draft, then does `then`. A new
+    /// message stays, in its panel.
+    fn uncover_reader(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.leave_large(window, cx);
-        if self.answer_open(cx).is_some() && self.reader_hidden(cx) && self.leave_compose(window, cx) {
-            self.compose_events.clear();
-            self.list.update(cx, |list, cx| list.focus(window, cx));
-            cx.notify();
-        }
-    }
-
-    /// Closes the compose pane for something else to take its place. A draft that can't be saved
-    /// stays open and asks first: then this is false.
-    fn leave_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(open) = &self.compose
-            && !open.update(cx, |open, cx| open.kept_or_asks(window, cx))
-        {
-            return false;
-        }
-        self.close_compose(cx);
-        true
-    }
-
-    /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
-    /// the pane, so the draft read from the store next is the latest.
-    fn close_compose(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = self.compose.take() {
-            open.update(cx, super::compose::Compose::close);
-        }
-    }
-
-    fn open_compose(&mut self, draft: engine::LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.leave_compose(window, cx) {
+        if self.answer_open(cx).is_none() || !self.reader_hidden(cx) {
+            then(self, window, cx);
             return;
         }
-        self.leave_tab_editor(cx);
+        self.leave_compose(window, cx, |this, window, cx| {
+            this.list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+            then(this, window, cx);
+        });
+    }
+
+    /// Drops the editor of the draft in front, then does `then`, which puts something else in its place:
+    /// a new message stays open in the strip, an answer in Drafts alone. Typing not in the store yet is
+    /// kept there first, off the UI thread, with the editor open meanwhile; what is asked for last is what
+    /// happens then. A draft that can't be saved stays and asks instead.
+    fn leave_compose(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.leaving = None;
+        let Some(open) = self.compose.clone() else {
+            then(self, window, cx);
+            return;
+        };
+        if open.read(cx).is_unkept() {
+            let keeping = open.update(cx, Compose::keep);
+            self.leaving = Some(cx.spawn_in(window, async move |this, cx| {
+                let kept = keeping.await;
+                this.update_in(cx, |this, window, cx| match kept {
+                    Ok(()) => this.leave_compose(window, cx, then),
+                    Err(_) => open.update(cx, |open, cx| open.ask_unsaved(window, cx)),
+                })
+                .ok();
+            }));
+            return;
+        }
+        let writing = open.focus_handle(cx).contains_focused(window, cx);
+        self.close_compose(cx);
+        if writing {
+            self.focus_beside(window, cx);
+        }
+        then(self, window, cx);
+    }
+
+    /// Keeps the draft in front, typing of the last few seconds included, and drops its editor, so the
+    /// draft read from the store next is the latest.
+    fn close_compose(&mut self, cx: &mut Context<Self>) {
+        self.note_front(cx);
+        self.compose_events.clear();
+        if let Some(open) = self.compose.take() {
+            open.update(cx, Compose::put_away);
+        }
+    }
+
+    /// Has the strip know the draft in front as it stands.
+    fn note_front(&mut self, cx: &App) {
+        if let Some(open) = &self.compose {
+            self.open_drafts.note(&open.read(cx).as_open(cx));
+        }
+    }
+
+    /// Opens `draft` in front of the others: a new message in the panel, at the tab it has if it is
+    /// open already.
+    fn open_compose(&mut self, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_compose_in(draft, false, window, cx);
+    }
+
+    /// [`Self::open_compose`], with the panel `large` where a draft in Large was before.
+    fn open_compose_in(
+        &mut self,
+        draft: LocalDraft,
+        large: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_compose(window, cx, move |this, window, cx| {
+            this.place_compose(draft, large, window, cx);
+        });
+    }
+
+    fn place_compose(&mut self, draft: LocalDraft, large: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if draft.answers.is_some() {
+            self.leave_tab_editor(cx);
+        }
+        self.sinking = None;
         let mail = self.mail.clone();
         let compose = cx.new(|cx| Compose::new(mail, draft, window, cx));
         self.compose_events = vec![
             cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
+                this.end_compose(false, window, cx);
                 this.on_sent(*sent, window, cx);
             }),
             cx.subscribe_in(&compose, window, |this, _, _: &Discarded, window, cx| {
@@ -4092,18 +4238,214 @@ impl Inbox {
                 this.show_settings_at(Area::Encryption, window, cx);
             }),
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
-                this.compose = None;
-                this.compose_events.clear();
-                if this.one_pane && this.reading && this.shows_mail() {
-                    this.reader.focus_handle(cx).focus(window, cx);
-                } else {
-                    this.focus_main(window, cx);
-                }
-                cx.notify();
+                this.end_compose(true, window, cx);
             }),
+            cx.subscribe_in(&compose, window, Self::on_strip_event),
         ];
+        let open = compose.read(cx);
+        if open.floats() {
+            let open = open.as_open(cx);
+            if let Some(was) = self.open_drafts.bring(open) {
+                compose.update(cx, |compose, cx| compose.resume(&was, large, window, cx));
+            }
+            self.panel_rises = self.panel_place.is_none() && !window.last_input_was_keyboard();
+        }
         self.compose = Some(compose);
         cx.notify();
+    }
+
+    /// The draft in front was sent, closed or discarded: its tab goes. With `to_neighbour` the draft
+    /// beside it comes to the front, else the others fold away: the keys that sent one never act on
+    /// another.
+    fn end_compose(&mut self, to_neighbour: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = None;
+        let Some(open) = self.compose.take() else {
+            return;
+        };
+        self.compose_events.clear();
+        let open = open.read(cx);
+        let (id, large) = (open.draft_id(), open.is_large());
+        if open.floats()
+            && let Some(beside) = self.open_drafts.remove(id)
+            && to_neighbour
+        {
+            self.reopen_draft(beside, large, window, cx);
+            return;
+        }
+        if self.one_pane && self.reading && self.shows_mail() {
+            self.reader.focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus_main(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_strip_event(
+        &mut self,
+        _: &Entity<Compose>,
+        event: &StripEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match *event {
+            StripEvent::Fold => self.fold_drafts(window, cx),
+            StripEvent::Show(id) => self.show_draft(id, window, cx),
+            StripEvent::Step { forward } => {
+                let front = self.panel(cx).map(|open| open.read(cx).draft_id());
+                if let Some(next) = front.and_then(|front| self.open_drafts.beside(front, forward)) {
+                    self.show_draft(next, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Whether the strip of the drafts folded away is on screen: none of them is in the panel, and no
+    /// page stands in place of the mail.
+    pub(crate) fn folded(&self, cx: &App) -> bool {
+        self.no_page_open() && !self.open_drafts.all().is_empty() && self.panel(cx).is_none()
+    }
+
+    /// Folds the panel away: its draft is kept, and stays open with the others in the strip.
+    fn fold_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel(cx).cloned() else {
+            return;
+        };
+        let by_pointer = !window.last_input_was_keyboard();
+        self.leave_compose(window, cx, move |this, _, cx| this.sink(panel, by_pointer, cx));
+    }
+
+    /// Has the folded `panel` go down out of view, if it was folded `by_pointer`.
+    fn sink(&mut self, panel: Entity<Compose>, by_pointer: bool, cx: &mut Context<Self>) {
+        if let Some(place) = self.panel_place
+            && by_pointer
+            && !cx.reduce_motion()
+        {
+            let (_, lasts) = theme::compose_panel_rise();
+            self.sinking = Some(Sinking {
+                panel,
+                place,
+                _gone: cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(lasts).await;
+                    this.update(cx, |this, cx| {
+                        this.sinking = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Goes to draft `id` of the strip, which is read off the UI thread while the one in front stays.
+    pub(crate) fn show_draft(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = None;
+        if let Some(open) = self.panel(cx).filter(|open| open.read(cx).draft_id() == id) {
+            open.clone()
+                .update(cx, |open, cx| open.focus_where_left(window, cx));
+            return;
+        }
+        let Some(open) = self.open_drafts.get(id) else {
+            return;
+        };
+        let large = self.large(cx);
+        if open.blank {
+            self.leave_compose(window, cx, move |this, window, cx| {
+                this.reopen_draft(id, large, window, cx);
+            });
+            return;
+        }
+        let reading = self.mail.read(cx).on_own_store(cx, move |store| store.draft(id));
+        self.leaving = Some(cx.spawn_in(window, async move |this, cx| {
+            let draft = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                this.leave_compose(window, cx, move |this, window, cx| {
+                    this.bring_back(id, large, draft, window, cx);
+                });
+            })
+            .ok();
+        }));
+    }
+
+    /// Opens draft `id` of the strip as the store has it.
+    fn reopen_draft(&mut self, id: u64, large: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open_drafts.get(id) else {
+            return;
+        };
+        let draft = match open.blank {
+            true => Ok(self.blank_draft(id, open.account, cx)),
+            false => self.mail.read(cx).store().draft(id).map_err(said),
+        };
+        self.bring_back(id, large, draft, window, cx);
+    }
+
+    /// Opens draft `id` of the strip as it was read. One that isn't there any more leaves the strip.
+    fn bring_back(
+        &mut self,
+        id: u64,
+        large: bool,
+        draft: Result<Option<LocalDraft>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still_open = self.open_drafts.get(id).is_some();
+        match draft.map(|draft| draft.filter(|draft| still_open && !draft.sending)) {
+            Ok(Some(draft)) => return self.open_compose_in(draft, large, window, cx),
+            Ok(None) => {
+                self.open_drafts.remove(id);
+            }
+            Err(error) => window.push_notification(text!("error.did_not_work", error = error), cx),
+        }
+        self.focus_beside(window, cx);
+        cx.notify();
+    }
+
+    /// Takes the drafts sent, discarded or deleted elsewhere out of the strip. The one in front goes
+    /// too, unless there is typing in it to keep.
+    fn drop_gone_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.panel(cx).map(|open| {
+            let open = open.read(cx);
+            (open.draft_id(), open.is_kept())
+        });
+        let mail = self.mail.read(cx);
+        let gone = |id| matches!(mail.store().draft_state(id), Ok(None | Some((true, _))));
+        let lost = |account| !mail.accounts().iter().any(|state| state.account.id == account);
+        self.open_drafts.retain(|draft| {
+            let stays = match draft.blank {
+                true => !lost(draft.account),
+                false => !gone(draft.id),
+            };
+            stays || front.is_some_and(|(id, _)| id == draft.id)
+        });
+        let Some(id) = front.and_then(|(id, kept)| (kept && gone(id)).then_some(id)) else {
+            return;
+        };
+        // Sent or discarded here, it is about to say so itself.
+        cx.defer_in(window, move |this, window, cx| {
+            let Some(open) = this.panel(cx).filter(|open| open.read(cx).draft_id() == id) else {
+                return;
+            };
+            let writing = open.focus_handle(cx).contains_focused(window, cx);
+            let focused = window.focused(cx);
+            this.end_compose(false, window, cx);
+            if let Some(focused) = focused.filter(|_| !writing) {
+                focused.focus(window, cx);
+            }
+        });
+    }
+
+    /// Puts the focus back where it was before the panel had it: in the reader, or else in the list.
+    fn focus_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reads = self.shows_mail()
+            && self.read_last
+            && !self.reader_hidden(cx)
+            && !self.shows_draft(cx)
+            && self.reader.read(cx).shown().is_some();
+        if reads || self.shows_mail() && self.one_pane && self.reading {
+            self.reader.focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus_main(window, cx);
+        }
     }
 
     /// The pane an answer is written in. It keeps its original in view above it, so the pane leaves
@@ -4136,14 +4478,17 @@ impl Inbox {
             )
     }
 
-    /// Puts the focus in the pane after the one that has it: the list, the reader and the message
-    /// being written, as far as they are on screen.
+    /// Puts the focus in the pane after the one that has it: the list, the reader, the message
+    /// being written and the strip of the drafts folded away, as far as they are on screen.
     fn focus_next_pane(&mut self, _: &FocusNextPane, window: &mut Window, cx: &mut Context<Self>) {
         if self.large(cx) {
             return;
         }
         let reader = self.reader.focus_handle(cx);
-        let writing = self.compose.as_ref().map(|open| open.focus_handle(cx));
+        let writing = self
+            .compose
+            .as_ref()
+            .filter(|open| self.shows_mail() || open.read(cx).floats());
         let shown = [
             !self.shows_mail() || !self.one_pane || !self.reading && !self.covered(cx),
             self.shows_mail()
@@ -4151,19 +4496,29 @@ impl Inbox {
                 && !self.shows_draft(cx)
                 && self.reader.read(cx).shown().is_some(),
             writing.is_some(),
+            self.folded(cx),
         ];
-        let at = match writing.is_some_and(|writing| writing.contains_focused(window, cx)) {
-            true => 2,
-            false => usize::from(reader.contains_focused(window, cx)),
-        };
+        let panes = [
+            Some(reader.clone()),
+            writing.map(|open| open.focus_handle(cx)),
+            Some(self.folded_focus.clone()),
+        ];
+        let at = panes
+            .iter()
+            .position(|pane| {
+                pane.as_ref()
+                    .is_some_and(|pane| pane.contains_focused(window, cx))
+            })
+            .map_or(0, |beside_list| beside_list + 1);
         let next = (1..shown.len())
             .map(|step| (at + step) % shown.len())
             .find(|&pane| shown[pane]);
-        match (next, &self.compose) {
+        match (next, writing) {
             (Some(0), _) => self.focus_main(window, cx),
             (Some(1), _) => reader.focus(window, cx),
-            (Some(_), Some(open)) => open.update(cx, |open, cx| open.focus_where_left(window, cx)),
-            _ => {}
+            (Some(2), Some(open)) => open.update(cx, |open, cx| open.focus_where_left(window, cx)),
+            (Some(_), _) => self.first_folded.focus(window, cx),
+            (None, _) => {}
         }
     }
 
@@ -5054,14 +5409,12 @@ impl Inbox {
         let searching = self.list.read(cx).delegate().searching();
         let rows = self.list.read(cx).delegate().len();
         let width = theme::message_list_width(self.list_width(cx));
-        let tabs = self.render_tabs(
-            match one_pane {
-                true => window.viewport_size().width - theme::rail_width(),
-                false => width.to_pixels(window.rem_size()),
-            },
-            window,
-            cx,
-        );
+        let across = match one_pane {
+            true => beside_rail(window),
+            false => width.to_pixels(window.rem_size()),
+        };
+        let tabs = self.render_tabs(across, window, cx);
+        let folded = self.render_folded(across, window, cx);
         let header = self.render_list_header(one_pane, window, cx).into_any_element();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
@@ -5088,7 +5441,9 @@ impl Inbox {
             .tab_editor()
             .and_then(|editor| editor.read(cx).render_preview(cx))
         {
-            return column.child(preview);
+            return column
+                .child(div().flex_1().min_h_0().child(preview))
+                .children(folded);
         }
         column
             .child(header)
@@ -5144,6 +5499,7 @@ impl Inbox {
                         ),
                     }),
             )
+            .children(folded)
     }
 
     /// A folder that holds no mail, over the whole sheet. The list isn't drawn, so its focus is
@@ -6184,6 +6540,17 @@ impl Render for Inbox {
             self.dragged_in = None;
             self.carried = CarriedOver::default();
         }
+        let toasts = theme::toast_bottom(self.folded(cx), window);
+        if cx.theme().notification.margins.bottom != toasts {
+            gpui_kit::component::Theme::global_mut(cx)
+                .notification
+                .margins
+                .bottom = toasts;
+        }
+        if let Some(panel) = self.panel(cx).cloned() {
+            let tabs = self.open_drafts.all().to_vec();
+            panel.update(cx, |panel, _| panel.show_tabs(tabs));
+        }
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         let onboarding = self.onboarding.clone().filter(|_| self.shows_mail());
@@ -6467,26 +6834,38 @@ impl Render for Inbox {
                                 (Some(page), _) => content.child(sheet.child(page.clone())),
                                 (None, Some(settings)) => content.child(sheet.child(settings.clone())),
                                 (None, None) if let Some(quiet) = quiet_folder => {
-                                    content.child(sheet.child(self.render_quiet_folder(quiet, one_pane, cx)))
+                                    let sheet = sheet.child(self.render_quiet_folder(quiet, one_pane, cx));
+                                    content.child(self.over_folded(sheet, window, cx))
                                 }
                                 (None, None) => content
                                     .when(!one_pane || !work_open, |content| {
                                         content.child(self.render_list_column(one_pane, window, cx))
                                     })
                                     .when(!one_pane || work_open, |content| {
-                                        content.child(
-                                            sheet
-                                                .when(!one_pane, |sheet| sheet.ml(theme::list_gutter()))
-                                                .child(self.render_work(window, cx))
-                                                .children(focus_edge),
-                                        )
+                                        let sheet = sheet
+                                            .when(!one_pane, |sheet| sheet.ml(theme::list_gutter()))
+                                            .child(self.render_work(window, cx))
+                                            .children(focus_edge);
+                                        content.child(match one_pane {
+                                            true => self.over_folded(sheet, window, cx),
+                                            false => sheet.into_any_element(),
+                                        })
                                     }),
                             }),
                     ),
             )
-            .map(|shell| match &panel {
-                Some((panel, place)) => compose_panel::over(shell, panel, *place, cx),
-                None => shell,
+            .map(|shell| match (&panel, &self.sinking) {
+                (Some((panel, place)), _) => {
+                    let motion = match self.panel_rises {
+                        true => Motion::Rises,
+                        false => Motion::Still,
+                    };
+                    compose_panel::over(shell, panel, *place, motion, cx)
+                }
+                (None, Some(sinking)) => {
+                    compose_panel::over(shell, &sinking.panel, sinking.place, Motion::Sinks, cx)
+                }
+                (None, None) => shell,
             })
             .children(drop_edge)
             .into_any_element()
@@ -6503,7 +6882,30 @@ impl TakesFiles for Inbox {
     }
 }
 
+/// How wide the window is beside the icon rail.
+fn beside_rail(window: &Window) -> Pixels {
+    window.viewport_size().width - theme::rail_width()
+}
+
 impl Inbox {
+    /// `sheet` where no list is beside it, which ends above the drafts folded away as the list does.
+    fn over_folded(
+        &self,
+        sheet: impl IntoElement + gpui_kit::Styled,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.render_folded(beside_rail(window), window, cx) {
+            Some(folded) => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(sheet.min_h_0())
+                .child(folded)
+                .into_any_element(),
+            None => sheet.into_any_element(),
+        }
+    }
+
     /// What the sheet shows beside the list: the tab editor, an answer being written, an agent's send
     /// to approve, a draft scheduled or kept only here, the marked rows or the reader.
     fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7787,7 +8189,7 @@ pub(crate) mod tests {
                     settings.update(cx, |_, cx| cx.emit(SettingsEvent::ReadAgentSend));
                 }
             },
-            |inbox, window, cx| inbox.uncover_reader(window, cx),
+            |inbox, window, cx| inbox.uncover_reader(window, cx, |_, _, _| {}),
         ];
         // The last two leave a new message in its panel, and close an answer, which has the sheet.
         for (answers, asks) in [
@@ -11767,12 +12169,21 @@ pub(crate) mod tests {
                 assert_eq!(left, 0);
             }),
             ("discard a draft", |demo, cx| {
+                let in_front = |cx: &mut TestAppContext| {
+                    cx.update(|cx| {
+                        let inbox = demo.inbox.read(cx);
+                        inbox.compose().map(|open| open.read(cx).draft_id())
+                    })
+                };
+                let taken_back = in_front(cx);
                 demo.run(cx, &|inbox, window, cx| {
                     inbox.new_message(&NewMessage, window, cx);
                 });
+                assert_ne!(in_front(cx), taken_back);
                 click(demo, cx, "compose-discard");
                 demo.press(cx, "enter");
-                assert!(cx.update(|cx| demo.inbox.read(cx).compose().is_none()));
+                assert!(taken_back.is_some());
+                assert_eq!(in_front(cx), taken_back, "its neighbour in the strip");
             }),
             ("unsubscribe by email", |demo, cx| {
                 let how = mail_mime::Unsubscribe::Mail {
