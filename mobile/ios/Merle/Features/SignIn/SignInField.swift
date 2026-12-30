@@ -10,10 +10,13 @@ struct SignInField: View {
     var isSecret = false
     @State private var isShown = false
     @FocusState private var isFocused: Bool
+    @Namespace private var pair
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if showsLabel { Text(label).font(.subheadline.weight(.medium)).accessibilityHidden(true) }
+            if showsLabel {
+                Text(label).font(.subheadline.weight(.medium)).accessibilityLabeledPair(role: .label, id: "field", in: pair)
+            }
             HStack(spacing: 0) {
                 Group {
                     if isSecret, !isShown {
@@ -26,6 +29,8 @@ struct SignInField: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .frame(minHeight: 48)
+                .accessibilityLabel(Text(label))
+                .accessibilityLabeledPair(role: .content, id: "field", in: pair)
                 .accessibilityHint(failure ?? "")
                 if isSecret {
                     Button(isShown ? "Hide password" : "Show password", image: isShown ? .eyeOff : .eye) {

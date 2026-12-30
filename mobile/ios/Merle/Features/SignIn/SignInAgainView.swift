@@ -13,13 +13,17 @@ struct SignInAgainView: View {
         BottomSheet(title: "Sign in again") {
             Text(email).font(.subheadline).foregroundStyle(Color.mute)
             AppPasswordField(text: $password, failure: failure, submit: enter).padding(.top, 16)
-            MainButton("Sign in", busy: isBusy ? "Signing in" : nil, action: enter).disabled(password.isEmpty).padding(.top, 16)
+            MainButton("Sign in", busy: isBusy ? "Signing in" : nil, action: enter).padding(.top, 16)
         }
         .interactiveDismissDisabled(isBusy)
     }
 
     private func enter() {
-        guard !isBusy, !password.isEmpty else { return }
+        guard !isBusy else { return }
+        guard !password.isEmpty else {
+            failure = String(localized: "Enter the app password.")
+            return
+        }
         isBusy = true
         failure = nil
         Task {

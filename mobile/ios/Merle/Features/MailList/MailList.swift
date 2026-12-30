@@ -4,9 +4,10 @@ import Observation
 /// A mailbox as the list shows it: its lines from top to bottom, and the rows near the ones on screen.
 @MainActor @Observable
 final class MailList {
-    /// How many rows are asked for at once, and how far from the row on screen they are kept.
+    /// How many rows are asked for at once, and how far from the row on screen they are kept: 200 at most, which is
+    /// also the most a store answers at once.
     nonisolated static let page = 50
-    nonisolated static let kept = 150
+    nonisolated static let kept = 100
 
     let mail: Mail
     let account: MailAccount

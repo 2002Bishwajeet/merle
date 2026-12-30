@@ -10,6 +10,7 @@ struct StepMark: View {
                 Capsule().fill(mark <= step ? Color.cta : .line).frame(width: 24, height: 4)
             }
         }
+        .frame(height: 44)
         .accessibilityElement()
         .accessibilityLabel("Step \(step) of \(Self.count)")
     }

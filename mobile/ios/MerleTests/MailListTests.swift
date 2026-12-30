@@ -49,6 +49,9 @@ struct MailListTests {
         for position in stride(from: 0, to: 1_000, by: MailList.page) { await list.show(position) }
         #expect(list.rows[first.id] == nil)
         #expect(list.rows.count <= 2 * MailList.kept)
+        let held = Set(list.rows.keys)
+        await list.refresh()
+        #expect(Set(list.rows.keys) == held)
     }
 
     @Test func onlyTheRowsOnScreenAreBuilt() async throws {
@@ -140,10 +143,24 @@ struct MailListTests {
 
     @Test func anEmailWithoutItsTextStaysUnread() async throws {
         let list = try await list()
-        let reader = try await reader(list, from: "Jonas")
+        let (thread, folder) = (try await thread(list, from: "Jonas").id, try #require(list.folder))
+        let message = try #require(try await list.mail.conversation(thread, in: folder).messages.last)
+        try await list.mail.mark(message, read: false)
+        let reader = Reader(thread: thread, folder: folder, mail: list.mail)
+        await reader.load()
         #expect(reader.newest?.body == .notDownloaded)
         #expect(reader.fetching.isEmpty)
-        #expect(reader.conversation?.messages.last?.unread == list.rows[reader.thread]?.unread)
+        #expect(try await list.mail.conversation(thread, in: folder).messages.last?.unread == true)
+    }
+
+    @Test func anEmailWhoseTextComesAfterTheReaderLeftStaysUnread() async throws {
+        let list = try await list()
+        let reader = Reader(thread: try await thread(list, from: "Inès").id, folder: try #require(list.folder), mail: list.mail)
+        reader.isShown = false
+        await reader.load()
+        #expect(reader.newest != nil)
+        await list.refresh()
+        #expect(list.rows[reader.thread]?.unread == true)
     }
 
     @Test func markingUnreadLeavesTheConversationUnreadInItsFolder() async throws {

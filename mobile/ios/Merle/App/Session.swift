@@ -110,6 +110,7 @@ final class Session {
         case .inStep:
             link = .inStep
             readAgain()
+        case .problem(let words): list?.toast = Toast(text: words)
         case .waiting(let reason): link = .waiting(reason)
         case .ended(let reason, let signIn): link = signIn ? .refused(reason) : .ended(reason)
         }

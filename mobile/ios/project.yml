@@ -11,6 +11,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: true
+    DEVELOPMENT_TEAM: N899Y9TW48
 targets:
   Merle:
     type: application
@@ -39,11 +40,18 @@ targets:
     sources: [MerleTests]
     dependencies:
       - target: Merle
+  MerleUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [MerleUITests]
+    dependencies:
+      - target: Merle
 schemes:
   Merle:
     build:
       targets:
         Merle: all
         MerleTests: [test]
+        MerleUITests: [test]
     test:
-      targets: [MerleTests]
+      targets: [MerleTests, MerleUITests]

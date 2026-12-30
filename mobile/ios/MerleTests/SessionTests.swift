@@ -50,6 +50,13 @@ struct SessionTests {
         #expect(session.link == .gettingMail(stored: 200, total: 5_040))
         session.hear(.inbox(stored: 5_040, total: 5_040))
         #expect(session.link == .inStep)
+        session.hear(.problem(words: "put back"))
+        #expect(session.link == .inStep)
+        guard case .signedIn(let list) = session.phase else {
+            Issue.record("\(session.phase)")
+            return
+        }
+        #expect(list.toast?.text == "put back")
         session.hear(.waiting(reason: "no network"))
         #expect(session.link == .waiting("no network"))
         session.hear(.ended(reason: "refused", signIn: true))

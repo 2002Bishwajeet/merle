@@ -12,11 +12,14 @@ struct SyncNotice: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(reason).font(.subheadline)
                     if case .refused = link {
-                        Button("Sign in again", action: signInAgain)
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Color.cta)
-                            .frame(minHeight: 44)
-                            .buttonStyle(.borderless)
+                        Button(action: signInAgain) {
+                            Text("Sign in again")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Color.cta)
+                                .frame(minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
             }

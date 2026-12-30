@@ -21,7 +21,7 @@ struct MailListToolbar: ToolbarContent {
                     Icon(.search, size: 20)
                     Text("Search mail")
                 }
-                .foregroundStyle(Color.mute)
+                .foregroundStyle(Color.ink)
                 .padding(.horizontal, 8)
             }
         }

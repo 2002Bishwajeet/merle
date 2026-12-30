@@ -11,6 +11,8 @@ final class Reader {
     /// Those whose text is on its way.
     private(set) var fetching: Set<UInt64> = []
     private(set) var showsAll = false
+    /// Whether it is on screen: a text that arrives after it left hasn't been read.
+    var isShown = true
     private(set) var failure: String?
     private let mail: Mail
 
@@ -69,7 +71,7 @@ final class Reader {
     private func show(_ message: MessageSummary) async throws {
         let shown = try await mail.open(message.id)
         opened[message.id] = shown
-        if message.unread, shown.body != .notDownloaded { try await mail.mark(message, read: true) }
+        if message.unread, isShown, shown.body != .notDownloaded { try await mail.mark(message, read: true) }
     }
 
     private func fetch(_ message: MessageSummary) async throws {

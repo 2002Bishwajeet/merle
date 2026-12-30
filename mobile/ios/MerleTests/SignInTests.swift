@@ -89,6 +89,41 @@ struct SignInTests {
         #expect(try await mail.accounts().isEmpty)
     }
 
+    @Test func withoutANetworkThePasswordPageSaysSoAndStays() async throws {
+        let signIn = SignIn(
+            mail: try .forTests(),
+            find: { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) },
+            enter: { _, _, _ in throw MailError.Offline(message: "offline") }
+        ) { Issue.record("signed in") }
+        signIn.path = [.address]
+        signIn.typed = "bea@example.org"
+        await signIn.lookUp()
+        signIn.password = "secret"
+        await signIn.signIn()
+        #expect(signIn.path == [.address, .password])
+        #expect(signIn.words(for: nil) == "offline")
+        #expect(signIn.password == "secret")
+    }
+
+    @Test func signedInItOnlyWaitsForTheMailAndForgetsThePassword() async throws {
+        var entered: [String] = []
+        var isSignedIn = false
+        let signIn = SignIn(
+            mail: try .forTests(),
+            find: { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) },
+            enter: { email, password, servers in entered = [email, password, servers.imapHost] }
+        ) { isSignedIn = true }
+        signIn.path = [.address]
+        signIn.typed = "bea@example.org"
+        await signIn.lookUp()
+        signIn.password = "secret"
+        await signIn.signIn()
+        #expect(entered == ["bea@example.org", "secret", "127.0.0.1"])
+        #expect(isSignedIn)
+        #expect(signIn.path == [.getting])
+        #expect(signIn.password.isEmpty)
+    }
+
     @Test func aPasswordIsNotKeptForAnotherAddress() async throws {
         let signIn = try signIn { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) }
         await signIn.lookUp()

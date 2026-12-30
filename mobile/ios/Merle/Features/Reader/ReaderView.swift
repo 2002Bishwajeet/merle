@@ -33,6 +33,7 @@ struct ReaderView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         .toolbar { ReaderToolbar(reader: reader, list: list) }
+        .onDisappear { reader.isShown = false }
         .task {
             await reader.load()
             await list.refresh()

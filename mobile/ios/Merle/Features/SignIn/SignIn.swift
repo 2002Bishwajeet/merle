@@ -23,8 +23,8 @@ final class SignIn {
     private(set) var isBusy = false
     private(set) var failure: Failure?
 
-    private let mail: Mail
     private let find: @Sendable (String) async throws -> FoundServers?
+    private let enter: (_ email: String, _ password: String, Servers) async throws -> Void
     private let signedIn: () async throws -> Void
 
     init(
@@ -32,10 +32,11 @@ final class SignIn {
         find: @escaping @Sendable (String) async throws -> FoundServers? = { email in
             try await blocking { try findServers(email: email) }
         },
+        enter: ((_ email: String, _ password: String, Servers) async throws -> Void)? = nil,
         signedIn: @escaping () async throws -> Void
     ) {
-        self.mail = mail
         self.find = find
+        self.enter = enter ?? { _ = try await mail.signIn(email: $0, password: $1, servers: $2) }
         self.signedIn = signedIn
     }
 
@@ -66,8 +67,9 @@ final class SignIn {
         await attempt {
             let servers = try checkForm(email: email, password: password, form: form, found: found?.servers)
             do {
-                _ = try await mail.signIn(email: email, password: password, servers: servers)
+                try await enter(email, password, servers)
             } catch {
+                if case MailError.Offline = error { throw error }
                 if path.last != .servers { path.append(.servers) }
                 throw error
             }

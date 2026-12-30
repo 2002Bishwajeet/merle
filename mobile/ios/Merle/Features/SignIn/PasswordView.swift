@@ -11,24 +11,33 @@ struct PasswordView: View {
             line: signIn.email,
             step: 2
         ) {
-            HStack(spacing: 12) {
-                Icon(.circleCheck, size: 20).foregroundStyle(Color.ok)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Found your servers").fontWeight(.medium)
-                    Group {
-                        Text(verbatim: "\(signIn.form.imapHost), \(signIn.form.imapPort)")
-                        Text(verbatim: "\(signIn.form.smtpHost), \(signIn.form.smtpPort)")
+            AdaptiveStack(alignment: .center) {
+                HStack(spacing: 12) {
+                    Icon(.circleCheck, size: 20).foregroundStyle(Color.ok)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Found your servers").fontWeight(.medium)
+                        Group {
+                            Text(verbatim: "\(signIn.form.imapHost), \(signIn.form.imapPort)")
+                            Text(verbatim: "\(signIn.form.smtpHost), \(signIn.form.smtpPort)")
+                        }
+                        .foregroundStyle(Color.mute)
                     }
-                    .foregroundStyle(Color.mute)
                 }
-                Spacer(minLength: 0)
-                Button("Change", action: signIn.changeServers).fontWeight(.semibold).frame(minWidth: 44, minHeight: 44)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: signIn.changeServers) {
+                    Text("Change")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color.cta)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
             }
             .font(.subheadline)
             .padding(14)
             .background(Color.field, in: .rect(cornerRadius: 12))
             .padding(.top, 16)
             AppPasswordField(text: $signIn.password, failure: signIn.words(for: .password), submit: enter).padding(.top, 16)
+            if let failure = signIn.words(for: nil) { FailureLine(words: failure).padding(.top, 8) }
             Group {
                 if signIn.found?.browser == .google {
                     Text("Google gives you one at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), once 2-Step Verification is on. Merle keeps it in this iPhone's keychain.")
