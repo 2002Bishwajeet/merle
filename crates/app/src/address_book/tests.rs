@@ -286,6 +286,34 @@ async fn contacts_sync_is_turned_on_and_off_in_settings(cx: &mut TestAppContext)
     );
 }
 
+#[gpui_kit::test]
+async fn a_sync_stopped_while_it_runs_reports_no_failure(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let demo = open(cx, |_| ()).await;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let book = format!("http://{}/book/", silent.local_addr().unwrap());
+    let account = demo.mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.clone();
+        let passwords = &mail.profile.passwords;
+        passwords
+            .set(&account.host, &account.username, "correct horse")
+            .unwrap();
+        mail.store_mut()
+            .set_contacts_server(account.id, Some(&book))
+            .unwrap();
+        mail.sync_contacts(cx);
+        account.id
+    });
+    assert!(syncing(&demo, account, cx));
+    demo.mail
+        .update(cx, |mail, cx| mail.stop_contacts_sync(account, cx))
+        .unwrap();
+    drop(silent);
+    wait_for(&demo, cx, |demo, cx| !syncing(demo, account, cx));
+    let failed = cx.update(|cx| demo.mail.read(cx).contacts_sync().failed(account).cloned());
+    assert_eq!(failed, None);
+}
+
 fn syncing(demo: &Demo, account: AccountId, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| demo.mail.read(cx).contacts_sync().running(account))
 }

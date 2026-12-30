@@ -57,7 +57,7 @@ pub fn sync(store: &mut Store, account: AccountId, username: &str, password: &Se
     };
     let dav = Dav::new(&book, username, password)?;
     pull(&dav, store, account)?;
-    push(&dav, store, account)
+    push(&dav, store, account, &book)
 }
 
 fn pull(dav: &Dav, store: &mut Store, account: AccountId) -> Result<(), Error> {
@@ -72,47 +72,64 @@ fn pull(dav: &Dav, store: &mut Store, account: AccountId) -> Result<(), Error> {
     Ok(store.drop_served(account, &gone)?)
 }
 
-fn push(dav: &Dav, store: &mut Store, account: AccountId) -> Result<(), Error> {
+fn push(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<(), Error> {
     let mut refused = false;
     for _ in 0..TRIES {
-        for waiting in store.waiting_cards(account)? {
-            match send(dav, store, &waiting)? {
-                Written::Refused => {
-                    store.card_refused(waiting.id)?;
-                    refused = true;
-                }
-                Written::Done | Written::Missing if waiting.deleted => store.deletion_sent(waiting.id)?,
-                written => {
-                    if written == Written::Done {
-                        store.card_sent(waiting.id, &waiting.card)?;
-                    }
-                    let Some(href) = store.card_href(waiting.id)? else {
-                        continue;
-                    };
-                    let card = dav.cards(std::slice::from_ref(&href))?;
-                    if card.is_empty() {
-                        store.drop_served(account, &[href])?;
-                    } else {
-                        store.keep_served(account, &card)?;
-                    }
-                }
-            }
+        for id in store.waiting_contacts(account)? {
+            // The user may have deleted it, or ended the sync, while those before it were sent.
+            let Some(waiting) = store.waiting_card(account, book, id)? else {
+                continue;
+            };
+            refused |= tell(dav, store, account, &waiting)? == Some(Written::Refused);
         }
     }
     if refused { Err(Error::Refused) } else { Ok(()) }
 }
 
-fn send(dav: &Dav, store: &mut Store, waiting: &WaitingCard) -> Result<Written, Error> {
+/// Tells the server of `waiting` and keeps what it made of it. `None` if it isn't to be sent after all.
+fn tell(
+    dav: &Dav,
+    store: &mut Store,
+    account: AccountId,
+    waiting: &WaitingCard,
+) -> Result<Option<Written>, Error> {
+    let Some(written) = send(dav, store, waiting)? else {
+        return Ok(None);
+    };
+    match written {
+        Written::Refused => store.card_refused(waiting.id)?,
+        Written::Done | Written::Missing if waiting.deleted => store.deletion_sent(waiting.id)?,
+        _ => {
+            if written == Written::Done {
+                store.card_sent(waiting.id, &waiting.card)?;
+            }
+            if let Some(href) = store.card_href(waiting.id)? {
+                let card = dav.cards(std::slice::from_ref(&href))?;
+                if card.is_empty() {
+                    store.drop_served(account, &[href])?;
+                } else {
+                    store.keep_served(account, &card)?;
+                }
+            }
+        }
+    }
+    Ok(Some(written))
+}
+
+fn send(dav: &Dav, store: &mut Store, waiting: &WaitingCard) -> Result<Option<Written>, Error> {
     let etag = waiting.etag.as_deref();
-    match &waiting.href {
+    let written = match &waiting.href {
         Some(href) if waiting.deleted => dav.delete(href, etag),
         Some(href) => dav.put(href, etag, &waiting.card),
         None => {
             let href = dav.new_href(&mail_store::random_name()?)?;
-            store.sending_card(waiting.id, &href, &waiting.card)?;
+            if !store.sending_card(waiting.id, &href, &waiting.card)? {
+                return Ok(None);
+            }
             dav.put(&href, None, &waiting.card)
         }
-    }
+    };
+    written.map(Some)
 }
 
 #[cfg(test)]

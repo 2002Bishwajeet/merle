@@ -7,9 +7,20 @@ use super::*;
 
 const ACCOUNT: AccountId = AccountId(1);
 
+fn key() -> Key {
+    Key::from_bytes([0x5a; 32])
+}
+
+fn contact(name: &str) -> BookContact {
+    BookContact {
+        name: name.to_owned(),
+        ..BookContact::default()
+    }
+}
+
 fn store() -> (TempDir, Store) {
     let dir = TempDir::new().unwrap();
-    let mut store = Store::open_new(&dir.path().join("mail.db"), &Key::from_bytes([0x5a; 32])).unwrap();
+    let mut store = Store::open_new(&dir.path().join("mail.db"), &key()).unwrap();
     let server = SmtpServer {
         host: "mail.example".to_owned(),
         port: 465,
@@ -183,14 +194,54 @@ fn a_server_that_is_gone_leaves_the_contacts_and_what_waits() {
     store
         .set_contacts_server(ACCOUNT, Some(&format!("http://{gone}/book/")))
         .unwrap();
-    let ada = BookContact {
-        name: "Ada".to_owned(),
-        ..BookContact::default()
-    };
-    store.add_to_book(&ada).unwrap();
+    store.add_to_book(&contact("Ada")).unwrap();
     assert_eq!(
         sync(&mut store, ACCOUNT, "me", &password()),
         Err(Error::Unreachable)
     );
-    assert_eq!(store.waiting_cards(ACCOUNT).unwrap().len(), 1);
+    assert_eq!(store.waiting_contacts(ACCOUNT).unwrap().len(), 1);
+}
+
+#[test]
+fn what_the_user_does_during_an_upload_counts_for_the_contacts_still_to_be_sent() {
+    let deletes: fn(&mut Store) = |store| {
+        let bea = store.book("bea").unwrap()[0].id;
+        store.delete_book_contact(bea).unwrap();
+    };
+    let stops: fn(&mut Store) = |store| store.set_contacts_server(ACCOUNT, None).unwrap();
+    let moves: fn(&mut Store) = |store| {
+        store
+            .set_contacts_server(ACCOUNT, Some("https://new.example/book/"))
+            .unwrap();
+        store.add_to_book(&contact("Cy")).unwrap();
+    };
+    for (what, does, left) in [
+        ("deletes a contact", deletes, 1),
+        ("stops the sync", stops, 2),
+        ("syncs with another server", moves, 3),
+    ] {
+        let (dir, mut store) = store();
+        let database = dir.path().join("mail.db");
+        let mut does = Some(does);
+        let server = HttpServer::answering(move |path| {
+            if path == "/book/" {
+                return (207, multistatus(&response("/book/", BOOK)));
+            }
+            if let Some(does) = does.take() {
+                does(&mut Store::open(&database, &key()).unwrap());
+            }
+            (403, Vec::new())
+        });
+        store
+            .set_contacts_server(ACCOUNT, Some(&format!("{}/book/", server.base())))
+            .unwrap();
+        for name in ["Ada", "Bea"] {
+            store.add_to_book(&contact(name)).unwrap();
+        }
+        let synced = sync(&mut store, ACCOUNT, "me", &password());
+        assert_eq!(synced, Err(Error::Refused), "{what}");
+        let sent = server.requested();
+        let sent = sent.iter().filter(|path| path.ends_with(".vcf")).count();
+        assert_eq!((sent, store.book("").unwrap().len()), (1, left), "{what}");
+    }
 }

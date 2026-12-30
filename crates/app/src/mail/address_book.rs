@@ -187,6 +187,8 @@ impl Mail {
             this.update(cx, |mail, cx| {
                 mail.contacts.running.remove(&account);
                 match synced {
+                    // It ended while this one ran, which then says nothing about it.
+                    _ if !mail.syncs_contacts().contains(&account) => mail.contacts_sync_ended(account, cx),
                     Ok(()) => {
                         mail.contacts.failed.remove(&account);
                         mail.contacts.synced_at.insert(account, SystemTime::now());

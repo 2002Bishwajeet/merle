@@ -305,11 +305,13 @@ impl Store {
                     continue;
                 }
                 Some(had) => {
-                    let base = had.served.as_deref().and_then(vcard::read);
-                    if let (Some(base), Some(after)) = (base, vcard::read(&had.card))
+                    if let Some(after) = vcard::read(&had.card)
                         && (had.waiting == UPLOAD || had.found_by_uid)
                     {
-                        let merged = vcard::edited(card, &base, &after);
+                        let merged = match had.served.as_deref().and_then(vcard::read) {
+                            Some(base) => vcard::edited(card, &base, &after),
+                            None => vcard::edited(card, &theirs, &with_the_rest_of(after, &theirs)),
+                        };
                         mine = vcard::read(&merged)
                             .filter(|merged| *merged != theirs)
                             .map(|contact| (merged, contact));
@@ -357,22 +359,34 @@ impl Store {
         Ok(())
     }
 
-    /// What `account`'s server is still to be told, deletions first.
-    pub fn waiting_cards(&self, account: AccountId) -> Result<Vec<WaitingCard>> {
+    /// The contacts `account`'s server is still to be told of, deletions first.
+    pub fn waiting_contacts(&self, account: AccountId) -> Result<Vec<ContactId>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, card, href, etag, waiting FROM address_book
-             WHERE account_id = ?1 AND waiting != 0 ORDER BY waiting DESC, id",
+            "SELECT id FROM address_book WHERE account_id = ?1 AND waiting != 0 ORDER BY waiting DESC, id",
         )?;
-        let rows = stmt.query_map([account.0], |row| {
-            Ok(WaitingCard {
-                id: ContactId(row.get(0)?),
-                card: row.get(1)?,
-                href: row.get(2)?,
-                etag: row.get(3)?,
-                deleted: row.get::<_, u8>(4)? == DELETE,
-            })
-        })?;
+        let rows = stmt.query_map([account.0], |row| row.get(0).map(ContactId))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `id` as it waits now, or `None` if it no longer waits for `account`'s address book at `url`.
+    pub fn waiting_card(&self, account: AccountId, url: &str, id: ContactId) -> Result<Option<WaitingCard>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT b.card, b.href, b.etag, b.waiting FROM address_book b
+                 JOIN contacts_servers s ON s.account_id = b.account_id
+                 WHERE b.id = ?1 AND b.account_id = ?2 AND s.url = ?3 AND b.waiting != 0",
+            )?
+            .query_row(params![id.0, account.0, url], |row| {
+                Ok(WaitingCard {
+                    id,
+                    card: row.get(0)?,
+                    href: row.get(1)?,
+                    etag: row.get(2)?,
+                    deleted: row.get::<_, u8>(3)? == DELETE,
+                })
+            })
+            .optional()?)
     }
 
     /// Where the server has `id`, if it was ever sent.
@@ -386,12 +400,13 @@ impl Store {
     }
 
     /// Notes that `card` is about to be created at `href`, so that a lost answer isn't taken for a new contact.
-    pub fn sending_card(&mut self, id: ContactId, href: &str, card: &str) -> Result<()> {
-        self.conn.execute(
+    /// `false` if it no longer is to be sent.
+    pub fn sending_card(&mut self, id: ContactId, href: &str, card: &str) -> Result<bool> {
+        let noted = self.conn.execute(
             "UPDATE address_book SET href = ?2, served = ?3 WHERE id = ?1 AND account_id IS NOT NULL",
             params![id.0, href, card],
         )?;
-        Ok(())
+        Ok(noted > 0)
     }
 
     /// The server took `card`. What it made of it is still to be read, so its version isn't known yet.
@@ -418,7 +433,7 @@ impl Store {
         let tx = self.write()?;
         let kept = tx
             .query_row(
-                "SELECT coalesce(served, card), etag IS NOT NULL FROM address_book WHERE id = ?1",
+                "SELECT iif(etag IS NULL, card, coalesce(served, card)), etag IS NOT NULL FROM address_book WHERE id = ?1",
                 [id.0],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
             )
@@ -450,7 +465,8 @@ pub(crate) fn end_sync_of_another_login(tx: &Transaction, next: &Account) -> Res
     if ends { end_sync(tx, next.id) } else { Ok(()) }
 }
 
-fn end_sync(tx: &Transaction, account: AccountId) -> Result<()> {
+/// The contacts `account` synced stay, now only here.
+pub(crate) fn end_sync(tx: &Transaction, account: AccountId) -> Result<()> {
     tx.execute("DELETE FROM contacts_servers WHERE account_id = ?1", [account.0])?;
     tx.execute(
         "DELETE FROM address_book WHERE account_id = ?1 AND waiting = 2",
@@ -504,11 +520,32 @@ fn add(tx: &Transaction, card: &str, contact: &BookContact) -> Result<ContactId>
         .query_row([], |row| row.get(0))?;
     let id = blank(tx, account)?;
     fill(tx, id, card, contact)?;
+    if account.is_none() {
+        tx.execute("UPDATE address_book SET served = card WHERE id = ?1", [id.0])?;
+    }
     for email in &contact.emails {
         tx.prepare_cached("DELETE FROM forgotten_contacts WHERE address = ?1")?
             .execute([email.to_lowercase()])?;
     }
     Ok(id)
+}
+
+/// `contact`, and what only `other` has. For two of one person of which neither is known to be the newer.
+fn with_the_rest_of(contact: BookContact, other: &BookContact) -> BookContact {
+    let or = |own: String, other: &String| if own.is_empty() { other.clone() } else { own };
+    let mut emails = contact.emails;
+    for email in &other.emails {
+        if !emails.iter().any(|had| had.eq_ignore_ascii_case(email)) {
+            emails.push(email.clone());
+        }
+    }
+    BookContact {
+        name: or(contact.name, &other.name),
+        emails,
+        phone: or(contact.phone, &other.phone),
+        organisation: or(contact.organisation, &other.organisation),
+        notes: or(contact.notes, &other.notes),
+    }
 }
 
 /// An edit made here.
@@ -654,7 +691,11 @@ mod tests {
         }
 
         fn waiting(&self) -> Vec<WaitingCard> {
-            self.store.waiting_cards(ACCOUNT).unwrap()
+            let url = self.store.contacts_server(ACCOUNT).unwrap().unwrap_or_default();
+            let ids = self.store.waiting_contacts(ACCOUNT).unwrap();
+            ids.into_iter()
+                .map(|id| self.store.waiting_card(ACCOUNT, &url, id).unwrap().unwrap())
+                .collect()
         }
     }
 
@@ -866,6 +907,76 @@ mod tests {
     }
 
     #[test]
+    fn edits_of_an_imported_contact_outlast_the_first_sync() {
+        let url = "https://dav.example/book/";
+        for edited in [true, false] {
+            let mut book = Book::syncing();
+            book.store.set_contacts_server(ACCOUNT, None).unwrap();
+            book.store.import_cards(&card("Ada", "1")).unwrap();
+            if edited {
+                book.edit(|contact| contact.notes = "Mine".to_owned());
+            }
+            book.store.set_contacts_server(ACCOUNT, Some(url)).unwrap();
+            book.serve("/a.vcf", "1", &card("Ada", "2"));
+            let ada = book.only().contact;
+            let notes = if edited { "Mine" } else { "" };
+            assert_eq!((ada.notes.as_str(), ada.phone.as_str()), (notes, "2"));
+            assert_eq!(book.waiting().len(), usize::from(edited));
+        }
+    }
+
+    #[test]
+    fn a_file_imported_before_the_first_sync_adds_to_the_servers_card() {
+        let mut book = Book::syncing();
+        let with = |line: &str| card("Ada", "1").replace("END:", &format!("{line}\r\nEND:"));
+        book.store
+            .import_cards(&with("EMAIL:new@a.example").replace("TEL:1", "TEL:2"))
+            .unwrap();
+        book.serve(
+            "/a.vcf",
+            "1",
+            &with("EMAIL:old@a.example\r\nNOTE:Theirs\r\nX-THEIRS:1"),
+        );
+        let ada = book.only().contact;
+        assert_eq!((ada.phone.as_str(), ada.notes.as_str()), ("2", "Theirs"));
+        assert_eq!(ada.emails, ["old@a.example", "new@a.example"]);
+        let waiting = book.waiting().remove(0);
+        assert_eq!(waiting.etag.as_deref(), Some("1"));
+        assert!(waiting.card.contains("X-THEIRS:1"), "{}", waiting.card);
+    }
+
+    #[test]
+    fn contacts_stay_when_their_account_is_removed() {
+        let mut book = Book::syncing();
+        for name in ["Ada", "Bea"] {
+            book.serve(&format!("/{name}.vcf"), "1", &card(name, "1"));
+        }
+        book.store.add_to_book(&contact("Cy", &["cy@c.example"])).unwrap();
+        let bea = book.store.book("bea").unwrap()[0].id;
+        book.store.delete_book_contact(bea).unwrap();
+        book.store.remove_account(ACCOUNT).unwrap();
+        assert_eq!(book.names(""), ["Ada", "Cy"]);
+        for row in book.store.book("").unwrap() {
+            assert_eq!(book.store.book_contact(row.id).unwrap().unwrap().account, None);
+        }
+    }
+
+    #[test]
+    fn a_contact_that_no_longer_waits_is_not_sent() {
+        let mut book = Book::syncing();
+        let id = book.store.add_to_book(&contact("Ada", &[])).unwrap();
+        let elsewhere = book.store.waiting_card(ACCOUNT, "https://other.example/", id);
+        assert_eq!(elsewhere.unwrap(), None);
+        let waiting = book.waiting().remove(0);
+        book.store.delete_book_contact(id).unwrap();
+        assert!(!book.store.sending_card(id, "/new.vcf", &waiting.card).unwrap());
+
+        let id = book.store.add_to_book(&contact("Bea", &[])).unwrap();
+        book.store.set_contacts_server(ACCOUNT, None).unwrap();
+        assert!(!book.store.sending_card(id, "/new.vcf", &waiting.card).unwrap());
+    }
+
+    #[test]
     fn contacts_sync_ends_when_the_account_signs_in_as_another() {
         let account = |change: &dyn Fn(&mut Account)| {
             let mut account = Account {
@@ -972,9 +1083,15 @@ mod tests {
         book.store.card_refused(id).unwrap();
         assert_eq!(book.names(""), ["Ada"]);
 
-        let new = book.store.add_to_book(&contact("Bea", &[])).unwrap();
+        let bea = contact("Bea", &[]);
+        let new = book.store.add_to_book(&bea).unwrap();
+        let sent = book.waiting().remove(0).card;
+        book.store.sending_card(new, "/new.vcf", &sent).unwrap();
+        let changed = contact("Bea", &["bea@b.example"]);
+        book.store.edit_book_contact(new, &bea, &changed).unwrap();
         book.store.card_refused(new).unwrap();
-        assert_eq!(book.store.book_contact(new).unwrap().unwrap().account, None);
+        let kept = book.store.book_contact(new).unwrap().unwrap();
+        assert_eq!((kept.account, kept.contact), (None, changed));
         assert_eq!(book.store.served_versions(ACCOUNT).unwrap().len(), 1);
     }
 }

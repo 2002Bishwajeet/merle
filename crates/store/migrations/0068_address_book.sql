@@ -13,8 +13,8 @@ CREATE TABLE address_book (
     words TEXT NOT NULL,
     uid TEXT NOT NULL,
     card TEXT NOT NULL,
-    -- Where the server has it and in which version. `served` is the server's card that an edit of `card` was made
-    -- from, so the two can be merged.
+    -- Where the server has it and in which version. `served` is the card that the edits in `card` were made from: the
+    -- server's, or the one added while nothing synced. With it the two can be merged.
     href TEXT,
     etag TEXT,
     served TEXT,

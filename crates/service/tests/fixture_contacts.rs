@@ -54,7 +54,7 @@ impl Computer {
             &Secret::from(ALICE.password),
         )
         .unwrap();
-        assert!(self.store.waiting_cards(ACCOUNT).unwrap().is_empty());
+        assert!(self.store.waiting_contacts(ACCOUNT).unwrap().is_empty());
     }
 
     fn contacts(&self) -> Vec<BookContact> {

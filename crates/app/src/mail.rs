@@ -2754,6 +2754,7 @@ impl Mail {
             };
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
+                mail.contacts_sync_ended(account, cx);
                 match removed {
                     Ok(left) => mail.leave_homebase(email, left, cx),
                     Err(error) => cx.emit(MailEvent::Problem(format!(
