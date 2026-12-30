@@ -529,10 +529,18 @@ async fn a_used_name_is_refused_under_the_field_and_the_old_one_stays(cx: &mut T
     assert_eq!((kept_name.as_str(), shown.as_str()), ("Choir", "Choir"));
 }
 
+/// Through the settings, since saving one puts their language back in use.
+fn choose_the_test_language(demo: &Demo, cx: &mut TestAppContext) {
+    let choose = |settings: &mut Settings| settings.language = Some("en-XA".to_owned());
+    demo.mail
+        .update(cx, |mail, cx| mail.change_settings(choose, cx).unwrap());
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 async fn a_name_another_tab_shows_is_refused_in_the_test_language(cx: &mut TestAppContext) {
     let (demo, made) = choir(cx, &["Choir"]).await;
-    crate::texts::tests::in_the_test_language();
+    choose_the_test_language(&demo, cx);
     let shown = category_label(Category::Updates);
     edit(&demo, cx, made[0]);
     let field = SharedString::from(format!("failed/category-name-{}", made[0].key()));
@@ -547,7 +555,7 @@ async fn a_name_another_tab_shows_is_refused_in_the_test_language(cx: &mut TestA
 #[gpui_kit::test]
 async fn an_english_name_no_tab_shows_is_accepted_in_the_test_language(cx: &mut TestAppContext) {
     let (demo, made) = choir(cx, &["Choir"]).await;
-    crate::texts::tests::in_the_test_language();
+    choose_the_test_language(&demo, cx);
     let shown = |cx: &mut TestAppContext, tab| {
         cx.update(|cx| category_name(&demo.mail.read(cx).settings().categories, tab))
     };
