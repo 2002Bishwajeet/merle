@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
-#   scripts/rss-test.sh [split|budget|growth|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused]
-# The mac-* tests run rss-mac.sh against made-up macOS tools.
+#   scripts/rss-test.sh [split|processes|budget|growth|row|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused|bench]
+# The mac-* tests run rss-mac.sh against made-up macOS tools, and bench runs bench/rss.sh on a computer with no
+# display, with the tools it starts itself again through made up.
 set -uo pipefail
 rss=$(cd "$(dirname "$0")" && pwd)/rss.sh
 tmp=$(mktemp -d)
@@ -63,6 +64,16 @@ RENDERER_HEAP=$tmp/renderer check split "splits memory by who holds it" 0 \
   " moved to swap, not in the total 8" \
   " transparent huge pages on this system: always [madvise] never" \
   -- "$pid" 164 "after a restart"
+# A real process with a child and a grandchild, each of which has the memory above.
+bash -c 'bash -c "sleep 60 & wait" & wait' &
+parent=$! child= grandchild=
+for _ in $(seq 100); do
+  child=$(pgrep -P "$parent") && grandchild=$(pgrep -P "$child") && break
+  sleep 0.05
+done
+for p in "$parent" "$child" "$grandchild"; do cp -r "$proc" "$tmp/proc/$p"; done
+check processes "counts the children of children" 0 " total 492 414 315 588" -- "$parent" 500 "with its processes"
+kill "$grandchild" "$child" "$parent"
 check budget "fails over the budget" 1 \
   "memory after a restart: 164 MB PSS, 138 MB private (budget 163 MB PSS)" -- "$pid" 163 "after a restart"
 check budget "fails when the process is gone" 2 \
@@ -80,6 +91,22 @@ check growth "fails when a first sync leaves more, though less of it is written"
   -- growth "$tmp/synced-more" "$tmp/restarted" 25
 check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
   -- growth "$tmp/synced" /dev/null 25
+# run <file> <MB PSS, private, written and RSS> <MB of GPU memory>: a reading of --gpu.
+run() {
+  reading "$1" "${@:2:4}"
+  printf '  %-40s %5d\n' all "$6" >>"$tmp/$1"
+  echo "software renderer: not in use" >>"$tmp/$1"
+}
+run run1 131 129 60 136 30
+run run2 129 128 60 135 30
+run run3 130 128 60 135 30
+check row "gives the median of the runs, the lowest and the highest" 0 \
+  "| merle 1 | 3 | 130 (129-131) | 128 (128-129) | 135 (135-136) | 30 | not in use |" \
+  -- row "merle 1" "$tmp/run1" "$tmp/run2" "$tmp/run3"
+echo "warning: 61 MB of the process is swapped out, so the other numbers are too low" >>"$tmp/run2"
+check row "fails when a run was swapped out" 1 -- row "merle 1" "$tmp/run1" "$tmp/run2" "$tmp/run3"
+check row "fails when a run has no reading" 2 "memory: a reading of merle 1 is missing" \
+  -- row "merle 1" "$tmp/run1" /dev/null
 # --gpu: the same process, with its open files, threads, bytes and CPU clock. Waiting the minute runs $RSS_SLEEP, which
 # moves the last three on.
 export RSS_SLEEP=$tmp/minute
@@ -318,6 +345,23 @@ while True:
     -- --idle "$waking" 100 2 "a program"
   check idle "fails when threads that have ended used the CPU" 1 -- --idle "$busy" 20 1000000 "a program"
   check idle "fails when there is no process to watch" 2 "idle: no process 99999998 to measure" -- --idle 99999998
+fi
+
+if [ -z "$only" ] || [ "$only" = bench ]; then
+  ran=1
+  mkdir "$tmp/bench"
+  printf '#!/bin/sh\n' >"$tmp/bench/flock"
+  printf '#!/bin/sh\nshift; exec "$@"\n' >"$tmp/bench/dbus-run-session"
+  printf '#!/bin/sh\nshift 3; DISPLAY=:0 exec "$@"\n' >"$tmp/bench/xvfb-run"
+  chmod +x "$tmp/bench"/*
+  bench=${rss%/*}/bench
+  # Without a build to measure it stops right after it has started again, before it touches the fixture.
+  for call in "$bench ./rss.sh" "${rss%/*/*} scripts/bench/rss.sh" "$tmp $bench/rss.sh"; do
+    dir=${call% *} script=${call##* }
+    out=$(cd "$dir" && env -u DISPLAY -u WAYLAND_DISPLAY PATH="$tmp/bench:$PATH" MERLE=/no/build timeout 20 "$script" merle 2>&1)
+    if grep -qx "FAIL memory: no build of Merle" <<<"$out"; then echo "ok starts again without a display, called as $script"
+    else echo "FAIL starts again without a display, called as $script:"; sed 's/^/    /' <<<"$out"; fail=1; fi
+  done
 fi
 [ $ran = 1 ] || { echo "FAIL no test is called '$only'"; fail=1; }
 exit $fail

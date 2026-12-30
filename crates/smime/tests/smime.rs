@@ -181,13 +181,14 @@ fn a_file_with_a_signing_and_an_encryption_key_gives_both_and_each_does_its_part
 #[test]
 fn a_signer_an_intermediate_authority_issued_is_valid() {
     let ca = Ca::new("Test CA");
-    for (key, intermediate) in [
+    for (what, intermediate) in [
         ("RSA", ca.intermediate("Test Mail CA", None)),
+        ("path length 0", ca.intermediate("Last CA", Some(0))),
         ("ECDSA", ca.ecdsa_intermediate("Test ECC Mail CA")),
     ] {
         let raw = protect(&draft(BOB), Protection::Sign, &[], &intermediate.issue(ANN)).unwrap();
         let opened = open_now(&raw, &[], &ca).unwrap();
-        assert_eq!(status(&opened), Some(SignatureStatus::Valid), "{key}");
+        assert_eq!(status(&opened), Some(SignatureStatus::Valid), "{what}");
     }
 }
 
