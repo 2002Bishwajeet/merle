@@ -1,12 +1,14 @@
-//! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
-//! collapsed into one line until focused, the user's text above the quoted original, the
-//! attached files, the bar that says in words whether it goes encrypted, and the checks before
-//! sending. The draft is kept in the store every few seconds and saved to the server's Drafts once
-//! typing pauses and when the pane closes.
+//! A message being written, in the pane under its original or in the panel of [`compose_panel`]
+//! (docs/DESIGN.md, "Compose"; SPEC §3.6): To, Cc, Bcc and Subject, which an answer collapses into
+//! one line until focused, the user's text above the quoted original, the attached files, the bar
+//! that says in words whether it goes encrypted, and the checks before sending. The draft is kept in
+//! the store every few seconds and saved to the server's Drafts once typing pauses and when the pane
+//! closes.
 
 mod spelling;
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -25,19 +27,22 @@ use gpui_kit::component::menu::{
     ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, FocusTrapElement as _, Icon, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
+    Action, AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    ParentElement as _, PathPromptOptions, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 
 use mail_pgp::Unusable;
 
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
+use crate::compose_panel;
 use crate::format;
 use crate::keys;
 use crate::labels;
@@ -58,7 +63,7 @@ actions!(
         Send,
         /// Asks when to send the draft, then schedules it, after the same questions as Send.
         SendLater,
-        /// Closes the compose pane, keeping the draft.
+        /// Closes the compose pane, keeping the draft, or goes back to the panel from Large.
         Close,
         AttachFiles,
         /// Deletes the draft, after asking.
@@ -382,6 +387,12 @@ fn attachments_note(files: usize, images: bool, total: u64) -> (SharedString, bo
     (paragraph(&[attached, refused]).into(), true)
 }
 
+/// Where the text stood in the panel when the message went to Large.
+struct InPanel {
+    scroll: Point<Pixels>,
+    selected: Range<usize>,
+}
+
 pub struct Compose {
     mail: Entity<Mail>,
     /// The draft apart from what its fields hold.
@@ -424,6 +435,12 @@ pub struct Compose {
     /// The recipients not to look up online: those the draft opened with, and those added since
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
+    /// The panel stands large in the middle of the window.
+    large: Option<InPanel>,
+    /// The panel was opened with the pointer, so it rises into place.
+    rises: bool,
+    /// What had the focus here last, for it to come back to.
+    left_at: Option<FocusHandle>,
     focus_handle: FocusHandle,
     _autosave: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -514,7 +531,7 @@ impl Compose {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => this.typed(window, cx),
                     InputEvent::Focus => {
-                        this.expanded = false;
+                        this.expanded = this.floats();
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } | InputEvent::Blur => {}
@@ -574,6 +591,9 @@ impl Compose {
             keys: KeyStatus::default(),
             protection_chosen,
             looked_up,
+            large: None,
+            rises: !window.last_input_was_keyboard(),
+            left_at: None,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
@@ -753,11 +773,14 @@ impl Compose {
         }
     }
 
-    /// Opens the fields while one of them has focus and sums them up once the text has it,
-    /// however the focus got there.
+    /// Opens the fields while one of them has focus and, in an answer, sums them up once the text
+    /// has it, however the focus got there.
     fn follow_focus(&mut self, window: &Window, cx: &App) {
+        if self.focus_handle.contains_focused(window, cx) {
+            self.left_at = window.focused(cx);
+        }
         if self.body.focus_handle(cx).is_focused(window) {
-            self.expanded = false;
+            self.expanded = self.floats();
         } else if self.from.is_focused(window)
             || self.subject.focus_handle(cx).is_focused(window)
             || [&self.to, &self.cc, &self.bcc]
@@ -775,6 +798,76 @@ impl Compose {
     /// The original this draft answers or forwards.
     pub fn answers(&self) -> Option<MessageId> {
         self.draft.answers.map(|(message, _)| message)
+    }
+
+    /// Whether the message stands in the panel over the window: a new one does, while an answer
+    /// opens under its original.
+    pub(crate) fn floats(&self) -> bool {
+        self.draft.answers.is_none()
+    }
+
+    pub(crate) fn is_large(&self) -> bool {
+        self.large.is_some()
+    }
+
+    pub(crate) fn rises(&self) -> bool {
+        self.rises
+    }
+
+    /// What the panel calls the message: its subject, once it has one.
+    pub(crate) fn name(&self, cx: &App) -> SharedString {
+        let subject = self.subject.read(cx).value();
+        if subject.trim().is_empty() {
+            self.title()
+        } else {
+            subject
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn body(&self) -> &Entity<TextareaState> {
+        &self.body
+    }
+
+    /// Puts the focus back where it last was here, or else in the text.
+    pub(crate) fn focus_where_left(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = |left: &&FocusHandle| self.focus_handle.contains(left, window);
+        match self.left_at.clone().as_ref().filter(here) {
+            Some(left) => left.focus(window, cx),
+            None => self.body.update(cx, |body, cx| body.focus(window, cx)),
+        }
+    }
+
+    /// Takes the panel to Large, or back. The text wraps at another width in Large, so what was in
+    /// view is put back there, unless the caret has moved: then the text keeps that in view.
+    pub(crate) fn toggle_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.body.read(cx);
+        let selected = body.selected_range();
+        match self.large.take() {
+            Some(before) if before.selected == selected => self
+                .body
+                .update(cx, |body, cx| body.set_scroll_offset(before.scroll, cx)),
+            Some(_) => {}
+            None => {
+                self.large = Some(InPanel {
+                    scroll: body.scroll_offset(),
+                    selected,
+                });
+                if !self.focus_handle.contains_focused(window, cx) {
+                    self.focus_where_left(window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Esc: back to the panel from Large, else closed with the draft kept.
+    fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_large() {
+            self.toggle_large(window, cx);
+        } else {
+            self.ask_close(window, cx);
+        }
     }
 
     /// A new message nobody has written in: nothing of it is kept.
@@ -905,7 +998,7 @@ impl Compose {
 
     /// [`Self::close`] as the user asks for it: a draft that can't be saved is closed only once
     /// they say so.
-    fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.kept_or_asks(window, cx) {
             self.close(cx);
         }
@@ -1263,8 +1356,11 @@ impl Compose {
         }
     }
 
-    /// The pane's title, and Close alone at its right.
-    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The panel's strip, or the pane's title with Close alone at its right.
+    fn render_title(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.floats() {
+            return compose_panel::strip(self.name(cx), self.is_large(), cx).into_any_element();
+        }
         let space = cx.theme().spacing_tokens();
         h_flex()
             .px(space.xl)
@@ -1280,6 +1376,7 @@ impl Compose {
                     .hint(Hint::new(text!("compose.close")).key(&Close, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx))),
             )
+            .into_any_element()
     }
 
     /// What the lock's tooltip says: what being encrypted means, or why it isn't.
@@ -1517,7 +1614,7 @@ impl Compose {
         let label_width = theme::compose_label_width()
             .to_pixels(window.rem_size())
             .max(theme::widest_label(labels, window));
-        let row = |label: SharedString, focused: bool, field: gpui_kit::AnyElement| {
+        let row = |label: SharedString, focused: bool, field: AnyElement| {
             h_flex()
                 .gap(space.sm)
                 .min_h(theme::compose_row_height())
@@ -1930,44 +2027,15 @@ impl Render for Compose {
         self.follow_focus(window, cx);
         let space = cx.theme().spacing_tokens();
         let this = cx.weak_entity();
-        let pane = v_flex()
-            .id("compose")
-            .test_support()
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .size_full()
+        let content = v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .mx_auto()
             .gap(space.md)
-            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
-            .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
-            .on_action(cx.listener(|this, action: &Enter, window, cx| {
-                if action.secondary {
-                    this.send(&[], None, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Close, window, cx| this.ask_close(window, cx)))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.ask_close(window, cx)))
-            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
-            .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
-            .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
-            .on_action(cx.listener(|this, _: &ChooseFrom, window, cx| this.choose_from(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleEncrypt, _, cx| this.toggle_encrypt(cx)))
-            .on_action(cx.listener(|this, _: &ToggleSign, _, cx| this.toggle_sign(cx)))
-            .on_action(cx.listener(|this, _: &Bold, window, cx| this.format(Format::Bold, window, cx)))
-            .on_action(cx.listener(|this, _: &Italic, window, cx| this.format(Format::Italic, window, cx)))
-            .on_action(cx.listener(|this, _: &InsertLink, window, cx| this.format(Format::Link, window, cx)))
-            .on_action(cx.listener(|this, _: &BulletedList, window, cx| {
-                this.format(Format::Bullets, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NumberedList, window, cx| {
-                this.format(Format::Numbers, window, cx);
-            }))
-            .on_action(cx.listener(Self::show_text_menu))
-            .on_action(cx.listener(Self::correct_word))
-            .on_action(cx.listener(Self::add_to_dictionary))
-            .on_action(cx.listener(Self::ignore_word))
-            .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
-            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .child(self.render_title(cx))
+            .when(self.is_large(), |content| {
+                content.max_w(theme::compose_large_text_width().to_pixels(window.rem_size()) + space.xl * 2.)
+            })
             .child(self.render_headers(window, cx))
             .child(
                 div()
@@ -1998,7 +2066,51 @@ impl Render for Compose {
             .children(self.render_formatting_note(cx))
             .children(self.render_formatting(cx))
             .child(self.render_bottom_bar(cx));
-        on_files(pane, cx)
+        let pane = v_flex()
+            .id("compose")
+            .test_support()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .when(!self.floats(), |pane| pane.gap(space.md))
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
+            .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
+            .on_action(cx.listener(|this, action: &Enter, window, cx| {
+                if action.secondary {
+                    this.send(&[], None, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.step_back(window, cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.step_back(window, cx)))
+            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
+            .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
+            .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
+            .on_action(cx.listener(|this, _: &ChooseFrom, window, cx| this.choose_from(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleEncrypt, _, cx| this.toggle_encrypt(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSign, _, cx| this.toggle_sign(cx)))
+            .on_action(cx.listener(|this, _: &Bold, window, cx| this.format(Format::Bold, window, cx)))
+            .on_action(cx.listener(|this, _: &Italic, window, cx| this.format(Format::Italic, window, cx)))
+            .on_action(cx.listener(|this, _: &InsertLink, window, cx| this.format(Format::Link, window, cx)))
+            .on_action(cx.listener(|this, _: &BulletedList, window, cx| {
+                this.format(Format::Bullets, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NumberedList, window, cx| {
+                this.format(Format::Numbers, window, cx);
+            }))
+            .on_action(cx.listener(Self::show_text_menu))
+            .on_action(cx.listener(Self::correct_word))
+            .on_action(cx.listener(Self::add_to_dictionary))
+            .on_action(cx.listener(Self::ignore_word))
+            .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .child(self.render_title(cx))
+            .child(content);
+        let pane = on_files(pane, cx);
+        if self.floats() {
+            pane.focus_trap("compose", &self.focus_handle).into_any_element()
+        } else {
+            pane.into_any_element()
+        }
     }
 }
 
@@ -3145,27 +3257,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_headers_sum_up_once_the_text_has_focus_and_open_again_on_to(cx: &mut TestAppContext) {
+    async fn the_headers_of_an_answer_sum_up_while_its_text_has_focus_and_a_new_messages_stay(
+        cx: &mut TestAppContext,
+    ) {
         let (_directory, _mail, _account, window, compose) =
             opened(cx, |_, account, _| LocalDraft { account, ..draft() }).await;
-        let mut expanded = vec![cx.update(|cx| compose.read(cx).expanded)];
-        for in_text in [true, false] {
-            cx.update_window(window, |_, window, cx| {
-                let compose = compose.read(cx);
-                if in_text {
-                    let body = compose.body.clone();
-                    body.update(cx, |body, cx| body.focus(window, cx));
-                } else {
-                    let to = compose.to.clone();
-                    to.update(cx, |to, cx| to.focus(window, cx));
-                }
-                window.render_frame(cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
-            expanded.push(cx.update(|cx| compose.read(cx).expanded));
+        let mut expanded = Vec::new();
+        for answers in [None, Some((MessageId(1), Answer::Forward))] {
+            for in_text in [true, false] {
+                cx.update_window(window, |_, window, cx| {
+                    compose.update(cx, |compose, cx| {
+                        compose.draft.answers = answers;
+                        if in_text {
+                            compose.body.update(cx, |body, cx| body.focus(window, cx));
+                        } else {
+                            compose.edit_recipients(window, cx);
+                        }
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                expanded.push(cx.update(|cx| compose.read(cx).expanded));
+            }
         }
-        assert_eq!(expanded, [true, false, true]);
+        assert_eq!(expanded, [true, true, false, true]);
     }
 
     #[gpui_kit::test]

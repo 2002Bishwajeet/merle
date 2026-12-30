@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use app::agents::{approval_fields, approval_note, asker, seen_whole_body};
-use app::{ApproveAgentSend, Inbox, Mail, NewMessage, OpenSettings, Profile};
+use app::{ApproveAgentSend, Inbox, Mail, OpenSettings, Profile};
 use engine::{AccountId, Address, LocalDraft};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     Action, AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, InputEvent as _, ScrollDelta,
-    ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point,
+    ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
 use mail_store::{AgentSend, AgentSendState, Store};
 
@@ -376,16 +376,28 @@ async fn the_approve_shortcut_needs_the_card_shown(cx: &mut TestAppContext) {
         !card.approve_is_disabled(cx),
         "a short text can be approved at once"
     );
-    card.dispatch(NewMessage, cx);
-    card.render(cx);
-    card.dispatch(ApproveAgentSend, cx);
-    let behind_compose = card.state(cx);
+    let approve = |cx: &mut TestAppContext| {
+        card.render(cx);
+        let writing = cx.update(|cx| card.view.read(cx).compose().is_some());
+        card.dispatch(ApproveAgentSend, cx);
+        (writing, card.state(cx))
+    };
+    card.press("r", cx);
+    let behind_a_reply = approve(cx);
     card.press("escape", cx);
-    card.render(cx);
-    card.dispatch(ApproveAgentSend, cx);
+    card.press("c", cx);
+    cx.update_window(card.window, |_, window, cx| window.click("compose-large", cx))
+        .unwrap();
+    let behind_large = approve(cx);
+    card.press("escape", cx);
+    cx.simulate_window_resize(card.window, size(px(1000.), px(700.)));
+    let partly_covered = approve(cx);
+    cx.simulate_window_resize(card.window, app::theme::window_size());
+    let pending = (true, Some(AgentSendState::Pending));
     assert_eq!(
-        (behind_compose, card.state(cx)),
-        (Some(AgentSendState::Pending), Some(AgentSendState::Approved))
+        [behind_a_reply, behind_large, partly_covered, approve(cx)],
+        [pending, pending, pending, (true, Some(AgentSendState::Approved))],
+        "the last with the whole card beside the panel"
     );
 }
 

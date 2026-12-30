@@ -272,6 +272,7 @@
     "compose.encrypted": "The state of the message being written: it will go out encrypted.",
     "compose.formatting": "A button: shows the bar with bold, italic and lists.",
     "compose.from": "Read out for the button with the address the message is sent from.",
+    "compose.large": "A button: shows the message being written larger, in the middle of the window.",
     "compose.open_settings": "A button: opens the settings for keys.",
     "compose.plain": "The message as text alone, without formatting. A button, and a tab beside \"HTML\".",
     "compose.saved": "When the draft was last saved.",

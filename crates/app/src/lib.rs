@@ -13,6 +13,7 @@ mod autoconfig;
 mod bulk;
 pub mod components;
 mod compose;
+mod compose_panel;
 mod correspondents;
 pub mod demo;
 pub mod desktop;

@@ -20,9 +20,9 @@ use gpui_kit::base::{Root, RootPlugin, SpacingTokens};
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Global, Hsla, IntoElement, Pixels,
-    Point, Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, UnderlineStyle, Window,
-    point, px, relative, rems, size,
+    App, BoxShadow, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Global, Hsla, IntoElement,
+    Pixels, Point, Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, UnderlineStyle,
+    Window, point, px, relative, rems, size,
 };
 
 use crate::assets::Etching;
@@ -931,6 +931,66 @@ pub fn compose_row_height() -> Rems {
 /// The height of the compose pane's bottom bar.
 pub fn compose_bar_height() -> Rems {
     rems(56. / REM_SIZE)
+}
+
+/// The most a new message's panel takes: beside the reader, or where one pane is shown.
+pub fn compose_panel_size(one_pane: bool) -> Size<Rems> {
+    let (width, height) = if one_pane { (560., 440.) } else { (600., 472.) };
+    size(rems(width / REM_SIZE), rems(height / REM_SIZE))
+}
+
+/// How far a new message's panel stands from the sides of the window, and from its bottom.
+pub fn compose_panel_inset(one_pane: bool) -> Size<Pixels> {
+    size(px(16.), px(if one_pane { 16. } else { 8. }))
+}
+
+/// The most a new message takes in Large.
+pub fn compose_large_size() -> Size<Rems> {
+    size(rems(880. / REM_SIZE), rems(700. / REM_SIZE))
+}
+
+/// The room between a new message in Large and the edges of a smaller window.
+pub fn compose_large_inset() -> Size<Pixels> {
+    size(px(16.), px(16.))
+}
+
+/// The width of the text column in Large.
+pub fn compose_large_text_width() -> Rems {
+    rems(640. / REM_SIZE)
+}
+
+/// The height of the top strip of a new message's panel.
+pub fn compose_strip_height() -> Rems {
+    rems(44. / REM_SIZE)
+}
+
+/// How far a new message's panel rises as it fades in, and how long it takes.
+pub fn compose_panel_rise() -> (Pixels, std::time::Duration) {
+    (px(12.), std::time::Duration::from_millis(160))
+}
+
+/// What a shadow and the scrim are tinted with: `ink`, or in the dark, where ink is light, `frame`.
+fn shade(theme: &Theme) -> Hsla {
+    if theme.is_dark() {
+        theme.sidebar
+    } else {
+        theme.foreground
+    }
+}
+
+/// The shadow under a surface that floats over the mail.
+pub fn floating_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    let (near, far) = if theme.is_dark() { (0.6, 0.8) } else { (0.08, 0.18) };
+    let shade = shade(theme);
+    vec![
+        BoxShadow::new(px(0.), px(2.), shade.opacity(near)).blur_radius(px(4.)),
+        BoxShadow::new(px(0.), px(12.), shade.opacity(far)).blur_radius(px(16.)),
+    ]
+}
+
+/// What covers the window behind a surface that has to be left first.
+pub fn scrim(theme: &Theme) -> Hsla {
+    shade(theme).opacity(if theme.is_dark() { 0.7 } else { 0.32 })
 }
 
 /// The height of the strip of tabs over an Inbox's list.

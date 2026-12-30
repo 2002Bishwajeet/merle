@@ -60,6 +60,12 @@ click compose-formatting
 wait 300
 expect-translated
 screenshot language-900x700-06-compose-light.png
+click compose-large
+wait-idle
+expect-translated
+screenshot language-900x700-06b-compose-large-light.png
+click compose-large
+wait-idle
 click compose-to
 type grace
 key enter
@@ -269,9 +275,17 @@ key escape
 wait 300
 key escape
 wait-idle
-# What an agent asks to send.
+# What an agent asks to send, under a message being written and alone.
+click sidebar-compose
+wait 1000
 agent-send
 wait-idle
+expect compose-panel
+expect-translated
+screenshot language-900x700-28e-approval-under-message-light.png
+click compose-close
+wait-idle
+expect-gone compose-panel
 expect agent-send
 expect-translated
 screenshot language-900x700-29-approval-light.png
