@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
@@ -25,6 +25,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_service::homebase::Kept;
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
     runtime, staged, wait_for, wait_for_rounds, write_kept,
@@ -51,6 +52,7 @@ use crate::sender_photos::SenderPhotos;
 use crate::smime;
 
 mod google_photo;
+pub(crate) mod homebase;
 mod on_gravatar;
 mod tabs;
 
@@ -459,6 +461,8 @@ pub enum AccountField {
     SmtpUsername,
     /// The confirmation that untrusted servers were checked.
     Trust,
+    /// The name of a Homebase identity.
+    Identity,
     /// The form as a whole, such as the keyring refusing the password.
     Form,
 }
@@ -534,6 +538,8 @@ pub struct Mail {
     announced_waiting: HashSet<u64>,
     /// Removed accounts whose mail is still being deleted from the store.
     removing: HashSet<AccountId>,
+    /// Closed as each app password of a removed account has been revoked, or couldn't be.
+    revoking: Vec<mpsc::Receiver<()>>,
     /// Rules running on a folder.
     ruling: Option<Task<()>>,
     runtime: Option<Runtime>,
@@ -619,13 +625,20 @@ impl Mail {
                 sending: HashSet::new(),
                 announced_waiting: HashSet::new(),
                 removing: HashSet::new(),
+                revoking: Vec::new(),
                 ruling: None,
                 runtime: None,
                 reports,
                 #[cfg(test)]
                 fake_imap: None,
                 _listening: listening,
-                _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
+                _quitting: cx.on_app_quit(|mail: &mut Mail, _| {
+                    let (sending, revoking) = (mail.send_held_now(), mail.finish_revoking());
+                    async move {
+                        sending.await;
+                        revoking.await;
+                    }
+                }),
                 waking: None,
                 giving_back: None,
                 code_unused: false,
@@ -2434,16 +2447,26 @@ impl Mail {
         let moved = previous
             .as_ref()
             .is_some_and(|previous| !previous.same_login(&account));
-        let checked = account.clone();
         let editing = previous.is_some();
         let keep = move || -> Result<Secret, PasswordError> {
+            let left = previous.filter(|_| moved);
+            let homebase = match &left {
+                Some(left) => Kept::of(&passwords, left)?,
+                None => None,
+            };
             let secret = login.credential.secret();
             passwords.set(&login.account.host, &login.account.username, secret.expose())?;
-            match previous {
-                Some(previous) if !previous.same_login(&checked) => {
-                    passwords.delete(&previous.host, &previous.username)?;
+            if let Some(homebase) = &homebase {
+                homebase.keep(&passwords, &login.account)?;
+            }
+            // Last, so that a keyring which fails to answer leaves the login of before whole.
+            if let Some(left) = left {
+                passwords.delete(&left.host, &left.username)?;
+                if homebase.is_some()
+                    && let Err(error) = Kept::forget(&passwords, &left)
+                {
+                    log::warn!("a Homebase login stays under the account's login of before: {error}");
                 }
-                _ => {}
             }
             Ok(secret)
         };
@@ -2700,7 +2723,7 @@ impl Mail {
             if let Err(error) = passwords.delete(&removed.host, &removed.username) {
                 log::warn!("{error}");
             }
-            Ok::<_, mail_store::Error>(())
+            Ok::<_, mail_store::Error>(homebase::Left::take(&passwords, &removed))
         });
         cx.spawn(async move |this, cx| {
             let removed = match removing.await {
@@ -2709,10 +2732,11 @@ impl Mail {
             };
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
-                if let Err(error) = removed {
-                    cx.emit(MailEvent::Problem(format!(
+                match removed {
+                    Ok(left) => mail.leave_homebase(email, left, cx),
+                    Err(error) => cx.emit(MailEvent::Problem(format!(
                         "Couldn't delete the mail of {email}: {error}"
-                    )));
+                    ))),
                 }
                 cx.emit(MailEvent::Changed);
                 cx.notify();

@@ -10,6 +10,8 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Entity, TestAppContext, Window, WindowOptions,
 };
 
+use crate::account_page::AccountPage;
+use crate::fake_homebase::{DECLINES, FRODO, FakeHomebase, NO_EMAIL, OFFLINE, STANDARD, WAITS};
 use crate::inbox::{AddAccount, Inbox, Place};
 use crate::mail::{Mail, Status};
 
@@ -44,6 +46,7 @@ struct Opened {
     directory: tempfile::TempDir,
     mail: Entity<Mail>,
     server: FakeServer,
+    homebase: Arc<FakeHomebase>,
     window: AnyWindowHandle,
     inbox: Entity<Inbox>,
 }
@@ -67,6 +70,8 @@ async fn open_with(
     let directory = tempfile::tempdir().unwrap();
     let mut profile = crate::Profile::scratch(directory.path());
     profile.autoconfig = Arc::new(KnownProviders);
+    let homebase = Arc::new(FakeHomebase::new(BEA, "secret"));
+    profile.homebase = homebase.clone();
     profile.oauth = Arc::new(move |_| oauth.clone());
     let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
     crate::demo::seed(&mut store, 1).unwrap();
@@ -87,6 +92,7 @@ async fn open_with(
         directory,
         mail,
         server,
+        homebase,
         window,
         inbox,
     }
@@ -103,14 +109,17 @@ impl Opened {
 
     /// Waits until the page neither looks up nor checks, unless it waits for the browser.
     fn settle(&self, cx: &mut TestAppContext) {
+        self.wait_until(cx, |page, cx| {
+            page.settled(cx) || page.setup().read(cx).signing_in()
+        });
+    }
+
+    fn wait_until(&self, cx: &mut TestAppContext, settled: impl Fn(&AccountPage, &App) -> bool) {
         for _ in 0..1000 {
             cx.run_until_parked();
             let settled = cx.update(|cx| {
                 let page = self.inbox.read(cx).setup();
-                page.is_none_or(|page| {
-                    let page = page.read(cx);
-                    page.settled(cx) || page.setup().read(cx).signing_in()
-                })
+                page.is_none_or(|page| settled(page.read(cx), cx))
             });
             if settled {
                 return;
@@ -653,6 +662,126 @@ async fn an_added_account_can_make_its_key_and_says_how_its_first_sync_goes(cx: 
         });
         assert_eq!(shown(cx), said("Checking for new mail…", true));
     }
+}
+
+/// Opens the page that asks for the Homebase name.
+fn choose_homebase(opened: &Opened, cx: &mut TestAppContext) {
+    opened.add_account(cx);
+    opened.click(cx, "setup-homebase");
+}
+
+/// Names `identity`, and waits until its owner has answered in the browser and what follows is done.
+fn approve_on(opened: &Opened, cx: &mut TestAppContext, identity: &str) {
+    opened.answer(cx, identity);
+    opened.wait_until(cx, AccountPage::settled);
+}
+
+#[gpui_kit::test]
+async fn the_homebase_choice_asks_for_the_name_alone_and_opens_the_browser(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    choose_homebase(&opened, cx);
+    let page = (
+        opened.title(cx),
+        ["setup-identity", "setup-email", "setup-password", "setup-host"].map(|id| opened.shows(cx, id)),
+    );
+    opened.answer(cx, WAITS);
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if cx.opened_url().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let waiting = (opened.label(cx, "homebase-continue"), cx.opened_url());
+    opened.click(cx, "setup-cancel");
+    let cancelled = opened.label(cx, "homebase-continue");
+    opened.press(cx, "escape");
+    assert_eq!(
+        (page, waiting, cancelled, opened.title(cx)),
+        (
+            (Some("Which Homebase?".to_owned()), [true, false, false, false]),
+            (
+                Some("Waiting for Homebase…".to_owned()),
+                Some(format!("https://{WAITS}/approve"))
+            ),
+            Some("Continue in browser".to_owned()),
+            Some("Which address?".to_owned())
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn the_last_step_says_what_homebase_set_up(cx: &mut TestAppContext) {
+    for (identity, says) in [
+        (
+            FRODO,
+            "The mailbox is encrypted. 2 mail keys were imported, old ones included, so older encrypted mail \
+             opens too.",
+        ),
+        (
+            STANDARD,
+            "The mailbox isn't encrypted. No mail keys were imported.",
+        ),
+    ] {
+        let opened = open(cx, BEA, None).await;
+        choose_homebase(&opened, cx);
+        approve_on(&opened, cx, identity);
+        assert_eq!(
+            (
+                opened.title(cx),
+                opened.label(cx, "homebase-added"),
+                opened.shows(cx, "create-key"),
+                opened.accounts(cx)
+            ),
+            (
+                Some(format!("{BEA} is in Merle")),
+                Some(says.to_owned()),
+                false,
+                vec![DEMO.to_owned(), BEA.to_owned()]
+            )
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn each_way_homebase_can_fail_says_what_to_do_next(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    choose_homebase(&opened, cx);
+    let mut said = std::collections::HashSet::new();
+    for (identity, next) in [
+        ("nobody.example.org", "Check the spelling"),
+        (OFFLINE, "Check the name and your internet connection"),
+        (DECLINES, "Try again and approve it in the browser"),
+        (NO_EMAIL, "Set it up in the Homebase app"),
+    ] {
+        approve_on(&opened, cx, identity);
+        let (error, _) = opened.shown_error(cx);
+        let error = error.unwrap_or_default();
+        assert!(error.contains(next), "{identity}: {error}");
+        said.insert(error);
+        opened.click(cx, "setup-identity");
+    }
+    assert_eq!((said.len(), opened.accounts(cx)), (4, vec![DEMO.to_owned()]));
+    let made = opened
+        .homebase
+        .asked()
+        .iter()
+        .any(|asked| asked.starts_with("password"));
+    assert!(!made);
+}
+
+#[gpui_kit::test]
+async fn a_homebase_address_typed_by_hand_asks_for_its_app_password(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    let asks = opened.shows(cx, "setup-password");
+    opened.answer(cx, "secret");
+    assert_eq!(
+        (asks, opened.title(cx), opened.shows(cx, "homebase-added")),
+        (true, Some(format!("{BEA} is in Merle")), false)
+    );
+    assert!(opened.homebase.asked().is_empty());
 }
 
 /// The demo accounts have no password, and that trouble comes before the offer of a photo.

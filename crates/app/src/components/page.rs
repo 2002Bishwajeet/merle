@@ -213,14 +213,19 @@ pub(crate) fn choices(cx: &App) -> Div {
 }
 
 /// `field` under its label: a heading of its own, or `quiet` in a form of several.
-pub(crate) fn labelled_field(label: &'static str, quiet: bool, field: impl IntoElement, cx: &App) -> Div {
+pub(crate) fn labelled_field(
+    label: impl Into<SharedString>,
+    quiet: bool,
+    field: impl IntoElement,
+    cx: &App,
+) -> Div {
     let space = cx.theme().spacing_tokens();
     v_flex()
         .min_w_0()
         .gap(if quiet { space.xs } else { space.sm })
         .child(match quiet {
             true => muted_line(label, cx),
-            false => div().text_role(TextRole::Label).child(label),
+            false => div().text_role(TextRole::Label).child(label.into()),
         })
         .child(field)
 }
