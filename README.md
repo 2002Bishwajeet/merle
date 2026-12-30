@@ -51,7 +51,7 @@ Then run the app:
 cargo run -p app
 ```
 
-This uses the same profile as an installed Merle. Set `RUST_MAIL_HOME` to a directory of its own to keep the database and logs apart (the OS keyring is still shared).
+This uses the same profile as an installed Merle. Set `RUST_MAIL_HOME` to a directory of its own to keep the database and logs apart (the OS keyring and the notification state are still shared). Only one Merle runs at a time, even with a different `RUST_MAIL_HOME`, so quit an installed one from the tray first.
 
 For a release build, run `cargo build --release -p app -p mail-mcp`. Linking it takes more than 6 GB of memory; on a machine short of that, set `CARGO_PROFILE_RELEASE_LTO=thin`.
 
