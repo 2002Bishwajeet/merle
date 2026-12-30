@@ -28,8 +28,10 @@ pub use build::{
 };
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use document::{document_to_html, document_to_text, html_to_document, links, markdown_to_document};
-pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
-pub use invitation::{Every, Invitation, Moment, Repeats, Until};
+pub use files::{
+    FileKind, declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type,
+};
+pub use invitation::{Every, Invitation, Moment, Repeats, Until, invitation_parts};
 pub use mbox::{Entry as MboxEntry, Mbox, is_mbox};
 pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, cms_content_type, decode_text,

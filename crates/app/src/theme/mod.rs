@@ -374,6 +374,22 @@ pub fn traffic_lights_inset() -> Rems {
     rems(80. / REM_SIZE)
 }
 
+/// The keyboard sheet's width, where the window has room for it.
+pub fn keyboard_sheet_width() -> Rems {
+    rems(860. / REM_SIZE)
+}
+
+/// What the keyboard sheet leaves clear between itself and the window's edges.
+pub fn keyboard_sheet_margin() -> Pixels {
+    px(32.)
+}
+
+/// How tall the keyboard sheet's columns and foot may be for the dialog around them to stay inside its margin:
+/// less the margins, the dialog's `padding`, twice, its title (1.25 rem), the gap under that (0.5 rem) and its border.
+pub fn keyboard_sheet_height(window: Pixels, padding: Pixels, rem: Pixels) -> Pixels {
+    window - keyboard_sheet_margin() * 2. - padding * 2. - rems(1.75).to_pixels(rem) - px(2.)
+}
+
 /// The most of a list of folders, or of messages left out, "Import mail" shows without scrolling.
 pub fn import_list_height() -> Rems {
     rems(240. / REM_SIZE)
@@ -455,6 +471,15 @@ pub fn toast_left(window: &Window) -> Pixels {
     match width < one_pane_below().to_pixels(rem) {
         true => sidebar + (width - sidebar - toast_width()) / 2.,
         false => sidebar + list_gutter(),
+    }
+}
+
+/// How far from the window's bottom edge a toast sits: above the drafts `folded` under the list.
+pub fn toast_bottom(folded: bool, window: &Window) -> Pixels {
+    let edge = px(16.);
+    match folded {
+        true => compose_strip_height().to_pixels(window.rem_size()) + edge,
+        false => edge,
     }
 }
 
@@ -969,7 +994,22 @@ pub fn compose_strip_height() -> Rems {
     rems(44. / REM_SIZE)
 }
 
-/// How far a new message's panel rises as it fades in, and how long it takes.
+/// The height of a draft's tab in that strip.
+pub fn compose_tab_height() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The widest a draft's name is on its tab before it is cut short.
+pub fn compose_tab_max_width() -> Rems {
+    rems(140. / REM_SIZE)
+}
+
+/// The most the strip of the drafts folded under the list takes.
+pub fn folded_drafts_width() -> Rems {
+    rems(376. / REM_SIZE)
+}
+
+/// How far a new message's panel rises as it fades in or sinks as it is folded, and how long it takes.
 pub fn compose_panel_rise() -> (Pixels, std::time::Duration) {
     (px(12.), std::time::Duration::from_millis(160))
 }
@@ -1088,6 +1128,11 @@ pub fn text_inset() -> Rems {
     rems(10. / REM_SIZE)
 }
 
+/// The room over and under the text of a message being written, which GPUI Kit's fields have too.
+pub fn text_inset_above() -> Pixels {
+    px(8.)
+}
+
 /// How far the items of a list stand in from the text around them, and the room between an item and its mark.
 pub fn list_indent() -> Pixels {
     px(24.)
@@ -1109,6 +1154,11 @@ pub fn quote_bar_width() -> Pixels {
 /// The most an image in the text of a message being written takes of the pane.
 pub fn inline_image_height() -> Pixels {
     px(320.)
+}
+
+/// The room kept in the text for an image that isn't there yet, or can't be shown.
+pub fn unknown_image_size() -> Size<Pixels> {
+    size(px(160.), px(120.))
 }
 
 /// The room over and under an image in the text.

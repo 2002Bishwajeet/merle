@@ -14,18 +14,19 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, AttachedFile, Attendance, Category, Credential, Error,
-    IconNumber, Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole,
-    MessageId, Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent,
-    ThreadId, TlsMode, UidValidity, Undo, Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
+    Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
+    Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
+    TlsMode, UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
 };
 use image::RgbaImage;
-use mail_mime::{Attachment, Invitation, NewAttachment};
+use mail_mime::{Attachment, Invitation};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::homebase::Kept;
+use mail_service::meeting;
 use mail_service::openpgp::{claim_lookups, find_claimed, find_key};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
@@ -41,6 +42,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
 use crate::components::initial;
+use crate::compose::NewFiles;
 use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
@@ -329,6 +331,10 @@ pub enum MailEvent {
     Queued(u64),
     /// This draft wasn't sent: a sentence saying why.
     NotSent(u64, String),
+    /// A lookup of recipients' keys online ended: there may be new ones in the store.
+    KeysLookedUp,
+    /// Files for this draft wait in [`Mail::files_waiting`] for the editor it has now.
+    FilesWaiting(u64),
 }
 
 /// A message body, or why it isn't here yet.
@@ -581,6 +587,8 @@ pub struct Mail {
     look_for_agents: async_channel::Sender<()>,
     _watching_agents: Task<()>,
     pub(crate) sender_photos: SenderPhotos,
+    /// Files that came for a draft once the editor that asked for them was gone.
+    pub(crate) files_waiting: HashMap<u64, Vec<NewFiles>>,
     _syncing: SyncLock,
 }
 
@@ -661,6 +669,7 @@ impl Mail {
                 look_for_agents,
                 _watching_agents: watching,
                 sender_photos: SenderPhotos::default(),
+                files_waiting: HashMap::new(),
                 _syncing: syncing,
             };
             mail.load_accounts();
@@ -1367,27 +1376,8 @@ impl Mail {
     /// The images of draft `id`, read off the UI thread, or `None` when it has none.
     pub(crate) fn draft_images(&self, id: u64, cx: &App) -> Option<Task<Result<Vec<InlineImage>, String>>> {
         // Can't tell: read them, which says why.
-        if !self.store.has_draft_images(id).unwrap_or(true) {
-            return None;
-        }
-        let bodies = self.bodies.clone();
-        Some(cx.background_spawn(async move {
-            let images = bodies.own_store().and_then(|store| store.draft_images(id));
-            images.map_err(said)
-        }))
-    }
-
-    /// Keeps `images` for draft `id` off the UI thread, ahead of the draft: keeping that then has none to write.
-    pub(crate) fn keep_draft_images(&self, id: u64, images: Vec<InlineImage>, cx: &App) -> Task<()> {
-        let bodies = self.bodies.clone();
-        cx.background_spawn(async move {
-            let kept = bodies
-                .own_store()
-                .and_then(|mut store| store.put_draft_images(id, &images));
-            if let Err(error) = kept {
-                log::warn!("the images of draft {id} weren't kept: {error}");
-            }
-        })
+        let has = self.store.has_draft_images(id).unwrap_or(true);
+        has.then(|| self.on_own_store(cx, move |store| store.draft_images(id)))
     }
 
     /// What the copy at `key` is, when it is in its account's Drafts mailbox.
@@ -1422,6 +1412,19 @@ impl Mail {
     /// next save to the server replaces `copy`.
     pub fn adopt_draft(&mut self, draft: &LocalDraft, copy: engine::SavedDraft) -> Result<(), String> {
         self.store.adopt_draft(draft, copy).map_err(said)
+    }
+
+    /// Does `work` off the UI thread, on a store connection of its own.
+    pub(crate) fn on_own_store<T: Send + 'static>(
+        &self,
+        cx: &App,
+        work: impl FnOnce(&mut Store) -> mail_store::Result<T> + Send + 'static,
+    ) -> Task<Result<T, String>> {
+        let bodies = self.bodies.clone();
+        cx.background_spawn(async move {
+            let mut store = bodies.own_store().map_err(said)?;
+            work(&mut store).map_err(said)
+        })
     }
 
     /// Keeps `draft` in the store, in place of its earlier version.
@@ -1571,7 +1574,14 @@ impl Mail {
         if let Err(error) = self.store.remove_draft(draft) {
             log::warn!("draft {draft} wasn't removed: {error}");
         }
+        self.files_waiting.remove(&draft);
         self.delete_saved_draft(account, draft, cx);
+    }
+
+    /// Has the editor draft `draft` has now, or the next one, take `files`.
+    pub(crate) fn bring_files(&mut self, draft: u64, files: NewFiles, cx: &mut Context<Self>) {
+        self.files_waiting.entry(draft).or_default().push(files);
+        cx.emit(MailEvent::FilesWaiting(draft));
     }
 
     /// Hands `draft` over to its account's worker to send once the undo-send window is over, and
@@ -1997,30 +2007,25 @@ impl Mail {
         }
     }
 
-    /// Sends `draft` as [`Mail::send`] does, with `calendar`, which says the user's `answer` to the `invitation`
-    /// message `id` holds, and remembers it.
-    pub(crate) fn send_attendance(
+    /// Sends the user's `answer` to the `invitation` message `id` of `account` holds, `encrypted` if it was. Gives the
+    /// draft that says it, and how long it waits to be taken back.
+    pub(crate) fn answer_invitation(
         &mut self,
-        mut draft: LocalDraft,
-        calendar: &NewAttachment,
+        account: AccountId,
         (id, invitation): (MessageId, &Invitation),
+        encrypted: bool,
         answer: Attendance,
         cx: &mut Context<Self>,
-    ) -> Result<Duration, String> {
-        let kept = self
-            .store
-            .keep_file(&calendar.content_type, calendar.data.as_slice())
-            .map_err(said)?;
-        draft.attachments = vec![AttachedFile {
-            path: String::new(),
-            name: calendar.name.clone(),
-            size: calendar.data.len() as u64,
-            kept: Some(kept),
-        }];
-        self.store
-            .answer_meeting(id, invitation, answer, draft.id)
-            .map_err(said)?;
-        self.send(draft, cx)
+    ) -> Result<(u64, Duration), String> {
+        let identities = self
+            .identities(account)
+            .ok_or(text!("meeting.refused.account_gone"))?
+            .clone();
+        let of = (account, &identities);
+        let draft =
+            meeting::answer(&mut self.store, of, (id, invitation), encrypted, answer).map_err(said)?;
+        let draft_id = draft.id;
+        Ok((draft_id, self.send(draft, cx)?))
     }
 
     /// Takes `draft` back from being sent, until the sender has it: the draft to write on, without its
@@ -3490,6 +3495,21 @@ pub(crate) mod tests {
             plain: true,
             attachments,
             ..LocalDraft::new(41, account, from)
+        }
+    }
+
+    /// `draft`, whose text shows an image.
+    pub(crate) fn with_an_image(draft: LocalDraft) -> LocalDraft {
+        LocalDraft {
+            text: engine::Document::image("logo@x", "logo.png"),
+            plain: false,
+            inline: vec![InlineImage {
+                content_id: "logo@x".into(),
+                name: "logo.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }],
+            ..draft
         }
     }
 
@@ -5627,8 +5647,8 @@ pub(crate) mod tests {
         let account = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
             mail.reload(cx);
-            mail.keep_draft(&local_draft(account, "demo1@example.org", Vec::new()))
-                .unwrap();
+            let draft = with_an_image(local_draft(account, "demo1@example.org", Vec::new()));
+            mail.keep_draft(&draft).unwrap();
             account
         });
         cx.update(|_| drop(mail));
@@ -5638,12 +5658,14 @@ pub(crate) mod tests {
             .unwrap();
         cx.run_until_parked();
         let queued = restarted.update(cx, |mail, _| {
-            mail.store
-                .next_action(account)
-                .unwrap()
-                .map(|queued| matches!(queued.action, Action::AppendDraft { draft: 41, .. }))
+            let queued = mail.store.next_action(account).unwrap()?;
+            let Action::AppendDraft { draft, message, .. } = queued.action else {
+                return None;
+            };
+            let message = String::from_utf8_lossy(&message).into_owned();
+            Some((draft, message.contains("Content-ID: <logo@x>")))
         });
-        assert_eq!(queued, Some(true));
+        assert_eq!(queued, Some((41, true)));
     }
 
     #[gpui_kit::test]

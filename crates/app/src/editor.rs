@@ -433,6 +433,10 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.document.as_str().len(), cx);
+    }
+
     /// Selects from `anchor` to `head`, where the caret goes.
     fn select(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
         let text = self.document.as_str();
@@ -1063,7 +1067,7 @@ fn on_moves<T: InteractiveElement>(text: T, cx: &mut Context<Editor>) -> T {
     .on_action(cx.listener(|this, _: &MoveHome, _, cx| this.move_to(this.row().start, cx)))
     .on_action(cx.listener(|this, _: &MoveEnd, _, cx| this.move_to(this.row().end, cx)))
     .on_action(cx.listener(|this, _: &MoveToStart, _, cx| this.move_to(0, cx)))
-    .on_action(cx.listener(|this, _: &MoveToEnd, _, cx| this.move_to(this.document.as_str().len(), cx)))
+    .on_action(cx.listener(|this, _: &MoveToEnd, _, cx| this.move_to_end(cx)))
     .on_action(cx.listener(|this, _: &MoveToPreviousWord, _, cx| {
         this.move_to(this.previous_word(this.cursor()), cx);
     }))

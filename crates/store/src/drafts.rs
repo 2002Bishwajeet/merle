@@ -217,17 +217,6 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keeps `images` for draft `id` ahead of the draft, so that keeping it needn't write them. Those of one that is
-    /// never kept go with the next [`Store::forget_trashed_drafts`].
-    pub fn put_draft_images(&mut self, id: u64, images: &[InlineImage]) -> Result<()> {
-        let tx = self.write()?;
-        for image in images {
-            put_image(&tx, id, image)?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     pub fn draft(&self, id: u64) -> Result<Option<LocalDraft>> {
         let found = self.draft_without_images(id)?;
         found.map(|found| self.with_images(found)).transpose()
@@ -493,9 +482,6 @@ impl Store {
 
     pub fn remove_draft(&mut self, id: u64) -> Result<()> {
         self.conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
-        // Those of a draft that was never kept, which no trigger drops.
-        self.conn
-            .execute("DELETE FROM draft_images WHERE draft_id = ?1", [id])?;
         Ok(())
     }
 
@@ -508,8 +494,7 @@ impl Store {
                  SELECT account_id, id FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
              DELETE FROM agent_drafts WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
              DELETE FROM draft_versions WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
-             DELETE FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
-             DELETE FROM draft_images WHERE draft_id NOT IN (SELECT id FROM drafts);",
+             DELETE FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);",
         )?;
         tx.commit()?;
         Ok(())
@@ -596,7 +581,17 @@ fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
         .iter()
         .filter(|image| !kept.contains(&image.content_id))
     {
-        put_image(conn, draft.id, image)?;
+        conn.prepare_cached(
+            "INSERT INTO draft_images (draft_id, content_id, name, content_type, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(params![
+            draft.id,
+            image.content_id,
+            image.name,
+            image.content_type,
+            &*image.data
+        ])?;
     }
     Ok(())
 }
@@ -607,21 +602,6 @@ fn image_ids(conn: &Connection, draft: u64) -> Result<Vec<String>> {
         .prepare_cached("SELECT content_id FROM draft_images WHERE draft_id = ?1")?
         .query_map([draft], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
-}
-
-fn put_image(conn: &Connection, draft: u64, image: &InlineImage) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT OR IGNORE INTO draft_images (draft_id, content_id, name, content_type, data)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?
-    .execute(params![
-        draft,
-        image.content_id,
-        image.name,
-        image.content_type,
-        &*image.data
-    ])?;
-    Ok(())
 }
 
 fn answer_name(answer: Answer) -> &'static str {
@@ -1381,14 +1361,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn images_are_kept_and_read_apart_from_the_draft() {
+    fn images_are_read_apart_from_the_draft() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
-        let images = vec![image("a@x"), image("b@x")];
-        store.put_draft_images(4, &images).unwrap();
-        store.put_draft_images(4, &images[..1]).unwrap();
-        assert_eq!(store.draft_images(4).unwrap(), images);
-
         let saved = draft(4, None);
         store.put_draft(&saved).unwrap();
         let without = LocalDraft {
@@ -1396,16 +1371,12 @@ pub(crate) mod tests {
             ..saved.clone()
         };
         assert_eq!(store.draft_without_images(4).unwrap(), Some(without));
+        assert_eq!(store.draft_images(4).unwrap(), saved.inline);
         assert_eq!(store.draft(4).unwrap(), Some(saved));
-        assert!(store.has_draft_images(4).unwrap());
-
-        // Those of a draft that was never kept go.
-        store.put_draft_images(5, &images).unwrap();
-        store.remove_draft(5).unwrap();
-        store.put_draft_images(6, &images).unwrap();
-        store.forget_trashed_drafts().unwrap();
-        let left = [4, 5, 6].map(|id| store.has_draft_images(id).unwrap());
-        assert_eq!(left, [true, false, false]);
+        assert_eq!(
+            [4, 5].map(|id| store.has_draft_images(id).unwrap()),
+            [true, false]
+        );
     }
 
     #[test]

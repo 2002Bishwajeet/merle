@@ -2,12 +2,12 @@
 
 use std::rc::Rc;
 
-use engine::{Address, MailKey};
+use engine::MailKey;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 use mail_mime::Unsubscribe;
+use mail_service::unsubscribe::{email, one_click};
 
-use crate::compose;
 use crate::mail::Mail;
 use crate::reasons::said;
 
@@ -71,7 +71,7 @@ fn unsubscribe(
     let target = how.target().to_owned();
     match how {
         Unsubscribe::OneClick(url) => {
-            let posting = cx.background_spawn(async move { mail_render::unsubscribe_one_click(&url) });
+            let posting = cx.background_spawn(async move { one_click(&url) });
             window
                 .spawn(cx, async move |cx| {
                     let notice = match posting.await {
@@ -109,30 +109,23 @@ fn send(
     body: String,
     cx: &mut gpui_kit::Context<Mail>,
 ) -> Result<(), String> {
-    let account = mail
-        .accounts()
-        .iter()
-        .find(|state| state.account.id == key.account)
-        .ok_or(text!("error.account_gone"))?;
+    let identities = mail
+        .identities(key.account)
+        .ok_or(text!("error.account_gone"))?
+        .clone();
     let envelope = mail
         .store()
         .message_at(key.mailbox, key.uid)
         .map_err(said)?
         .map_or_default(|message| message.envelope);
-    let mut draft = mail_mime::Draft::new(&account.account.identities.for_reply(&envelope));
-    draft.to = vec![Address {
-        name: None,
-        email: to,
-    }];
-    draft.subject = subject;
-    draft.text = body.into();
-    let draft = compose::local_draft(mail.new_draft_id(), key.account, None, draft);
+    let from = (key.account, &identities);
+    let draft = email(mail.new_draft_id(), from, &envelope, to, subject, body);
     mail.send(draft, cx).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
-    use engine::{Flags, Identity, MailboxRole, MessageSummary, Uid};
+    use engine::{Address, Flags, Identity, MailboxRole, MessageSummary, Uid};
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -230,7 +223,12 @@ mod tests {
             },
             Unsubscribe::Browser("https://lists.example/u".into()),
         ]
-        .map(|how| question(&how));
+        .map(|how| {
+            let (description, ok) = question(&how);
+            let (english, button) = mail_service::unsubscribe::question(&how);
+            assert_eq!((&*description, &*ok), (&*english, button));
+            (description, ok)
+        });
         assert_eq!(
             asked,
             [
