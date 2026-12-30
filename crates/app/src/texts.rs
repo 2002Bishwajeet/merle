@@ -526,6 +526,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_for_another_address_never_reads_as_one_not_in_use() {
+        for language in LANGUAGES
+            .iter()
+            .filter(|language| language.tag != TEST_LANGUAGE.tag)
+        {
+            let texts = catalogue(language);
+            let words = |key| texts[key].split(' ').collect::<BTreeSet<_>>();
+            let another_address = words("keys.state.for_other_address");
+            for (key, says_so) in [
+                ("keys.state.other_address", true),
+                ("keys.state.not_in_use", false),
+            ] {
+                let shares_words = !another_address.is_disjoint(&words(key));
+                assert_eq!(shares_words, says_so, "{key} in {}: {}", language.tag, texts[key]);
+            }
+        }
+    }
+
+    #[test]
     fn merle_speaks_five_languages_beside_english() {
         let shown = ["de", "es", "fr", "pt-BR", "hi"].map(|tag| {
             speak(Some(tag));

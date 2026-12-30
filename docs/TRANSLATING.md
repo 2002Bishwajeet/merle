@@ -42,7 +42,7 @@ To see what a text is for, look up its key in [`en.json`](../crates/app/locales/
 
 ### Warnings
 
-Some texts decide what people trust: whether a message is encrypted, who signed it, what happens to a key, what an agent may do. Their keys begin with `trust.`, `approve.`, `agents.`, `keys.`, `keyring.`, `smime.`, `encryption.`, `compose.key.` or `setup.trust`. Translate everything they say. "Could not be verified" is not "is false", "wasn't encrypted" is not "can't be encrypted", and a warning that something can't be undone has to say so. A pull request that changes one gives its translation back into English.
+Some texts decide what people trust: whether a message is encrypted, who signed it, what happens to a key, what an agent may do. Any text about encryption, signatures, keys, certificates, passwords, agents, remote images or deleting is one, whatever its key is. Most of their keys begin with `trust.`, `approve.`, `agents.`, `keys.`, `keyring.`, `pgp.`, `smime.`, `seal.`, `encryption.`, `unprotected.`, `compose.key.`, `contacts.`, `homebase.`, `login.`, `setup.`, `trouble.untrusted`, `remote.` or `delete.`. Translate everything they say. "Could not be verified" is not "is false", "wasn't encrypted" is not "can't be encrypted", and a warning that something can't be undone has to say so. A pull request that changes one gives its translation back into English.
 
 ## The words
 
