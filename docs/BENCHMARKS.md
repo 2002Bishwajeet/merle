@@ -77,6 +77,7 @@ Before a number counts:
 - Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. The script fails when a program was swapped out in any run, and its table doesn't count. It can't see program code that was taken away: a run far below the others is a sign of it, and then the table doesn't count either.
 - Nothing else may be running, and nobody may use the computer meanwhile. The whole script takes about an hour and a half.
 - Numbers from different systems, graphics cards or settings go in tables of their own.
+- Name every graphics card in the computer, not only the one Merle draws with. By default Merle holds the drivers of all of them, which made 58 MB of difference on the laptop below.
 
 ### On a computer with a GPU
 
@@ -102,7 +103,7 @@ One more run let the same build load only the Radeon driver, with `VK_DRIVER_FIL
 |---|---|---|---|---|---|---|
 | merle 0.2.0-alpha.4, Radeon driver only | 1 | 64 | 63 | 68 | 15 | not in use |
 
-Here the driver code was 31 MB. By default the process also holds the drivers of the card it doesn't draw with.
+Here the driver code was 31 MB instead of 89. The other 58 MB are the drivers of the card Merle doesn't draw with.
 
 ### With the software renderer
 
