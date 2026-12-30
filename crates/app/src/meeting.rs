@@ -1,25 +1,17 @@
 //! The card over a message that invites to a meeting, changes or cancels one (docs/DESIGN.md, "Invitation"): what
-//! it says, and the answer it sends (#825).
+//! it says (#825).
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use engine::{AccountId, Address, Attendance, Envelope, Identities, Identity, MessageId};
-use gpui_kit::{Context, SharedString};
+use engine::{Attendance, Envelope, Identities};
+use gpui_kit::SharedString;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use mail_mime::{Invitation, Moment, shown_address};
+use mail_mime::{Invitation, Moment};
+use mail_service::meeting;
 use mail_store::Meeting;
 
-use crate::mail::Mail;
-use crate::reasons::said;
-use crate::{compose, format};
-
-/// The answers offered, with their buttons' labels and how one given reads.
-pub(crate) const ANSWERS: [(Attendance, &str, &str); 3] = [
-    (Attendance::Accepted, "Accept", "You accepted"),
-    (Attendance::Tentative, "Maybe", "You answered maybe"),
-    (Attendance::Declined, "Decline", "You declined"),
-];
+use crate::format;
 
 /// What the card says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,128 +44,29 @@ impl Card {
         now: SystemTime,
         zone: &TimeZone,
     ) -> Card {
-        let changed = known.changed.as_ref();
-        let cancelled = invitation.cancelled || changed.is_some_and(|change| change.cancelled);
-        let (starts, ends, place) = match changed {
-            Some(change) if !change.cancelled => (&change.starts, &change.ends, &change.place),
-            _ => (&invitation.starts, &invitation.ends, &invitation.place),
-        };
-        let organizer = invitation.organizer.as_ref();
-        let sender = envelope.from.first();
-        let other_sender = sender
-            .zip(organizer)
-            .filter(|(sender, organizer)| !sender.email.eq_ignore_ascii_case(&organizer.email));
-        let refusal = refusal(invitation, identities);
-
-        let mut notes = Vec::new();
-        if cancelled {
-            notes.push("This meeting is cancelled.".into());
-        } else if changed.is_some() {
-            notes.push("The meeting changed after this message. Answer the newest invitation to it.".into());
-        }
-        if let Some(Moment::Local { zone: Some(zone), .. }) = starts {
-            notes.push(
-                format!("The time is as it was written: Merle doesn't know the time zone “{zone}”.").into(),
-            );
-        }
-        if let Some((sender, organizer)) = other_sender {
-            let (sender, organizer) = (address_of(sender), address_of(organizer));
-            notes.push(format!("Sent by {sender}, not by the organiser, {organizer}.").into());
-        }
-        let current = changed.is_none();
-        let open = !cancelled && current;
-        if let Some(refusal) = refusal.filter(|_| open) {
-            notes.push(refusal.into());
-        }
-        let answers = organizer.filter(|_| open && refusal.is_none()).map(|organizer| {
-            let to = address_of(organizer);
-            let given = known.answer.and_then(|(given, sequence)| {
-                let (_, _, said) = ANSWERS.into_iter().find(|(answer, ..)| *answer == given)?;
-                Some((said, sequence < invitation.sequence))
-            });
-            match given {
-                Some((said, false)) => format!("{said}. A new answer goes to {to}"),
-                Some((said, true)) => format!("{said} before it changed. Your answer goes to {to}"),
-                None => format!("Your answer goes to {to}"),
-            }
-        });
+        let card = meeting::Card::new(invitation, envelope, identities, known);
+        let starts = card.starts.as_ref();
         Card {
-            title: invitation
-                .title
-                .as_deref()
-                .unwrap_or("Meeting without a title")
-                .to_owned()
-                .into(),
-            leaf: starts.as_ref().map(|starts| leaf(starts, zone)),
-            when: starts
-                .as_ref()
-                .map(|starts| when(starts, ends.as_ref(), now, zone).into()),
-            repeats: invitation.repeats.clone().filter(|_| current).map(Into::into),
-            place: place.clone().map(Into::into),
-            people: people(invitation).map(Into::into),
-            cancelled,
-            current,
-            notes,
-            answer: known
-                .answer
-                .filter(|(_, sequence)| answers.is_some() && *sequence >= invitation.sequence)
-                .map(|(answer, _)| answer),
-            answers: answers.map(Into::into),
+            title: card.title.into(),
+            leaf: starts.map(|starts| leaf(starts, zone)),
+            when: starts.map(|starts| when(starts, card.ends.as_ref(), now, zone).into()),
+            repeats: card.repeats.map(Into::into),
+            place: card.place.map(Into::into),
+            people: card.people.map(Into::into),
+            cancelled: card.cancelled,
+            current: card.current,
+            notes: card.notes.into_iter().map(Into::into).collect(),
+            answer: card.answer,
+            answers: card.answers.map(Into::into),
         }
     }
-}
-
-/// The identity of the user's the invitation is to.
-fn guest<'i>(invitation: &Invitation, identities: &'i Identities) -> Option<&'i Identity> {
-    let mut guests = invitation.guests.iter();
-    guests.find_map(|guest| identities.with_email(&guest.email))
-}
-
-/// Why the user can't answer `invitation` as it stands.
-fn refusal(invitation: &Invitation, identities: &Identities) -> Option<&'static str> {
-    match &invitation.organizer {
-        None => Some("It names no organiser, so there's nobody to answer."),
-        Some(organizer) if identities.with_email(&organizer.email).is_some() => {
-            Some("You organise this meeting.")
-        }
-        Some(_) if guest(invitation, identities).is_none() => {
-            Some("None of your addresses is among the guests, so you can't answer it.")
-        }
-        Some(_) => None,
-    }
-}
-
-/// "Organised by Marek Dvořák, 3 guests".
-fn people(invitation: &Invitation) -> Option<String> {
-    let organizer = invitation.organizer.as_ref().map(|organizer| {
-        let name = organizer.name.clone().unwrap_or_else(|| address_of(organizer));
-        format!("Organised by {name}")
-    });
-    let guests = match invitation.guests.len() {
-        0 => None,
-        1 => Some("1 guest".to_owned()),
-        count => Some(format!("{count} guests")),
-    };
-    let people: Vec<_> = organizer.into_iter().chain(guests).collect();
-    (!people.is_empty()).then(|| people.join(", "))
-}
-
-fn address_of(person: &Address) -> String {
-    shown_address(&Address {
-        name: None,
-        email: person.email.clone(),
-    })
 }
 
 /// "Tuesday 12 January, 15:00 – 16:00", with the second day when it ends on another.
 fn when(starts: &Moment, ends: Option<&Moment>, now: SystemTime, zone: &TimeZone) -> String {
     let day = |date: Date| format::day(date, now, zone);
     if let Moment::Day(first) = starts {
-        let last = match ends {
-            Some(Moment::Day(after)) => after.yesterday().ok().filter(|last| last > first),
-            _ => None,
-        };
-        return match last {
+        return match meeting::last_day(*first, ends) {
             Some(last) => format!("{} – {}", day(*first), day(last)),
             None => format!("{}, all day", day(*first)),
         };
@@ -206,48 +99,11 @@ fn clock(moment: &Moment, zone: &TimeZone) -> DateTime {
     }
 }
 
-/// Sends the user's `answer` to the `invitation` message `id` of `account` holds, from the address it came to and
-/// `encrypted` if it was. Gives the draft that says it, and how long it waits to be taken back.
-pub(crate) fn answer(
-    mail: &mut Mail,
-    account: AccountId,
-    id: MessageId,
-    invitation: &Invitation,
-    encrypted: bool,
-    answer: Attendance,
-    cx: &mut Context<Mail>,
-) -> Result<(u64, Duration), String> {
-    let identities = mail.identities(account).ok_or("the account is gone")?;
-    let guest = guest(invitation, identities).ok_or("you aren't among the guests")?;
-    let original = mail
-        .store()
-        .message(id)
-        .map_err(said)?
-        .map_or_default(|message| message.envelope);
-    let now = SystemTime::now();
-    let mut reply = mail_mime::Draft::attendance(invitation, &original, encrypted, guest, answer, now)
-        .ok_or("the invitation names no organiser")?;
-    let calendar = reply.attachments.pop().ok_or("there is no answer to send")?;
-    let mut draft = compose::local_draft(mail.new_draft_id(), account, None, reply);
-    if encrypted {
-        let keys = mail.key_status(&draft.from.email, &draft.to);
-        if !keys.encrypts || !keys.missing.is_empty() {
-            return Err(
-                "the invitation was encrypted, and there's no key to encrypt the answer to it".into(),
-            );
-        }
-        (draft.encrypt, draft.sign) = (true, keys.own);
-    }
-    let draft_id = draft.id;
-    let hold = mail.send_attendance(draft, &calendar, (id, invitation), answer, cx)?;
-    Ok((draft_id, hold))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
 
-    use mail_store::MeetingChange;
+    use engine::Identity;
 
     use super::*;
 
@@ -341,121 +197,6 @@ mod tests {
                 invitation.ends = ends.and_then(moment);
             });
             assert_eq!(card.when.as_deref(), Some(expected));
-        }
-    }
-
-    #[test]
-    fn a_card_says_who_the_answer_goes_to() {
-        let answered = |sequence| Meeting {
-            answer: Some((Attendance::Tentative, sequence)),
-            ..Meeting::default()
-        };
-        let updated = |known: &Meeting| {
-            let card = google(known, |invitation, _| invitation.sequence = 2);
-            (card.answers.unwrap().to_string(), card.answer)
-        };
-        assert_eq!(
-            [Meeting::default(), answered(2), answered(1)].map(|known| updated(&known)),
-            [
-                ("Your answer goes to marek@choir.example".to_owned(), None),
-                (
-                    "You answered maybe. A new answer goes to marek@choir.example".to_owned(),
-                    Some(Attendance::Tentative)
-                ),
-                (
-                    "You answered maybe before it changed. Your answer goes to marek@choir.example"
-                        .to_owned(),
-                    None
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_update_shows_the_current_time_and_a_cancellation_says_so_without_buttons() {
-        let known = |cancelled| Meeting {
-            changed: Some(MeetingChange {
-                cancelled,
-                starts: moment("2027-01-13T08:00:00Z"),
-                ends: moment("2027-01-13T09:00:00Z"),
-                place: Some("Studio 5".into()),
-            }),
-            answer: Some((Attendance::Accepted, 0)),
-        };
-        let updated = google(&known(false), |_, _| ());
-        assert_eq!(
-            (
-                updated.when.as_deref(),
-                updated.place.as_deref(),
-                updated.notes,
-                updated.answers,
-                updated.answer,
-                updated.current
-            ),
-            (
-                Some("Wednesday 13 January 2027, 09:00 – 10:00"),
-                Some("Studio 5"),
-                vec!["The meeting changed after this message. Answer the newest invitation to it.".into()],
-                None,
-                None,
-                false
-            )
-        );
-        let was = Some("Tuesday 12 January 2027, 15:00 – 16:00");
-        let at = Some("Studio 2, 14 Rue de la Lune, Paris");
-        for cancelled in [
-            google(&known(true), |_, _| ()),
-            google(&Meeting::default(), |invitation, _| invitation.cancelled = true),
-        ] {
-            assert_eq!(
-                (
-                    cancelled.when.as_deref(),
-                    cancelled.place.as_deref(),
-                    cancelled.notes,
-                    cancelled.answers,
-                    cancelled.cancelled
-                ),
-                (was, at, vec!["This meeting is cancelled.".into()], None, true)
-            );
-        }
-    }
-
-    #[test]
-    fn a_card_says_when_someone_else_sent_it() {
-        let note = |from: &str| {
-            let card = google(&Meeting::default(), |_, envelope| {
-                envelope.from[0].email = from.to_owned();
-            });
-            assert!(card.answers.is_some_and(|to| to.contains("marek@choir.example")));
-            card.notes
-        };
-        assert_eq!(
-            [note("eve@example.net"), note("Marek@choir.example")],
-            [
-                vec!["Sent by eve@example.net, not by the organiser, marek@choir.example.".into()],
-                Vec::<SharedString>::new()
-            ]
-        );
-    }
-
-    #[test]
-    fn only_a_guest_can_answer() {
-        let nobody = |invitation: &mut Invitation, _: &mut Envelope| invitation.organizer = None;
-        for (card, why) in [
-            (
-                card(GOOGLE, "ada@elsewhere.example", &Meeting::default(), |_, _| ()),
-                "None of your addresses is among the guests, so you can't answer it.",
-            ),
-            (
-                card(GOOGLE, "marek@choir.example", &Meeting::default(), |_, _| ()),
-                "You organise this meeting.",
-            ),
-            (
-                google(&Meeting::default(), nobody),
-                "It names no organiser, so there's nobody to answer.",
-            ),
-        ] {
-            assert_eq!((card.answers, card.notes), (None, vec![why.into()]));
         }
     }
 

@@ -225,23 +225,6 @@ fn public_agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
     engine::public::agent(config, cfg!(any(test, feature = "testing")))
 }
 
-/// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
-/// public address, with no cookies or credentials, and follows no redirect. Blocking.
-pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .max_redirects(0);
-    public_agent(config)
-        .post(url)
-        .send_form([("List-Unsubscribe", "One-Click")])
-        .map(drop)
-        .map_err(|error| match error {
-            ureq::Error::StatusCode(status) => format!("the list's server answered {status}"),
-            ureq::Error::HostNotFound => "the list's server could not be found".to_owned(),
-            error => error.to_string(),
-        })
-}
-
 impl Queue {
     /// Counts a failed fetch of `url` unless it is the message's own image: that isn't remote
     /// content, and allowing remote content won't load it.
@@ -800,31 +783,6 @@ pub(crate) mod tests {
             sent.send(request).unwrap();
         });
         (url, asked)
-    }
-
-    #[test]
-    fn one_click_unsubscribe_posts_the_rfc_8058_form() {
-        let (url, asked) = one_request_server("200 OK");
-        let result = unsubscribe_one_click(&url);
-        let request = asked.recv().unwrap();
-        assert_eq!(
-            (
-                result,
-                request.starts_with("POST /u?id=1 "),
-                request.ends_with("\r\nList-Unsubscribe=One-Click")
-            ),
-            (Ok(()), true, true),
-            "{request}"
-        );
-    }
-
-    #[test]
-    fn one_click_unsubscribe_reports_a_refusal() {
-        let (url, _asked) = one_request_server("404 Not Found");
-        assert_eq!(
-            unsubscribe_one_click(&url),
-            Err("the list's server answered 404".to_owned())
-        );
     }
 
     #[test]

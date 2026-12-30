@@ -2,12 +2,12 @@
 
 use std::rc::Rc;
 
-use engine::{Address, MailKey};
+use engine::MailKey;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 use mail_mime::Unsubscribe;
+use mail_service::unsubscribe::{email, one_click, question};
 
-use crate::compose;
 use crate::mail::Mail;
 
 /// Asks whether to leave the list `sender`'s message at `key` came from `how` it offers, and
@@ -40,27 +40,6 @@ pub(crate) fn confirm(
     });
 }
 
-/// What the confirmation says happens, and its button.
-fn question(how: &Unsubscribe) -> (String, &'static str) {
-    match how {
-        Unsubscribe::OneClick(_) => (
-            format!("{} is asked to take you off the list.", how.target()),
-            "Unsubscribe",
-        ),
-        Unsubscribe::Mail { to, .. } => (
-            format!("An email asking to unsubscribe is sent to {to} from your address."),
-            "Send email",
-        ),
-        Unsubscribe::Browser(_) => (
-            format!(
-                "The list's page on {} opens in your browser, where you finish unsubscribing.",
-                how.target()
-            ),
-            "Open page",
-        ),
-    }
-}
-
 /// Returns whether the list is being asked: not when the email failed, nor when the browser opened
 /// the list's page.
 fn unsubscribe(
@@ -73,7 +52,7 @@ fn unsubscribe(
     let target = how.target().to_owned();
     match how {
         Unsubscribe::OneClick(url) => {
-            let posting = cx.background_spawn(async move { mail_render::unsubscribe_one_click(&url) });
+            let posting = cx.background_spawn(async move { one_click(&url) });
             window
                 .spawn(cx, async move |cx| {
                     let notice = match posting.await {
@@ -121,20 +100,14 @@ fn send(
         .message_at(key.mailbox, key.uid)
         .map_err(|error| error.to_string())?
         .map_or_default(|message| message.envelope);
-    let mut draft = mail_mime::Draft::new(&account.account.identities.for_reply(&envelope));
-    draft.to = vec![Address {
-        name: None,
-        email: to,
-    }];
-    draft.subject = subject;
-    draft.text = body;
-    let draft = compose::local_draft(mail.new_draft_id(), key.account, None, draft);
+    let of = (key.account, &account.account.identities.clone());
+    let draft = email(mail.new_draft_id(), of, &envelope, to, subject, body);
     mail.send(draft, cx).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
-    use engine::{Flags, Identity, MailboxRole, MessageSummary, Uid};
+    use engine::{Address, Flags, Identity, MailboxRole, MessageSummary, Uid};
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -218,39 +191,6 @@ mod tests {
                     "please remove me"
                 )]
             )
-        );
-    }
-
-    #[test]
-    fn the_question_names_who_is_asked_and_how() {
-        let asked = [
-            Unsubscribe::OneClick("https://lists.example/u".into()),
-            Unsubscribe::Mail {
-                to: "leave@lists.example".into(),
-                subject: "unsubscribe".into(),
-                body: "unsubscribe".into(),
-            },
-            Unsubscribe::Browser("https://lists.example/u".into()),
-        ]
-        .map(|how| question(&how));
-        assert_eq!(
-            asked,
-            [
-                (
-                    "lists.example is asked to take you off the list.".to_owned(),
-                    "Unsubscribe"
-                ),
-                (
-                    "An email asking to unsubscribe is sent to leave@lists.example from your address."
-                        .to_owned(),
-                    "Send email"
-                ),
-                (
-                    "The list's page on lists.example opens in your browser, where you finish unsubscribing."
-                        .to_owned(),
-                    "Open page"
-                ),
-            ]
         );
     }
 }

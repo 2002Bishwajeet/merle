@@ -14,6 +14,8 @@ use jiff::civil::{Date, DateTime, Weekday};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{Span, SpanRelativeTo, Timestamp};
 
+use crate::{ParsedMessage, with_part_contents};
+
 /// The most bytes read of a calendar part; a larger one is only an attachment.
 pub(crate) const MAX_CALENDAR_BYTES: usize = 1 << 20;
 /// The most characters shown of a title, a place or a name.
@@ -757,6 +759,34 @@ fn folded(line: &str) -> String {
     out
 }
 
+/// Where the calendar with the invitation of `message` is, and each attached copy of it, as Google sends one.
+pub fn invitation_parts<'m>(raw: &[u8], message: &'m ParsedMessage) -> Vec<&'m [u32]> {
+    let Some(invitation) = &message.invitation else {
+        return Vec::new();
+    };
+    let copies = message.attachments.iter().filter(|file| {
+        file.stored
+            && file.part != invitation.part
+            && matches!(file.content_type.as_str(), "text/calendar" | "application/ics")
+    });
+    let own = message
+        .attachments
+        .iter()
+        .filter(|file| file.part == invitation.part);
+    let parts: Vec<&[u32]> = own.chain(copies).map(|file| file.part.as_slice()).collect();
+    let mut calendar = None;
+    let mut same = Vec::with_capacity(parts.len());
+    with_part_contents(raw, &parts, |content| {
+        let content = content.unwrap_or_default();
+        same.push(calendar.get_or_insert_with(|| content.clone().into_owned()) == content.as_ref());
+    });
+    parts
+        .into_iter()
+        .zip(same)
+        .filter_map(|(part, same)| same.then_some(part))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
@@ -792,6 +822,28 @@ mod tests {
 
     fn event(lines: &str) -> Invitation {
         read(&calendar("", lines)).unwrap()
+    }
+
+    #[test]
+    fn the_calendar_of_an_invitation_and_its_copy_are_told_from_other_files() {
+        let told = |raw: &[u8]| -> Vec<bool> {
+            let message = parse(raw);
+            let parts = invitation_parts(raw, &message);
+            let files = message.attachments.iter();
+            files.map(|file| parts.contains(&file.part.as_slice())).collect()
+        };
+        assert_eq!(told(GOOGLE), [true, true]);
+        let (invitation, attached) = std::str::from_utf8(GOOGLE)
+            .unwrap()
+            .split_once("name=\"invite.ics\"")
+            .unwrap();
+        let without_event = |part: &str| part.replacen("QkVHSU46VkVWRU5U", "QkVHSU46VkVWRU5V", 1);
+        let another_attached = format!("{invitation}name=\"invite.ics\"{}", without_event(attached));
+        let unreadable = format!("{}name=\"invite.ics\"{attached}", without_event(invitation));
+        assert_eq!(
+            [another_attached, unreadable].map(|raw| told(raw.as_bytes())),
+            [vec![true, false], vec![false, false]]
+        );
     }
 
     #[test]

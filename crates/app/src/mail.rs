@@ -14,18 +14,19 @@ use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, AttachedFile, Attendance, Category, Credential, Error,
-    IconNumber, Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
-    Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
-    TlsMode, UidValidity, Undo, Wake, is_valid_email,
+    Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
+    Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages,
+    Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode,
+    UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
 };
 use image::RgbaImage;
-use mail_mime::{Attachment, Invitation, NewAttachment};
+use mail_mime::{Attachment, Invitation};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::homebase::Kept;
+use mail_service::meeting::{self, NotAnswered};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
     runtime, staged, wait_for, wait_for_rounds, write_kept,
@@ -1958,30 +1959,27 @@ impl Mail {
         }
     }
 
-    /// Sends `draft` as [`Mail::send`] does, with `calendar`, which says the user's `answer` to the `invitation`
-    /// message `id` holds, and remembers it.
-    pub(crate) fn send_attendance(
+    /// Sends the user's `answer` to the `invitation` message `id` of `account` holds, `encrypted` if it was. Gives the
+    /// draft that says it, and how long it waits to be taken back.
+    pub(crate) fn answer_invitation(
         &mut self,
-        mut draft: LocalDraft,
-        calendar: &NewAttachment,
+        account: AccountId,
         (id, invitation): (MessageId, &Invitation),
+        encrypted: bool,
         answer: Attendance,
         cx: &mut Context<Self>,
-    ) -> Result<Duration, String> {
-        let kept = self
-            .store
-            .keep_file(&calendar.content_type, calendar.data.as_slice())
-            .map_err(said)?;
-        draft.attachments = vec![AttachedFile {
-            path: String::new(),
-            name: calendar.name.clone(),
-            size: calendar.data.len() as u64,
-            kept: Some(kept),
-        }];
-        self.store
-            .answer_meeting(id, invitation, answer, draft.id)
-            .map_err(said)?;
-        self.send(draft, cx)
+    ) -> Result<(u64, Duration), String> {
+        let identities = self.identities(account).ok_or("the account is gone")?.clone();
+        let of = (account, &identities);
+        let draft =
+            meeting::answer(&mut self.store, of, (id, invitation), encrypted, answer).map_err(|error| {
+                match error {
+                    NotAnswered::Store(error) => said(error),
+                    error => error.to_string(),
+                }
+            })?;
+        let id = draft.id;
+        Ok((id, self.send(draft, cx)?))
     }
 
     /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or

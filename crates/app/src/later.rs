@@ -9,46 +9,15 @@ use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{App, AppContext as _, ParentElement as _, SharedString, Styled as _, Window, div};
-use jiff::civil::{Time, Weekday};
 use jiff::tz::TimeZone;
-use jiff::{RoundMode, ToSpan as _, Unit, ZonedDateTimeRound};
+use mail_service::later::{MORNING, presets};
 
 use crate::format;
 use crate::theme::{StyledText as _, TextRole};
 
 const CUSTOM: &str = "Pick a date and time\u{2026}";
-/// The time "Tomorrow", "Next week" and a picked day start at.
-const MORNING: Time = Time::constant(8, 0, 0, 0);
 
 type OnPick = Rc<dyn Fn(SystemTime, &mut Window, &mut App)>;
-
-/// The presets offered at `now` in `zone`, soonest first: later today, three hours on rounded up
-/// to the hour, while that is still today; tomorrow morning; and next week, the Monday after
-/// tomorrow, in the morning.
-pub(crate) fn presets(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, SystemTime)> {
-    let Some(now) = format::local(now, zone) else {
-        return Vec::new();
-    };
-    let on_the_hour = ZonedDateTimeRound::new()
-        .smallest(Unit::Hour)
-        .mode(RoundMode::Ceil);
-    let later_today = now
-        .checked_add(3.hours())
-        .and_then(|later| later.round(on_the_hour))
-        .ok()
-        .filter(|later| later.date() == now.date());
-    let tomorrow = now.date().tomorrow().ok();
-    let next_week = tomorrow.and_then(|tomorrow| tomorrow.nth_weekday(1, Weekday::Monday).ok());
-    let morning = |date: jiff::civil::Date| date.to_datetime(MORNING).to_zoned_datetime(zone.clone()).ok();
-    [
-        ("Later today", later_today),
-        ("Tomorrow", tomorrow.and_then(morning)),
-        ("Next week", next_week.and_then(morning)),
-    ]
-    .into_iter()
-    .filter_map(|(label, at)| Some((label, SystemTime::try_from(at?).ok()?)))
-    .collect()
-}
 
 /// Opens the presets over the window, filtered as you type, with a last entry that picks a day
 /// and time instead. `placeholder` asks the question ("Snooze until…"), and `ok` names the button
@@ -169,67 +138,4 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
                 }
             })
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
-
-    use jiff::tz::Offset;
-
-    use super::*;
-
-    /// Thursday 10 December 2026 at `hour`:`minute` UTC.
-    fn thursday(hour: u64, minute: u64) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(1_796_860_800 + hour * 3600 + minute * 60)
-    }
-
-    fn shown(now: SystemTime, zone: &TimeZone) -> Vec<(&'static str, String)> {
-        presets(now, zone)
-            .into_iter()
-            .filter_map(|(label, at)| {
-                let at = format::local(at, zone)?;
-                Some((label, at.datetime().to_string()))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn in_the_morning_every_preset_is_offered() {
-        assert_eq!(
-            shown(thursday(10, 20), &TimeZone::UTC),
-            [
-                ("Later today", "2026-12-10T14:00:00".into()),
-                ("Tomorrow", "2026-12-11T08:00:00".into()),
-                ("Next week", "2026-12-14T08:00:00".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn late_in_the_evening_later_today_is_not_offered() {
-        let labels: Vec<_> = shown(thursday(21, 30), &TimeZone::UTC)
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect();
-        assert_eq!(labels, ["Tomorrow", "Next week"]);
-    }
-
-    #[test]
-    fn on_sunday_next_week_is_the_monday_after_tomorrow() {
-        let sunday = thursday(10, 0) + Duration::from_secs(3 * 24 * 3600);
-        assert_eq!(
-            shown(sunday, &TimeZone::UTC)[2],
-            ("Next week", "2026-12-21T08:00:00".into())
-        );
-    }
-
-    #[test]
-    fn mornings_are_in_the_local_time_zone() {
-        let india = TimeZone::fixed(Offset::from_seconds(5 * 3600 + 1800).unwrap());
-        assert_eq!(
-            shown(thursday(17, 0), &india)[0],
-            ("Tomorrow", "2026-12-11T08:00:00".into())
-        );
-    }
 }

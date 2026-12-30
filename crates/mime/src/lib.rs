@@ -25,8 +25,10 @@ pub use build::{
     prefixed, read_attachments, references, shown_address, shown_images, signature, smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};
-pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
-pub use invitation::{Invitation, Moment};
+pub use files::{
+    FileKind, declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type,
+};
+pub use invitation::{Invitation, Moment, invitation_parts};
 pub use mbox::{Entry as MboxEntry, Mbox, is_mbox};
 pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, cms_content_type, decode_text,
