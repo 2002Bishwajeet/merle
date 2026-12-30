@@ -159,9 +159,10 @@ impl Store {
     /// Adds `contact`, on the server of the first account whose contacts sync if there is one, and suggests its
     /// addresses again if they were forgotten.
     pub fn add_to_book(&mut self, contact: &BookContact) -> Result<ContactId> {
-        let card = vcard::new(contact, &random_name()?);
+        let uid = random_name()?;
+        let card = vcard::new(contact, &uid);
         let tx = self.write()?;
-        let id = add(&tx, &card, contact)?;
+        let id = add(&tx, &card, &uid, contact)?;
         tx.commit()?;
         Ok(id)
     }
@@ -183,7 +184,8 @@ impl Store {
             return Ok(());
         };
         let card = vcard::edited(&card, before, after);
-        change(&tx, id, &card, &vcard::read(&card).unwrap_or_default())?;
+        let uid = vcard::uid(&card).unwrap_or_default();
+        change(&tx, id, &card, &uid, &vcard::read(&card).unwrap_or_default())?;
         tx.commit()?;
         Ok(())
     }
@@ -197,16 +199,19 @@ impl Store {
     }
 
     /// Adds the cards of the `.vcf` file with the text `file`. One with the UID of a contact here replaces its
-    /// card, and one that says the same as a contact here isn't added.
+    /// card, and one that says the same as a contact here isn't added. Each card is in a transaction of its own, so
+    /// mail is written in between, and importing a file again that stopped halfway goes on with the rest.
     pub fn import_cards(&mut self, file: &str) -> Result<BookImport> {
         let mut import = BookImport::default();
-        let tx = self.write()?;
         for card in vcard::cards(file) {
             let Some(contact) = vcard::read(card) else {
                 import.skipped += 1;
                 continue;
             };
             let uid = vcard::uid(card);
+            let new_uid = uid.clone().map_or_else(random_name, Ok)?;
+            let named = vcard::with_uid(card, &new_uid);
+            let tx = self.write()?;
             let same = tx
                 .prepare_cached(SAME_CARD)?
                 .query_row([&uid], |row| {
@@ -216,17 +221,17 @@ impl Store {
             match same {
                 Some((_, had)) if had == card => import.had += 1,
                 Some((id, _)) => {
-                    change(&tx, id, card, &contact)?;
+                    change(&tx, id, card, &new_uid, &contact)?;
                     import.updated += 1;
                 }
                 None if has_alike(&tx, &contact, None)? => import.had += 1,
                 None => {
-                    add(&tx, &vcard::with_uid(card, &random_name()?), &contact)?;
+                    add(&tx, &named, &new_uid, &contact)?;
                     import.added += 1;
                 }
             }
+            tx.commit()?;
         }
-        tx.commit()?;
         Ok(import)
     }
 
@@ -304,9 +309,10 @@ impl Store {
                 continue;
             };
             no_longer_passed_over(&tx, account, href)?;
+            let uid = vcard::uid(card);
             let had = tx
                 .prepare_cached(HAD_CARD)?
-                .query_row(params![account.0, href, vcard::uid(card)], Had::read)
+                .query_row(params![account.0, href, uid], Had::read)
                 .optional()?;
             let mut mine = None;
             let id = match had {
@@ -336,7 +342,7 @@ impl Store {
             let (kept, contact) = mine
                 .as_ref()
                 .map_or((card, &theirs), |(card, contact)| (card, contact));
-            fill(&tx, id, kept, contact)?;
+            fill(&tx, id, kept, &uid.unwrap_or_default(), contact)?;
             tx.execute(
                 "UPDATE address_book SET account_id = ?2, href = ?3, etag = ?4, served = ?5, waiting = ?6
                  WHERE id = ?1",
@@ -498,7 +504,7 @@ impl Store {
             .optional()?;
         let Some((card, had)) = kept else { return Ok(()) };
         if let Some(contact) = vcard::read(&card) {
-            fill(&tx, id, &card, &contact)?;
+            fill(&tx, id, &card, &vcard::uid(&card).unwrap_or_default(), &contact)?;
         }
         tx.execute(
             "UPDATE address_book SET served = NULL, waiting = 0, account_id = iif(?2, account_id, NULL),
@@ -591,13 +597,13 @@ fn blank(tx: &Transaction, account: Option<u64>) -> Result<ContactId> {
     ))
 }
 
-/// A new contact with `card`, which reads as `contact`.
-fn add(tx: &Transaction, card: &str, contact: &BookContact) -> Result<ContactId> {
+/// A new contact with `card`, which is named `uid` and reads as `contact`.
+fn add(tx: &Transaction, card: &str, uid: &str, contact: &BookContact) -> Result<ContactId> {
     let account: Option<u64> = tx
         .prepare_cached("SELECT min(account_id) FROM contacts_servers")?
         .query_row([], |row| row.get(0))?;
     let id = blank(tx, account)?;
-    fill(tx, id, card, contact)?;
+    fill(tx, id, card, uid, contact)?;
     if account.is_none() {
         tx.execute("UPDATE address_book SET served = card WHERE id = ?1", [id.0])?;
     }
@@ -627,17 +633,17 @@ fn with_the_rest_of(contact: BookContact, other: &BookContact) -> BookContact {
 }
 
 /// An edit made here.
-fn change(tx: &Transaction, id: ContactId, card: &str, contact: &BookContact) -> Result<()> {
+fn change(tx: &Transaction, id: ContactId, card: &str, uid: &str, contact: &BookContact) -> Result<()> {
     tx.execute(
         "UPDATE address_book SET served = iif(href IS NOT NULL AND waiting = 0, card, served),
              waiting = iif(account_id IS NULL, 0, 1)
          WHERE id = ?1",
         [id.0],
     )?;
-    fill(tx, id, card, contact)
+    fill(tx, id, card, uid, contact)
 }
 
-fn fill(tx: &Transaction, id: ContactId, card: &str, contact: &BookContact) -> Result<()> {
+fn fill(tx: &Transaction, id: ContactId, card: &str, uid: &str, contact: &BookContact) -> Result<()> {
     let digits: String = contact.phone.chars().filter(char::is_ascii_digit).collect();
     let mut words: Vec<&str> = vec![&contact.name, &contact.organisation, &contact.phone, &digits];
     words.extend(contact.emails.iter().map(String::as_str));
@@ -655,7 +661,7 @@ fn fill(tx: &Transaction, id: ContactId, card: &str, contact: &BookContact) -> R
         contact.notes,
         folded(contact.called()),
         folded(&words.join("\n")),
-        vcard::uid(card).unwrap_or_default(),
+        uid,
         card,
     ])?;
     tx.prepare_cached("DELETE FROM address_book_emails WHERE contact_id = ?1")?
@@ -916,6 +922,26 @@ mod tests {
         let mut copy = Book::new();
         assert_eq!(copy.store.import_cards(&all).unwrap(), import(2, 0, 0, 0));
         assert_eq!(copy.export(None), all);
+    }
+
+    #[test]
+    fn an_import_that_stops_halfway_keeps_the_cards_before_and_goes_on_the_next_time() {
+        let mut book = Book::new();
+        let file = [card("Ada", "1"), card("Bea", "2"), card("Cleo", "3")].concat();
+        book.store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER stop BEFORE UPDATE ON address_book WHEN NEW.name = 'Bea'
+                 BEGIN SELECT raise(ABORT, 'stopped'); END",
+            )
+            .unwrap();
+        assert!(book.store.import_cards(&file).is_err());
+        assert_eq!(book.names(""), ["Ada"]);
+
+        book.store.conn.execute_batch("DROP TRIGGER stop").unwrap();
+        let import = book.store.import_cards(&file).unwrap();
+        assert_eq!((import.added, import.had), (2, 1));
+        assert_eq!(book.names(""), ["Ada", "Bea", "Cleo"]);
     }
 
     #[test]
