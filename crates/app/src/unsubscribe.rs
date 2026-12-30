@@ -121,9 +121,7 @@ fn send(
         .map_or_default(|message| message.envelope);
     let mut draft = mail_mime::Draft::new(&account.account.identities.for_reply(&envelope));
     // The list named the address, so writing to it doesn't mean that the user knows it.
-    if !mail.store().knows(&to).map_err(said)? {
-        mail.remove_known_sender(&to).map_err(said)?;
-    }
+    mail.keep_unknown(&to).map_err(said)?;
     draft.to = vec![Address {
         name: None,
         email: to,

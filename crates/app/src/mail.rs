@@ -1349,18 +1349,37 @@ impl Mail {
         self.store.suggest(prefix, SUGGESTIONS).unwrap_or_default()
     }
 
+    /// Changes whom the user knows, off the UI thread: the tier of all their mail may change with it.
+    fn change_known<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Store) -> mail_store::Result<T> + Send + 'static,
+        cx: &App,
+    ) -> Task<mail_store::Result<T>> {
+        let bodies = self.bodies();
+        cx.background_spawn(async move { bodies.with_store(change) })
+    }
+
     /// Stops suggesting `email` until it is written to again.
-    pub fn forget_contact(&mut self, email: &str) -> mail_store::Result<()> {
-        self.store.forget_contact(email)
+    pub fn forget_contact(&self, email: String, cx: &App) -> Task<mail_store::Result<()>> {
+        self.change_known(move |store| store.forget_contact(&email), cx)
     }
 
     /// Adds `email` to the senders the user knows. Says whether they can be known.
-    pub(crate) fn know_sender(&mut self, email: &str) -> mail_store::Result<bool> {
-        self.store.know_sender(email, KnownBy::Added, SystemTime::now())
+    pub(crate) fn know_sender(&self, email: String, cx: &App) -> Task<mail_store::Result<bool>> {
+        let now = SystemTime::now();
+        self.change_known(move |store| store.know_sender(&email, KnownBy::Added, now), cx)
     }
 
-    pub(crate) fn remove_known_sender(&mut self, email: &str) -> mail_store::Result<()> {
-        self.store.remove_known_sender(email)
+    pub(crate) fn remove_known_sender(&self, email: String, cx: &App) -> Task<mail_store::Result<()>> {
+        self.change_known(move |store| store.remove_known_sender(&email), cx)
+    }
+
+    /// Keeps `email` from becoming known by being written to, unless it is known already.
+    pub(crate) fn keep_unknown(&mut self, email: &str) -> mail_store::Result<()> {
+        match self.store.knows(email)? {
+            true => Ok(()),
+            false => self.store.remove_known_sender(email),
+        }
     }
 
     pub(crate) fn set_account_trust(

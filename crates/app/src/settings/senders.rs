@@ -134,23 +134,43 @@ impl SettingsScreen {
         if email.is_empty() {
             return;
         }
-        let known = match self.mail.update(cx, |mail, _| mail.know_sender(&email)) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(text!("known_senders.cant").into()),
-            Err(error) => Err(said(error)),
-        };
-        if self.report(KNOWN, known, cx) {
-            self.senders
-                .add
-                .update(cx, |add, cx| add.set_value("", window, cx));
-            self.senders.read(self.mail.read(cx));
-        }
+        let knowing = self.mail.read(cx).know_sender(email.clone(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let known = match knowing.await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(text!("known_senders.cant").into()),
+                Err(error) => Err(said(error)),
+            };
+            this.update_in(cx, |this, window, cx| {
+                if !this.report(KNOWN, known, cx) {
+                    return;
+                }
+                this.senders.read(this.mail.read(cx));
+                this.senders.add.update(cx, |add, cx| {
+                    if add.value().trim() == email {
+                        add.set_value("", window, cx);
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn remove_known_sender(&mut self, email: &str, cx: &mut Context<Self>) {
-        let removed = self.mail.update(cx, |mail, _| mail.remove_known_sender(email));
-        self.report(KNOWN, removed.map_err(said), cx);
-        self.senders.read(self.mail.read(cx));
+        let others = self.senders.known.iter().filter(|known| known.address != email);
+        self.senders.known = others.cloned().collect();
+        cx.notify();
+        let removing = self.mail.read(cx).remove_known_sender(email.to_owned(), cx);
+        cx.spawn(async move |this, cx| {
+            let removed = removing.await;
+            this.update(cx, |this, cx| {
+                this.report(KNOWN, removed.map_err(said), cx);
+                this.senders.read(this.mail.read(cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Who tells the user who the account's mail is from, behind a button: its own servers once the user trusts

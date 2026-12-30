@@ -830,6 +830,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn whom_the_user_knows_changes_off_the_ui_thread(cx: &mut TestAppContext) {
+        const BOB: &str = "bob@example.net";
+        let opened = open_settings(cx, one_account).await;
+        let mail = &opened.mail;
+        let knows = |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).store().knows(BOB).unwrap());
+        let adding = cx.update(|cx| mail.read(cx).know_sender(BOB.into(), cx));
+        assert!(!knows(cx), "nothing is written yet");
+        assert!(adding.await.unwrap() && knows(cx));
+        let removing = cx.update(|cx| mail.read(cx).remove_known_sender(BOB.into(), cx));
+        assert!(knows(cx), "nothing is written yet");
+        removing.await.unwrap();
+        assert!(!knows(cx));
+        assert!(
+            cx.update(|cx| mail.read(cx).know_sender(BOB.into(), cx))
+                .await
+                .unwrap()
+        );
+        let forgetting = cx.update(|cx| mail.read(cx).forget_contact(BOB.into(), cx));
+        assert!(knows(cx), "nothing is written yet");
+        forgetting.await.unwrap();
+        assert!(!knows(cx));
+    }
+
+    #[gpui_kit::test]
     async fn a_suggested_server_is_trusted_only_once_confirmed(cx: &mut TestAppContext) {
         let mut account = None;
         let opened = open_settings(cx, |store| {
