@@ -45,6 +45,7 @@ const QUIET_TO: &str = "quiet_to";
 const QUIET_WEEKENDS: &str = "quiet_weekends";
 const LOAD_PICTURES: &str = "load_pictures";
 const SENDER_PHOTOS: &str = "sender_photos";
+const SENDER_PHOTOS_ASKED: &str = "sender_photos_asked";
 const COMPANY_LOGOS: &str = "company_logos";
 pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
 /// Not "agents", which a build from before the levels per account reads as every account open.
@@ -267,6 +268,15 @@ impl Store {
         Self::save_settings_on(&tx, settings)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// True once per profile, over restarts too: whoever gets it asks whose photos show.
+    pub fn take_sender_photos_question(&mut self) -> Result<bool> {
+        let taken = self.conn.execute(
+            "INSERT INTO settings (name, value) VALUES (?1, '1') ON CONFLICT (name) DO NOTHING",
+            [SENDER_PHOTOS_ASKED],
+        )?;
+        Ok(taken == 1)
     }
 
     /// The words the user added to the dictionary.

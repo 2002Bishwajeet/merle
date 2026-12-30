@@ -5,7 +5,8 @@
 # dark, then Create my key and the key ready. The first sync step (#258) follows her sync to the
 # end; `progress` then reports it 3,120 of 5,040 headers into her Inbox, as it reads mid-sync, in
 # light and dark. The light swatch and compact rows apply live, then the dark swatch, and Open
-# inbox opens her Inbox, still syncing.
+# inbox opens her Inbox, still syncing, under the question whose photos show (#764), in dark and
+# light, which Return answers.
 key enter
 wait-idle
 type alice@rust-mail.test
@@ -70,5 +71,15 @@ progress INBOX 3120 5040
 click first-sync-continue
 wait 500
 expect-gone first-sync
+expect sender-photos-question
+screenshot sender-photos-question-dark.png
+appearance light
+wait 600
+screenshot sender-photos-question-light.png
+appearance dark
+wait 600
+key enter
+wait 500
+expect-gone sender-photos-question
 expect alice@rust-mail.test/Inbox
 screenshot first-sync-inbox-dark.png

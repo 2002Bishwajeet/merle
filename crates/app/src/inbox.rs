@@ -68,6 +68,7 @@ use crate::memory;
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::photo_dialog;
+use crate::photo_question;
 use crate::print;
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
@@ -706,6 +707,7 @@ impl Inbox {
         if inbox.onboarding.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
+        inbox.offer_sender_photos(window, cx);
         inbox
     }
 
@@ -867,6 +869,7 @@ impl Inbox {
         {
             self.onboarding = None;
             self.list.update(cx, |list, cx| list.focus(window, cx));
+            self.offer_sender_photos(window, cx);
         }
         self.mailboxes = self.mail.update(cx, |mail, _| mailboxes(mail));
         let mail = self.mail.read(cx);
@@ -1806,6 +1809,20 @@ impl Inbox {
         });
     }
 
+    /// Asks whose photos show, once per profile and only with mail in front of the user: never over
+    /// the onboarding, a page or another dialog.
+    fn offer_sender_photos(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, window, cx| {
+            if this.onboarding.is_none()
+                && this.no_page_open()
+                && !window.has_active_dialog(cx)
+                && !this.mail.read(cx).accounts().is_empty()
+            {
+                photo_question::offer(this.mail.clone(), window, cx);
+            }
+        });
+    }
+
     fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
         let onboarding = cx.new(|cx| Onboarding::new(mail, window, cx));
@@ -1815,6 +1832,7 @@ impl Inbox {
             |this, _, _: &OnboardingEvent, window, cx| {
                 this.onboarding = None;
                 this.focus_main(window, cx);
+                this.offer_sender_photos(window, cx);
                 cx.notify();
             },
         ));
@@ -8142,12 +8160,18 @@ pub(crate) mod tests {
         onboarding.update(cx, |_, cx| cx.emit(OnboardingEvent::Done));
         cx.run_until_parked();
         let done = onboarding_step(cx, &view);
+        let asked = cx
+            .update_window(window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        cx.update_window(window, |_, window, cx| window.press("escape", cx))
+            .unwrap();
+        cx.run_until_parked();
         let list_focused = cx
             .update_window(window, |_, window, cx| {
                 view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
             })
             .unwrap();
-        assert_eq!((done, list_focused), (None, true));
+        assert_eq!((done, asked, list_focused), (None, true, true));
     }
 
     #[gpui_kit::test]
