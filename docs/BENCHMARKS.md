@@ -78,13 +78,41 @@ Before a number counts:
 - Nothing else may be running, and nobody may use the computer meanwhile. The whole script takes about an hour and a half.
 - Numbers from different systems, graphics cards or settings go in tables of their own.
 
-### Machine
+### On a computer with a GPU
+
+#### Machine
+
+A laptop with an AMD Ryzen 5 4600HS and 16 GB, running CachyOS with Linux 7.3.9 and KDE on Wayland. Merle draws on its Radeon graphics (Mesa 26.3.2). An NVIDIA card (driver 620.85.02) sits beside it.
+
+#### Results
+
+Taken on 30 December 2026 on the desktop, with nothing else running. Merle was built from commit 5acfed0d with thin link-time optimisation. Thunderbird wasn't installed.
+
+The script as it comes, with five minutes of rest before each reading: the median of five runs, with the lowest and highest.
+
+| Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
+|---|---|---|---|---|---|---|
+| merle 0.2.0-alpha.4 | 5 | 135 (133-136) | 134 (132-134) | 140 (137-140) | 15 | not in use |
+
+Of the 135 MB, 89 is graphics driver code, 26 the heap, 9 Merle's own binary and 11 everything else. At rest Merle used 0.006% of one core. The spec asks for under 100 MB, and this reading is over it.
+
+One more run let the same build load only the Radeon driver, with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json RUNS=1 REST=100`. It is a single run after 100 seconds of rest, so it doesn't compare with the table above, and it isn't what Merle takes on this computer with its default settings.
+
+| Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
+|---|---|---|---|---|---|---|
+| merle 0.2.0-alpha.4, Radeon driver only | 1 | 64 | 63 | 68 | 15 | not in use |
+
+Here the driver code was 31 MB. By default the process also holds the drivers of the card it doesn't draw with.
+
+### With the software renderer
+
+#### Machine
 
 A GitHub-hosted `ubuntu-24.04` runner with an Intel Xeon Platinum 8573C, nothing else on it and no GPU, so Merle draws with Mesa's software renderer (lavapipe). That renderer's code and buffers are part of the numbers.
 
-### Results
+#### Results
 
-Taken on 29 December 2026: the median of five runs, with the lowest and highest. Merle has changed since, so this is a reading of that day's build.
+Taken on 29 December 2026, on an older build than the one above: the median of five runs, with the lowest and highest.
 
 | Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
 |---|---|---|---|---|---|---|
