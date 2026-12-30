@@ -43,6 +43,37 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
     }
 
+    func testReading() throws { try read(XCUIApplication.merle(samples: 50)) }
+
+    func testReadingAtTheLargestText() throws {
+        try read(XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL"))
+    }
+
+    private func read(_ app: XCUIApplication) throws {
+        app.openEmail("Sketch of the programme")
+        XCTAssert(app.buttons["Accept"].waitForExistence(timeout: 10))
+        try audit(app)
+        app.buttons["More"].tap()
+        XCTAssert(app.buttons["Snooze…"].waitForExistence(timeout: 5))
+        // The email shows through behind each sheet, where nothing can be reached.
+        try audit(app, except: .elementDetection)
+        app.buttons["Move…"].tap()
+        XCTAssert(app.buttons["Archive"].waitForExistence(timeout: 5))
+        try audit(app, except: .elementDetection)
+        app.buttons["Close"].tap()
+        app.more("Snooze…")
+        XCTAssert(app.buttons["Pick a date and time…"].waitForExistence(timeout: 5))
+        try audit(app, except: .elementDetection)
+    }
+
+    func testJunk() throws {
+        let app = XCUIApplication.merle(samples: 50)
+        app.openMailbox("Junk")
+        app.openEmail("Your parcel is waiting for a fee")
+        XCTAssert(app.buttons["Not junk"].waitForExistence(timeout: 10))
+        try audit(app)
+    }
+
     func testSearching() throws {
         let app = XCUIApplication.merle(samples: 50)
         app.search(for: "lisbon\n")

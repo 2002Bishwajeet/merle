@@ -5,6 +5,8 @@ struct ReaderPart: View {
     let part: Reader.Part
     let reader: Reader
     let list: MailList
+    let session: Session
+    let notJunk: () -> Void
 
     var body: some View {
         switch part {
@@ -25,7 +27,7 @@ struct ReaderPart: View {
             .buttonStyle(.plain)
             Color.line.frame(height: 1)
         case .open(let message):
-            MessageView(message: message, reader: reader)
+            MessageView(message: message, reader: reader, session: session, notJunk: notJunk)
             if message.id != reader.newest?.id { Color.line.frame(height: 1) }
         }
     }

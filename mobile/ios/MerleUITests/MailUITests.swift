@@ -18,7 +18,7 @@ final class MailUITests: XCTestCase {
 
     func testASwipeArchivesAndUndoBringsItBack() {
         let app = XCUIApplication.merle(samples: 200)
-        let row = row(from: "Marek", in: app)
+        let row = row(from: "Minutes from Thursday", in: app)
         row.swipeLeft()
         app.buttons["Archive"].firstMatch.tap()
         XCTAssert(row.waitForNonExistence(timeout: 5))

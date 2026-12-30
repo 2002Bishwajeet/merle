@@ -5,39 +5,6 @@ import Testing
 
 @MainActor
 struct SearchTests {
-    /// A list with `count` made-up conversations, whose server can't be asked: no password came with them.
-    private func samples(_ count: UInt32 = 50) async throws -> MailList {
-        let mail = try Mail.forTests()
-        try await mail.addSamples(count)
-        let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
-        await list.refresh()
-        return list
-    }
-
-    /// Signed in to mobile/fake-mail-server.py, which scripts/mobile-ios.sh runs, with the one email of its inbox here.
-    private func signedIn(as name: String = "search", store: String = UUID().uuidString) async throws -> MailList {
-        let mail = try Mail.forTests(name: store)
-        let address = "\(name)-\(UUID().uuidString)@merle.invalid"
-        let servers = Servers(
-            imapHost: "127.0.0.1", imapPort: 31994, username: address,
-            smtpHost: "127.0.0.1", smtpPort: 31466, smtpStarttls: true, smtpUsername: address
-        )
-        _ = try await mail.signIn(email: address, password: "right-password", servers: servers)
-        let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
-        try await sync(list)
-        #expect(list.lines.count > 0)
-        return list
-    }
-
-    private func sync(_ list: MailList) async throws {
-        var isInStep = false
-        let syncing = Task { try await list.mail.sync(list.account.id) { if $0 == .inStep { isInStep = true } } }
-        try await until { isInStep }
-        syncing.cancel()
-        try await syncing.value
-        await list.refresh()
-    }
-
     /// Types `text`, and waits for what the phone has.
     private func find(_ text: String, in search: Search) async throws -> Found {
         search.text = text
@@ -51,11 +18,6 @@ struct SearchTests {
         let held = Task { await mail.hold(for: seconds) { beginning.finish() } }
         for await _ in begun {}
         return held
-    }
-
-    private func until(_ holds: () -> Bool) async throws {
-        for _ in 0..<500 where !holds() { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(holds())
     }
 
     // MARK: What is typed
