@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Address, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density,
-    Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Address, Answer, Attendance, BookContact, Category, DEFAULT_LIST_WIDTH,
+    Density, Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages,
+    Protocol, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -35,11 +35,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Axis, Bounds, Context, DispatchPhase, DragMoveEvent, ElementId,
-    Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ListAlignment,
-    ListSizingBehavior, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowVisibility, actions, canvas, div,
-    list, point, prelude::FluentBuilder as _, uniform_list,
+    Entity, FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ListAlignment, ListSizingBehavior, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent,
+    ParentElement, Pixels, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowVisibility, actions, canvas,
+    div, list, point, prelude::FluentBuilder as _, uniform_list,
 };
 use jiff::tz::TimeZone;
 use mail_store::{
@@ -49,6 +49,7 @@ use mail_store::{
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
 use crate::account_trouble::{Fix, Trouble};
+use crate::address_book::{ContactsEvent, ContactsScreen};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
@@ -146,6 +147,8 @@ actions!(
         /// Saves the message shown as a PDF.
         SavePdf,
         OpenSettings,
+        /// Opens the address book in the place of the mail.
+        OpenContacts,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
         UndoLast,
@@ -435,6 +438,8 @@ pub struct Inbox {
     onboarding: Option<Entity<Onboarding>>,
     /// Shown instead of the mail until closed.
     settings: Option<Entity<SettingsScreen>>,
+    /// The address book, in the place of the list and the reader until closed.
+    contacts: Option<Entity<ContactsScreen>>,
     tab_editor: Option<EditingTabs>,
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
@@ -549,7 +554,7 @@ impl Inbox {
         list.update(cx, |list, cx| {
             list.delegate_mut().focus = Some(list.focus_handle(cx));
         });
-        let (downloads, photos) = (mail.downgrade(), mail.downgrade());
+        let (downloads, photos, kept) = (mail.downgrade(), mail.downgrade(), mail.downgrade());
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
             reader.set_downloader(Rc::new(move |download, cx| {
@@ -562,6 +567,10 @@ impl Inbox {
                     .update(cx, |mail, cx| mail.sender_photo(message, address, cx))
                     .ok()
                     .flatten()
+            }));
+            reader.set_address_book(Rc::new(move |address, cx| {
+                kept.upgrade()
+                    .is_some_and(|mail| mail.read(cx).in_address_book(address))
             }));
             reader
         });
@@ -618,6 +627,7 @@ impl Inbox {
             tab_editor: None,
             onboarding: None,
             settings: None,
+            contacts: None,
             zone: TimeZone::system(),
             parsing: None,
             getting_key: None,
@@ -765,6 +775,11 @@ impl Inbox {
                 .as_ref()
                 .is_some_and(|settings| settings.read(cx).checking(cx))
             && self.tab_editor().is_none_or(|editor| editor.read(cx).settled())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contacts(&self) -> Option<&Entity<ContactsScreen>> {
+        self.contacts.as_ref()
     }
 
     pub fn settings(&self) -> Option<&Entity<SettingsScreen>> {
@@ -1797,6 +1812,7 @@ impl Inbox {
             return;
         };
         self.leave_tab_editor(cx);
+        self.contacts = None;
         let events = cx.subscribe_in(&page, window, |this, _, event: &AccountPageEvent, window, cx| {
             this.setup = None;
             match *event {
@@ -1845,13 +1861,15 @@ impl Inbox {
         }
     }
 
-    /// The focus of what is drawn: the account page, Settings, the tab editor over the list or the list.
+    /// The focus of what is drawn: the account page, Settings, the address book, the tab editor over the
+    /// list or the list.
     /// An action sent to one that isn't drawn is lost.
     fn focus_in_view(&self, cx: &App) -> FocusHandle {
         let covering = self.tab_editor().filter(|_| self.list_covered(cx));
         match (self.setup(), &self.settings, covering) {
             (Some(page), ..) => page.focus_handle(cx),
             (None, Some(settings), _) => settings.focus_handle(cx),
+            (None, None, _) if let Some(contacts) = &self.contacts => contacts.focus_handle(cx),
             (None, None, Some(editor)) => editor.focus_handle(cx),
             (None, None, None) => self.list.focus_handle(cx),
         }
@@ -1864,13 +1882,16 @@ impl Inbox {
         import_dialog::open(self.mail.clone(), paths, &opener, window, cx);
     }
 
-    /// Focuses the account page or the settings when they are open, else the message list.
+    /// Focuses the account page, the settings or the address book when they are open, else the message list.
     pub(crate) fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.setup() {
             return page.focus_handle(cx).focus(window, cx);
         }
         if let Some(editor) = self.tab_editor() {
             return editor.focus_handle(cx).focus(window, cx);
+        }
+        if let Some(contacts) = &self.contacts {
+            return contacts.focus_handle(cx).focus(window, cx);
         }
         match (&self.settings, &self.onboarding) {
             (Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
@@ -1883,9 +1904,38 @@ impl Inbox {
         self.show_settings(window, cx);
     }
 
+    /// Opens the address book in the place of the mail, or comes back to it.
+    fn show_contacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The first launch asks for an account first.
+        if self.onboarding.is_some() {
+            return;
+        }
+        self.leave_large(window, cx);
+        let open = self.contacts.take();
+        self.leave_settings(cx);
+        let contacts =
+            open.unwrap_or_else(|| {
+                let mail = self.mail.clone();
+                let contacts = cx.new(|cx| ContactsScreen::new(mail, window, cx));
+                let events =
+                    cx.subscribe_in(&contacts, window, |this, _, event: &ContactsEvent, window, cx| {
+                        match event {
+                            ContactsEvent::Close => this.close_settings(window, cx),
+                            ContactsEvent::Write(to) => this.write_to(Some(to.clone()), window, cx),
+                        }
+                    });
+                self._subscriptions.push(events);
+                contacts
+            });
+        contacts.focus_handle(cx).focus(window, cx);
+        self.contacts = Some(contacts);
+        cx.notify();
+    }
+
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_large(window, cx);
         self.setup = None;
+        self.contacts = None;
         self.leave_tab_editor(cx);
         if self.settings.is_some() {
             return;
@@ -2044,10 +2094,11 @@ impl Inbox {
         }
     }
 
-    /// Drops Settings, the account page and the tab editor, and has the draft under them look at the keys
+    /// Drops Settings, the account page, the address book and the tab editor, and has the draft under them look at the keys
     /// again.
     fn leave_settings(&mut self, cx: &mut Context<Self>) {
         self.setup = None;
+        self.contacts = None;
         self.leave_tab_editor(cx);
         if self.settings.take().is_some()
             && let Some(compose) = &self.compose
@@ -2075,6 +2126,7 @@ impl Inbox {
                 self.preview_agent_send(cx);
             }
             MailEvent::Body(_) => self.show_selected(cx),
+            MailEvent::Contacts => self.reader.update(cx, |_, cx| cx.notify()),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
             MailEvent::RulesRan(run, stopped) => {
                 if let Some(error) = stopped {
@@ -2303,12 +2355,30 @@ impl Inbox {
             }
             &ReaderEvent::GetKey(account) => self.get_new_key(account, window, cx),
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
+            ReaderEvent::AddContact { name, address } => self.add_contact(name, address, window, cx),
             ReaderEvent::PicturesSetting => {
                 self.show_settings(window, cx);
                 if let Some(settings) = &self.settings {
                     settings.update(cx, |settings, cx| settings.show_pictures(window, cx));
                 }
             }
+        }
+    }
+
+    fn add_contact(&mut self, name: &str, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let contact = BookContact {
+            name: Some(name)
+                .filter(|name| *name != address)
+                .unwrap_or_default()
+                .to_owned(),
+            emails: vec![address.to_owned()],
+            ..BookContact::default()
+        };
+        let added = self
+            .mail
+            .update(cx, |mail, cx| mail.save_contact(None, &contact, cx));
+        if let Err(error) = added {
+            window.push_notification(error, cx);
         }
     }
 
@@ -2461,9 +2531,9 @@ impl Inbox {
         self.no_page_open() && self.tab_editor.is_none()
     }
 
-    /// Whether neither settings nor the account page stands in place of the mail.
+    /// Whether neither settings, the account page nor the address book stands in place of the mail.
     fn no_page_open(&self) -> bool {
-        self.settings.is_none() && self.setup.is_none()
+        self.settings.is_none() && self.setup.is_none() && self.contacts.is_none()
     }
 
     /// Whether the list, which most actions take their mail from, is there.
@@ -2472,7 +2542,7 @@ impl Inbox {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        if self.settings.is_some() || self.contacts.is_some() {
             self.close_settings(window, cx);
             return;
         }
@@ -3810,6 +3880,11 @@ impl Inbox {
     /// the reader stays; Settings, the account page, the tab editor and a message already being written
     /// are left for it. That account's new message nobody has written in yet stays.
     pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_to(None, window, cx);
+    }
+
+    /// Opens a new message as [`Inbox::new_message`] does, to `to` when that is given.
+    fn write_to(&mut self, to: Option<Address>, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
             return;
         }
@@ -3817,7 +3892,8 @@ impl Inbox {
             return;
         };
         self.leave_settings(cx);
-        if let Some(open) = &self.compose
+        if to.is_none()
+            && let Some(open) = &self.compose
             && open.read(cx).is_untouched_new(account, cx)
         {
             open.update(cx, |open, cx| open.edit_recipients(window, cx));
@@ -3830,6 +3906,7 @@ impl Inbox {
         let draft = self.mail.update(cx, |mail, _| {
             let state = mail.accounts().iter().find(|state| state.account.id == account)?;
             let draft = mail_mime::Draft {
+                to: to.into_iter().collect(),
                 rich: !mail.settings().compose_plain,
                 ..mail_mime::Draft::new(&state.account.identities.default_identity())
             };
@@ -4572,10 +4649,10 @@ impl Inbox {
     }
 
     /// The Compose button, the folders (Snoozed and Scheduled after the first Inbox) under their
-    /// account's name and sync state, and Settings after them (docs/DESIGN.md, "Shell"). Only the
+    /// account's name and sync state, and Contacts and Settings after them (docs/DESIGN.md, "Shell"). Only the
     /// folders scroll, so Settings is always in view.
     fn render_sidebar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let elsewhere = self.list.read(cx).delegate().searching() || self.setup().is_some();
+        let elsewhere = self.list.read(cx).delegate().searching() || !self.no_page_open();
         let shown = |place| !elsewhere && self.local.is_none() && self.current == Some(place);
         let mut local = vec![
             self.local_row(LocalView::Snoozed, elsewhere, cx),
@@ -4699,9 +4776,16 @@ impl Inbox {
             .id("open-settings")
             .item(cx)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+        let contacts = MailboxRow::new(text!("address_book.title"), IconName::BookUser)
+            .id("open-contacts")
+            .active(self.contacts.is_some())
+            .item(cx)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenContacts), cx));
         let settings = SidebarMenu::new()
+            .child(contacts)
             .child(settings)
             .collapsed(compact)
+            .gap(Pixels::ZERO)
             .render("settings-menu", window, cx)
             .into_any_element();
         // The list keeps its groups' heights while its width stays, so each rem has its own.
@@ -6169,27 +6253,14 @@ impl Render for Inbox {
         let quiet_folder = self
             .quiet(cx)
             .filter(|quiet| !covered && !tabs && !matches!(quiet, Quiet::Inbox { .. }));
-        let (frame, inset) = (theme.sidebar, theme.spacing_tokens().sm);
+        let frame = theme.sidebar;
         let reading = self.reader.focus_handle(cx).contains_focused(window, cx);
         let keyboard = window.last_input_was_keyboard();
         let edge = match reading && (keyboard || !one_pane) {
             true => theme.ring,
             false => theme.border,
         };
-        let sheet = h_flex()
-            .id("sheet")
-            .test_support()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .items_stretch()
-            .mr(inset)
-            .mb(inset)
-            .bg(background)
-            .border_1()
-            .border_color(edge)
-            .rounded(theme::sheet_radius())
-            .overflow_hidden();
+        let sheet = sheet(edge, cx);
         let focus_edge = (reading && keyboard).then(|| {
             div()
                 .absolute()
@@ -6229,6 +6300,7 @@ impl Render for Inbox {
                 this.import_mail(Vec::new(), window, cx);
             }))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|this, _: &OpenContacts, window, cx| this.show_contacts(window, cx)))
             .on_action(cx.listener(|this, _: &CheckForMail, _, cx| {
                 this.mail.update(cx, Mail::check_mail);
             }))
@@ -6244,6 +6316,9 @@ impl Render for Inbox {
                 if this.settings.is_some() {
                     this.close_settings(window, cx);
                     return;
+                }
+                if let Some(contacts) = &this.contacts {
+                    return contacts.update(cx, |contacts, cx| contacts.back(window, cx));
                 }
                 if this.tab_editor.is_some() {
                     return this.close_tab_editor(window, cx);
@@ -6415,6 +6490,9 @@ impl Render for Inbox {
                             .map(|content| match (self.setup(), &self.settings) {
                                 (Some(page), _) => content.child(sheet.child(page.clone())),
                                 (None, Some(settings)) => content.child(sheet.child(settings.clone())),
+                                (None, None) if let Some(contacts) = &self.contacts => {
+                                    content.child(contacts.clone())
+                                }
                                 (None, None) if let Some(quiet) = quiet_folder => {
                                     content.child(sheet.child(self.render_quiet_folder(quiet, one_pane, cx)))
                                 }
@@ -6440,6 +6518,26 @@ impl Render for Inbox {
             .children(drop_edge)
             .into_any_element()
     }
+}
+
+/// The sheet on the window's frame, with `edge` as its border.
+pub(crate) fn sheet(edge: Hsla, cx: &App) -> impl IntoElement + ParentElement + Styled + use<> {
+    let theme = cx.theme();
+    let inset = theme.spacing_tokens().sm;
+    h_flex()
+        .id("sheet")
+        .test_support()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .items_stretch()
+        .mr(inset)
+        .mb(inset)
+        .bg(theme.background)
+        .border_1()
+        .border_color(edge)
+        .rounded(theme::sheet_radius())
+        .overflow_hidden()
 }
 
 impl TakesFiles for Inbox {

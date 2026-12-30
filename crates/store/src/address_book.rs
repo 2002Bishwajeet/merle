@@ -163,16 +163,24 @@ impl Store {
         Ok(id)
     }
 
-    /// Changes what differs from the contact as it is here; the rest of its card stays.
-    pub fn edit_book_contact(&mut self, id: ContactId, contact: &BookContact) -> Result<()> {
-        let Some(before) = self.book_contact(id)? else {
+    /// Changes what differs from `before` to `after`; the rest of the contact stays as it is by now.
+    pub fn edit_book_contact(
+        &mut self,
+        id: ContactId,
+        before: &BookContact,
+        after: &BookContact,
+    ) -> Result<()> {
+        let tx = self.write()?;
+        let card: Option<String> = tx
+            .query_row("SELECT card FROM address_book WHERE id = ?1", [id.0], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(card) = card.filter(|_| before != after) else {
             return Ok(());
         };
-        let tx = self.write()?;
-        let card: String = tx.query_row("SELECT card FROM address_book WHERE id = ?1", [id.0], |row| {
-            row.get(0)
-        })?;
-        change(&tx, id, &vcard::edited(&card, &before.contact, contact), contact)?;
+        let card = vcard::edited(&card, before, after);
+        change(&tx, id, &card, &vcard::read(&card).unwrap_or_default())?;
         tx.commit()?;
         Ok(())
     }
@@ -617,8 +625,9 @@ mod tests {
 
         fn edit(&mut self, change: impl FnOnce(&mut BookContact)) {
             let KeptContact { id, mut contact, .. } = self.only();
+            let before = contact.clone();
             change(&mut contact);
-            self.store.edit_book_contact(id, &contact).unwrap();
+            self.store.edit_book_contact(id, &before, &contact).unwrap();
         }
 
         fn serve(&mut self, href: &str, etag: &str, card: &str) {
@@ -663,9 +672,10 @@ mod tests {
         assert_eq!(book.only(), kept(&maya));
         assert_eq!(book.store.in_book("maya@NORTHSTAR.example").unwrap(), Some(id));
 
+        let before = maya.clone();
         maya.emails.remove(0);
         maya.phone = "+1 555 0100".to_owned();
-        book.store.edit_book_contact(id, &maya).unwrap();
+        book.store.edit_book_contact(id, &before, &maya).unwrap();
         assert_eq!(book.only(), kept(&maya));
         assert_eq!(book.store.in_book("maya@northstar.example").unwrap(), None);
 
@@ -798,9 +808,10 @@ mod tests {
             book.serve(&format!("/{name}.vcf"), "1", &card(name, "1"));
         }
         let ids: Vec<_> = book.store.book("").unwrap().iter().map(|row| row.id).collect();
-        let mut bea = book.store.book_contact(ids[1]).unwrap().unwrap().contact;
+        let before = book.store.book_contact(ids[1]).unwrap().unwrap().contact;
+        let mut bea = before.clone();
         bea.phone = "2".to_owned();
-        book.store.edit_book_contact(ids[1], &bea).unwrap();
+        book.store.edit_book_contact(ids[1], &before, &bea).unwrap();
         book.store.delete_book_contact(ids[2]).unwrap();
         assert_eq!(book.names(""), ["Ada", "Bea"]);
         assert!(book.waiting()[0].deleted, "deletions are sent first");

@@ -1,0 +1,328 @@
+use std::time::Duration;
+
+use engine::{Acceptance, AccountId, BookContact};
+use fixture::HttpServer;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+use gpui_kit::{ElementId, SharedString, TestAppContext};
+use mail_pgp::testing::{TestKey, day};
+use mail_store::Store;
+
+use super::*;
+use crate::inbox::OpenContacts;
+use crate::inbox::tests::{Demo, click};
+use crate::{demo, keys};
+
+fn contact(name: &str, emails: &[&str]) -> BookContact {
+    BookContact {
+        name: name.to_owned(),
+        emails: emails.iter().map(|&email| email.to_owned()).collect(),
+        ..BookContact::default()
+    }
+}
+
+/// The window with the address book open, after `seed` filled the store with the demo account.
+async fn open(cx: &mut TestAppContext, seed: impl FnOnce(&mut Store)) -> Demo {
+    let demo = Demo::open_on(cx, |store| {
+        demo::seed(store, 2).unwrap();
+        seed(store);
+    })
+    .await;
+    go_to_contacts(&demo, cx);
+    demo
+}
+
+fn go_to_contacts(demo: &Demo, cx: &mut TestAppContext) {
+    cx.update_window(demo.window, |_, window, cx| {
+        window.dispatch_action(Box::new(OpenContacts), cx);
+    })
+    .unwrap();
+    draw(demo, cx);
+}
+
+fn draw(demo: &Demo, cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn press(demo: &Demo, cx: &mut TestAppContext, key: &str) {
+    demo.press(cx, key);
+    draw(demo, cx);
+}
+
+fn type_text(demo: &Demo, cx: &mut TestAppContext, text: &str) {
+    cx.update_window(demo.window, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    draw(demo, cx);
+}
+
+fn press_button(demo: &Demo, cx: &mut TestAppContext, id: impl Into<SharedString>) {
+    click(demo, cx, id.into());
+    draw(demo, cx);
+}
+
+fn find(demo: &Demo, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<ElementSnapshot> {
+    let id = id.into();
+    cx.update_window(demo.window, |_, window, _| window.try_find(id))
+        .unwrap()
+}
+
+fn says(demo: &Demo, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<String> {
+    find(demo, cx, id)?.label().map(str::to_owned)
+}
+
+/// Every contact as the store has it, by name.
+fn kept(demo: &Demo, cx: &mut TestAppContext) -> Vec<BookContact> {
+    cx.update(|cx| {
+        let store = demo.mail.read(cx).store();
+        let rows = store.book("").unwrap();
+        let contacts = rows.iter().map(|row| store.book_contact(row.id).unwrap());
+        contacts.map(|kept| kept.unwrap().contact).collect()
+    })
+}
+
+fn names(demo: &Demo, cx: &mut TestAppContext) -> Vec<String> {
+    kept(demo, cx).into_iter().map(|contact| contact.name).collect()
+}
+
+#[gpui_kit::test]
+async fn a_contact_is_added_found_edited_and_deleted(cx: &mut TestAppContext) {
+    let demo = open(cx, |store| {
+        store
+            .add_to_book(&contact("Zoe Marsh", &["zoe@example.org"]))
+            .unwrap();
+    })
+    .await;
+    press_button(&demo, cx, "new-contact");
+    type_text(&demo, cx, "Maya Chen");
+    press(&demo, cx, "tab");
+    type_text(&demo, cx, "maya.northstar.example");
+    press(&demo, cx, "enter");
+    assert_eq!(
+        says(&demo, cx, "contact-failed").as_deref(),
+        Some("maya.northstar.example isn't an email address.")
+    );
+    assert_eq!(names(&demo, cx), ["Zoe Marsh"]);
+    press(&demo, cx, keys::SELECT_ALL);
+    type_text(&demo, cx, "maya@northstar.example");
+    press_button(&demo, cx, "another-address");
+    type_text(&demo, cx, "maya@home.example");
+    press_button(&demo, cx, "contact-field-organisation");
+    type_text(&demo, cx, "Northstar");
+    press(&demo, cx, "enter");
+    let maya = BookContact {
+        organisation: "Northstar".to_owned(),
+        ..contact("Maya Chen", &["maya@northstar.example", "maya@home.example"])
+    };
+    assert_eq!(kept(&demo, cx)[0], maya);
+    assert_eq!(says(&demo, cx, "contact-name").as_deref(), Some("Maya Chen"));
+
+    press(&demo, cx, "/");
+    type_text(&demo, cx, "northst may");
+    assert_eq!(says(&demo, cx, "contacts-status").as_deref(), Some("1 person"));
+    press_button(&demo, cx, "edit-contact");
+    press_button(&demo, cx, "contact-field-phone");
+    type_text(&demo, cx, "+44 20 7946 0000");
+    press_button(&demo, cx, "save-contact");
+    assert_eq!(
+        kept(&demo, cx)[0],
+        BookContact {
+            phone: "+44 20 7946 0000".to_owned(),
+            ..maya
+        }
+    );
+
+    press_button(&demo, cx, "delete-contact");
+    assert_eq!(names(&demo, cx), ["Maya Chen", "Zoe Marsh"], "it asks first");
+    press(&demo, cx, "enter");
+    assert_eq!(names(&demo, cx), ["Zoe Marsh"]);
+}
+
+#[gpui_kit::test]
+async fn the_keyboard_alone_goes_through_the_contacts(cx: &mut TestAppContext) {
+    let demo = open(cx, |store| {
+        for name in ["Ada", "Bea", "Cleo"] {
+            store.add_to_book(&contact(name, &[])).unwrap();
+        }
+    })
+    .await;
+    let mut shown = vec![says(&demo, cx, "contact-name")];
+    for key in ["j", "j", "k"] {
+        press(&demo, cx, key);
+        shown.push(says(&demo, cx, "contact-name"));
+    }
+    assert_eq!(
+        shown.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        [Some("Ada"), Some("Bea"), Some("Cleo"), Some("Bea")]
+    );
+
+    press(&demo, cx, "/");
+    type_text(&demo, cx, "cl");
+    let found = says(&demo, cx, "contact-name");
+    press(&demo, cx, "escape");
+    let everyone = says(&demo, cx, "contacts-status");
+    press_button(&demo, cx, "new-contact");
+    press(&demo, cx, "escape");
+    let back = (
+        find(&demo, cx, "contact-form-title").is_some(),
+        says(&demo, cx, "contact-name"),
+    );
+    press(&demo, cx, "escape");
+    assert_eq!(
+        (found.as_deref(), everyone.as_deref()),
+        (Some("Cleo"), Some("3 people"))
+    );
+    assert_eq!(back, (false, Some("Cleo".to_owned())));
+    assert!(
+        find(&demo, cx, "contacts").is_none(),
+        "Esc leads back to the mail"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_sender_of_a_message_is_added_from_the_reader(cx: &mut TestAppContext) {
+    let demo = Demo::open_on(cx, |store| {
+        demo::seed(store, 0).unwrap();
+        demo::deliver(store, demo::PHOTOS).unwrap();
+    })
+    .await;
+    draw(&demo, cx);
+    press_button(&demo, cx, "reader-avatar");
+    press_button(&demo, cx, "add-to-contacts");
+    let said = says(&demo, cx, "sender-kept");
+    let offered = find(&demo, cx, "add-to-contacts").is_some();
+    assert_eq!((said.as_deref(), offered), (Some("In your contacts"), false));
+    assert_eq!(kept(&demo, cx), [contact("Grace Hopper", &["grace@example.org"])]);
+}
+
+#[gpui_kit::test]
+async fn a_file_of_contacts_is_imported_and_exported(cx: &mut TestAppContext) {
+    let demo = open(cx, |_| ()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let [from, all, one] = ["from.vcf", "all.vcf", "one.vcf"].map(|name| directory.path().join(name));
+    std::fs::write(&from, demo::CONTACTS).unwrap();
+    press_button(&demo, cx, "first-import");
+    cx.simulate_path_prompt_response(move |_| Some(vec![from]));
+    draw(&demo, cx);
+    assert_eq!(says(&demo, cx, "contacts-status").as_deref(), Some("9 people"));
+
+    let screen = cx.update(|cx| demo.inbox.read(cx).contacts().cloned()).unwrap();
+    for (one_only, to) in [(false, &all), (true, &one)] {
+        cx.update_window(demo.window, |_, window, cx| {
+            screen.update(cx, |screen, cx| {
+                let shown = screen.shown.as_ref().map(|shown| shown.kept.clone());
+                screen.export(shown.filter(|_| one_only).as_ref(), window, cx);
+            });
+        })
+        .unwrap();
+        let to = to.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        cx.run_until_parked();
+    }
+    let cards = |path| mail_mime::vcard::cards(&std::fs::read_to_string(path).unwrap()).len();
+    assert_eq!((cards(&all), cards(&one)), (9, 1));
+}
+
+#[gpui_kit::test]
+async fn contacts_sync_is_turned_on_and_off_in_settings(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let book = r#"<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><response><href>/book/</href>
+        <propstat><prop><resourcetype><collection/><C:addressbook/></resourcetype></prop>
+        <status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#;
+    let server = HttpServer::start(vec![("/book/".to_owned(), 207, book.as_bytes().to_vec())]);
+    let demo = Demo::open_on(cx, |store| {
+        demo::seed(store, 2).unwrap();
+        let mut account = store.accounts().unwrap().remove(0);
+        "127.0.0.1".clone_into(&mut account.host);
+        store.save_account(&account).unwrap();
+    })
+    .await;
+    let account = demo.mail.update(cx, |mail, _| {
+        let account = mail.accounts()[0].account.clone();
+        let passwords = &mail.profile.passwords;
+        passwords
+            .set(&account.host, &account.username, "correct horse")
+            .unwrap();
+        account.id
+    });
+    let id = |what: &str| SharedString::from(format!("{what}-{}", account.0));
+    press(&demo, cx, keys::SETTINGS);
+    press_button(&demo, cx, id("account"));
+    press_button(&demo, cx, id("sync-contacts"));
+    wait_for(&demo, cx, |demo, cx| find(demo, cx, "contacts-server").is_some());
+    assert_eq!(
+        says(&demo, cx, id("contacts-failed")).as_deref(),
+        Some("The server can't be reached.")
+    );
+    press(&demo, cx, keys::SELECT_ALL);
+    type_text(&demo, cx, &format!("{}/book/", server.base()));
+    press_button(&demo, cx, id("sync-contacts"));
+    wait_for(&demo, cx, |demo, cx| {
+        says(demo, cx, id("contacts-sync")).is_some_and(|line| line.contains("Last synced"))
+    });
+
+    let add = |demo: &Demo, cx: &mut TestAppContext, name: &str| {
+        demo.mail
+            .update(cx, |mail, cx| mail.save_contact(None, &contact(name, &[]), cx))
+            .unwrap();
+    };
+    let sent = |server: &HttpServer| {
+        let asked = server.requested();
+        asked.iter().filter(|path| path.ends_with(".vcf")).count()
+    };
+    add(&demo, cx, "Ada");
+    wait_for(&demo, cx, |_, _| sent(&server) > 0);
+    wait_for(&demo, cx, |demo, cx| !syncing(demo, account, cx));
+
+    press_button(&demo, cx, id("stop-contacts"));
+    let before = server.requested().len();
+    add(&demo, cx, "Bea");
+    cx.run_until_parked();
+    assert_eq!(server.requested().len(), before, "it asks the server no more");
+    assert_eq!(names(&demo, cx), ["Ada", "Bea"], "the contacts stay");
+    assert_eq!(
+        says(&demo, cx, id("contacts-sync")).as_deref(),
+        Some("Keep your contacts in step with this account's address book.")
+    );
+}
+
+fn syncing(demo: &Demo, account: AccountId, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| demo.mail.read(cx).contacts_sync().running(account))
+}
+
+/// Waits, in real time, for the requests on a background thread to have led to `done`.
+fn wait_for(demo: &Demo, cx: &mut TestAppContext, done: impl Fn(&Demo, &mut TestAppContext) -> bool) {
+    for _ in 0..500 {
+        draw(demo, cx);
+        if done(demo, cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("it never came");
+}
+
+#[gpui_kit::test]
+async fn an_address_shows_how_it_stands_with_its_key(cx: &mut TestAppContext) {
+    let demo = open(cx, |store| {
+        let emails = ["checked@example.org", "collected@example.org", "none@example.org"];
+        for email in &emails[..2] {
+            let key = TestKey::new(&[email]).public_key().to_bytes().unwrap();
+            store.collect_autocrypt_key(email, &key, day(2_000)).unwrap();
+            if *email == emails[0] {
+                store.set_acceptance(email, &key, Acceptance::Verified).unwrap();
+            }
+        }
+        store.add_to_book(&contact("Ada", &emails)).unwrap();
+    })
+    .await;
+    let said = [0_usize, 1, 2].map(|at| says(&demo, cx, ("contact-key", at)));
+    assert_eq!(
+        said.each_ref().map(Option::as_deref),
+        [
+            Some("Encryption key: Checked"),
+            Some("Encryption key: Not checked"),
+            None
+        ]
+    );
+}

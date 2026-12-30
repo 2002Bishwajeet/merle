@@ -51,11 +51,13 @@ use crate::reasons::{self, Said, said};
 use crate::sender_photos::SenderPhotos;
 use crate::smime;
 
+pub(crate) mod address_book;
 mod google_photo;
 pub(crate) mod homebase;
 mod on_gravatar;
 mod tabs;
 
+use address_book::ContactsSync;
 use google_photo::Ask;
 use on_gravatar::OnGravatar;
 pub(crate) use tabs::TabsHold;
@@ -322,6 +324,8 @@ pub enum MailEvent {
     Problem(String),
     /// [`Mail::run_rules`] ended: what the rules did, and why they didn't get to all of the mail.
     RulesRan(RuleRun, Option<String>),
+    /// The address book changed, or how it stands with its sync did.
+    Contacts,
     /// The SMTP server accepted the message written as this draft.
     Sent(u64),
     /// This draft can't go now: it waits for the server to be back.
@@ -578,6 +582,7 @@ pub struct Mail {
     look_for_agents: async_channel::Sender<()>,
     _watching_agents: Task<()>,
     pub(crate) sender_photos: SenderPhotos,
+    contacts: ContactsSync,
     _syncing: SyncLock,
 }
 
@@ -655,10 +660,12 @@ impl Mail {
                 look_for_agents,
                 _watching_agents: watching,
                 sender_photos: SenderPhotos::default(),
+                contacts: ContactsSync::default(),
                 _syncing: syncing,
             };
             mail.load_accounts();
             mail.refresh_google_photos(SystemTime::now(), cx);
+            mail.sync_contacts(cx);
             if let Err(error) = mail.store.forget_trashed_drafts() {
                 log::warn!("drafts moved to Trash weren't removed: {error}");
             }
@@ -2055,7 +2062,7 @@ impl Mail {
             .is_some_and(|account| account.name.is_some())
     }
 
-    fn account(&self, account: AccountId) -> Option<&Account> {
+    pub(crate) fn account(&self, account: AccountId) -> Option<&Account> {
         let state = self.accounts.iter().find(|state| state.account.id == account)?;
         Some(&state.account)
     }

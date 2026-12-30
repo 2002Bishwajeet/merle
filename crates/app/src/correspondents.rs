@@ -88,6 +88,19 @@ pub fn correspondents(store: &mut Store) -> Result<Vec<Correspondent>, String> {
     Ok(listed)
 }
 
+/// What is kept to encrypt to `email` and check their mail with, if anything is. Reads and checks it: call
+/// it off the UI thread.
+pub(crate) fn of(store: &Store, email: &str) -> Option<Correspondent> {
+    let kept = store.public_key(email).ok().flatten();
+    let certificate = store.smime_certificate(email).ok().flatten();
+    let person = Correspondent {
+        key: kept.and_then(|kept| openpgp::read_contact_key(email.to_owned(), kept, SystemTime::now())),
+        certificate: certificate.and_then(|der| Certificate::from_der(&der).ok()),
+        ..Correspondent::new(email.to_owned())
+    };
+    (person.key.is_some() || person.certificate.is_some()).then_some(person)
+}
+
 /// Whether an address of the user's encrypts its mail with OpenPGP, and whether one does with S/MIME.
 fn encrypts_with(store: &mut Store) -> Result<(bool, bool), String> {
     let (mut openpgp, mut smime) = (false, false);

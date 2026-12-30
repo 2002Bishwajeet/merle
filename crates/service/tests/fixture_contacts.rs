@@ -67,8 +67,9 @@ impl Computer {
     fn edit(&mut self, name: &str, change: impl FnOnce(&mut BookContact)) {
         let id = self.store.book(name).unwrap()[0].id;
         let mut contact = self.store.book_contact(id).unwrap().unwrap().contact;
+        let before = contact.clone();
         change(&mut contact);
-        self.store.edit_book_contact(id, &contact).unwrap();
+        self.store.edit_book_contact(id, &before, &contact).unwrap();
     }
 
     fn delete(&mut self, name: &str) {

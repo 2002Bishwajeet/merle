@@ -404,15 +404,17 @@ impl RenderOnce for MessageRow {
             .h(TextRole::List.line_height())
             .overflow_hidden()
             .gap(space.sm)
-            .child(
-                div()
-                    .id("message-subject")
-                    .test_support()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(weight)
-                    .child(self.subject.clone()),
-            )
+            .when(!self.subject.is_empty(), |summary| {
+                summary.child(
+                    div()
+                        .id("message-subject")
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(weight)
+                        .child(self.subject.clone()),
+                )
+            })
             .when(!self.snippet.is_empty(), |summary| {
                 summary.child(
                     div()

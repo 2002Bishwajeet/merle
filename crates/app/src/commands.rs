@@ -159,6 +159,7 @@ pub(crate) fn commands() -> Vec<Command> {
         command(inbox::PauseUntilTomorrow, &[]).named(Paused(false), pause_label(false)),
         command(inbox::AddAccount, &[]).named(Always, "Add an account"),
         command(inbox::ImportMail, &[]).named(Always, "Import mail from another app"),
+        command(inbox::OpenContacts, &[]).named(Always, "Contacts"),
         command(inbox::OpenSettings, &[(keys::SETTINGS, WINDOW_KEY_CONTEXT)])
             .named(SettingsClosed, "Settings"),
         command(inbox::OpenPalette, &[(keys::PALETTE, WINDOW_KEY_CONTEXT)]),
@@ -219,7 +220,7 @@ mod tests {
 
     #[test]
     fn every_command_of_the_palette_has_a_key_or_is_deliberately_keyless() {
-        let keyless: [&dyn Action; 19] = [
+        let keyless: [&dyn Action; 20] = [
             &inbox::MarkAllRead,
             &inbox::NewFolder,
             &inbox::ShowSnoozed,
@@ -239,6 +240,7 @@ mod tests {
             &inbox::PauseUntilTomorrow,
             &inbox::AddAccount,
             &inbox::ImportMail,
+            &inbox::OpenContacts,
         ];
         let without_a_key: Vec<&str> = commands()
             .iter()

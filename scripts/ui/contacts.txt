@@ -1,0 +1,98 @@
+# The address book (#162) on a demo account, which never syncs. It is empty at first; a sender is added from
+# their letter, a file of contacts comes in, and each is listed by name with the state of the key Merle keeps
+# for them. The search finds one by their organisation. A contact is written, corrected when an address isn't
+# one, and saved; one is deleted only after a question. Settings > Accounts offers to sync them. Light and
+# dark, in two panes and in one.
+seed 30
+wait-idle
+appearance light
+click open-contacts
+wait-idle
+expect-label quiet Nobody here yet.
+screenshot contacts-01-empty-light.png
+appearance dark
+screenshot contacts-01-empty-dark.png
+key escape
+wait-idle
+click reader-avatar
+wait 500
+expect add-to-contacts
+screenshot contacts-02-sender-dark.png
+appearance light
+screenshot contacts-02-sender-light.png
+click add-to-contacts
+wait 500
+expect sender-kept
+screenshot contacts-03-added-light.png
+key escape
+wait 500
+other-keys 4
+import contacts
+wait-idle
+click open-contacts
+wait-idle
+expect-label contacts-status 10 people
+key /
+type atelier
+wait-idle
+expect-label contacts-status 1 person
+expect-label contact-name Inès Laurent
+expect-label contact-key Encryption key: Checked
+key escape
+wait-idle
+expect-label contacts-status 10 people
+screenshot contacts-04-contact-light.png
+appearance dark
+screenshot contacts-04-contact-dark.png
+click new-contact
+wait-idle
+type Nora Lindqvist
+key tab
+type nora.example.org
+key enter
+wait-idle
+expect contact-failed
+screenshot contacts-05-form-dark.png
+appearance light
+screenshot contacts-05-form-light.png
+key ctrl-a
+type nora@example.org
+click another-address
+wait-idle
+type nora@studio.example
+click contact-field-organisation
+type Studio Lindqvist
+key enter
+wait-idle
+expect-label contact-name Nora Lindqvist
+expect-label contacts-status 11 people
+click delete-contact
+wait 500
+screenshot contacts-06-delete-light.png
+appearance dark
+screenshot contacts-06-delete-dark.png
+key enter
+wait 500
+expect-label contacts-status 10 people
+click open-settings
+wait-idle
+click account-1
+wait-idle
+expect sync-contacts-1
+screenshot contacts-07-settings-dark.png
+appearance light
+screenshot contacts-07-settings-light.png
+key escape
+wait-idle
+resize 900x700
+wait-idle
+click open-contacts
+wait-idle
+screenshot contacts-08-narrow-list-light.png
+key j
+key enter
+wait-idle
+expect back-to-contacts
+screenshot contacts-09-narrow-contact-light.png
+appearance dark
+screenshot contacts-09-narrow-contact-dark.png

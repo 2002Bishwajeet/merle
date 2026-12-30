@@ -6,6 +6,7 @@ mod texts;
 pub mod account_menu;
 pub mod account_page;
 pub mod account_trouble;
+mod address_book;
 pub mod agents;
 mod assets;
 mod attachments;
@@ -161,6 +162,7 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
         MailEvent::Body(_)
         | MailEvent::Problem(_)
         | MailEvent::RulesRan(..)
+        | MailEvent::Contacts
         | MailEvent::Sent(_)
         | MailEvent::Queued(_)
         | MailEvent::NotSent(..) => {}

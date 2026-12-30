@@ -17,7 +17,7 @@ use mail_pgp::{
 use mail_service::openpgp::{Contact, contact_key, usable_keys};
 pub use mail_service::openpgp::{Keys, outgoing, own_keys};
 use mail_service::{put_in_place, staged};
-use mail_store::Store;
+use mail_store::{KeptKey, Store};
 
 use crate::components::{Signature, Trust};
 use crate::reasons::said;
@@ -203,21 +203,24 @@ pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
     let keys = store.public_keys().map_err(said)?;
     Ok(keys
         .into_iter()
-        .filter_map(|(email, kept)| {
-            let key = PublicKey::from_bytes(&kept.key).ok()?;
-            Some(ContactKey {
-                encrypts: kept.acceptance.encrypts(kept.origin) && key.encrypts_for(&email, now),
-                email,
-                fingerprint: key.fingerprint(),
-                origin: kept.origin,
-                acceptance: kept.acceptance,
-                checked_at: kept.checked_at,
-                pending: kept
-                    .pending
-                    .and_then(|pending| Some(PublicKey::from_bytes(&pending).ok()?.fingerprint())),
-            })
-        })
+        .filter_map(|(email, kept)| read_contact_key(email, kept, now))
         .collect())
+}
+
+/// The key `kept` for `email`, read and checked, or `None` when it can't be.
+pub(crate) fn read_contact_key(email: String, kept: KeptKey, now: SystemTime) -> Option<ContactKey> {
+    let key = PublicKey::from_bytes(&kept.key).ok()?;
+    Some(ContactKey {
+        encrypts: kept.acceptance.encrypts(kept.origin) && key.encrypts_for(&email, now),
+        email,
+        fingerprint: key.fingerprint(),
+        origin: kept.origin,
+        acceptance: kept.acceptance,
+        checked_at: kept.checked_at,
+        pending: kept
+            .pending
+            .and_then(|pending| Some(PublicKey::from_bytes(&pending).ok()?.fingerprint())),
+    })
 }
 
 /// Records what the user decided about the key kept for `email`, whose fingerprint is `shown`.

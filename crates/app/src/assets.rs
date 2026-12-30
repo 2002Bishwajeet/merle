@@ -149,6 +149,7 @@ icon_assets!(
         Forward,
         Paperclip,
         SquarePen,
+        BookUser,
         Lock,
         LockOpen,
         Monitor,
