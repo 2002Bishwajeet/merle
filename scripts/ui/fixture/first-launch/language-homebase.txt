@@ -1,0 +1,39 @@
+# What a Homebase set up, in the made-up test language at 900x700 (#831), against the local mail fixture as its
+# mail server: on the first launch, then on the page that adds an account. No text of our own may show in English
+# (`expect-translated`), and none may be cut off.
+resize 900x700
+appearance light
+language en-XA
+wait-idle
+key enter
+wait-idle
+click setup-homebase
+wait-idle
+expect setup-homebase-name
+wait 600
+expect-translated
+screenshot language-homebase-01-name-light.png
+type frodo.example.com
+key enter
+wait-idle 60000
+expect homebase-ready
+wait 600
+expect-translated
+screenshot language-homebase-02-ready-light.png
+key enter
+wait-idle 60000
+expect first-sync
+click first-sync-continue
+wait-idle 60000
+click open-settings
+wait-idle
+click settings-add-account
+wait-idle
+click setup-homebase
+type frodo.example.com
+key enter
+wait-idle 60000
+expect homebase-added
+wait 600
+expect-translated
+screenshot language-homebase-03-added-light.png

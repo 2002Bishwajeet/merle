@@ -92,6 +92,24 @@ impl SignIn {
         })
     }
 
+    /// Asks the host whether it is an identity, before the browser is sent there: elsewhere the page doesn't
+    /// exist, and nothing would come back. [`Error::NotAnIdentity`] when it answers as something else.
+    pub fn check(&self) -> Result<()> {
+        let answer = self
+            .agent
+            .get(format!("https://{}/api/guest/v1/auth/ident", self.identity))
+            .call();
+        let mut answer = login::succeeded(answer, "say that it is one").map_err(|error| match error {
+            Error::Refused { status: 500.., .. } | Error::Network(_) => error,
+            _ => Error::NotAnIdentity,
+        })?;
+        let ident = login::parse::<Ident>(&login::read(&mut answer)?);
+        match ident {
+            Ok(ident) if ident.odin_id.eq_ignore_ascii_case(&self.identity) => Ok(()),
+            _ => Err(Error::NotAnIdentity),
+        }
+    }
+
     /// The page to open in the system browser.
     pub fn url(&self) -> &str {
         &self.url
@@ -144,6 +162,12 @@ impl SignIn {
             identity: self.identity,
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ident {
+    odin_id: String,
 }
 
 #[derive(Deserialize)]

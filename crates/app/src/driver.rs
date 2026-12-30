@@ -14,6 +14,7 @@
 //! deliver invitation-update  put the same meeting at another time atop it
 //! deliver invitation-cancel  put that it is cancelled atop it
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
+//! deliver missing-key  have the last account come from Homebase, and mail to a key only Homebase has atop its Inbox
 //! deliver encrypted    put a message encrypted with the key `own-key` gave atop the last demo Inbox
 //! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
 //! tab Choir           add a tab of the user's own with that name
@@ -65,7 +66,7 @@
 
 use std::io::BufRead as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
@@ -91,6 +92,7 @@ use mail_store::Store;
 use tempfile::TempDir;
 
 use crate::assets::Print;
+use crate::fake_homebase::{FakeHomebase, REPLACED};
 use crate::gallery::Gallery;
 use crate::mail::{AccountState, Status};
 use crate::openpgp::{Keys, outgoing};
@@ -344,6 +346,7 @@ enum Command {
     OwnKey(OwnKey),
     OtherKeys(u32),
     DeliverEncrypted,
+    DeliverMissingKey,
     Status(Status),
     FailingFor(Duration),
     Photo(&'static [u8]),
@@ -565,9 +568,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "invitation-cancel" => Command::Deliver(demo::INVITATION_CANCELLED),
             "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
             "encrypted" => Command::DeliverEncrypted,
+            "missing-key" => Command::DeliverMissingKey,
             _ => {
                 return Err(format!(
-                    "deliver: expected photos, invitation, invitation-update, invitation-cancel, undownloaded or encrypted, got {argument:?}"
+                    "deliver: expected photos, invitation, invitation-update, invitation-cancel, undownloaded, missing-key or encrypted, got {argument:?}"
                 ));
             }
         },
@@ -749,6 +753,7 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.autoconfig = Arc::new(DemoNet);
     profile.keys = Arc::new(DemoKeys);
+    profile.homebase = demo_homebase();
     profile.oauth = Arc::new(|_| Some(demo_client()));
     for account in [fixture::ALICE, fixture::BOB] {
         profile
@@ -779,6 +784,34 @@ fn demo_client() -> Client {
 /// database knows example.com, gmail.com and outlook.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
+/// The address of the scripted identities' mailbox, whose servers are the local mail fixture's.
+const HOMEBASE_ADDRESS: &str = "frodo@shire.example";
+
+/// The identities of scripted runs, with the same keys throughout one.
+fn demo_homebase() -> Arc<FakeHomebase> {
+    static HOMEBASE: LazyLock<Arc<FakeHomebase>> =
+        LazyLock::new(|| Arc::new(FakeHomebase::new(HOMEBASE_ADDRESS, fixture::ALICE.password)));
+    HOMEBASE.clone()
+}
+
+/// Settings that sign in as the fixture's alice, whatever the address.
+fn fixture_config() -> String {
+    let server = |kind: &str, port: u16| {
+        format!(
+            "<{kind}Server type=\"{}\"><hostname>{}</hostname><port>{port}</port><socketType>SSL</socketType>\
+             <username>{}</username></{kind}Server>",
+            if kind == "incoming" { "imap" } else { "smtp" },
+            fixture::HOST,
+            fixture::ALICE.email
+        )
+    };
+    format!(
+        "<clientConfig version=\"1.1\"><emailProvider id=\"shire.example\">{}{}</emailProvider></clientConfig>",
+        server("incoming", fixture::IMAPS_PORT),
+        server("outgoing", fixture::SMTPS_PORT)
+    )
+}
+
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
 <displayName>Example Mail</displayName>
 <incomingServer type="imap"><hostname>imap.example.com</hostname><port>993</port>
@@ -789,6 +822,7 @@ impl Net for DemoNet {
     fn get(&self, url: &str) -> Option<String> {
         match url.strip_prefix(autoconfig::ISPDB)? {
             "example.com" => Some(DEMO_CONFIG.to_owned()),
+            "shire.example" => Some(fixture_config()),
             "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
             "outlook.com" => Some(DEMO_CONFIG.replace("imap.example.com", "outlook.office365.com")),
             _ => None,
@@ -1399,6 +1433,20 @@ impl Driver {
                         let email = mail.accounts().last().map(AccountState::email);
                         let email = email.ok_or("deliver: seed a demo account first")?;
                         let raw = encrypted(&email, mail.store_mut())?;
+                        demo::deliver(mail.store_mut(), &raw).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::DeliverMissingKey => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let raw = demo_homebase().mail_to(2)?;
+                        mail.came_from_homebase(demo_homebase(), REPLACED)?;
                         demo::deliver(mail.store_mut(), &raw).map_err(|error| error.to_string())?;
                         mail.reload(cx);
                         Ok::<_, String>(())

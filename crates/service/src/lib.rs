@@ -8,6 +8,7 @@ pub mod autoconfig;
 pub mod diagnostics;
 mod download;
 mod fetch;
+pub mod homebase;
 mod inbox;
 pub mod openpgp;
 mod outbox;

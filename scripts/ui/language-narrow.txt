@@ -1,11 +1,11 @@
-# Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the
-# least room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
+# Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the least
+# room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
 # before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
 # before printing, an empty folder, each area of Settings, the editor of the tabs, an account being edited and
-# added, an email an agent asks to send, an invitation, the strips about an account's trouble and a first sync,
-# and an import. The first launch is in language-onboarding.txt and fixture/first-launch/language.txt. No text of
-# our own may show in English (`expect-translated`), which is also what a unit test plays this file for; look at
-# the pictures for one that is cut off.
+# added, by a Homebase too, an email an agent asks to send, mail to a missing key, an invitation, the strips
+# about an account's trouble and a first sync, and an import. The first launch is in language-onboarding.txt and
+# fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
+# what a unit test plays this file for; look at the pictures for one that is cut off.
 seed 30
 own-key backed-up
 wait-idle
@@ -233,6 +233,30 @@ wait-idle
 expect setup-address
 expect-translated
 screenshot language-900x700-28-add-account-light.png
+# By a Homebase, whose made-up names say what they do: it is asked for, waited for, and refuses.
+click setup-homebase
+wait-idle
+expect setup-homebase-name
+expect-translated
+screenshot language-900x700-28b-homebase-light.png
+type waits.example.com
+key enter
+wait 300
+expect setup-cancel
+expect-translated
+screenshot language-900x700-28c-homebase-waiting-light.png
+click setup-cancel
+wait-idle
+click setup-identity
+key ctrl-a
+type declines.example.com
+key enter
+wait-idle
+expect setup-error
+expect-translated
+screenshot language-900x700-28d-homebase-declined-light.png
+key escape
+wait 300
 key escape
 wait 300
 key escape
@@ -251,9 +275,20 @@ click reject-agent-send
 wait-idle
 wait 12000
 expect-gone agent-send
-# An invitation, answered, then changed and cancelled by its organiser.
+# Mail to a key that only the account's Homebase has.
 click demo1@example.org/Inbox
 wait-idle
+deliver missing-key
+wait-idle
+key k
+key enter
+wait-idle
+expect get-key
+expect-translated
+screenshot language-900x700-30b-missing-key-light.png
+click back
+wait-idle
+# An invitation, answered, then changed and cancelled by its organiser.
 deliver invitation
 wait-idle
 key k

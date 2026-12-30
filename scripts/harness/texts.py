@@ -16,12 +16,12 @@ from pathlib import Path
 
 # They show only made-up mail, or run without a screen.
 WITHOUT_TEXTS = {
-    "demo.rs", "driver.rs", "fake_smtp.rs", "gallery.rs", "diagnostics.rs", "memory.rs", "reopen.rs", "tests.rs",
+    "demo.rs", "driver.rs", "fake_homebase.rs", "fake_smtp.rs", "gallery.rs", "diagnostics.rs", "memory.rs", "reopen.rs", "tests.rs",
     "spelling/check.rs", "theme/literals.rs",
 }
 # Names, and what is typed or read by a program: the same in every language.
 IN_EVERY_LANGUAGE = {
-    "Merle", "Merle ", "merle", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "List-Id",
+    "Merle", "Merle ", "merle", "Homebase", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "List-Id",
     "{} MB", "{} KB", "Ctrl Z", "© 2026 Merle contributors · AGPL-3.0-or-later",
 }
 # Literals by file that no screen shows: ids, key contexts, protocols, the log.
@@ -39,6 +39,8 @@ NOT_SHOWN = {
     "format/clock.rs": {"Control Panel\\International", "ReadOne"},
     "google.rs": {"Bearer {}"},
     "mail.rs": {"one of its files can't be read ({})"},
+    # A detail of an error, as the ones servers give.
+    "mail/homebase.rs": {"the work on it stopped"},
     "mail/on_gravatar.rs": {"the account was removed"},
     "openpgp.rs": {"the key is gone", "PRIVATE KEY BLOCK"},
     # The details to copy into a bug report, which we read.

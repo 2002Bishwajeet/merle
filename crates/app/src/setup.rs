@@ -5,6 +5,7 @@
 //! keeps the refresh token. The first launch shows the two questions as steps of docs/DESIGN.md's
 //! "Onboarding"; `sheet` shows them, and the forms that change a saved account, inside the window.
 
+pub(crate) mod homebase;
 mod sheet;
 
 use engine::autoconfig::{Found, Source};
@@ -26,6 +27,7 @@ use gpui_kit::{
 use crate::components::{
     BrowserSignIn, muted_line, provider_button, small_button, step_button, step_heading,
 };
+use crate::mail::homebase::HomebaseAccount;
 use crate::mail::{AccountError, AccountField, Mail, NewAccount, login_hint};
 use crate::texts::{in_a_row, paragraph};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -153,13 +155,15 @@ pub enum SetupEvent {
     Cancelled,
 }
 
-/// The two questions that add an account.
+/// The questions that add an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupStage {
     /// The address, whose Continue looks the server up.
     Address,
     /// The app password, or the provider's own sign-in page.
     SignIn,
+    /// The name of a Homebase identity, in place of the other two.
+    Homebase,
 }
 
 pub struct AccountSetup {
@@ -167,6 +171,8 @@ pub struct AccountSetup {
     editing: Option<AccountId>,
     email: Entity<InputState>,
     password: Entity<InputState>,
+    /// The name of a Homebase identity.
+    identity: Entity<InputState>,
     pop3: bool,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -189,6 +195,10 @@ pub struct AccountSetup {
     checking: Option<Task<()>>,
     /// The provider whose sign-in page is open in the browser, until it comes back.
     signing_in: Option<Provider>,
+    /// A Homebase identity's page is open in the browser, until it comes back.
+    approving: bool,
+    /// What Homebase set up, once the account is in.
+    homebase: Option<HomebaseAccount>,
     /// The address last looked up, and the server found for it.
     looked_up: Option<(String, Option<Found>)>,
     looking_up: Option<Task<()>>,
@@ -240,6 +250,9 @@ impl EventEmitter<SetupEvent> for AccountSetup {}
 
 impl Focusable for AccountSetup {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.stage == Some(SetupStage::Homebase) {
+            return self.identity.read(cx).focus_handle(cx);
+        }
         let signs_in = self.password_only || self.stage == Some(SetupStage::SignIn);
         let input = match (signs_in, self.oauth(cx)) {
             (true, Some(_)) => return self.commit.clone(),
@@ -260,6 +273,7 @@ impl AccountSetup {
         };
         let email = input("ada@example.org".into(), window, cx);
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let identity = input("frodo.example.com".into(), window, cx);
         let host = input("imap.example.org".into(), window, cx);
         let port = cx.new(|cx| InputState::new(window, cx).default_value(IMAPS_PORT));
         let username = input(text!("setup.same_as_address"), window, cx);
@@ -269,6 +283,7 @@ impl AccountSetup {
         let mut subscriptions: Vec<Subscription> = [
             &email,
             &password,
+            &identity,
             &host,
             &port,
             &username,
@@ -295,7 +310,7 @@ impl AccountSetup {
         // A password being checked reaches the keychain on its own, so leaving the page must not
         // drop the account it is for.
         subscriptions.push(cx.on_release(|this, _| {
-            if let Some(checking) = this.checking.take().filter(|_| this.signing_in.is_none()) {
+            if let Some(checking) = this.checking.take().filter(|_| !this.signing_in()) {
                 checking.detach();
             }
         }));
@@ -305,6 +320,7 @@ impl AccountSetup {
             editing: None,
             email,
             password,
+            identity,
             pop3: false,
             host,
             port,
@@ -322,6 +338,8 @@ impl AccountSetup {
             out_of_reach: None,
             checking: None,
             signing_in: None,
+            approving: false,
+            homebase: None,
             looked_up: None,
             looking_up: None,
             filled: None,
@@ -363,10 +381,10 @@ impl AccountSetup {
         self.stage
     }
 
-    /// From the sign-in back to the address, giving up a browser sign-in that waits. A password
-    /// being checked is not abandoned halfway.
+    /// From the sign-in or the Homebase name back to the address, giving up a browser sign-in that
+    /// waits. A password being checked is not abandoned halfway.
     pub fn back_to_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.signing_in.is_some() {
+        if self.signing_in() {
             self.cancel(cx);
         }
         if self.checking.is_some() {
@@ -745,15 +763,19 @@ impl AccountSetup {
         self.checking.is_some()
     }
 
-    /// Whether the provider's sign-in page is open in the browser, waiting for it.
+    /// Whether the provider's or the identity's page is open in the browser, waiting for it.
     pub fn signing_in(&self) -> bool {
-        self.signing_in.is_some()
+        self.signing_in.is_some() || self.approving
     }
 
     fn fail(&mut self, error: AccountError, cx: &mut Context<Self>) {
         let elsewhere = matches!(
             error.field,
-            AccountField::Email | AccountField::Password | AccountField::Trust | AccountField::Form
+            AccountField::Email
+                | AccountField::Password
+                | AccountField::Trust
+                | AccountField::Identity
+                | AccountField::Form
         );
         if !elsewhere && !self.in_a_card(error.field, cx) {
             self.servers_shown = true;
@@ -784,7 +806,9 @@ impl AccountSetup {
 
     /// Gives up waiting for the browser, which closes the sign-in's port, or goes back.
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.signing_in.take().is_some() {
+        if self.signing_in() {
+            self.signing_in = None;
+            self.approving = false;
             self.checking = None;
             self.error = None;
             cx.notify();
@@ -797,8 +821,10 @@ impl AccountSetup {
         if self.checking.is_some() {
             return;
         }
-        if self.stage == Some(SetupStage::Address) {
-            return self.continue_to_sign_in(window, cx);
+        match self.stage {
+            Some(SetupStage::Address) => return self.continue_to_sign_in(window, cx),
+            Some(SetupStage::Homebase) => return self.approve(window, cx),
+            Some(SetupStage::SignIn) | None => {}
         }
         if self.looked_up.is_some() {
             self.look_up(window, cx);
@@ -934,6 +960,7 @@ impl AccountSetup {
         let input = match error.field {
             AccountField::Email => &self.email,
             AccountField::Password => &self.password,
+            AccountField::Identity => &self.identity,
             AccountField::ImapHost if self.servers_shown => &self.host,
             AccountField::ImapPort => &self.port,
             AccountField::SmtpHost | AccountField::SmtpUnreachable => &self.smtp_host,
@@ -1205,6 +1232,7 @@ impl AccountSetup {
                     )
                     .child(muted_line(self.sign_in_note(cx), cx)),
             )
+            .child(self.homebase_choice(cx))
             .into_any_element()
     }
 
@@ -1398,6 +1426,7 @@ impl Render for AccountSetup {
         match (self.on_sheet, self.stage) {
             (true, _) => self.page(window, cx),
             (false, Some(SetupStage::SignIn)) => self.sign_in_step(window, cx),
+            (false, Some(SetupStage::Homebase)) => self.homebase_step(cx),
             (false, _) => self.address_step(cx),
         }
     }
@@ -1426,6 +1455,7 @@ fn error_id(field: AccountField) -> &'static str {
         AccountField::SmtpPort => "setup-error-smtp-port",
         AccountField::SmtpUsername => "setup-error-smtp-username",
         AccountField::Trust => "setup-error-trust",
+        AccountField::Identity => "setup-error-identity",
         AccountField::Form => "setup-error",
     }
 }

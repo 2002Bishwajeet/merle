@@ -48,8 +48,12 @@ impl File {
         self.attachment.content_type.starts_with("image/")
     }
 
+    /// What it is listed and saved as. A file sent without a name gets one in the language in use.
     pub fn name(&self) -> String {
-        sanitize_filename(self.attachment.name.as_deref().unwrap_or_default())
+        match self.attachment.name.as_deref() {
+            Some(name) if !name.trim().is_empty() => sanitize_filename(name),
+            _ => sanitize_filename(&text!("attachment.unnamed")),
+        }
     }
 
     /// Its type and size, e.g. "PNG · 2 KB".
@@ -456,6 +460,14 @@ mod tests {
                 .is_some_and(|png| png.starts_with(b"\x89PNG"))
         );
         assert_eq!(attachments.images[1..], [None, None]);
+    }
+
+    #[test]
+    fn a_file_without_a_name_is_named_in_the_language_in_use() {
+        crate::texts::tests::in_the_test_language();
+        let names: Vec<_> = read(&newsletter()).files.iter().map(File::name).collect();
+        assert_eq!(names[..2], ["photo.png", "agenda.pdf"]);
+        assert!(names[2].starts_with('['), "{names:?}");
     }
 
     #[test]
