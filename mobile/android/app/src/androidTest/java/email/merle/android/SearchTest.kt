@@ -350,6 +350,13 @@ class SearchTest {
     }
 
     @Test
+    fun nothingIsFoundAnyMoreOnceAllOfItLeftTheFolder() {
+        val found = Found("invoice", false, listOf(1uL), 1, false, emptyList(), emptySet())
+        assertFalse(found.isNothing)
+        assertTrue(found.with(listOf(1uL), emptyList()).isNothing)
+    }
+
+    @Test
     fun oneFolderIsSearchedAloneUntilEveryFolderIsChosen() = onMain {
         val mail = place.open(samples = 20u)
         val model = mail.searching(FolderRole.SENT)

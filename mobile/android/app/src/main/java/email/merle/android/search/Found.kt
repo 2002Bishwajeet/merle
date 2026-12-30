@@ -32,7 +32,7 @@ data class Found(
     /** What the servers added, below [here]. */
     val added: List<ULong> = shown.subList(here.size, shown.size)
 
-    val isNothing get() = ids.isEmpty() && unfinished.isEmpty()
+    val isNothing get() = shown.isEmpty() && unfinished.isEmpty()
 
     /** The emails of the page around the one at [position]. */
     fun pageAt(position: Int): List<ULong> = between(position / PAGE * PAGE, position / PAGE * PAGE + PAGE)

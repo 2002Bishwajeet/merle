@@ -112,7 +112,7 @@ private fun ReaderTopBar(state: ReaderUiState, onAction: (ReaderAction) -> Unit)
     title = {},
     navigationIcon = {
         IconButton({ onAction(ReaderAction.Back) }, IconButtonDefaults.shapes()) {
-            Icon(painterResource(R.drawable.ic_arrow_left), stringResource(R.string.back_to, state.folder?.title.orEmpty()))
+            Icon(painterResource(R.drawable.ic_arrow_left), if (state.isFound) stringResource(R.string.back) else stringResource(R.string.back_to, state.folder?.title.orEmpty()))
         }
     },
     actions = {

@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.update
 
 /** A conversation being read, in the folder it was opened from, and at the email [found] where a search found one. */
 class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val thread: ULong, found: ULong? = null) : ViewModel() {
-    private val _uiState = MutableStateFlow(ReaderUiState())
+    private val _uiState = MutableStateFlow(ReaderUiState(isFound = found != null))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
     /** Opens the emails the conversation opens with. Those on this phone show at once, before the rest is fetched. */

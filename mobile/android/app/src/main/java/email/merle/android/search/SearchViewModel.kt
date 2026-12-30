@@ -60,8 +60,8 @@ class SearchViewModel(private val mail: MailRepository, private val folder: ULon
 
     init {
         attempt {
-            val folders = mail.read(MailStore::folders)
-            _uiState.update { it.copy(folders = folders, folder = folders.firstOrNull { it.id == folder }) }
+            val its = mail.read(MailStore::folders).firstOrNull { it.id == folder }
+            _uiState.update { it.copy(folder = its) }
         }
         attempt { readRecent() }
         viewModelScope.launch {

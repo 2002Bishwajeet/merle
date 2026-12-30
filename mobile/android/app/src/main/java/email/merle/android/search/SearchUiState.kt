@@ -6,7 +6,6 @@ import email.merle.core.Folder
 /** The search screen, but for what is typed. */
 @Immutable
 data class SearchUiState(
-    val folders: List<Folder> = emptyList(),
     /** The one the search was opened from. */
     val folder: Folder? = null,
     /** Whether every folder is searched, rather than [folder] alone. */

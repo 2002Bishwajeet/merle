@@ -22,9 +22,9 @@ data object WriteRoute
 @Serializable
 data class DraftRoute(val draft: Long)
 
-/** Going on with a conversation of Drafts, perhaps begun elsewhere. */
+/** Going on with [message] of a conversation of Drafts, or with its newest; perhaps begun elsewhere. */
 @Serializable
-data class SavedDraftRoute(val folder: Long, val thread: Long)
+data class SavedDraftRoute(val folder: Long, val thread: Long, val message: Long? = null)
 
 /** Answering [message]. */
 @Serializable

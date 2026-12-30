@@ -38,11 +38,14 @@ import email.merle.android.design.scaled
 import email.merle.android.design.timeOf
 import email.merle.core.ThreadSummary
 
-/** A conversation in the list, and [time] when it was written to last. [thread] is null until its row is loaded. */
+/**
+ * A conversation in the list, and [time] when it was written to last. [thread] is null until its row is loaded. A [note]
+ * takes the place of its preview, and shows at any text size.
+ */
 @Composable
-fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Unit)?, time: String = thread?.date?.let { timeOf(it) }.orEmpty(), open: () -> Unit) {
+fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Unit)?, time: String = thread?.date?.let { timeOf(it) }.orEmpty(), note: String? = null, open: () -> Unit) {
     val isLarge = isLargeText
-    val spoken = spokenOf(thread, time)
+    val spoken = spokenOf(thread, time, note)
     val archiveLabel = stringResource(R.string.archive)
     SegmentedListItem(
         onClick = open,
@@ -55,20 +58,20 @@ fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Un
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The largest text has a line for each thing, and no avatar or preview.
-        Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread, time) else ShortText(thread, time) }
+        Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread, time, note) else ShortText(thread, time, note) }
     }
 }
 
 /** What TalkBack says for a row. */
 @Composable
-private fun spokenOf(thread: ThreadSummary?, time: String): String {
+private fun spokenOf(thread: ThreadSummary?, time: String, note: String?): String {
     if (thread == null) return stringResource(R.string.loading)
     val messages = thread.messages.toInt()
     return listOfNotNull(
         stringResource(R.string.unread).takeIf { thread.unread },
         thread.person.name,
         thread.shownSubject,
-        thread.preview,
+        note ?: thread.preview,
         time,
         if (messages > 1) pluralStringResource(R.plurals.messages, messages, messages) else null,
         stringResource(R.string.starred).takeIf { thread.starred },
@@ -90,7 +93,7 @@ private fun Sender(thread: ThreadSummary?) = Box(contentAlignment = Alignment.Ce
 }
 
 @Composable
-private fun ShortText(thread: ThreadSummary?, time: String) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun ShortText(thread: ThreadSummary?, time: String, note: String?) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
@@ -110,7 +113,7 @@ private fun ShortText(thread: ThreadSummary?, time: String) = Column(verticalArr
         Text(time, style = MaterialTheme.typography.bodySmall, color = if (thread?.unread == true) colors.onSurface else colors.onSurfaceVariant)
     }
     val subject = thread?.shownSubject.orEmpty()
-    val preview = thread?.preview.orEmpty()
+    val preview = note ?: thread?.preview.orEmpty()
     Text(
         buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = thread.weight)) { append(subject) }
@@ -123,7 +126,7 @@ private fun ShortText(thread: ThreadSummary?, time: String) = Column(verticalArr
 }
 
 @Composable
-private fun TallText(thread: ThreadSummary?, time: String) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
+private fun TallText(thread: ThreadSummary?, time: String, note: String?) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
     val isUnread = thread?.unread == true
     Text(thread?.person?.name.orEmpty(), style = MaterialTheme.typography.bodyLarge, fontWeight = thread.weight, maxLines = 2, overflow = TextOverflow.Ellipsis)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -132,4 +135,5 @@ private fun TallText(thread: ThreadSummary?, time: String) = Column(Modifier.pad
         if (thread?.starred == true) Mark(R.drawable.ic_star_fill, MaterialTheme.colorScheme.onSurface, size = 14.dp)
     }
     Text(thread?.shownSubject.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

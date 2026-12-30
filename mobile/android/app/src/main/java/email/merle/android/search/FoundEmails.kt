@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.timeOrDay
@@ -53,11 +54,19 @@ fun FoundEmails(found: Found, onAction: (SearchAction) -> Unit) {
 }
 
 @Composable
-private fun Count(found: Found) = Column(Modifier.padding(start = 24.dp, top = 8.dp, end = 24.dp, bottom = 8.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+private fun Count(found: Found) {
     val count = found.here.size
+    // Said and not shown: a line more here would move the rows.
+    val added = if (found.added.isEmpty()) null else pluralStringResource(R.plurals.found_on_server, found.added.size, found.added.size)
     val words = if (count == 0) stringResource(R.string.none_here) else pluralStringResource(R.plurals.found_here, count, count)
-    Text(words, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (found.anyWord) Text(stringResource(R.string.any_word), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val spoken = Modifier.semantics(mergeDescendants = true) {
+        liveRegion = LiveRegionMode.Polite
+        if (added != null) stateDescription = added
+    }
+    Column(spoken.padding(horizontal = 24.dp, vertical = 8.dp)) {
+        Text(words, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (found.anyWord) Text(stringResource(R.string.any_word), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** The rows of [ids], the first of which is the one at [start]. */
@@ -65,20 +74,21 @@ private fun LazyListScope.rows(found: Found, ids: List<ULong>, start: Int, onAct
     val row = found.rows[id]
     LaunchedEffect(row == null, start + index) { if (row == null) onAction(SearchAction.Show(start + index)) }
     Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = ListItemDefaults.SegmentedGap)) {
-        ThreadRow(row?.asThread, ListItemDefaults.segmentedShapes(index, ids.size), null, row?.date?.let { timeOrDay(it) }.orEmpty()) {
+        val note = if (row != null && row.opens == null) stringResource(R.string.not_here_yet) else null
+        ThreadRow(row?.asThread, ListItemDefaults.segmentedShapes(index, ids.size), null, row?.date?.let { timeOrDay(it) }.orEmpty(), note) {
             if (row != null) onAction(SearchAction.Open(row))
         }
     }
 }
 
 private val FoundEmail.asThread: ThreadSummary
-    @Composable get() = ThreadSummary(
+    get() = ThreadSummary(
         id = id,
         person = sender,
         subject = subject,
         date = date,
-        snippet = if (opens == null) stringResource(R.string.not_here_yet) else snippet,
-        encrypted = encrypted && opens != null,
+        snippet = snippet,
+        encrypted = encrypted,
         messages = 1uL,
         unread = unread,
         starred = starred,

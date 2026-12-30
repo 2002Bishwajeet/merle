@@ -86,6 +86,10 @@
     </plurals>
     <string name="none_here">Nothing on this phone</string>
     <string name="any_word">No message here has all of these words. Showing messages with any of them.</string>
+    <plurals name="found_on_server">
+        <item quantity="one">%1$d message from the server</item>
+        <item quantity="other">%1$d messages from the server</item>
+    </plurals>
     <string name="from_server">From the server</string>
     <string name="not_here_yet">Not on this phone yet</string>
     <string name="opens_later">This message is only on the server. It opens once its folder is on this phone.</string>

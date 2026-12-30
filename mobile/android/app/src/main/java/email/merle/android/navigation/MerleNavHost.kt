@@ -97,7 +97,7 @@ fun MerleNavHost(
                 val folder = entry.toRoute<SearchRoute>().folder?.toULong()
                 val search = viewModel { SearchViewModel(mail, folder, createSavedStateHandle()) }
                 val open = { email: FoundEmail, place: FoundPlace ->
-                    val role = search.uiState.value.folders.firstOrNull { it.id == email.folder }?.role
+                    val role = list.uiState.value.folders.firstOrNull { it.id == email.folder }?.role
                     nav.navigate(conversationRoute(role, email.folder, place.thread, place.message)) { launchSingleTop = true }
                 }
                 SearchScreen(search, open) { nav.popBackStack<SearchRoute>(inclusive = true) }
@@ -119,11 +119,11 @@ fun MerleNavHost(
             }
             composable<SavedDraftRoute> { entry ->
                 val route = entry.toRoute<SavedDraftRoute>()
-                val draft = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.editDraft(route.folder.toULong(), route.thread.toULong()) } } }
+                val draft = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.editDraft(route.folder.toULong(), route.thread.toULong(), route.message?.toULong()) } } }
                 ComposeScreen(draft) { ending ->
                     ended(ending)
                     // One that can't be edited here can still be read.
-                    if (ending is Ending.NotOpened) nav.navigate(ReaderRoute(route.folder, route.thread))
+                    if (ending is Ending.NotOpened) nav.navigate(ReaderRoute(route.folder, route.thread, route.message))
                 }
             }
             composable<AnswerRoute> { entry ->
@@ -140,7 +140,7 @@ fun MerleNavHost(
 
 /** Opens a conversation of the folder with this [role]: one of Drafts to go on with it, any other to read it. */
 private fun conversationRoute(role: FolderRole?, folder: ULong, thread: ULong, message: ULong? = null): Any =
-    if (role == FolderRole.DRAFTS) SavedDraftRoute(folder.toLong(), thread.toLong()) else ReaderRoute(folder.toLong(), thread.toLong(), message?.toLong())
+    if (role == FolderRole.DRAFTS) SavedDraftRoute(folder.toLong(), thread.toLong(), message?.toLong()) else ReaderRoute(folder.toLong(), thread.toLong(), message?.toLong())
 
 /** What was just done, with a way back where there is one. */
 @Composable

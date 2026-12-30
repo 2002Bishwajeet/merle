@@ -51,7 +51,9 @@ import email.merle.android.search.SearchUiState
 import email.merle.android.search.SearchViewModel
 import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
+import email.merle.core.FoundEmail
 import email.merle.core.MailStore
+import email.merle.core.Person
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,10 +111,12 @@ class SearchAppTest {
         app.onNode(row("Marek Dvořák")).performClick()
         waitFor(hasText("the caretaker has the plan of the stage", substring = true))
         app.waitUntil(SLOW) { recent(mail) == listOf("minutes") }
+        // It doesn't go back to the Inbox.
+        app.onNodeWithContentDescription("Back").assertExists()
         pressBack()
         waitFor(row("Marek Dvořák", "Minutes from Thursday"))
         app.onNode(field).assertTextEquals("minutes").assertIsNotFocused()
-        pressBack()
+        app.onNodeWithContentDescription("Back").performClick()
         waitFor(hasText("Inbox") and isHeading())
         app.waitUntilDoesNotExist(field, SLOW)
     }
@@ -147,6 +151,14 @@ class SearchAppTest {
         waitFor(row("Questions about the lease"))
         app.onNode(row("Questions about the lease")).performClick()
         waitFor(SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Subject"))
+    }
+
+    @Test
+    fun ofTwoDraftsInOneConversationTheOneFoundOpens() {
+        search(place.open(samples = 50u), "the inventory")
+        waitFor(row("The list of furniture"))
+        app.onNode(row("The list of furniture")).performClick()
+        waitFor(SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Subject") and hasText("The list of furniture"))
     }
 
     @Test
@@ -192,6 +204,8 @@ class SearchAppTest {
             stall.countDown()
             waitFor(row("Invoice 10", "Not on this phone yet"))
             assertEquals(before, rows.map { app.onNode(it).getUnclippedBoundsInRoot() })
+            // Which is all that tells TalkBack of them.
+            app.onNode(rows.last()).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "8 messages from the server"))
             app.waitUntilDoesNotExist(hasText("Searching the server"), SLOW)
         }
     }
@@ -243,6 +257,22 @@ class SearchAppTest {
         app.onNode(row("Marek Dvořák")).assertExists()
         app.onNodeWithText("This phone no longer has the password of bea@example.org.").assertExists()
         app.onNodeWithText("Search on server").assertIsBigEnough()
+    }
+
+    @Test
+    fun aServerIsAskedAgainWithTheButton() {
+        FakeMailServer("secret").use { server ->
+            server.inbox += "Invoice 1"
+            val mail = signedIn(server)
+            server.inbox += "Invoice 2"
+            val account = runBlocking { mail.read { it.accounts().single().id } }
+            place.passwords.removeAll()
+            search(mail, "invoice")
+            waitFor(hasText("Search on server"))
+            place.passwords.save(account, "secret")
+            app.onNodeWithText("Search on server").performClick()
+            waitFor(row("Invoice 2", "Not on this phone yet"))
+        }
     }
 
     @Test
@@ -302,10 +332,12 @@ class SearchAppTest {
         val long = "the winter poster from the studio in Lisbon"
         val nothing = Found(long, false, emptyList(), 0, false, emptyList(), emptySet())
         val refused = nothing.copy(unfinished = listOf(1uL), refusals = mapOf(1uL to Words.Said("Merle can't reach imap.example.org on port 993.")), anyWord = true)
+        val row = FoundEmail(1uL, folder.id, null, Person("Marek Dvořák", "marek@example.org", "M", 0u), "Minutes", null, "", encrypted = true, unread = true, starred = false)
         val states = listOf(
+            SearchUiState(folder, found = Found(long, true, listOf(1uL), 0, false, emptyList(), emptySet(), rows = mapOf(1uL to row))) to listOf("Marek Dvořák", "Minutes", "Not on this phone yet"),
             SearchUiState(recent = listOf(long, "passport")) to listOf("Recent", "Clear all", long, "passport"),
-            SearchUiState(listOf(folder), folder, false, found = nothing) to listOf("Every folder", "Nothing for “$long”", "Only ${folder.name.lowercase().replaceFirstChar(Char::uppercase)} was searched.", "Search every folder", "Clear"),
-            SearchUiState(listOf(folder), folder, found = refused) to listOf(
+            SearchUiState(folder, false, found = nothing) to listOf("Every folder", "Nothing for “$long”", "Only ${folder.name.lowercase().replaceFirstChar(Char::uppercase)} was searched.", "Search every folder", "Clear"),
+            SearchUiState(folder, found = refused) to listOf(
                 "Nothing on this phone", "Only mail on this phone was searched.", "Merle can't reach imap.example.org on port 993.", "Search on server",
                 "No message here has all of these words. Showing messages with any of them.",
             ),
