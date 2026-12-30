@@ -64,7 +64,6 @@ pub(crate) fn offer(mail: Entity<Mail>, window: &mut Window, cx: &mut App) {
             })
             .child(view.clone())
     });
-    // So Return takes what is preselected.
     button.focus(window, cx);
 }
 
@@ -261,7 +260,6 @@ mod tests {
         let gravatar = HttpServer::start(Vec::new());
         let run = start(cx, directory.path(), &gravatar).await;
         run.draw(cx);
-        // A wider radio picked but not confirmed is no answer yet.
         run.press(cx, "shift-tab");
         run.press(cx, "down");
         run.draw(cx);
@@ -297,7 +295,6 @@ mod tests {
         let gravatar = HttpServer::start(Vec::new());
         let first = start(cx, directory.path(), &gravatar).await;
         let asked = first.asks(cx);
-        // Return takes what is preselected.
         first.press(cx, "enter");
         let closed = !first.asks(cx);
         let Run { mail, window } = first;
