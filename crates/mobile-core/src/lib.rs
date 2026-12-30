@@ -7,6 +7,8 @@ mod protection;
 mod reader;
 #[cfg(feature = "sample")]
 mod sample;
+mod servers;
+mod session;
 mod sync;
 
 use std::path::PathBuf;
@@ -23,6 +25,10 @@ pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone}
 pub use reader::{
     AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
 };
+pub use servers::{
+    BrowserSignIn, FormError, FoundServers, ServerForm, check_email, check_form, find_servers, server_form,
+};
+pub use session::{SyncNews, SyncWatcher, Syncing};
 pub use sync::Servers;
 
 uniffi::setup_scaffolding!("merle");
@@ -46,8 +52,10 @@ pub enum MailError {
     Gone,
     #[error("They sent a different key since. Compare the new one.")]
     KeyChanged,
-    #[error("The server refused the login. Check the username and app password.")]
-    SignInRefused,
+    #[error("{host} refused this password. Make a new app password at your provider and type it here.")]
+    SignInRefused { host: String },
+    #[error("This phone is offline. Connect it and try again.")]
+    Offline,
     #[error("Can't reach {host}:{port}. Check the server and port.")]
     Unreachable { host: String, port: u16 },
     #[error("{host} can't prove who it is, so Merle stopped before signing in.")]
@@ -69,14 +77,15 @@ impl From<mail_store::Error> for MailError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+/// In the order the mailboxes are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
 pub enum FolderRole {
     Inbox,
     Sent,
     Drafts,
-    Trash,
     Archive,
     Junk,
+    Trash,
     Other,
 }
 
@@ -104,6 +113,9 @@ pub struct Folder {
     pub unread: u64,
     /// When it was last in step with the server.
     pub updated: Option<SystemTime>,
+    pub can_archive: bool,
+    /// Trash itself can't: deleting for good asks first.
+    pub can_trash: bool,
 }
 
 /// An account whose mail is on this phone.
@@ -212,21 +224,26 @@ impl MailStore {
         Ok(accounts.into_iter().map(account).collect())
     }
 
-    /// The folders of every account, in the store's order.
+    /// The folders of every account, each account's in the desktop's order: the user's own come last.
     pub fn folders(&self) -> Result<Vec<Folder>, MailError> {
         let store = self.lock();
         let mut folders = Vec::new();
         for account in store.accounts()? {
+            let first = folders.len();
             for (id, mailbox, unread) in store.mailboxes_with_unread(account.id)? {
+                let role = FolderRole::from(mailbox.purpose());
                 folders.push(Folder {
                     id: id.0,
                     account: account.id.0,
-                    role: mailbox.purpose().into(),
+                    role,
                     name: mailbox.name,
                     unread: count(unread),
                     updated: store.synced_at(id)?,
+                    can_archive: matches!(role, FolderRole::Inbox | FolderRole::Sent | FolderRole::Other),
+                    can_trash: role != FolderRole::Trash,
                 });
             }
+            folders[first..].sort_by_key(|folder| folder.role);
         }
         Ok(folders)
     }

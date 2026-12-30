@@ -31,7 +31,7 @@ struct SyncTests {
         let store = try MailStore.open(path: directory.appending(path: "mail.db").path, key: Data(repeating: 1, count: 32))
         let (alice, password) = ("alice@rust-mail.test", "alice-fixture-pw")
         let servers = Servers(
-            imapHost: "127.0.0.1", imapPort: Self.port, imapStarttls: false, username: alice,
+            imapHost: "127.0.0.1", imapPort: Self.port, username: alice,
             smtpHost: "127.0.0.1", smtpPort: 31465, smtpStarttls: false, smtpUsername: alice
         )
         let account = try store.addAccount(email: alice, password: password, servers: servers)

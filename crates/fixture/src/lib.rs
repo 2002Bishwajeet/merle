@@ -83,6 +83,11 @@ fn run_with(script: &str, arguments: &[&str]) {
 #[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
 pub fn start() -> bool {
     if Command::new("podman").arg("--version").output().is_err() {
+        // CI's Linux machines have podman: without it these tests would pass there unrun.
+        assert!(
+            !cfg!(target_os = "linux") || std::env::var_os("CI").is_none(),
+            "podman not found"
+        );
         eprintln!("SKIP: podman not found; fixture tests need it (see scripts/fixture/README.md)");
         return false;
     }

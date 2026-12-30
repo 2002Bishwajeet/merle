@@ -18,6 +18,8 @@ use crate::{MailError, MailStore, Person, count, holds_junk, role_of, shown};
 /// The most an email's inline images come to in one page, in bytes: more stay out, so that one email can't
 /// fill the phone's memory.
 const INLINE_LIMIT: usize = 8 * 1024 * 1024;
+/// How many unread emails above the newest a conversation opens with: each is kept in memory whole.
+const OPENED_UNREAD: usize = 4;
 
 /// A conversation, whichever folders its emails are in.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -26,6 +28,8 @@ pub struct Conversation {
     pub starred: bool,
     /// Oldest first.
     pub messages: Vec<MessageSummary>,
+    /// The ids of those to open with it: the newest, and the unread ones just before.
+    pub opens: Vec<u64>,
 }
 
 /// An email of a conversation before it is opened.
@@ -128,7 +132,16 @@ impl MailStore {
                 break;
             }
         }
+        let (older, newest) = messages.split_at(messages.len().saturating_sub(1));
+        let unread = older.iter().rev().filter(|message| !message.flags.seen);
+        let mut opens: Vec<u64> = newest
+            .iter()
+            .chain(unread.take(OPENED_UNREAD))
+            .map(|message| message.id.0)
+            .collect();
+        opens.reverse();
         Ok(Conversation {
+            opens,
             subject: messages
                 .iter()
                 .find_map(|message| message.envelope.subject.clone()),
@@ -310,9 +323,12 @@ fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, Rem
     let safe = mail_mime::sanitize_html(html, &message.attachments);
     let sources = inline_images(&safe.inline, &message.attachments, raw);
     let html = mail_mime::without_window_heights(&safe.html);
+    // Counted again here, as one image can be shown many times and its bytes are in the page each time.
+    let mut left = INLINE_LIMIT * 4 / 3 + 1024;
     let html = mail_mime::with_image_sources(&html, |index| {
-        let source = sources.iter().find(|(inline, _)| *inline == index);
-        source.map(|(_, source)| source.as_str())
+        let (_, source) = sources.iter().find(|(inline, _)| *inline == index)?;
+        left = left.checked_sub(source.len())?;
+        Some(source.as_str())
     });
     let images = match safe.remote_resources.is_empty() {
         true => RemoteImages::None,
@@ -444,6 +460,55 @@ mod tests {
         let (_directory, mail, message, _) = copied("INBOX", "Atelier", "JUNK", Flags::default());
         let opened = mail.open_message(message.id.0, true).unwrap();
         assert_eq!(opened.images, RemoteImages::NeverInJunk);
+    }
+
+    #[test]
+    fn encrypted_mail_never_loads_images_however_it_is_asked() {
+        let (_directory, mail, message, _) = copied("INBOX", "Atelier", "Archive", Flags::default());
+        let mut store = mail.lock();
+        let own = mail_pgp::testing::TestKey::p384(&["bea@example.org"]).save(&mut openpgp::Keys(&mut store));
+        let draft = mail_mime::Draft {
+            rich: true,
+            text: "The proof.".to_owned(),
+            quoted_html: "<img src=\"https://vasseur.example/proof-a.jpg\" alt=\"\">".to_owned(),
+            ..mail_mime::Draft::new(&engine::Identity {
+                name: None,
+                email: "bea@example.org".to_owned(),
+                reply_to: None,
+                signature: String::new(),
+            })
+        };
+        let to = [("bea@example.org".to_owned(), own)];
+        let keys = openpgp::Keys(&mut store);
+        let sealed = mail_pgp::protect(&draft, mail_pgp::Protection::Encrypt, &to, &keys).unwrap();
+        store.save_body(message.id, &sealed).unwrap();
+        drop(store);
+        mail.always_load_images("studio@vasseur.example", true).unwrap();
+        let opened = mail.open_message(message.id.0, true).unwrap();
+        assert_eq!(opened.images, RemoteImages::NeverInEncrypted);
+        assert!(matches!(&opened.body, Body::Html { page } if !page.contains("vasseur.example")));
+    }
+
+    #[test]
+    fn an_inline_image_shown_many_times_is_counted_each_time() {
+        let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+        image.resize(3 * 1024 * 1024, 0);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&image);
+        let raw = format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\n\
+             Content-Type: text/html\r\n\r\n{}\r\n--b\r\nContent-Type: image/png\r\nContent-ID: <a>\r\n\
+             Content-Disposition: inline; filename=a.png\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n--b--\r\n",
+            "<img src=\"cid:a\">".repeat(100)
+        );
+        let (shown, _) = body(
+            &mail_mime::parse(raw.as_bytes()),
+            raw.as_bytes(),
+            RemoteImages::Blocked,
+        );
+        let Body::Html { page } = shown else {
+            panic!("not a page")
+        };
+        assert_eq!(page.matches("data:image/png").count(), 2);
     }
 
     #[test]

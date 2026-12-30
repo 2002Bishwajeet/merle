@@ -95,8 +95,9 @@ fn mail_is_there_after_opening_again_and_sample_mail_is_added_once() {
     let directory = TempDir::new().unwrap();
     open(directory.path()).add_sample_mail(3).unwrap();
     let store = open(directory.path());
-    store.add_sample_mail(3).unwrap();
     assert_eq!(rows(&store, FolderRole::Inbox).len(), 3);
+    store.add_sample_mail(3).unwrap();
+    assert_eq!(store.accounts().unwrap().len(), 1);
 }
 
 #[test]
@@ -123,7 +124,7 @@ fn the_tabs_share_out_the_inbox() {
     );
     let in_tab = |tab: &str| store.conversations(inbox, Some(tab.to_owned())).unwrap().len();
     let filed: usize = tabs.iter().map(|tab| in_tab(&tab.id)).sum();
-    assert!(in_tab("primary") > 0);
+    assert!((1..9).contains(&in_tab("primary")), "{}", in_tab("primary"));
     assert_eq!(filed, 9);
 }
 
@@ -148,13 +149,17 @@ fn an_email_to_a_p384_key_is_decrypted_and_its_signature_checked() {
     let facts: Vec<_> = protection
         .facts
         .iter()
-        .map(|fact| (fact.kind, fact.title.as_str()))
+        .map(|fact| (fact.kind, fact.tone, fact.title.as_str()))
         .collect();
     assert_eq!(
         facts,
         [
-            (FactKind::Encryption, "Encrypted to your key"),
-            (FactKind::Signature, "Signed by ines@example.org"),
+            (FactKind::Encryption, TrustTone::Good, "Encrypted to your key"),
+            (
+                FactKind::Signature,
+                TrustTone::Unchecked,
+                "Signed by ines@example.org"
+            ),
         ]
     );
     let key = protection.key.unwrap();
@@ -194,7 +199,14 @@ fn a_key_is_checked_only_when_it_is_the_one_shown() {
     store
         .decide_key(&key.email, key.fingerprint, KeyDecision::Rejected)
         .unwrap();
-    assert_eq!(protection().tone, TrustTone::Failed);
+    let refused = protection();
+    assert_eq!(refused.tone, TrustTone::Failed);
+    let kinds: Vec<_> = refused.facts.iter().map(|fact| fact.kind).collect();
+    assert_eq!(
+        kinds,
+        [FactKind::Signature, FactKind::Encryption],
+        "what failed comes first"
+    );
 }
 
 #[test]
@@ -286,6 +298,15 @@ fn archiving_and_deleting_can_be_undone_and_marks_stay() {
         assert!(ids(&store, inbox).contains(&thread));
     }
 
+    let trash = folder(&store, FolderRole::Trash).id;
+    store.trash(inbox, thread).unwrap();
+    let refused = store.trash(trash, thread).err().unwrap().to_string();
+    assert!(refused.contains("in Trash already"), "{refused}");
+    assert_eq!(ids(&store, trash), [thread]);
+    let (_directory, store) = samples();
+    let inbox = folder(&store, FolderRole::Inbox).id;
+    let thread = row_from(&store, FolderRole::Inbox, "Nora").id;
+
     store.set_starred(inbox, thread, true).unwrap();
     let newest = store.conversation(inbox, thread).unwrap().messages.pop().unwrap();
     assert!(newest.unread);
@@ -294,6 +315,54 @@ fn archiving_and_deleting_can_be_undone_and_marks_stay() {
     assert_eq!((row.starred, row.unread), (true, false));
     store.set_starred(inbox, thread, false).unwrap();
     assert!(!row_from(&store, FolderRole::Inbox, "Nora").starred);
+}
+
+#[test]
+fn the_mailboxes_come_in_the_desktops_order_with_what_can_be_done_in_them() {
+    let (_directory, store) = samples();
+    let folders = store.folders().unwrap();
+    let rules: Vec<_> = folders
+        .iter()
+        .map(|folder| (folder.role, folder.can_archive, folder.can_trash))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            (FolderRole::Inbox, true, true),
+            (FolderRole::Sent, true, true),
+            (FolderRole::Drafts, false, true),
+            (FolderRole::Archive, false, true),
+            (FolderRole::Junk, false, true),
+            (FolderRole::Trash, false, false),
+        ]
+    );
+}
+
+#[test]
+fn a_conversation_opens_with_its_newest_email_and_the_unread_ones_before() {
+    let (_directory, store) = samples();
+    let inbox = folder(&store, FolderRole::Inbox).id;
+    let thread = row_from(&store, FolderRole::Inbox, "Nora").id;
+    let conversation = || store.conversation(inbox, thread).unwrap();
+    let messages = conversation().messages;
+    let received: Vec<_> = messages
+        .iter()
+        .filter(|message| message.folder == inbox)
+        .collect();
+    for (message, read) in received.iter().zip([false, true, false, true]) {
+        store.mark_read(inbox, message.id, read).unwrap();
+    }
+    let expected = [received[0].id, received[2].id, received[3].id];
+    assert_eq!(conversation().opens, expected);
+}
+
+#[test]
+fn an_account_taken_off_the_phone_takes_its_mail_along() {
+    let (_directory, store) = samples();
+    let account = store.accounts().unwrap()[0].id;
+    store.remove_account(account).unwrap();
+    assert!(store.accounts().unwrap().is_empty());
+    assert!(store.folders().unwrap().is_empty());
 }
 
 #[test]

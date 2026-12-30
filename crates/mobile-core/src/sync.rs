@@ -24,13 +24,13 @@ const WHOLE_MESSAGE_MAX: u64 = 25 * 1024 * 1024;
 /// Where an account gets and sends its mail.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Servers {
+    /// Spoken to over TLS from the start, usually on port 993.
     pub imap_host: String,
     pub imap_port: u16,
-    /// Turns to TLS after connecting, rather than from the start. It never goes without.
-    pub imap_starttls: bool,
     pub username: String,
     pub smtp_host: String,
     pub smtp_port: u16,
+    /// Turns to TLS after connecting, rather than from the start. It never goes without.
     pub smtp_starttls: bool,
     pub smtp_username: String,
 }
@@ -68,6 +68,11 @@ impl MailStore {
         Ok(store.add_account(&account)?.0)
     }
 
+    /// Where `account` gets and sends its mail, to sign in there again.
+    pub fn servers(&self, account: u64) -> Result<Servers, MailError> {
+        Ok(servers(self.account(AccountId(account))?))
+    }
+
     /// Brings `account` in step with its server and ends: what was done on the phone goes there first, then
     /// new mail and older mail come here. One that is cut short goes on where it was the next time.
     pub fn sync(&self, account: u64, password: &str) -> Result<(), MailError> {
@@ -96,7 +101,9 @@ impl MailStore {
                     Some(Report::Sync(_, SyncEvent::Retrying { error, .. })) => {
                         return Err(explain(&error, &host, port));
                     }
-                    Some(Report::Stopped(_, Status::LoginRefused)) => return Err(MailError::SignInRefused),
+                    Some(Report::Stopped(_, Status::LoginRefused)) => {
+                        return Err(MailError::SignInRefused { host });
+                    }
                     Some(Report::Stopped(_, Status::Stopped(why))) => {
                         return Err(MailError::Server {
                             host,
@@ -132,32 +139,28 @@ impl MailStore {
 }
 
 impl MailStore {
-    fn account(&self, id: AccountId) -> Result<Account, MailError> {
+    pub(crate) fn account(&self, id: AccountId) -> Result<Account, MailError> {
         let mut accounts = self.lock().accounts()?.into_iter();
         accounts.find(|account| account.id == id).ok_or(MailError::Gone)
     }
 }
 
 fn account(email: &str, servers: Servers) -> Account {
-    let tls = |starttls| {
-        if starttls {
-            TlsMode::StartTls
-        } else {
-            TlsMode::Implicit
-        }
-    };
     Account {
         id: AccountId(0),
         name: None,
         protocol: Protocol::Imap,
         host: servers.imap_host,
         port: servers.imap_port,
-        tls: tls(servers.imap_starttls),
+        tls: TlsMode::Implicit,
         username: servers.username,
         smtp: SmtpServer {
             host: servers.smtp_host,
             port: servers.smtp_port,
-            tls: tls(servers.smtp_starttls),
+            tls: match servers.smtp_starttls {
+                true => TlsMode::StartTls,
+                false => TlsMode::Implicit,
+            },
             username: servers.smtp_username,
         },
         identities: Identities::new(Identity {
@@ -170,7 +173,19 @@ fn account(email: &str, servers: Servers) -> Account {
     }
 }
 
-fn login(account: &Account, password: &str) -> Login {
+fn servers(account: Account) -> Servers {
+    Servers {
+        imap_host: account.host,
+        imap_port: account.port,
+        username: account.username,
+        smtp_host: account.smtp.host,
+        smtp_port: account.smtp.port,
+        smtp_starttls: account.smtp.tls == TlsMode::StartTls,
+        smtp_username: account.smtp.username,
+    }
+}
+
+pub(crate) fn login(account: &Account, password: &str) -> Login {
     Login::new(
         account,
         Credential::Password(password.into()),
@@ -179,7 +194,7 @@ fn login(account: &Account, password: &str) -> Login {
 }
 
 /// The certificates `host` is checked against, and how mail is submitted to it.
-fn trusted(host: &str) -> (Arc<ClientConfig>, SmtpLogin) {
+pub(crate) fn trusted(host: &str) -> (Arc<ClientConfig>, SmtpLogin) {
     // The test server on this machine signs its own; builds without `sample` don't have this.
     #[cfg(feature = "sample")]
     if host == fixture::HOST {
@@ -190,10 +205,10 @@ fn trusted(host: &str) -> (Arc<ClientConfig>, SmtpLogin) {
     (imap::web_tls(), mail_smtp::Smtp::new)
 }
 
-fn explain(error: &Error, host: &str, port: u16) -> MailError {
+pub(crate) fn explain(error: &Error, host: &str, port: u16) -> MailError {
     let host = host.to_owned();
     match error {
-        Error::Auth(_) => MailError::SignInRefused,
+        Error::Auth(_) => MailError::SignInRefused { host },
         Error::Network(_) => MailError::Unreachable { host, port },
         Error::Certificate(_) => MailError::Untrusted { host },
         Error::TooLarge => MailError::TooLarge,
@@ -201,5 +216,26 @@ fn explain(error: &Error, host: &str, port: u16) -> MailError {
             host,
             reason: other.to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_gives_back_the_servers_it_was_added_with() {
+        for smtp_starttls in [true, false] {
+            let given = Servers {
+                imap_host: "imap.example.org".to_owned(),
+                imap_port: 993,
+                username: "bea".to_owned(),
+                smtp_host: "smtp.example.org".to_owned(),
+                smtp_port: 587,
+                smtp_starttls,
+                smtp_username: "bea@example.org".to_owned(),
+            };
+            assert_eq!(servers(account("bea@example.org", given.clone())), given);
+        }
     }
 }

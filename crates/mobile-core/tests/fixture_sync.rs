@@ -2,14 +2,13 @@
 //! server, so nextest runs them one at a time (`.config/nextest.toml`).
 
 use fixture::{ALICE, BOB};
-use mobile_core::{Body, FolderRole, MailError, MailStore, Servers};
+use mobile_core::{Body, FolderRole, MailError, MailStore, Servers, SyncNews, SyncWatcher, Syncing};
 use tempfile::TempDir;
 
 fn servers(port: u16) -> Servers {
     Servers {
         imap_host: fixture::HOST.to_owned(),
         imap_port: port,
-        imap_starttls: false,
         username: ALICE.email.to_owned(),
         smtp_host: fixture::HOST.to_owned(),
         smtp_port: fixture::SMTPS_PORT,
@@ -120,7 +119,10 @@ fn an_account_that_cannot_sign_in_says_why_and_is_not_kept() {
     }
     let (_directory, store) = empty();
     let refused = store.add_account(ALICE.email, BOB.password, servers(fixture::IMAPS_PORT));
-    assert!(matches!(refused, Err(MailError::SignInRefused)), "{refused:?}");
+    assert!(
+        matches!(refused, Err(MailError::SignInRefused { .. })),
+        "{refused:?}"
+    );
     let closed = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -141,5 +143,90 @@ fn an_account_that_cannot_sign_in_says_why_and_is_not_kept() {
     assert_eq!(again.unwrap(), account);
     assert_eq!(store.accounts().unwrap().len(), 1);
     let refused = store.sync(account, BOB.password);
-    assert!(matches!(refused, Err(MailError::SignInRefused)), "{refused:?}");
+    assert!(
+        matches!(refused, Err(MailError::SignInRefused { .. })),
+        "{refused:?}"
+    );
+}
+
+struct Heard(std::sync::mpsc::Sender<SyncNews>);
+
+impl SyncWatcher for Heard {
+    fn heard(&self, news: SyncNews) {
+        self.0.send(news).ok();
+    }
+}
+
+/// Starts to sync `account` and gives what it says, a minute's silence being a failure.
+fn watch(
+    store: &MailStore,
+    account: u64,
+    password: &str,
+) -> (std::sync::Arc<Syncing>, impl Fn() -> SyncNews + use<>) {
+    let (sender, news) = std::sync::mpsc::channel();
+    let syncing = store
+        .start_sync(account, password, std::sync::Arc::new(Heard(sender)))
+        .unwrap();
+    let next = move || news.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+    (syncing, next)
+}
+
+#[test]
+fn a_running_sync_counts_the_inbox_in_and_hears_of_new_mail() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    let (syncing, next) = watch(&store, account, ALICE.password);
+    let mut counted = Vec::new();
+    loop {
+        match next() {
+            SyncNews::Inbox { stored, total } => counted.push((stored, total)),
+            SyncNews::InStep => break,
+            SyncNews::Changed => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    let seeded = u64::try_from(fixture::seeded("INBOX")).unwrap();
+    assert!(counted.is_sorted(), "{counted:?}");
+    assert_eq!(counted.last(), Some(&(seeded, seeded)));
+
+    let inbox = || {
+        let mut folders = store.folders().unwrap().into_iter();
+        folders.find(|folder| folder.role == FolderRole::Inbox).unwrap()
+    };
+    let unread = inbox().unread;
+    let letter = "From: Bob <bob@rust-mail.test>\r\nTo: Alice <alice@rust-mail.test>\r\nSubject: Just in\r\n\
+                  Message-ID: <just-in@rust-mail.test>\r\n\r\nHello\r\n";
+    fixture::Imap::login(&ALICE)
+        .run(
+            &format!("APPEND INBOX {{{}}}", letter.len()),
+            Some(letter.as_bytes()),
+        )
+        .unwrap();
+    while inbox().unread == unread {
+        next();
+    }
+    syncing.stop();
+    syncing.stop();
+}
+
+#[test]
+fn a_sync_with_a_refused_password_ends_and_asks_to_sign_in() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    let (syncing, next) = watch(&store, account, BOB.password);
+    let news = next();
+    assert!(matches!(&news, SyncNews::Ended { sign_in: true, .. }), "{news:?}");
+    syncing.stop();
+    store.remove_account(account).unwrap();
+    assert!(store.accounts().unwrap().is_empty());
 }
