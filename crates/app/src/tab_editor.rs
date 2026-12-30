@@ -119,6 +119,11 @@ impl OpenTab {
             .flat_map(|field| field.rules().cloned().chain(field.typed_rule(cx)))
             .collect()
     }
+
+    /// Whether closing it would delete it again.
+    fn untouched(&self, cx: &App) -> bool {
+        self.fresh && self.name.read(cx).value().trim().is_empty() && self.rules(cx).is_empty()
+    }
 }
 
 /// The mail of the tabs being looked up. Letting go of it ends that.
@@ -320,8 +325,12 @@ impl TabEditor {
         cx.notify();
     }
 
-    /// Makes a tab and opens it with the focus in its name.
+    /// Makes a tab and opens it with the focus in its name, or goes back to one just made.
     pub(crate) fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(made) = self.open.as_ref().filter(|open| open.untouched(cx)) {
+            made.name.update(cx, |name, cx| name.focus(window, cx));
+            return;
+        }
         self.finish(cx);
         let categories = self.categories(cx);
         let name = (1..)

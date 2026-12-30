@@ -178,6 +178,22 @@ async fn a_new_tab_left_without_a_name_and_rules_is_gone_again(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn asking_again_for_a_new_tab_goes_back_to_the_empty_one(cx: &mut TestAppContext) {
+    let demo = sorted_demo(cx, 1).await;
+    let before = kept(&demo, cx);
+    click(&demo, cx, "new-tab");
+    click(&demo, cx, "rule-subject");
+    click(&demo, cx, "new-tab");
+    assert_eq!(kept(&demo, cx).len(), before.len() + 1);
+    type_in(&demo, cx, "Choir");
+    demo.press(cx, "enter");
+    demo.press(cx, "escape");
+    let mut named = before;
+    named.insert(1, "Choir".to_owned());
+    assert_eq!(kept(&demo, cx), named);
+}
+
+#[gpui_kit::test]
 async fn a_new_tab_is_discarded_off_the_ui_thread_and_only_once(cx: &mut TestAppContext) {
     let demo = sorted_demo(cx, 1).await;
     let before = kept(&demo, cx);
