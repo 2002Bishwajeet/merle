@@ -9,7 +9,7 @@
 mod dav;
 mod xml;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::Path;
 
@@ -23,6 +23,7 @@ use dav::{Dav, Written};
 const BATCH: usize = 25;
 /// How often an edit is made again on a card that changed on the server meanwhile.
 const TRIES: usize = 3;
+const TOO_MANY_REQUESTS: u16 = 429;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -94,16 +95,33 @@ fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<
 
 fn push(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<(), Error> {
     let mut refused = false;
+    let mut failed = None;
+    let mut later = HashSet::new();
     for _ in 0..TRIES {
         for id in store.waiting_contacts(account)? {
+            if later.contains(&id) {
+                continue;
+            }
             // The user may have deleted it, or ended the sync, while those before it were sent.
             let Some(waiting) = store.waiting_card(account, book, id)? else {
                 continue;
             };
-            refused |= tell(dav, store, account, book, &waiting)? == Some(Written::Refused);
+            match tell(dav, store, account, book, &waiting) {
+                Ok(written) => refused |= written == Some(Written::Refused),
+                // It waits for the next sync, and mustn't hold up the rest.
+                Err(error @ Error::Status(status)) if status != TOO_MANY_REQUESTS => {
+                    later.insert(id);
+                    failed.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
-    if refused { Err(Error::Refused) } else { Ok(()) }
+    match failed {
+        Some(error) => Err(error),
+        None if refused => Err(Error::Refused),
+        None => Ok(()),
+    }
 }
 
 /// Tells the server of `waiting` and keeps what it made of it. `None` if it isn't to be sent after all.

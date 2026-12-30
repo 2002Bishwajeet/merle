@@ -160,7 +160,7 @@ One strip of 36 px over an Inbox's list, one tab per category: Primary, Updates,
 The address book stands in the place of the mail, with the sidebar kept and its row `active`.
 - **List.** The header says "Contacts" over the count ("10 people", or "Syncing…"), with `+` for a new one and `⋯` for `Import from a file…`, `Export all…` and, where an account syncs them, `Sync now`. Under it a search field, which `/` focuses. Rows are those of the mail: the avatar, the name, and the first address in `mute`, or the phone or organisation without one.
 - **Sheet.** The photo circle at 88 px, the name at 22/600 over the organisation, and `Export…`, `Delete` and `Edit`. Then the addresses, each with `Write` and one line about its key when Merle keeps one ("Encryption key: Checked"), the phone, the notes, and where the contact is kept.
-- **Form.** In the same place: 40 px fields, one for each address with `Add another address`, then `Save` and `Cancel`. An address that isn't one is said over the buttons, with its field edged in `error`.
+- **Form.** In the same place: 40 px fields, one for each address with `Add another address`, then `Save` and `Cancel`, which stay in view while the fields scroll. An address that isn't one is said over the buttons, with its field edged in `error`.
 - `Delete` asks in a dialog that says whether the contact goes from the server too. Esc goes one step back: out of the form, to the list, out of the search, to the mail.
 - Without contacts the sheet is a quiet page, "Nobody here yet.", with Archive's towers, `New contact` and `Import from a file…`. A sync that stopped is a strip under the header with `Try again`.
 

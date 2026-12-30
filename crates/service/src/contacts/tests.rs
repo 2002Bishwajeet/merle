@@ -254,6 +254,45 @@ fn a_server_that_is_gone_leaves_the_contacts_and_what_waits() {
 }
 
 #[test]
+fn a_contact_the_server_fails_on_does_not_hold_up_the_rest() {
+    for (status, sent, left) in [(500, 3, 1), (423, 3, 1), (429, 1, 3)] {
+        let mut kept: Option<(String, String)> = None;
+        let mut first = true;
+        let server = HttpServer::answering(move |path, body| {
+            if path != "/book/" {
+                if std::mem::take(&mut first) {
+                    return (status, Vec::new());
+                }
+                kept = Some((path.to_owned(), body.to_owned()));
+                return (201, Vec::new());
+            }
+            let answers = match &kept {
+                Some((path, card)) if body.contains("addressbook-multiget") => response(
+                    path,
+                    &format!("<getetag>\"1\"</getetag><C:address-data>{card}</C:address-data>"),
+                ),
+                _ => response("/book/", BOOK),
+            };
+            (207, multistatus(&answers))
+        });
+        let (_dir, mut store) = store();
+        store
+            .set_contacts_server(ACCOUNT, Some(&format!("{}/book/", server.base())))
+            .unwrap();
+        for name in ["Ada", "Bea", "Cy"] {
+            store.add_to_book(&contact(name)).unwrap();
+        }
+        let synced = sync(&mut store, ACCOUNT, "me", &password());
+        assert_eq!(synced, Err(Error::Status(status)));
+        let asked = server.requested();
+        let asked = asked.iter().filter(|path| path.ends_with(".vcf")).count();
+        let waiting = store.waiting_contacts(ACCOUNT).unwrap().len();
+        assert_eq!((asked, waiting), (sent, left), "{status}");
+        assert_eq!(store.book("").unwrap().len(), 3, "{status}");
+    }
+}
+
+#[test]
 fn what_the_user_does_during_an_upload_counts_for_the_contacts_still_to_be_sent() {
     let deletes: fn(&mut Store) = |store| {
         let bea = store.book("bea").unwrap()[0].id;

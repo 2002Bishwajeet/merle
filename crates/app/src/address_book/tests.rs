@@ -139,6 +139,21 @@ async fn a_contact_is_added_found_edited_and_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn what_is_wrong_with_a_contact_is_in_view_in_a_low_window(cx: &mut TestAppContext) {
+    let demo = open(cx, |_| {}).await;
+    cx.simulate_window_resize(demo.window, theme::narrow_window_size());
+    press_button(&demo, cx, "new-contact");
+    type_text(&demo, cx, "Maya Chen");
+    press(&demo, cx, "tab");
+    type_text(&demo, cx, "maya.northstar.example");
+    press(&demo, cx, "enter");
+    for id in ["contact-field-email-0", "contact-failed", "save-contact"] {
+        let shown = find(&demo, cx, id).is_some_and(|found| found.visible());
+        assert!(shown, "{id}");
+    }
+}
+
+#[gpui_kit::test]
 async fn the_keyboard_alone_goes_through_the_contacts(cx: &mut TestAppContext) {
     let demo = open(cx, |store| {
         for name in ["Ada", "Bea", "Cleo"] {

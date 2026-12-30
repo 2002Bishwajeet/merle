@@ -748,6 +748,18 @@ impl ContactsScreen {
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
             )
         });
+        let column = |part: Div| {
+            part.w_full()
+                .max_w(theme::reader_column_width())
+                .px(theme::reader_inset())
+        };
+        // Under the fields, and in view however far they reach.
+        let end = self.form.as_ref().map(|form| {
+            column(Self::render_form_end(form, cx))
+                .flex_shrink_0()
+                .pt(space.lg)
+                .pb(space.xl)
+        });
         v_flex()
             .id("contact-sheet")
             .test_support()
@@ -757,23 +769,24 @@ impl ContactsScreen {
             .child(
                 div()
                     .id("contact-body")
-                    .flex_1()
+                    .map(|body| match end {
+                        Some(_) => body.flex_initial(),
+                        None => body.flex_1(),
+                    })
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(
-                        content
-                            .w_full()
-                            .max_w(theme::reader_column_width())
-                            .px(theme::reader_inset())
+                        column(content)
+                            .when(end.is_none(), |content| content.pb(space.xxl))
                             .pt(if one_pane {
                                 space.md
                             } else {
                                 theme::reader_inset().to_pixels(window.rem_size())
                             })
-                            .pb(space.xxl)
                             .gap(space.xl),
                     ),
             )
+            .children(end)
             .into_any_element()
     }
 
@@ -979,24 +992,31 @@ impl ContactsScreen {
                         text!("address_book.organisation"),
                         &form.organisation,
                     ))
-                    .child(labelled_field(text!("address_book.notes"), false, notes, cx))
-                    .children(form.failed.clone().map(|failed| {
-                        error_line(failed.clone(), cx)
-                            .id("contact-failed")
-                            .test_support()
-                            .aria_label(failed)
-                    }))
+                    .child(labelled_field(text!("address_book.notes"), false, notes, cx)),
+            )
+    }
+
+    /// What went wrong with the form, over its buttons.
+    fn render_form_end(form: &Form, cx: &Context<Self>) -> Div {
+        let space = cx.theme().spacing_tokens();
+        v_flex()
+            .gap(space.lg)
+            .children(form.failed.clone().map(|failed| {
+                error_line(failed.clone(), cx)
+                    .id("contact-failed")
+                    .test_support()
+                    .aria_label(failed)
+            }))
+            .child(
+                h_flex()
+                    .gap(space.sm)
                     .child(
-                        h_flex()
-                            .gap(space.sm)
-                            .child(
-                                page_button("save-contact", text!("dialog.save"), false, cx)
-                                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                            )
-                            .child(
-                                page_cancel("cancel-contact", cx)
-                                    .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-                            ),
+                        page_button("save-contact", text!("dialog.save"), false, cx)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                    .child(
+                        page_cancel("cancel-contact", cx)
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                     ),
             )
     }
