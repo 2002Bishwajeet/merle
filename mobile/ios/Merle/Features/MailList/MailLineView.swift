@@ -11,12 +11,7 @@ struct MailLineView: View {
         VStack(spacing: 0) {
             switch line.id {
             case .day(let day):
-                Text(day.dayHeading)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Color.mute)
-                    .padding(EdgeInsets(top: 6, leading: 24, bottom: 4, trailing: 24))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
+                DayHeading(title: day.dayHeading)
             case .thread(let id):
                 let row = list.rows[id]
                 Button { open(id) } label: { ThreadRow(thread: row) }

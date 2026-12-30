@@ -1,0 +1,290 @@
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import Merle
+
+@MainActor
+struct ComposerTests {
+    @Test func whatIsWrittenIsThereAgainWithoutClosingIt() async throws {
+        let mail = try await Mail.withSamples()
+        let composer = try await mail.newMessage()
+        composer.subject = "Lisbon"
+        composer.body = AttributedString("On Thursday 🥐")
+        composer.typed[.to] = "nora@example.org"
+        // Waits for the message to be kept by itself, as if the app ended right after.
+        try await until { composer.state.saved != nil }
+        try await Task.sleep(for: .milliseconds(500))
+
+        let again = try await Composer(mail.draft(composer.draft.id), mail: mail)
+        #expect(again.subject == "Lisbon")
+        #expect(String(again.body.characters) == "On Thursday 🥐")
+        #expect(again.people[.to]?.map(\.email) == ["nora@example.org"])
+    }
+
+    @Test func formattingGoesOutAndComesBackWhereItWas() throws {
+        let rich = RichText(
+            text: "🥐 on Thursday, see the map",
+            marks: [
+                Mark(start: 3, end: 14, look: .bold), Mark(start: 6, end: 14, look: .italic),
+                Mark(start: 24, end: 27, look: .link(address: "https://example.org/map")),
+            ]
+        )
+        let text = AttributedString(rich)
+        #expect(RichText(text) == rich)
+        let bold = text.runs.filter { $0.font.look.bold }.map { String(text[$0.range].characters) }
+        #expect(bold == ["on ", "Thursday"])
+    }
+
+    @Test func theBarFormatsWhatIsChosenAndTurnsItOffAgain() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.body = AttributedString("The night train")
+        composer.choose("night")
+        #expect(composer.looks == Composer.Looks())
+        composer.toggle(\.bold)
+        composer.toggle(\.italic)
+        #expect(RichText(composer.body).marks == [Mark(start: 4, end: 9, look: .bold), Mark(start: 4, end: 9, look: .italic)])
+        #expect(composer.looks == Composer.Looks(bold: true, italic: true))
+        composer.toggle(\.bold)
+        #expect(RichText(composer.body).marks == [Mark(start: 4, end: 9, look: .italic)])
+
+        composer.link(to: "https://example.org", words: "")
+        #expect(composer.looks.link == URL(string: "https://example.org"))
+        composer.unlink()
+        #expect(RichText(composer.body).marks == [Mark(start: 4, end: 9, look: .italic)])
+    }
+
+    @Test func aLinkWithoutChosenTextIsWrittenOutAndEndsThere() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.body = AttributedString("See ")
+        composer.selection = AttributedTextSelection(insertionPoint: composer.body.endIndex)
+        composer.link(to: "https://example.org", words: "example.org")
+        composer.body.replaceSelection(&composer.selection, withCharacters: " today")
+        #expect(
+            RichText(composer.body)
+                == RichText(text: "See example.org today", marks: [Mark(start: 4, end: 15, look: .link(address: "https://example.org"))])
+        )
+    }
+
+    @Test func whatIsTypedBehindALinkIsNotPartOfIt() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.body = AttributedString("See the map")
+        composer.choose("map")
+        composer.link(to: "https://example.org", words: "")
+        composer.selection = AttributedTextSelection(insertionPoint: composer.body.endIndex)
+        composer.type(" today")
+        #expect(RichText(composer.body).marks == [Mark(start: 8, end: 11, look: .link(address: "https://example.org"))])
+    }
+
+    @Test func returnGoesOnWithAListAndEndsIt() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.body = AttributedString("🥐 milk")
+        composer.selection = AttributedTextSelection(insertionPoint: composer.body.endIndex)
+        composer.toggleList()
+        #expect(String(composer.body.characters) == "• 🥐 milk")
+        #expect(composer.looks.list)
+        composer.type("\n")
+        #expect(String(composer.body.characters) == "• 🥐 milk\n• ")
+        composer.type("tea")
+        composer.type("\n")
+        composer.type("\n")
+        composer.type("Bye")
+        #expect(String(composer.body.characters) == "• 🥐 milk\n• tea\nBye")
+    }
+
+    @Test func peopleComeFromWhatIsTyped() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.typed[.to] = "nora@example.org, mar"
+        await composer.look(in: .to)
+        #expect(composer.people[.to]?.map(\.email) == ["nora@example.org"])
+        #expect(composer.typed[.to]?.trimmingCharacters(in: .whitespaces) == "mar")
+        let marek = try #require(composer.suggestions.first { $0.person.email == "marek@example.org" })
+        composer.add(marek.person, to: .to)
+        #expect(composer.people[.to]?.count == 2)
+        #expect(composer.typed[.to] == "")
+        #expect(composer.suggestions.isEmpty)
+        composer.remove(marek.person, from: .to)
+        #expect(composer.people[.to]?.map(\.email) == ["nora@example.org"])
+        composer.typed[.to] = "Nora@example.org, nora@example.org"
+        composer.leave(.to)
+        #expect(composer.people[.to]?.count == 1)
+    }
+
+    @Test func returnTakesASuggestionOnlyForWhatIsTypedNow() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.typed[.to] = "mar"
+        await composer.look(in: .to)
+        #expect(!composer.suggestions.isEmpty)
+        // Typed on, before the next suggestions are here.
+        composer.typed[.to] = "mary"
+        #expect(composer.enter(in: .to))
+        #expect(composer.people[.to]?.map(\.email) == ["mary"])
+
+        // An address stands, even when someone's goes on from it.
+        composer.typed[.to] = "marek@example.or"
+        await composer.look(in: .to)
+        #expect(composer.suggestions.map(\.person.email) == ["marek@example.org"])
+        #expect(composer.enter(in: .to))
+        #expect(composer.people[.to]?.last?.email == "marek@example.or")
+
+        composer.typed[.to] = "mar"
+        await composer.look(in: .to)
+        #expect(composer.enter(in: .to))
+        #expect(composer.people[.to]?.last?.email == "marek@example.org")
+        #expect(!composer.enter(in: .to))
+    }
+
+    @Test func whatCannotGoStaysAndSaysWhy() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.body = AttributedString("The plan is attached.")
+        await composer.send()
+        #expect(composer.problem != nil)
+        #expect(composer.ending == nil)
+
+        composer.problem = nil
+        composer.typed[.to] = "nora@example.org"
+        await composer.send()
+        #expect(composer.problem == nil)
+        #expect(composer.asks)
+        #expect(composer.state.question?.contains("no subject") == true)
+        #expect(composer.ending == nil)
+        await composer.send(asItIs: true)
+        #expect(composer.ending == .sent)
+    }
+
+    @Test func filesGoWithIt() async throws {
+        let mail = try await Mail.withSamples()
+        let composer = try await mail.newMessage()
+        let file = URL.temporaryDirectory.appending(path: "Passport names.pdf")
+        try Data(repeating: 0x20, count: 48_000).write(to: file)
+        composer.attach(file)
+        await composer.attached()
+        #expect(composer.state.files.map(\.name) == ["Passport names.pdf"])
+        // One that can't be read is told, and the one after it still goes along.
+        composer.attach(URL.temporaryDirectory.appending(path: "Gone.pdf"))
+        composer.attach(file)
+        await composer.attached()
+        try FileManager.default.removeItem(at: file)
+        #expect(composer.problem == "Merle can't read Gone.pdf. Pick it again.")
+        #expect(composer.state.files.count == 2)
+        await composer.close()
+        #expect(composer.ending == .inDrafts)
+
+        let again = try await Composer(mail.draft(composer.draft.id), mail: mail)
+        #expect(again.state.files.map(\.size) == [48_000, 48_000])
+        await again.detach(again.state.files[0])
+        #expect(again.state.files.count == 1)
+    }
+
+    @Test(arguments: [true, false]) func sendingAndClosingWaitForAFileOnItsWay(sends: Bool) async throws {
+        let mail = try await Mail.withSamples()
+        let composer = try await mail.newMessage()
+        composer.typed[.to] = "nora@example.org"
+        composer.subject = "Lisbon"
+        let file = URL.temporaryDirectory.appending(path: "Film \(sends).mov")
+        try Data(repeating: 0x20, count: 8_000_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        composer.attach(file)
+        #expect(composer.attaching == 1)
+        if sends { await composer.send() } else { await composer.close() }
+        #expect(composer.ending == (sends ? .sent : .inDrafts))
+        #expect(composer.problem == nil)
+        let again = try await Composer(mail.draft(composer.draft.id), mail: mail)
+        #expect(again.state.files.map(\.size) == [8_000_000])
+    }
+
+    @Test func aFileThatCannotBeAttachedStopsTheSending() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.typed[.to] = "nora@example.org"
+        composer.subject = "Lisbon"
+        composer.attach(URL.temporaryDirectory.appending(path: "Gone.pdf"))
+        await composer.send()
+        #expect(composer.ending == nil)
+        #expect(composer.problem != nil)
+    }
+
+    @Test func theFirstEndingCounts() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.typed[.to] = "nora@example.org"
+        composer.subject = "Lisbon"
+        async let closed: Void = composer.close()
+        async let sent: Void = composer.send()
+        async let closedAgain: Void = composer.close()
+        _ = await (closed, sent, closedAgain)
+        #expect(composer.ending == .inDrafts)
+        #expect(composer.problem == nil)
+        // What is typed as the screen goes away is late, and nothing goes on for it.
+        composer.subject = "Lisbon in March"
+        try await until { composer.isResting }
+    }
+
+    @Test func whyItWasNotSentStaysWhileItIsWrittenOn() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.refusal = "nobody has that address"
+        composer.subject = "Lisbon"
+        await composer.keep()
+        #expect(composer.refusal == "nobody has that address")
+    }
+
+    @Test func closingWhatNobodyWroteLeavesNothingAndDiscardingDeletes() async throws {
+        let mail = try await Mail.withSamples()
+        let account = try #require(try await mail.accounts().first).id
+        let untouched = try await mail.newMessage()
+        #expect(await untouched.isBlank())
+        await untouched.close()
+        #expect(untouched.ending == .gone)
+
+        let thrown = try await mail.newMessage()
+        thrown.subject = "Lisbon"
+        #expect(await !thrown.isBlank())
+        let again = try await Composer(mail.draft(thrown.draft.id), mail: mail)
+        #expect(await !again.isBlank(), "a subject alone is asked about")
+        #expect(try await mail.draftsHere(account).map(\.subject) == ["Lisbon"])
+        await thrown.discard()
+        #expect(try await mail.draftsHere(account).isEmpty)
+    }
+
+    @Test func draftsShowTheOnesOnThisPhone() async throws {
+        let mail = try await Mail.withSamples()
+        let composer = try await mail.newMessage()
+        composer.subject = "Lisbon"
+        await composer.close()
+        let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
+        await list.refresh()
+        #expect(list.draftsHere.isEmpty)
+        await list.choose(try #require(list.folders.first { $0.role == .drafts }))
+        #expect(list.draftsHere.map(\.subject) == ["Lisbon"])
+    }
+
+    private func until(_ holds: () -> Bool) async throws {
+        for _ in 0..<100 where !holds() { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(holds())
+    }
+}
+
+private extension Mail {
+    static func withSamples() async throws -> Mail {
+        let mail = try Mail.forTests()
+        try await mail.addSamples(50)
+        return mail
+    }
+
+    @MainActor func newMessage() async throws -> Composer {
+        let account = try #require(try await accounts().first)
+        return try await Composer(write(from: account.id), mail: self)
+    }
+}
+
+private extension Composer {
+    func choose(_ words: String) {
+        if let range = body.range(of: words) { selection = AttributedTextSelection(range: range) }
+    }
+
+    /// As the keyboard does: the screen hears of where the cursor is, and of the text once it changed.
+    func type(_ characters: String) {
+        endLink()
+        let old = body
+        body.replaceSelection(&selection, withCharacters: characters)
+        continueList(from: old)
+    }
+}

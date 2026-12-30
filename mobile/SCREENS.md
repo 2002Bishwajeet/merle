@@ -23,8 +23,8 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 
 | Desktop | On a phone | State |
 |---|---|---|
-| Compose, recipients, formatting, attachments | To, Writing, Formatting | Drawn |
-| Reply, reply all, forward | Replying | Drawn |
+| Compose, recipients, formatting, attachments | To, Writing, Formatting | Built |
+| Reply, reply all, forward | Replying | Built |
 | Encryption menu, looking for a key | Whyplain | Drawn |
 | Send later, undo send | Sendlater, Sending | Drawn |
 | Spelling | The phone's own keyboard | Not needed |
