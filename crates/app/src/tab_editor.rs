@@ -119,6 +119,11 @@ impl OpenTab {
             .flat_map(|field| field.rules().cloned().chain(field.typed_rule(cx)))
             .collect()
     }
+
+    /// Whether closing it would delete it again.
+    fn untouched(&self, cx: &App) -> bool {
+        self.fresh && self.name.read(cx).value().trim().is_empty() && self.rules(cx).is_empty()
+    }
 }
 
 /// The mail of the tabs being looked up. Letting go of it ends that.
@@ -152,7 +157,7 @@ pub(crate) struct TabEditor {
     failed: Option<(SharedString, SharedString)>,
     /// The gap between rows a dragged one would land in: before the row there.
     landing: Option<usize>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<TabEditorEvent> for TabEditor {}
@@ -194,7 +199,14 @@ impl TabEditor {
                 }
             }
         });
-        cx.on_release(Self::finish).detach();
+        cx.on_release(|editor, cx| {
+            editor.finish(cx);
+        })
+        .detach();
+        let quitting = cx.on_app_quit(|editor, cx| {
+            editor.finish(cx);
+            editor.mail.update(cx, |mail, _| mail.finish_discarding())
+        });
         let mut editor = Self {
             mail,
             focus: cx.focus_handle(),
@@ -209,7 +221,7 @@ impl TabEditor {
             saved: None,
             failed: None,
             landing: None,
-            _subscriptions: [changes, picks],
+            _subscriptions: [changes, picks, quitting],
         };
         editor.read_rules(cx);
         editor.look(Duration::ZERO, cx);
@@ -313,8 +325,12 @@ impl TabEditor {
         cx.notify();
     }
 
-    /// Makes a tab and opens it with the focus in its name.
+    /// Makes a tab and opens it with the focus in its name, or goes back to one just made.
     pub(crate) fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(made) = self.open.as_ref().filter(|open| open.untouched(cx)) {
+            made.name.update(cx, |name, cx| name.focus(window, cx));
+            return;
+        }
         self.finish(cx);
         let categories = self.categories(cx);
         let name = (1..)
@@ -402,9 +418,10 @@ impl TabEditor {
         cx.notify();
     }
 
-    /// Closes the open row, saving what is typed in it. A new tab without a name and rules is gone.
-    pub(crate) fn finish(&mut self, cx: &mut App) {
-        let Some(open) = &self.open else { return };
+    /// Closes the open row, saving what is typed in it. A new tab without a name and rules is deleted: that
+    /// is the one returned, still listed until its delete is done.
+    pub(crate) fn finish(&mut self, cx: &mut App) -> Option<Category> {
+        let open = self.open.as_ref()?;
         let (tab, own) = (open.category, matches!(open.category, Category::Own(_)));
         let rules = open.rules(cx);
         if own && self.rules.get(&tab) != Some(&rules) {
@@ -419,16 +436,15 @@ impl TabEditor {
             log::warn!("the name of a tab wasn't saved: {error}");
         }
         let unnamed = self.open.take().is_some_and(|open| open.fresh);
-        if unnamed && rules.is_empty() {
-            let gone = self.mail.update(cx, |mail, cx| mail.discard_tab(tab, cx));
-            if let Err(error) = gone {
-                log::warn!("a tab without a name wasn't deleted: {error}");
-            }
+        let discarded = (unnamed && rules.is_empty()).then_some(tab);
+        if let Some(tab) = discarded {
+            self.mail.update(cx, |mail, cx| mail.discard_tab(tab, cx));
         }
         self.list.update(cx, |list, _| {
             list.delegate_mut().set_rows(Rows::Nothing, Vec::new());
         });
         self.held.preview = None;
+        discarded
     }
 
     fn on_name(
@@ -611,9 +627,8 @@ impl TabEditor {
     }
 
     fn delete(&mut self, tab: Category, name: SharedString, cx: &mut Context<Self>) {
-        self.finish(cx);
-        // A new tab without a name and rules is gone by now.
-        if self.tabs(cx).contains(&tab) {
+        let discarded = self.finish(cx);
+        if discarded != Some(tab) && self.tabs(cx).contains(&tab) {
             cx.emit(TabEditorEvent::Delete(tab, name));
         }
     }

@@ -6,7 +6,7 @@ click open-settings
 click account-2
 click test-account-2
 wait-idle 60000
-expect account-check-2
+expect-text account-check-2 Connected.
 appearance light
 screenshot settings-fixture-01-tested-light.png
 appearance dark

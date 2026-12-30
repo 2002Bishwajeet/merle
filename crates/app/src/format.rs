@@ -1,11 +1,12 @@
-//! Dates, times, numbers and sizes as the screens show them: in the language in use, with the system's 12
-//! or 24 hour clock.
+//! Dates, times, numbers, sizes, counts, people and subjects as the screens show them: dates and
+//! numbers in the language in use, with the system's 12 or 24 hour clock.
 
 mod clock;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
+use engine::Address;
 use gpui_kit::SharedString;
 use gpui_kit::component::time_field::HourCycle;
 use jiff::civil::{Date, Time};
@@ -15,6 +16,8 @@ use jiff::{Timestamp, ZonedDateTime};
 use crate::texts::numbered;
 
 pub use clock::follow_system_clock;
+
+const NO_SENDER: &str = "(no sender)";
 
 /// Whether times are written as "6:00 PM", not "18:00".
 static TWELVE_HOURS: AtomicBool = AtomicBool::new(false);
@@ -47,10 +50,17 @@ pub(crate) fn number(count: usize) -> String {
     grouped
 }
 
+/// `count` of `noun`: "0 files", "1 file", "5,040 files". For the English texts that aren't in the
+/// catalogue yet; those in it take `plural!`.
+pub(crate) fn count(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{} {noun}{plural}", number(count))
+}
+
 // Adapted from Aviary's `src/ui/attachments.rs` (`format_size`, Apache-2.0), see
 // THIRD_PARTY_NOTICES.md.
 /// The size of a file: "1 byte", "2 KB", "20.0 MB".
-pub(crate) fn size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     match bytes {
         0..1_000 => plural!("size.bytes", usize::try_from(bytes).unwrap_or(usize::MAX)).into(),
         1_000..1_000_000 => text!("size.kb", size = format!("{:.0}", bytes as f64 / 1e3)).into(),
@@ -59,6 +69,52 @@ pub(crate) fn size(bytes: u64) -> String {
             text!("size.mb", size = megabytes).into()
         }
     }
+}
+
+/// Who a message is from: their name, or else their address.
+pub(crate) fn sender(from: Option<&Address>) -> String {
+    from.map_or_else(
+        || NO_SENDER.to_owned(),
+        |from| {
+            from.name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| from.email.clone())
+        },
+    )
+}
+
+/// Everyone a message goes to, by name where they have one: "Ada Lovelace, bob@example.org".
+pub(crate) fn recipients<'a>(to: impl IntoIterator<Item = &'a Address>) -> String {
+    let names: Vec<String> = to.into_iter().map(|address| sender(Some(address))).collect();
+    match names.is_empty() {
+        true => "(no recipients)".to_owned(),
+        false => names.join(", "),
+    }
+}
+
+/// Who a message went to, as the reader says under the sender: "to me", or "to Ada, me" with the
+/// user's own address, `own`, as "me".
+pub(crate) fn addressees(to: &[Address], cc: &[Address], own: &str) -> String {
+    let names: Vec<String> = to
+        .iter()
+        .chain(cc)
+        .map(|address| match address.email.eq_ignore_ascii_case(own) {
+            true => "me".to_owned(),
+            false => sender(Some(address)),
+        })
+        .collect();
+    match names.is_empty() {
+        true => "to nobody".to_owned(),
+        false => format!("to {}", names.join(", ")),
+    }
+}
+
+/// A subject, or that there is none.
+pub(crate) fn subject(subject: Option<&str>) -> String {
+    subject
+        .filter(|subject| !subject.trim().is_empty())
+        .map_or_else(|| text!("message.no_subject").into(), str::to_owned)
 }
 
 /// "18:00" or "6:00 PM".
@@ -272,6 +328,13 @@ mod tests {
         now() - Duration::from_secs(minutes * 60)
     }
 
+    fn ada(name: Option<&str>) -> Address {
+        Address {
+            name: name.map(Into::into),
+            email: "ada@example.org".into(),
+        }
+    }
+
     #[test]
     fn a_past_start_is_a_time_today_a_day_within_the_week_and_a_date_before_it() {
         let days = [0, 1, 6, 7, 400].map(|days| minutes_ago(days * 24 * 60 + 37));
@@ -446,7 +509,7 @@ mod tests {
     #[test]
     fn numbers_and_sizes_follow_the_language() {
         let shown = || {
-            let sizes = [1, 999, 1_500, 20_000_001].map(size);
+            let sizes = [1, 999, 1_500, 20_000_001].map(format_size);
             ([0, 999, 5_040, 1_234_567].map(number), sizes)
         };
         assert_eq!(
@@ -463,6 +526,62 @@ mod tests {
                 ["0", "999", "5\u{a0}040", "1\u{a0}234\u{a0}567"].map(str::to_owned),
                 ["1 byte", "999 bytes", "2\u{a0}КБ", "20,0\u{a0}МБ"].map(str::to_owned)
             )
+        );
+    }
+
+    #[test]
+    fn a_count_is_singular_only_for_one() {
+        assert_eq!(
+            [0, 1, 2, 5_040].map(|files| count(files, "file")),
+            ["0 files", "1 file", "2 files", "5,040 files"]
+        );
+    }
+
+    #[test]
+    fn a_sender_is_their_name_or_else_their_address() {
+        assert_eq!(
+            [
+                sender(Some(&ada(Some("Ada Lovelace")))),
+                sender(Some(&ada(None))),
+                sender(Some(&ada(Some("  ")))),
+            ],
+            ["Ada Lovelace", "ada@example.org", "ada@example.org"]
+        );
+    }
+
+    #[test]
+    fn recipients_are_listed_by_name_or_else_address() {
+        let bob = Address {
+            name: None,
+            email: "bob@example.org".into(),
+        };
+        assert_eq!(
+            (recipients(&[ada(Some("Ada Lovelace")), bob]), recipients(&[])),
+            ("Ada Lovelace, bob@example.org".into(), "(no recipients)".into())
+        );
+    }
+
+    #[test]
+    fn recipients_say_to_me_for_the_users_own_address() {
+        let me = Address {
+            name: Some("Me Myself".into()),
+            email: "Me@Example.org".into(),
+        };
+        assert_eq!(
+            [
+                addressees(std::slice::from_ref(&me), &[], "me@example.org"),
+                addressees(&[ada(Some("Ada"))], &[me], "me@example.org"),
+                addressees(&[], &[], "me@example.org"),
+            ],
+            ["to me", "to Ada, me", "to nobody"]
+        );
+    }
+
+    #[test]
+    fn missing_senders_and_blank_subjects_say_so() {
+        assert_eq!(
+            (sender(None), subject(None), subject(Some(" \t"))),
+            (NO_SENDER.into(), "(no subject)".into(), "(no subject)".into())
         );
     }
 }

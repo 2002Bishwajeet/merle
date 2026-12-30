@@ -365,8 +365,18 @@ impl Running {
 
     pub fn wait(mut self) -> Stopped {
         let started = Instant::now();
-        let status = self.child.wait().unwrap();
+        let log = Arc::clone(&self.log);
+        let mut status = None;
+        wait_until(
+            "exit",
+            || {
+                status = self.child.try_wait().unwrap();
+                status.is_some()
+            },
+            || log.lock().unwrap().clone(),
+        );
         let took = started.elapsed();
+        let status = status.expect("waited until it exited");
         self.reading.take().unwrap().join().unwrap();
         let log = self.log();
         Stopped { status, took, log }
@@ -389,7 +399,6 @@ pub struct Stopped {
 impl Stopped {
     pub fn cleanly(self) -> String {
         assert_eq!(self.status.code(), Some(0), "{}", self.log);
-        assert!(self.took < STOPS_WITHIN, "it took {:?}:\n{}", self.took, self.log);
         self.log
     }
 }

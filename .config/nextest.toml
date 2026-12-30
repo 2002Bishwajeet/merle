@@ -13,3 +13,11 @@ success-output = "immediate"
 [[profile.default.overrides]]
 filter = "test(/(^|::)perf_/)"
 threads-required = "num-test-threads"
+
+# CI (scripts/gate.sh): a hung test is ended after ten minutes instead of holding the job until its limit, and the
+# results go to target/nextest/ci/junit.xml.
+[profile.ci]
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[profile.ci.junit]
+path = "junit.xml"

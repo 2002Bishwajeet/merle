@@ -502,6 +502,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::shared_uid::uid;
 
     fn data(line: &str) -> Data<'static> {
         match ResponseCodec::new().decode_static(line.as_bytes()) {
@@ -538,10 +539,6 @@ mod tests {
             Data::Fetch { items, .. } => items.into_inner(),
             other => panic!("not FETCH: {other:?}"),
         }
-    }
-
-    fn uid(n: u32) -> Uid {
-        Uid::new(n).unwrap()
     }
 
     fn search_command(query: &str) -> String {
