@@ -21,7 +21,7 @@ use crate::download::{Downloads, FileWanted, InlineWanted, download_files, downl
 use crate::fetch::{BodyRequest, answer_within, fetch_bodies};
 use crate::inbox::{file_inbox, filter_inbox};
 use crate::outbox::{RoundAsked, Sending, SmtpLogin, Submission, send_drafts};
-use crate::trust::check_senders;
+use crate::trust::{SystemDns, check_senders};
 
 /// Long enough for a server to search a large mailbox.
 const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -294,6 +294,7 @@ pub struct Worker {
     rounds: UnboundedSender<RoundAsked>,
     bodies: UnboundedSender<BodyRequest>,
     senders: UnboundedSender<MessageId>,
+    arrived: Arc<Notify>,
     downloads: Downloads,
     task: tokio::task::JoinHandle<()>,
 }
@@ -317,15 +318,16 @@ impl Worker {
         let (rounds, asked) = unbounded_channel();
         let (bodies, requests) = unbounded_channel();
         let (senders, opened_messages) = unbounded_channel();
+        let arrived = Arc::new(Notify::new());
         let (files, files_wanted) = unbounded_channel();
         let (inline, inline_wanted) = unbounded_channel();
         let work = run(
             login.clone(),
             submission,
-            database,
-            key,
+            (database, key),
             (wake.clone(), (send.clone(), asked)),
-            (requests, opened_messages, (files_wanted, inline_wanted)),
+            (requests, (files_wanted, inline_wanted)),
+            (opened_messages, arrived.clone()),
             reports,
         );
         Worker {
@@ -335,6 +337,7 @@ impl Worker {
             rounds,
             bodies,
             senders,
+            arrived,
             downloads: Downloads { files, inline },
             task: runtime.spawn(work),
         }
@@ -376,6 +379,11 @@ impl Worker {
     /// Checks who `message`, which the user opened, is from, if nobody has yet.
     pub fn check_sender(&self, message: MessageId) {
         self.senders.send(message).ok();
+    }
+
+    /// Checks who the mail nobody could check is from, as the account trusts more now.
+    pub fn check_senders(&self) {
+        self.arrived.notify_one();
     }
 
     pub fn downloads(&self) -> Downloads {
@@ -420,25 +428,21 @@ pub fn runtime() -> Runtime {
         .expect("start the mail runtime")
 }
 
-type FilesWanted = (UnboundedReceiver<FileWanted>, UnboundedReceiver<InlineWanted>);
-
 async fn run(
     login: Login,
     submission: Submission,
-    database: PathBuf,
-    key: Key,
+    (database, key): (PathBuf, Key),
     (wake, send): (Arc<Wakes>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
-    (requests, opened_messages, (files, inline)): (
+    (requests, (files, inline)): (
         UnboundedReceiver<BodyRequest>,
-        UnboundedReceiver<MessageId>,
-        FilesWanted,
+        (UnboundedReceiver<FileWanted>, UnboundedReceiver<InlineWanted>),
     ),
+    (opened_messages, arrived): (UnboundedReceiver<MessageId>, Arc<Notify>),
     reports: UnboundedSender<Report>,
 ) {
     let account = submission.account.id;
     let (changes, changed) = unbounded_channel();
     let due = Notify::new();
-    let arrived = Notify::new();
     let sync = async {
         let store = match Store::open(&database, &key) {
             Ok(store) => store,
@@ -500,6 +504,7 @@ async fn run(
         check_senders(
             &login.account,
             (&database, &key),
+            &SystemDns,
             opened_messages,
             &arrived,
             &reports

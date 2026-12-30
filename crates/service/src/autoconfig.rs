@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use engine::autoconfig::Net;
-use hickory_resolver::Resolver;
 use hickory_resolver::proto::rr::RData;
+use hickory_resolver::{Resolver, TokioResolver};
 use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
 
@@ -40,6 +40,11 @@ impl HttpNet {
     }
 }
 
+/// A resolver with the system's settings as they are now: a laptop changes networks.
+pub(crate) fn system_resolver() -> Option<TokioResolver> {
+    Resolver::builder_tokio().ok()?.build().ok()
+}
+
 impl Default for HttpNet {
     fn default() -> Self {
         Self::new()
@@ -71,7 +76,7 @@ impl Net for HttpNet {
             .build()
             .ok()?;
         runtime.block_on(async {
-            let resolver = Resolver::builder_tokio().ok()?.build().ok()?;
+            let resolver = system_resolver()?;
             let lookup = tokio::time::timeout(TIMEOUT, resolver.mx_lookup(format!("{domain}.")))
                 .await
                 .ok()?

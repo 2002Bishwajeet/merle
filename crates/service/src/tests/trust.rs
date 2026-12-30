@@ -11,10 +11,13 @@ use mail_auth::dkim::DkimSigner;
 use mail_auth::dkim::generate::DkimKeyPair;
 use mail_auth::headers::HeaderWriter as _;
 use mail_store::AGENT_DRAFTS;
+use tokio::sync::Notify;
+use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
+use crate::Report;
 use crate::outbox::know_recipients;
-use crate::trust::{Records, check, check_due};
+use crate::trust::{Records, check, check_due, check_senders};
 
 const BOB: &str = "bob@example.net";
 const COVERED: [&str; 6] = ["From", "From", "To", "Subject", "Date", "Content-Type"];
@@ -86,9 +89,15 @@ fn from_bob() -> String {
     from(BOB, "", "Hello.\r\n")
 }
 
+/// The DKIM-Signature of `signed`, a message from Bob.
+fn signature_of(signed: &str) -> &str {
+    signed.strip_suffix(&from_bob()).unwrap()
+}
+
 /// A store with an account and its Inbox.
 struct Checked {
     _directory: TempDir,
+    profile: Profile,
     store: Store,
     account: Account,
     inbox: MailboxId,
@@ -98,7 +107,7 @@ struct Checked {
 impl Checked {
     /// The account trusts nobody but `servers`, and may ask the DNS with `lookups`.
     fn trusting(servers: &[&str], lookups: bool) -> Self {
-        let (directory, _, mut store, submission) = handed_over();
+        let (directory, profile, mut store, submission) = handed_over();
         let inbox = Mailbox {
             name: "INBOX".into(),
             delimiter: None,
@@ -115,6 +124,7 @@ impl Checked {
         store.set_account_trust(account.id, &trust).unwrap();
         Self {
             _directory: directory,
+            profile,
             store,
             account,
             inbox,
@@ -151,6 +161,14 @@ impl Checked {
         self.store.trust(message).unwrap().authentication.status
     }
 
+    /// Checks the mail that arrived, as long as there is any.
+    async fn check_arrived(&mut self, dns: &MadeUp) {
+        while check_due(&mut self.store, dns, &self.account, || false)
+            .await
+            .unwrap()
+        {}
+    }
+
     /// What comes of `raw` once the user opens it.
     async fn opened(&mut self, dns: &MadeUp, raw: &str) -> AuthStatus {
         let message = self.fetched(raw);
@@ -176,7 +194,17 @@ async fn dkim_is_verified_with_mocked_dns() {
     let no_subject: Vec<&str> = COVERED.into_iter().filter(|&name| name != "Subject").collect();
     let part = key.sign("example.net", &COVERED, false, &from_bob());
     let more = format!("{part}Pay me.\r\n");
-    let reply_to = signed.replacen("From:", "Reply-To: eve@example.com\r\nFrom:", 1);
+    let reply_to = signed.replacen("\nFrom: ", "\nReply-To: eve@example.com\r\nFrom: ", 1);
+    let hidden = |under: &str| {
+        signed.replacen(
+            "\r\n\r\n",
+            &format!("\r\n{under}Reply-To: eve@example.com\r\n\r\n"),
+            1,
+        )
+    };
+    // The good signature again, now as if it covered the Reply-To.
+    let claims = signature_of(&signed).replacen("\th=", "\th=Reply-To:", 1);
+    assert_ne!(claims, signature_of(&signed));
     let table = [
         ("signed over all that matters", signed.clone(), good, reject, Pass),
         (
@@ -210,7 +238,35 @@ async fn dkim_is_verified_with_mocked_dns() {
         ),
         ("the whole body, with its length", part, good, reject, Pass),
         ("more under the part signed", more, good, reject, Unverified),
+        (
+            "a Reply-To put in, and a claim that it is signed",
+            format!("{claims}{reply_to}"),
+            good,
+            reject,
+            Unverified,
+        ),
         ("a Reply-To put in", reply_to, good, reject, Unverified),
+        (
+            "a Reply-To under a line of spaces",
+            hidden("X-Note: a\r\n \r\n"),
+            good,
+            reject,
+            Unverified,
+        ),
+        (
+            "a Reply-To folded under a line without a name",
+            hidden("Note\r\n "),
+            good,
+            reject,
+            Unverified,
+        ),
+        (
+            "another text above the header the domain signed",
+            format!("X-Note: a\r\n\x0c\r\nPay me.\r\n{signed}"),
+            good,
+            reject,
+            Unverified,
+        ),
         ("changed on the way", changed.clone(), good, none, Unverified),
         (
             "changed, and the domain rejects",
@@ -242,6 +298,41 @@ async fn dkim_is_verified_with_mocked_dns() {
             .opened(&keys(record, policy), &raw)
             .await;
         assert_eq!(found, expected, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_signature_that_ran_out_since_the_message_came_says_nothing() {
+    let key = domain_key();
+    let dns = MadeUp::with(&[
+        ("one._domainkey.example.net", &key.record),
+        ("_dmarc.example.net", "v=DMARC1; p=reject"),
+    ]);
+    let hop = |day: u8| {
+        format!("Received: from out.example.net by mx.example.org; {day:02} Dec 2020 10:00:00 +0000\r\n")
+    };
+    // Signed on 1 December 2020, until the 3rd.
+    let limited = |until: u64| {
+        let signed = key.sign("example.net", &COVERED, true, &from_bob());
+        let (above, rest) = signed.split_once(" t=").unwrap();
+        let (_, under) = rest.split_once(';').unwrap();
+        format!("{above} t=1606816800; x={until};{under}")
+    };
+    let table = [
+        ("came in time", hop(2), 1_606_989_600, AuthStatus::Unchecked),
+        (
+            "nobody says when it came",
+            String::new(),
+            1_606_989_600,
+            AuthStatus::Unchecked,
+        ),
+        ("came too late", hop(4), 1_606_989_600, AuthStatus::Unverified),
+        ("was never good", hop(2), 1_606_816_800, AuthStatus::Unverified),
+    ];
+    for (what, hop, until, expected) in table {
+        let raw = format!("{hop}{}", limited(until));
+        let mut checked = Checked::trusting(&[], true);
+        assert_eq!(checked.opened(&dns, &raw).await, expected, "{what}");
     }
 }
 
@@ -299,6 +390,12 @@ async fn at_most_three_signatures_are_checked() {
         };
         (0..n).map(line).collect::<String>()
     };
+    // The same signature again, as if it was made with other keys.
+    let copies: String = (0..8)
+        .map(|i| signature_of(&signed).replacen("s=one", &format!("s=copy{i}"), 1))
+        .chain([signature_of(&signed).replacen("d=example.net", "d=example.com", 1)])
+        .collect();
+    let signed = format!("{}{copies}{}", signature_of(&signed), from_bob());
     for (before, expected) in [(2, AuthStatus::Pass), (3, AuthStatus::Unverified)] {
         let raw = format!("{}{signed}", junk(before));
         let found = Checked::trusting(&[], true).opened(&dns, &raw).await;
@@ -354,9 +451,7 @@ async fn an_unknown_domain_waits_until_the_message_is_opened() {
     let dns = MadeUp::with(&[("one._domainkey.example.net", &key.record)]);
     let mut checked = Checked::trusting(&[], true);
     let first = checked.fetched(&raw);
-    check_due(&mut checked.store, &dns, &checked.account)
-        .await
-        .unwrap();
+    checked.check_arrived(&dns).await;
     assert_eq!(dns.asked(), [] as [&str; 0]);
     assert_eq!(checked.check(&dns, first, true).await, AuthStatus::Pass);
 
@@ -369,14 +464,78 @@ async fn an_unknown_domain_waits_until_the_message_is_opened() {
         .know_sender(BOB, KnownBy::Added, SystemTime::now())
         .unwrap();
     let second = checked.fetched(&raw);
-    check_due(&mut checked.store, &dns, &checked.account)
-        .await
-        .unwrap();
+    checked.check_arrived(&dns).await;
     assert_eq!(dns.asked(), ["one._domainkey.example.net"]);
     assert_eq!(
         checked.store.trust(second).unwrap().tier,
         Tier::KnownAuthenticated
     );
+}
+
+#[tokio::test]
+async fn mail_is_checked_as_it_arrives_and_an_opened_message_first() {
+    let key = domain_key();
+    let raw = key.sign("example.net", &COVERED, true, &from_bob());
+    let dns = MadeUp::with(&[("one._domainkey.example.net", &key.record)]);
+    let mut checked = Checked::trusting(&[], true);
+    let [waiting, opened_message] = [&from_bob(), &raw].map(|raw| checked.fetched(raw));
+    let account = checked.account.clone();
+    let (database, store_key) = (checked.profile.database.clone(), checked.profile.key.clone());
+    let arrived = Notify::new();
+    let (open, opened_messages) = unbounded_channel();
+    let (reports, mut reported) = unbounded_channel();
+    open.send(opened_message).unwrap();
+    let checking = check_senders(
+        &account,
+        (&database, &store_key),
+        &dns,
+        opened_messages,
+        &arrived,
+        &reports,
+    );
+    let user = async {
+        let report = reported.recv().await;
+        assert!(
+            matches!(report, Some(Report::Checked(id)) if id == opened_message),
+            "{report:?}"
+        );
+        let status = |store: &Store, message| store.trust(message).unwrap().authentication.status;
+        let found = [opened_message, waiting].map(|message| status(&checked.store, message));
+        assert_eq!(found, [AuthStatus::Pass, AuthStatus::Unchecked]);
+        while status(&checked.store, waiting) == AuthStatus::Unchecked {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(2 * crate::BATCH_PAUSE).await;
+        // Nothing is due, until sync says that mail arrived.
+        let later = checked.fetched(&from_bob());
+        tokio::time::sleep(2 * crate::BATCH_PAUSE).await;
+        assert_eq!(status(&checked.store, later), AuthStatus::Unchecked);
+        arrived.notify_one();
+        while status(&checked.store, later) == AuthStatus::Unchecked {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = checking => unreachable!("it waits for more mail"),
+        user = tokio::time::timeout(Duration::from_secs(30), user) => user.unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_cant_be_checked_holds_up_no_other() {
+    let mut checked = Checked::trusting(&[], false);
+    let [older, damaged] = [(); 2].map(|()| checked.fetched(&from_bob()));
+    let database = rusqlite::Connection::open(&checked.profile.database).unwrap();
+    let key = "5a".repeat(32);
+    database
+        .execute_batch(&format!(
+            "PRAGMA key = \"x'{key}'\"; UPDATE bodies SET raw = x'ff' WHERE message_id = {};",
+            damaged.0
+        ))
+        .unwrap();
+    checked.check_arrived(&MadeUp::default()).await;
+    let found = [older, damaged].map(|id| checked.store.trust(id).unwrap().authentication.status);
+    assert_eq!(found, [AuthStatus::Unverified, AuthStatus::Unchecked]);
 }
 
 #[tokio::test]
@@ -405,6 +564,11 @@ async fn forged_authentication_results_are_ignored() {
         (
             "the sender's, under the server's hop",
             [ours("spf=pass"), hop.into(), ours(pass)].concat(),
+            Unchecked,
+        ),
+        (
+            "the sender's, and the server said nothing",
+            [hop.into(), ours(pass)].concat(),
             Unchecked,
         ),
         (

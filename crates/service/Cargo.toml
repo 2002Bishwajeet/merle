@@ -23,6 +23,8 @@ log = "0.4"
 # Verifies DKIM signatures (src/trust.rs), with the keys looked up here rather than by itself.
 mail-auth = { version = "0.17", default-features = false, features = ["dns-hickory", "rust-crypto"] }
 mail-mime = { path = "../mime" }
+# Reads the header of what is verified as `mail-mime` does for the reader.
+mail-parser = "1"
 mail-pgp = { path = "../pgp" }
 mail-pop3 = { path = "../pop3" }
 mail-smime = { path = "../smime" }
@@ -49,6 +51,8 @@ mail-smime = { path = "../smime", features = ["testing"] }
 mail-smtp = { path = "../smtp", features = ["testing"] }
 # `Store::open_new`.
 mail-store = { path = "../store", features = ["testing"] }
+# Damages a stored message.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
 # A paused clock, for what happens after a while.
 tokio = { version = "1", features = ["test-util"] }
 

@@ -11,21 +11,23 @@ use engine::trust::{
     AuthStatus, Authentication, Signature, aligned_signatures, judge, own_server_ids, server_results,
     tag_value,
 };
-use engine::{Account, MessageId, domain_of, header_fields};
+use engine::{Account, MessageId, domain_of};
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
 use hickory_resolver::net::{DnsError, NetError};
 use hickory_resolver::proto::op::ResponseCode;
 use hickory_resolver::proto::rr::RData;
-use hickory_resolver::{Resolver, TokioResolver};
 use mail_auth::crypto::CryptoError;
-use mail_auth::dkim::{DkimError, DomainKey, VerifySignature as _};
+use mail_auth::dkim::{self, DkimError, DomainKey, VerifySignature as _};
 use mail_auth::dns::{DnsCache, NoCache, Parameters, ResolverCache, TxtRecord, TxtRecordParser as _};
-use mail_auth::{AuthenticatedMessage, DkimResult, Error, MessageAuthenticator};
+use mail_auth::headers::Header;
+use mail_auth::{AuthenticatedMessage, DkimOutput, DkimResult, Error, MessageAuthenticator};
+use mail_parser::MessageParser;
 use mail_store::{Key, Store};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::worker::{IDLE_STORE, Report, next_or_let_go, opened};
+use crate::autoconfig::system_resolver;
+use crate::worker::{BATCH_PAUSE, IDLE_STORE, Report, next_or_let_go, opened};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECKED_PER_BATCH: usize = 50;
@@ -36,15 +38,12 @@ pub(crate) trait Records: Sync {
     fn txt(&self, name: &str) -> impl Future<Output = Option<String>> + Send;
 }
 
-/// The system's resolver, set up at the first question.
+/// The system's resolver.
 pub(crate) struct SystemDns;
 
 impl Records for SystemDns {
     async fn txt(&self, name: &str) -> Option<String> {
-        static RESOLVER: OnceLock<Option<TokioResolver>> = OnceLock::new();
-        let resolver = RESOLVER
-            .get_or_init(|| Resolver::builder_tokio().ok()?.build().ok())
-            .as_ref()?;
+        let resolver = system_resolver()?;
         let asking = resolver.txt_lookup(format!("{name}."));
         let found = match tokio::time::timeout(LOOKUP_TIMEOUT, asking).await.ok()? {
             Ok(found) => found,
@@ -63,55 +62,72 @@ impl Records for SystemDns {
     }
 }
 
-/// Checks who the mail of `account` is from as it arrives, and each message among `opened` when the user opens it.
+/// Checks who the mail of `account` is from as it arrives, and each message among `opened_messages` when the user
+/// opens it, before any that wait.
 pub(crate) async fn check_senders(
     account: &Account,
     (database, key): (&Path, &Key),
+    dns: &impl Records,
     mut opened_messages: UnboundedReceiver<MessageId>,
     arrived: &Notify,
     reports: &UnboundedSender<Report>,
 ) {
     let mut store = None;
     let mut message = None;
+    let mut more = true;
     loop {
         let checking = async {
             let store = opened(&mut store, database, key)?;
             match message {
-                Some(message) => check(store, &SystemDns, account, message, true).await,
-                None => check_due(store, &SystemDns, account).await.map(|()| false),
+                Some(message) if check(store, dns, account, message, true).await? => {
+                    drop(reports.send(Report::Checked(message)));
+                }
+                Some(_) => {}
+                None => {
+                    more = false;
+                    more = check_due(store, dns, account, || !opened_messages.is_empty()).await?;
+                }
             }
+            Ok::<_, mail_store::Error>(())
         };
-        match (checking.await, message) {
-            (Ok(true), Some(message)) => drop(reports.send(Report::Checked(message))),
-            (Ok(_), _) => {}
-            (Err(error), _) => log::warn!("who mail is from wasn't checked: {error}"),
+        if let Err(error) = checking.await {
+            log::warn!("who mail is from wasn't checked: {error}");
         }
         let next = async {
             tokio::select! {
+                biased;
                 Some(message) = opened_messages.recv() => Some(message),
-                () = arrived.notified() => None,
+                () = arrived.notified() => {
+                    more = true;
+                    None
+                }
+                () = tokio::time::sleep(BATCH_PAUSE), if more => None,
             }
         };
         message = next_or_let_go(&mut store, IDLE_STORE, next).await;
     }
 }
 
-/// Checks the mail of `account` nobody has looked at yet, as it was fetched, by another process too.
+/// Checks some of the mail of `account` nobody has looked at yet, as it was fetched, by another process too,
+/// until it is to `stop`. Returns whether there may be more. One that can't be checked is left as it is.
 pub(crate) async fn check_due(
     store: &mut Store,
     dns: &impl Records,
     account: &Account,
-) -> mail_store::Result<()> {
-    loop {
-        let due = store.trust_due(account.id, CHECKED_PER_BATCH)?;
-        if due.is_empty() {
-            return Ok(());
+    stop: impl Fn() -> bool,
+) -> mail_store::Result<bool> {
+    let due = store.trust_due(account.id, CHECKED_PER_BATCH)?;
+    let more = !due.is_empty();
+    for message in due {
+        if stop() {
+            break;
         }
-        for message in due {
-            check(store, dns, account, message, false).await?;
+        if let Err(error) = check(store, dns, account, message, false).await {
+            log::warn!("who message {} is from wasn't checked: {error}", message.0);
+            store.save_authentication(message, &Authentication::default(), SystemTime::now())?;
         }
-        tokio::time::sleep(crate::BATCH_PAUSE).await;
     }
+    Ok(more)
 }
 
 /// Works out who `message` is from, unless that was done before or its body isn't stored. `opened`: the user
@@ -127,39 +143,46 @@ pub(crate) async fn check(
         return Ok(true);
     }
     let (Some(raw), Some(stored)) = (store.body(message)?, store.message(message)?) else {
+        store.save_authentication(message, &Authentication::default(), SystemTime::now())?;
         return Ok(false);
     };
-    let fields = header_fields(&raw);
+    // The reader's own parser, so that nothing in the message can be one thing to it and another here.
+    let read = MessageParser::new().parse_headers(&raw).unwrap_or_default();
     // Not strict, which would refuse a length even where it is that of the whole body.
-    let parsed = AuthenticatedMessage::parse_with_opts(&raw, None, false);
-    let sender = match (
-        stored.envelope.from.as_slice(),
-        parsed.as_ref().map(AuthenticatedMessage::from_addresses),
-    ) {
-        ([shown], Some([signed])) if shown.email.trim().eq_ignore_ascii_case(signed) => {
-            Some(signed.to_lowercase())
-        }
+    let signed = AuthenticatedMessage::from_parsed(&read, &raw, false);
+    let fields: Vec<_> = signed
+        .headers()
+        .iter()
+        .map(|(name, value)| (unfolded(name), unfolded(value)))
+        .collect();
+    let sender = match (stored.envelope.from.as_slice(), signed.from_addresses()) {
+        ([shown], [signed]) if shown.email.trim().eq_ignore_ascii_case(signed) => Some(signed.to_lowercase()),
         _ => None,
     };
+    let own = account.identities.default_identity().email;
+    let own = [account.host.as_str(), domain_of(&own)];
     if let Some(sender) = &sender {
-        let own = account.identities.default_identity().email;
-        let ids = own_server_ids(&fields, &[&account.host, domain_of(&own)]);
+        let ids = own_server_ids(&fields, &own);
         store.saw_server_ids(account.id, &ids, domain_of(sender))?;
     }
     let trust = store.account_trust(account.id)?;
-    let found = if let Some(results) = server_results(&fields, &trust.authserv_ids) {
-        let body = stored.complete.then(|| body_of(&raw)).flatten();
+    let found = if let Some(results) = server_results(&fields, &trust.authserv_ids, &own) {
+        let body = stored.complete.then(|| signed.raw_body());
         let found = judge(&fields, sender.as_deref(), body, |signature| {
             results.verified(signature)
         });
         forged_if(results.rejected, found)
-    } else if let (Some(sender), Some(parsed)) = (&sender, parsed) {
+    } else if let Some(sender) = &sender {
         let ask = trust.lookups && (opened || store.knows(sender)?);
         let mut keys = Keys { store, dns, ask };
         match aligned_signatures(&fields, sender).as_slice() {
             [] => Authentication::of(AuthStatus::Unverified),
             _ if !stored.complete => Authentication::default(),
-            signatures => verify(&mut keys, parsed, signatures, &fields, sender).await?,
+            signatures => {
+                let arrived = read.all_received().next().and_then(|hop| hop.date());
+                let arrived = arrived.and_then(|at| u64::try_from(at.to_timestamp()).ok());
+                verify(&mut keys, signed, signatures, &fields, (sender, arrived)).await?
+            }
         }
     } else {
         Authentication::of(AuthStatus::Unverified)
@@ -168,9 +191,10 @@ pub(crate) async fn check(
     Ok(found.status != AuthStatus::Unchecked)
 }
 
-fn body_of(raw: &[u8]) -> Option<&[u8]> {
-    let start = raw.windows(4).position(|end| end == b"\r\n\r\n")?;
-    raw.get(start + 4..)
+/// A name or a value of the header on one line.
+fn unfolded(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `found`, or forged when no signature vouches for the sender and their domain has such mail rejected.
@@ -181,20 +205,27 @@ fn forged_if(rejected: bool, found: Authentication) -> Authentication {
     }
 }
 
-/// Verifies `signatures`, those of the sender's own domain. Nothing comes of it when a key is missing that could
-/// have settled it.
+/// Verifies `signatures`, those of the domain of `sender`, whose message came in at `arrived`. Nothing comes of it
+/// when a key is missing that could have settled it, or one of them could only be verified before now.
 async fn verify(
     keys: &mut Keys<'_, impl Records>,
     mut message: AuthenticatedMessage<'_>,
     signatures: &[Signature],
     fields: &[(String, String)],
-    sender: &str,
+    (sender, arrived): (&str, Option<u64>),
 ) -> mail_store::Result<Authentication> {
-    message.retain_dkim_signatures(|parsed| {
-        match signatures.iter().any(|signature| signature.is(&parsed.b)) {
-            true => Ok(()),
-            false => Err(DkimError::UnsupportedAlgorithm),
-        }
+    // No copy of one of them is verified too, wherever it is in the header.
+    let mut wanted = signatures.to_vec();
+    let mut kept: Vec<bool> = Vec::new();
+    for field in message.dkim_signatures() {
+        let read = signature_in(field);
+        let at = wanted.iter().position(|wanted| Some(wanted) == read.as_ref());
+        kept.push(at.map(|at| wanted.swap_remove(at)).is_some());
+    }
+    let mut kept = kept.into_iter();
+    message.retain_dkim_signatures(|_| match kept.next() {
+        Some(true) => Ok(()),
+        _ => Err(DkimError::UnsupportedAlgorithm),
     });
     let mut known = Known::default();
     let mut missing = false;
@@ -215,30 +246,44 @@ async fn verify(
     let outputs = authenticator
         .verify_dkim(Parameters::new(&message).with_cache(&known))
         .await;
-    let good = |signature: &Signature| {
-        let passes = outputs
-            .iter()
-            .filter(|output| *output.result() == DkimResult::Pass);
-        passes
-            .filter_map(|output| output.signature())
-            .any(|passed| signature.is(&passed.b))
-    };
+    // Those left out come first, without a signature; the others are in the order of the header.
+    let outputs = outputs.iter().filter(|output| output.signature().is_some());
+    let outputs: Vec<_> = outputs.zip(message.dkim_signatures()).collect();
+    let good: Vec<Signature> = outputs
+        .iter()
+        .filter(|(output, _)| *output.result() == DkimResult::Pass)
+        .filter_map(|(_, field)| signature_in(field))
+        .collect();
     let body = Some(message.raw_body());
-    let found = judge(fields, Some(sender), body, good);
+    let found = judge(fields, Some(sender), body, |signature| good.contains(signature));
     if found.status == AuthStatus::Pass || found.domain.is_some() {
         return Ok(found);
     }
-    let broken = outputs.iter().any(|output| {
+    if missing || outputs.iter().any(|checked| expired_since(checked, arrived)) {
+        return Ok(Authentication::default());
+    }
+    let broken = outputs.iter().any(|(output, _)| {
         matches!(
             output.result(),
             DkimResult::Fail(Error::Crypto(CryptoError::FailedVerification))
                 | DkimResult::Neutral(Error::Dkim(DkimError::BodyHashMismatch))
         )
     });
-    if missing {
-        return Ok(Authentication::default());
-    }
     Ok(forged_if(broken && keys.rejects(domain_of(sender)).await?, found))
+}
+
+type SignatureField<'a> = Header<'a, dkim::Signature>;
+
+fn signature_in(field: &SignatureField<'_>) -> Option<Signature> {
+    Signature::parse(&unfolded(field.value))
+}
+
+/// Whether a signature ran out only after its message came in at `arrived`, if that is known, so that it says
+/// nothing against the message (RFC 6376 §3.5).
+fn expired_since((output, field): &(&DkimOutput<'_>, &SignatureField<'_>), arrived: Option<u64>) -> bool {
+    let expired = DkimResult::Neutral(Error::Dkim(DkimError::SignatureExpired));
+    let until = field.header.x;
+    *output.result() == expired && until > field.header.t && arrived.is_none_or(|arrived| until > arrived)
 }
 
 /// The records kept from before, and the DNS when it may be asked.
