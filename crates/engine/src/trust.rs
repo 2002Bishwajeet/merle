@@ -532,6 +532,15 @@ pub fn judge(
     }
 }
 
+/// Whether `found` stands whatever comes of the signatures in `open`, any of which may be good: one by a domain in
+/// `known` would count over one by another domain, which counts against a sender the user knows.
+pub fn stands(found: &Authentication, known: &[String], open: &[Signature]) -> bool {
+    let is_known = |domain: &String| known.contains(domain);
+    let expected = open.iter().any(|signature| is_known(&signature.domain));
+    let by = found.domain.as_ref();
+    open.is_empty() || by.is_some_and(|domain| is_known(domain) || !expected)
+}
+
 const RESULTS: &str = "Authentication-Results";
 
 /// Fields of a header, by name.
@@ -542,6 +551,8 @@ type Fields = [(String, String)];
 pub struct ServerResults {
     /// The signatures that verified.
     good: Vec<Signature>,
+    /// Those it couldn't check, as when the DNS didn't answer.
+    open: Vec<Signature>,
     /// The sender's domain asks for this mail to be rejected.
     pub rejected: bool,
 }
@@ -549,6 +560,11 @@ pub struct ServerResults {
 impl ServerResults {
     pub fn verified(&self, signature: &Signature) -> bool {
         self.good.contains(signature)
+    }
+
+    /// Whether `signature` may be good for all the server knows.
+    pub fn is_open(&self, signature: &Signature) -> bool {
+        self.open.contains(signature)
     }
 }
 
@@ -589,14 +605,22 @@ pub fn server_results(
     let rejected = rejected.unwrap_or_default();
     let (dkim, sure) = dkim.unwrap_or_default();
     let answered = dkim.iter().any(|method| method.result != "temperror");
-    // Nor does a pass count that the sender may have worded, or that goes against what their domain asks for.
+    // Nor does a pass or a missing answer count that the sender may have worded, or that goes against what their
+    // domain asks for.
     let mut signed_with = fields.iter().filter(|field| is_named(field, "DKIM-Signature"));
     let counts = sure && !rejected && signed_with.all(|(_, value)| is_plain(value));
-    let good = dkim.iter().filter(|method| counts && method.result == "pass");
+    let with = |result: &'static str| {
+        let methods = dkim.iter();
+        methods.filter(move |method| counts && method.result == result)
+    };
     let signed = signatures(fields, usize::MAX);
     (answered || rejected).then(|| ServerResults {
-        good: good
+        good: with("pass")
             .filter_map(|method| method.signature(&signed))
+            .cloned()
+            .collect(),
+        open: with("temperror")
+            .flat_map(|method| method.may_mean(&signed))
             .cloned()
             .collect(),
         rejected,
@@ -622,17 +646,25 @@ impl MethodResult {
     /// The one among `signed` a DKIM result is about, unless it could be about another too: the sender may
     /// add a signature that claims the key of a good one.
     fn signature<'a>(&self, signed: &'a [Signature]) -> Option<&'a Signature> {
+        match self.may_mean(signed).as_slice() {
+            [meant] => Some(meant),
+            _ => None,
+        }
+    }
+
+    /// Those among `signed` a DKIM result could be about.
+    fn may_mean<'a>(&self, signed: &'a [Signature]) -> Vec<&'a Signature> {
         let property = |wanted: &str| {
             let value = self.property(wanted)?;
             Some(value.trim_end_matches(['.', '=', '_']))
         };
-        let domain = property("header.d").or_else(|| property("header.i").map(domain_of))?;
-        let mut meant = signed.iter().filter(|signature| {
-            signature.domain == domain
+        let domain = property("header.d").or_else(|| property("header.i").map(domain_of));
+        let meant = signed.iter().filter(|signature| {
+            domain == Some(signature.domain.as_str())
                 && property("header.s").is_none_or(|selector| signature.selector == selector)
                 && property("header.b").is_none_or(|value| signature.value.to_lowercase().starts_with(value))
         });
-        meant.next().filter(|_| meant.next().is_none())
+        meant.collect()
     }
 
     /// Whether this is a DMARC failure that the policy for the sender's domain rejects. Few servers say which
@@ -678,7 +710,7 @@ fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
         let (name, result) = words.next()?;
         let result = result.trim_end_matches('(');
         // Words of the sender's may have come out of the quotes the server put them in.
-        let result = if is_closed || result != "pass" {
+        let result = if is_closed || !["pass", "temperror"].contains(&result) {
             result
         } else {
             "neutral"

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contacts::{is_forgotten, is_own_address};
 use crate::messages::{PURPOSE, decode_addresses, in_junk, marks_from, unix_seconds};
-use crate::{Result, Store};
+use crate::{IMPORTED, Result, Store};
 
 /// A key or policy from the DNS is asked for again after this long, and isn't kept longer.
 const RECORDS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -385,13 +385,15 @@ impl Store {
     }
 }
 
-/// Leaves message `id`, whose header or body was just stored, to be checked, unless it was already.
+/// Leaves message `id`, whose header or body was just stored, to be checked, unless it was already or is imported:
+/// no account checks that, so it would be in the way of each one's own.
 pub(crate) fn body_stored(tx: &Transaction, id: MessageId, envelope: &Envelope) -> Result<()> {
     tx.prepare_cached(
-        "INSERT INTO auth_results (message_id, sender) VALUES (?1, ?2)
-         ON CONFLICT (message_id) DO UPDATE SET due = 1 WHERE status = 'unchecked'",
+        "INSERT INTO auth_results (message_id, sender, due)
+         SELECT id, ?2, account_id != ?3 FROM messages WHERE id = ?1
+         ON CONFLICT (message_id) DO UPDATE SET due = excluded.due WHERE status = 'unchecked'",
     )?
-    .execute(params![id.0, only_sender(envelope)])?;
+    .execute(params![id.0, only_sender(envelope), IMPORTED.0])?;
     Ok(())
 }
 

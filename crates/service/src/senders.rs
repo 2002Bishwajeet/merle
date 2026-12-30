@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use engine::trust::{
     AuthStatus, Authentication, Profile, Signature, aligned_signatures, canonical_body, judge,
-    own_server_ids, server_results, tag_value,
+    own_server_ids, server_results, stands, tag_value,
 };
 use engine::{Account, MessageId, domain_of};
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
@@ -187,12 +187,18 @@ pub(crate) async fn check(
     };
     // What a stranger's domains are is still to be learned.
     let known: &[String] = if profile.known { &profile.domains } else { &[] };
-    let found = if let Some(results) = server_results(&fields, &trust.authserv_ids, &own) {
+    let by_server = server_results(&fields, &trust.authserv_ids, &own).and_then(|results| {
         let body = stored.complete.then(|| signed.raw_body());
         let found = judge(&fields, sender.as_deref(), known, body, |signature| {
             results.verified(signature)
         });
-        forged_if(results.rejected, found)
+        let sender = sender.as_deref();
+        let mut open = sender.map_or_default(|sender| aligned_signatures(&fields, sender));
+        open.retain(|signature| results.is_open(signature));
+        stands(&found, known, &open).then(|| forged_if(results.rejected, found))
+    });
+    let found = if let Some(found) = by_server {
+        found
     } else if let Some(sender) = &sender {
         let ask = trust.lookups && (opened || profile.known);
         let mut keys = Keys { store, dns, ask };
@@ -295,15 +301,7 @@ async fn verify(
         let found = judge(fields, Some(sender), known, body, |signature| {
             good.contains(signature)
         });
-        // One by another domain than the sender is known by would count against them, so it settles nothing while
-        // the signature they are known by may still be good.
-        let is_known = |domain: &String| known.contains(domain);
-        let expected = signatures.iter().any(|signature| is_known(&signature.domain));
-        if found
-            .domain
-            .as_ref()
-            .is_some_and(|domain| is_known(domain) || !expected)
-        {
+        if stands(&found, known, signatures) {
             return Ok(found);
         }
         let failures: Vec<Failure> = outputs

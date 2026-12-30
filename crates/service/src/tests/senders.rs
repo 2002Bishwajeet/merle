@@ -1033,6 +1033,111 @@ async fn forged_authentication_results_are_ignored() {
 }
 
 #[tokio::test]
+async fn a_signature_the_server_had_no_key_for_counts_against_nobody() {
+    use Tier::{
+        KnownAuthenticated as Known, KnownMismatch as Mismatch, NewAuthenticated as New,
+        NewUnauthenticated as Nothing,
+    };
+    let key = domain_key();
+    let by = |domain: &str| {
+        let signed = key.sign(domain, &COVERED, true, &from_bob());
+        signature_of(&signed).to_owned()
+    };
+    let says = |result: &str| {
+        format!(
+            "Authentication-Results: mx.example.org; {result}\r\n{}",
+            came_in(now())
+        )
+    };
+    let usual = by("example.net");
+    let first = [&*says("dkim=pass header.d=example.net"), &usual, &from_bob()].concat();
+    let host = by("host.example");
+    let other = by("mail.example.net");
+    let spaced =
+        "DKIM-Signature: v=1; a=rsa-sha256; d=example.net .evil.example; s=x; h=from; b=AA==; bh=AA==\r\n";
+    // Beside Bob's usual signature the second one, what the server says of them, whether the DNS may be asked,
+    // and the tier when Bob is known and when he isn't.
+    let table = [
+        (
+            &*host,
+            "dkim=temperror header.d=example.net; dkim=pass header.d=host.example",
+            false,
+            [Nothing, Nothing],
+        ),
+        (
+            &host,
+            "dkim=temperror header.d=example.net; dkim=pass header.d=host.example",
+            true,
+            [Known, New],
+        ),
+        (
+            &host,
+            "dkim=fail header.d=example.net; dkim=temperror header.d=host.example",
+            true,
+            [Mismatch, Nothing],
+        ),
+        (
+            &other,
+            "dkim=temperror header.d=example.net; dkim=pass header.d=mail.example.net",
+            false,
+            [Nothing, New],
+        ),
+        (
+            &other,
+            "dkim=pass header.d=example.net; dkim=temperror header.d=mail.example.net",
+            false,
+            [Known, New],
+        ),
+        // Two keys of the same domain, and the server doesn't say which it means.
+        (
+            &usual.replacen("s=one", "s=two", 1),
+            "dkim=temperror header.d=example.net; dkim=neutral header.d=example.net",
+            false,
+            [Nothing, Nothing],
+        ),
+        (
+            &host,
+            "dkim=temperror header.d=example.net; dkim=pass header.d=host.example; \
+             dmarc=fail (p=REJECT) header.from=example.net",
+            true,
+            [Mismatch, Nothing],
+        ),
+        // The words of the sender's, in the address the mail is sent from and in the name of a domain.
+        (
+            &host,
+            "dkim=fail header.d=example.net; spf=pass (helo=x\" from=\"a) x; \
+             dkim=temperror header.d=example.net (b\"@evil.example)",
+            true,
+            [Mismatch, Nothing],
+        ),
+        (
+            spaced,
+            "dkim=fail header.d=example.net header.s=one; \
+             dkim=temperror header.d=example.net .evil.example",
+            true,
+            [Mismatch, Nothing],
+        ),
+    ];
+    for (second, result, lookups, expected) in table {
+        let raw = [&*says(result), &usual, second, &from_bob()].concat();
+        let dns = MadeUp::with(&[("one._domainkey.example.net", &key.record)]);
+        let mut found = Vec::new();
+        for known in [true, false] {
+            let mut checked = Checked::trusting(&["mx.example.org"], lookups);
+            if known {
+                let now = SystemTime::now();
+                checked.store.know_sender(BOB, KnownBy::Added, now).unwrap();
+                assert_eq!(checked.opened(&dns, &first).await, AuthStatus::Pass);
+            }
+            let message = checked.fetched(&raw);
+            checked.check(&dns, message, true).await;
+            found.push(checked.store.trust(message).unwrap().tier);
+        }
+        assert_eq!(found, expected, "{result}");
+    }
+}
+
+#[tokio::test]
 async fn the_sender_shown_has_to_be_the_one_signed_for() {
     let key = domain_key();
     let dns = MadeUp::with(&[("one._domainkey.example.com", &key.record)]);
