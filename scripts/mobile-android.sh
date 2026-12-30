@@ -52,6 +52,6 @@ for file in glob.glob("app/build/outputs/androidTest-results/connected/**/TEST-*
         for failure in case.findall("failure") + case.findall("error"):
             print("FAILED", case.get("classname"), case.get("name"), (failure.text or "")[:1500], sep="\n  ")
 print(counts["tests"], "run,", counts["skipped"], "skipped,", counts["failures"] + counts["errors"], "failed")
-raise SystemExit(counts["tests"] == 0)
+raise SystemExit(counts["tests"] == counts["skipped"])
 P
 exit "$status"
