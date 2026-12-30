@@ -1249,14 +1249,14 @@ mod tests {
     use crate::shared_uid::uid;
 
     const RAW: &[u8] = b"From: \"Ada Lovelace\" <ada@example.org>\r\n\
-    To: bob@example.org, Carol <carol@example.org>\r\n\
-    Subject: Engines\r\n\
-    \tand notes\r\n\
-    Message-ID: <1@example.org>\r\n\
-    In-Reply-To: <0@example.org>\r\n\
-    References: <a@example.org> <0@example.org>\r\n\
-    \r\n\
-    Hello.\r\n";
+To: bob@example.org, Carol <carol@example.org>\r\n\
+Subject: Engines\r\n\
+\tand notes\r\n\
+Message-ID: <1@example.org>\r\n\
+In-Reply-To: <0@example.org>\r\n\
+References: <a@example.org> <0@example.org>\r\n\
+\r\n\
+Hello.\r\n";
 
     fn all() -> UidRange {
         UidRange::new(uid(1), uid(u32::MAX)).unwrap()
