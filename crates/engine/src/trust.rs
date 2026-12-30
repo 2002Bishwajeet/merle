@@ -385,6 +385,31 @@ impl Signature {
     }
 }
 
+/// Whether what a server may copy from the DKIM-Signature `value` into its Authentication-Results can only be
+/// read there as the names it is: brackets, blanks and quotes in it would pass for the server's own words.
+fn is_plain(value: &str) -> bool {
+    let mut tags = value.split(';').filter_map(|tag| tag.split_once('='));
+    tags.all(|(name, value)| {
+        let value = value.trim();
+        match name.trim() {
+            "a" | "d" | "s" => value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)),
+            "b" => value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c.is_whitespace() || "+/=".contains(c)),
+            // Servers may write it down decoded.
+            "i" => {
+                let codes = value.split('=').skip(1).filter_map(|rest| rest.get(..2));
+                let decoded = codes.filter_map(|code| u8::from_str_radix(code, 16).ok());
+                let mut all = value.chars().chain(decoded.map(char::from));
+                !all.any(|c| c.is_whitespace() || "()\"\\;".contains(c))
+            }
+            _ => true,
+        }
+    })
+}
+
 /// The value of the tag `wanted` in a `name=value; …` list, as DKIM and DMARC records are written.
 pub fn tag_value<'a>(list: &'a str, wanted: &str) -> Option<&'a str> {
     list.split(';').find_map(|tag| {
@@ -544,7 +569,10 @@ pub fn server_results(
     let rejected = rejected.unwrap_or_default();
     let (dkim, sure) = dkim.unwrap_or_default();
     let answered = dkim.iter().any(|method| method.result != "temperror");
-    let good = dkim.iter().filter(|method| sure && method.result == "pass");
+    // Nor does a pass count that the sender may have worded, or that goes against what their domain asks for.
+    let mut signed_with = fields.iter().filter(|field| is_named(field, "DKIM-Signature"));
+    let counts = sure && !rejected && signed_with.all(|(_, value)| is_plain(value));
+    let good = dkim.iter().filter(|method| counts && method.result == "pass");
     let signed = signatures(fields, usize::MAX);
     (answered || rejected).then(|| ServerResults {
         good: good
@@ -619,7 +647,7 @@ fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
     let (parts, is_closed) = split_remarks(value);
     let mut parts = parts.into_iter();
     let (id, _) = parts.next()?;
-    let id = id.split_whitespace().next()?.to_owned();
+    let id = id.split_whitespace().next()?.trim_end_matches('(').to_owned();
     // Without a name of its own, as Microsoft writes them, the first part is a result.
     if id.contains('=') {
         return None;
@@ -628,6 +656,7 @@ fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
         let part = part.replace(" =", "=").replace("= ", "=");
         let mut words = part.split_whitespace().filter_map(|word| word.split_once('='));
         let (name, result) = words.next()?;
+        let result = result.trim_end_matches('(');
         // Words of the sender's may have come out of the quotes the server put them in.
         let result = if is_closed || result != "pass" {
             result
@@ -648,7 +677,8 @@ fn parse_results(value: &str) -> Option<(String, Vec<MethodResult>)> {
 
 /// `value` in lower case, split at the semicolons outside quotes and remarks, each part apart from its remarks
 /// in brackets, and whether every quote and remark ends. Quotes count in remarks too: servers write the address
-/// the mail is sent from there, which may have brackets of its own in quotes.
+/// the mail is sent from there, which may have brackets of its own in quotes. A word a remark is attached to keeps
+/// the bracket, which may be of a name the sender chose, so that it isn't taken for the word without.
 fn split_remarks(value: &str) -> (Vec<(String, String)>, bool) {
     let mut parts = vec![(String::new(), String::new())];
     let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
@@ -666,8 +696,9 @@ fn split_remarks(value: &str) -> (Vec<(String, String)>, bool) {
             '"' => quoted = !quoted,
             _ if quoted => into.push(if c.is_whitespace() || c == '=' { '_' } else { c }),
             '(' => {
+                let attached = depth == 0 && into.ends_with(|c: char| !c.is_whitespace());
                 depth += 1;
-                into.push(' ');
+                into.push_str(if attached { "( " } else { " " });
             }
             ')' if depth > 0 => {
                 depth -= 1;
@@ -1116,6 +1147,18 @@ mod tests {
             ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; spf=pass (domain of \"a) x; dkim=pass header.d=example.org header.s=one (b\"@evil.example permits it) smtp.mailfrom=evil.example\r\n".into(), Some((false, false))),
             ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; spf=pass (helo=x\" from=\"a) x; dkim=pass header.d=example.org header.s=one (b\"@evil.example) smtp.mailfrom=evil.example\r\n".into(), Some((false, false))),
             ("Authentication-Results: mx.example.net; dkim=fail (\"headers rsa verify failed\") header.d=example.net; dkim=pass header.d=example.org header.s=one\r\n".into(), Some((true, false))),
+            // What the sender signed with has words that would make it the server's word for another domain.
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org(.x).evil.example header.s=one\r\nDKIM-Signature: a=rsa-sha256; d=example.org(.x).evil.example; s=one; h=from; b=AA==\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org(.evil.example header.s=x).one\r\nDKIM-Signature: a=rsa-sha256; d=example.org(.evil.example; s=x).one; h=from; b=AA==\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org(.evil.example; dkim=fail header.i=x)@evil.example\r\nDKIM-Signature: a=rsa-sha256; d=example.org(.evil.example; s=x; h=from; b=AA==\r\nDKIM-Signature: a=rsa-sha256; d=evil.example; i=x=29@evil.example; s=x; h=from; b=AA==\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.s=one( header.d=evil.example; dkim=fail header.s=x) header.d=example.org\r\nDKIM-Signature: a=rsa-sha256; d=evil.example; s=one(; b=AA==; h=from\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=x); b=BB==; h=from\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.b=aa( header.d=evil.example; dkim=fail header.b=x) header.d=example.org\r\nDKIM-Signature: a=rsa-sha256; d=evil.example; s=one; b=AA(; h=from\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; b=x); h=from\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org .evil.example header.s=one\r\nDKIM-Signature: a=rsa-sha256; d=example.org .evil.example; s=one; h=from; b=AA==\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org(.x).evil.example header.s=one\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=pass(1024-bit key) header.d=example.org (ok) header.s=one\r\nDKIM-Signature: a=rsa-sha256; d=mail.example.net; i=a=2Bb@mail.example.net; s=s1_a; h=from; b=B/+ B=\r\n".into(), Some((true, false))),
+            // The domain's own word on such mail goes over a pass.
+            (format!("Authentication-Results: mx.example.net; {pass}; dmarc=fail(p=REJECT) header.from=example.org\r\n"), Some((false, true))),
+            (format!("Authentication-Results: mx.example.net; {pass}; dmarc=fail (p=NONE) header.from=example.org\r\n"), Some((true, false))),
             // One field for each check.
             (format!("Authentication-Results: mx.example.net; dmarc=pass (p=REJECT) header.from=example.org\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), Some((true, false))),
             ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; dmarc=fail (p=REJECT sp=NONE dis=NONE) header.from=example.org\r\n".into(), Some((false, true))),

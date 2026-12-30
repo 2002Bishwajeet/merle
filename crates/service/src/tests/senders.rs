@@ -803,7 +803,7 @@ async fn forged_authentication_results_are_ignored() {
         "Received: from evil.example by mx.example.org with ESMTPS; Tue, 01 Dec 2026 10:00:00 +0000\r\n";
     let pass = "dkim=pass header.d=example.net header.s=one";
     let reject = "dkim=fail header.d=example.net; dmarc=fail (p=REJECT) header.from=example.net";
-    let ours = |result| says("mx.example.org", result);
+    let ours = |result: &str| says("mx.example.org", result);
     // Servers write down the address the mail is sent from, which in quotes may hold the words of a hop.
     let sent_from = |server: &str, address: &str| {
         format!(
@@ -815,6 +815,13 @@ async fn forged_authentication_results_are_ignored() {
         r#""a) by mx.example.org with lmtp "@evil.example"#,
     );
     let delivered = sent_from("4f2a1c with LMTP", r#""a) by evil.example "@evil.example"#);
+    // The sender's own signatures, whose names have brackets, next to one that claims the domain they pose as.
+    let signed = |d: &str, s: &str, i: &str| {
+        format!("DKIM-Signature: v=1; a=rsa-sha256; d={d}; s={s}; i={i}; h=from; b=AA==; bh=AA==\r\n")
+    };
+    let brackets = "example.net(.x).evil.example";
+    let open = "example.net(.evil.example";
+    let as_example_net = |result: &str| ours(&format!("dkim=pass header.d={result}"));
     let table = [
         ("the server's own", [ours(pass), hop.into()].concat(), Pass),
         (
@@ -825,6 +832,46 @@ async fn forged_authentication_results_are_ignored() {
         (
             "the server's, of mail to reject, under a delivery with such an address",
             [delivered, ours(reject), hop.into()].concat(),
+            Forged,
+        ),
+        (
+            "the server's, of a domain with brackets",
+            [
+                as_example_net(brackets),
+                hop.into(),
+                signed(brackets, "one", "@evil.example"),
+            ]
+            .concat(),
+            Unverified,
+        ),
+        (
+            "the server's, of a domain with a bracket the selector closes",
+            [
+                as_example_net(&format!("{open} header.s=x).one")),
+                hop.into(),
+                signed(open, "x).one", "@evil.example"),
+            ]
+            .concat(),
+            Unverified,
+        ),
+        (
+            "the server's, of a domain with a bracket the next signature closes",
+            [
+                as_example_net(&format!("{open}; dkim=fail header.i=x)@evil.example")),
+                hop.into(),
+                signed(open, "one", "@evil.example"),
+                signed("evil.example", "one", "x=29@evil.example"),
+            ]
+            .concat(),
+            Unverified,
+        ),
+        (
+            "the server's, of a pass in mail to reject",
+            [
+                ours(&format!("{pass}; dmarc=fail (p=REJECT) header.from=example.net")),
+                hop.into(),
+            ]
+            .concat(),
             Forged,
         ),
         (
