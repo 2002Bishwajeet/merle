@@ -94,9 +94,11 @@ fn sender_line(sender: &Sender) -> Option<(SharedString, Tone)> {
         (Tier::KnownMismatch, _) => (text!("sender_line.mismatch"), Tone::Failed),
         (_, AuthStatus::Unchecked) => return None,
         (Tier::KnownAuthenticated, _) => (text!("sender_line.known"), Tone::Ok),
-        (Tier::NewAuthenticated, _) => (text!("sender_line.new"), Tone::Plain),
+        (Tier::NewAuthenticated, AuthStatus::Pass) => (text!("sender_line.new"), Tone::Plain),
         (Tier::NewUnauthenticated, AuthStatus::Pass) => (text!("sender_line.automatic"), Tone::Plain),
-        (Tier::NewUnauthenticated, _) => (text!("sender_line.not_confirmed"), Tone::Plain),
+        (Tier::NewAuthenticated | Tier::NewUnauthenticated, _) => {
+            (text!("sender_line.not_confirmed"), Tone::Plain)
+        }
     };
     let signed_by = match (&sender.found.domain, status) {
         (Some(domain), AuthStatus::Pass) => Some(text!("sender_line.signed_by", domain = domain)),
@@ -450,6 +452,7 @@ mod tests {
         ));
         let new = "Domain confirmed · alice@example.org · Signed by example.org";
         let automatic = "Sent automatically · alice@example.org · Signed by example.org";
+        let not_confirmed = Some(("Domain not confirmed · alice@example.org", Tone::Plain));
         let table = [
             (
                 Tier::VerifiedKey,
@@ -459,11 +462,8 @@ mod tests {
             (Tier::KnownAuthenticated, Pass, known),
             (Tier::NewAuthenticated, Pass, Some((new, Tone::Plain))),
             (Tier::NewUnauthenticated, Pass, Some((automatic, Tone::Plain))),
-            (
-                Tier::NewUnauthenticated,
-                Unverified,
-                Some(("Domain not confirmed · alice@example.org", Tone::Plain)),
-            ),
+            (Tier::NewAuthenticated, Unverified, not_confirmed),
+            (Tier::NewUnauthenticated, Unverified, not_confirmed),
             (Tier::NewUnauthenticated, Unchecked, None),
         ];
         for (tier, status, expected) in table {

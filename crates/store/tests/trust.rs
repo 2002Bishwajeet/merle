@@ -153,6 +153,21 @@ fn mail_from_before_its_header_was_kept_is_a_lists_or_a_machines_too() {
 }
 
 #[test]
+fn mail_from_a_relay_platform_has_the_lowest_tier_whoever_signed_it() {
+    let mut fixture = open();
+    let mut mail = message(1, "Please sign");
+    mail.envelope.from = vec![address("x@docusign.net")];
+    let id = stored(&mut fixture.store, fixture.inbox, mail);
+    fixture
+        .store
+        .save_authentication(id, &passed("docusign.net"), day(1))
+        .unwrap();
+    let kept = fixture.store.trust(id).unwrap();
+    assert_eq!(kept.authentication, passed("docusign.net"));
+    assert_eq!(kept.tier, Tier::NewUnauthenticated);
+}
+
+#[test]
 fn a_tier_changes_only_with_the_profile() {
     let mut fixture = open();
     let nothing = Authentication::of(AuthStatus::Unverified);
