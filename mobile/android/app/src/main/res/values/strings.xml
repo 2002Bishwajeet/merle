@@ -86,12 +86,15 @@
     <string name="subject">Subject</string>
     <string name="message">Message</string>
     <string name="show_recipients">Show everyone it goes to, and the subject</string>
-    <string name="and_others">%1$s, %2$s</string>
     <string name="remove">Remove %1$s</string>
     <string name="has_key">Has a key</string>
     <string name="attach">Attach</string>
     <string name="photos">Photos</string>
     <string name="files">Files</string>
+    <plurals name="attaching">
+        <item quantity="one">Attaching a file</item>
+        <item quantity="other">Attaching %1$d files</item>
+    </plurals>
     <string name="formatting">Formatting</string>
     <string name="close_formatting">Close formatting</string>
     <string name="bold">Bold</string>
@@ -110,16 +113,13 @@
     <string name="delete_draft_title">Delete this draft?</string>
     <string name="send_anyway_title">Send it like this?</string>
     <string name="send_anyway">Send anyway</string>
-    <string name="has_no_subject">It has no subject.</string>
-    <string name="forgot_attachment">It mentions an attachment, and no file is attached.</string>
     <string name="wrote">%1$s wrote</string>
     <string name="wrote_today">%1$s wrote, today at %2$s</string>
     <string name="wrote_on">%1$s wrote, %2$s at %3$s</string>
     <string name="open">Open</string>
     <string name="folded">Folded</string>
-    <string name="cannot_read_file">%1$s can\'t be read.</string>
     <string name="sending">Sending</string>
-    <string name="sends_when_online">It goes out once you\'re online</string>
+    <string name="sends_when_online">You\'re offline. Merle sends it when it\'s open and online</string>
     <string name="message_sent">Sent</string>
     <string name="saved_in_drafts">Saved in Drafts</string>
 

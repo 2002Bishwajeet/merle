@@ -6,7 +6,7 @@ import email.merle.core.MailAccount
 
 /** Whose mail is on this phone, and how the sync that keeps it coming goes. */
 @Immutable
-data class SessionUiState(val phase: Phase = Phase.Opening, val link: Link = Link.Connecting, val signInAgain: SignInAgain? = null, val unsent: List<Unsent> = emptyList()) {
+data class SessionUiState(val phase: Phase = Phase.Opening, val link: Link = Link.Connecting, val signInAgain: SignInAgain? = null) {
     sealed interface Phase {
         data object Opening : Phase
 
@@ -16,9 +16,6 @@ data class SessionUiState(val phase: Phase = Phase.Opening, val link: Link = Lin
 
         data class SignedIn(val account: MailAccount) : Phase
     }
-
-    /** The message [draft] that came back, and why. */
-    data class Unsent(val draft: ULong, val reason: String)
 
     /** The sheet for a new password, while it is open. */
     data class SignInAgain(val isBusy: Boolean = false, val failure: Words? = null)

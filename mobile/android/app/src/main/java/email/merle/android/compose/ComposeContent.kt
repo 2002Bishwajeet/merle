@@ -25,8 +25,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -41,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.FailureLine
+import email.merle.android.design.isLargeText
 import email.merle.android.design.timeOf
 import email.merle.core.AnswerKind
 import java.time.Instant
@@ -65,19 +63,10 @@ fun ComposeContent(
     letter: Letter,
     onAction: (ComposeAction) -> Unit,
 ) {
-    val snackbars = remember { SnackbarHostState() }
-    val resources = LocalResources.current
-    LaunchedEffect(state.problem) {
-        state.problem?.let {
-            snackbars.showSnackbar(it.text(resources))
-            onAction(ComposeAction.Told)
-        }
-    }
     val body = remember { FocusRequester() }
     Scaffold(
         topBar = { ComposeTopBar(state.state?.saved, state.draft != null, onAction) },
         bottomBar = { if (state.draft != null) ComposeBar(state, letter, { body.requestFocus() }, onAction) },
-        snackbarHost = { SnackbarHost(snackbars) },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) { bars ->
         if (state.draft == null) Opening(Modifier.padding(bars)) else BoxWithConstraints(Modifier.fillMaxSize().padding(bars)) {
@@ -108,7 +97,11 @@ private fun Letterhead(
     var focused by remember { mutableStateOf<Recipients?>(null) }
     val focus = remember { Recipients.entries.associateWith { FocusRequester() } }
     val toSubject = remember { FocusRequester() }
+    // Once: turning the phone draws all of this anew.
+    var isBegun by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        if (isBegun) return@LaunchedEffect
+        isBegun = true
         when {
             draft.fields.to.isEmpty() -> focus.getValue(Recipients.To)
             draft.fields.subject.isEmpty() -> toSubject
@@ -123,12 +116,12 @@ private fun Letterhead(
         if (isShort) {
             ShortRecipients(state.people) { isShort = false }
         } else {
-            AddressFields(state, typed, focus, focused, { focused = it }, { toSubject.requestFocus() }, onAction)
+            AddressFields(state.people, looksUp, typed, focus, focused, { focused = it }, { toSubject.requestFocus() }, onAction)
         }
         HorizontalDivider()
         if (looksUp) {
             val field = focused ?: return@Column
-            Suggestions(state.suggestions, typed.getValue(field).text.trim().toString()) { onAction(ComposeAction.Add(it, field)) }
+            Suggestions(state.suggestions, typed.getValue(field).text.trim().toString(), state.isWhole) { onAction(ComposeAction.Add(it, field)) }
             return@Column
         }
         if (!isShort) {
@@ -137,7 +130,8 @@ private fun Letterhead(
         }
         DraftNotes(state.state?.notes.orEmpty())
         LetterField(letter, body)
-        for (file in state.files) DraftFileRow(file) { onAction(ComposeAction.Detach(file)) }
+        for (file in state.state?.files.orEmpty()) DraftFileRow(file) { onAction(ComposeAction.Detach(file)) }
+        if (state.attaching > 0) AttachingRow(state.attaching)
         if (draft.signature.isNotEmpty()) {
             Text(
                 draft.signature,
@@ -168,7 +162,8 @@ private fun Opening(modifier: Modifier) = Box(modifier.fillMaxSize(), Alignment.
 @Composable
 private fun ComposeTopBar(saved: Instant?, canSend: Boolean, onAction: (ComposeAction) -> Unit) = TopAppBar(
     title = {
-        if (saved != null) {
+        // The largest text leaves no room for it.
+        if (saved != null && !isLargeText) {
             Text(
                 stringResource(R.string.saved_at, timeOf(saved)),
                 style = MaterialTheme.typography.bodyMedium,

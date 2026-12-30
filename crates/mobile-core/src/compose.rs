@@ -452,11 +452,12 @@ impl Writing {
             false => fields.body.html(),
         };
         draft.text = fields.body.text;
+        written.behind |= written.draft != before;
         let mut store = self.mail.lock();
         if written.draft.recipients() != before.recipients() || written.draft.bcc != before.bcc {
             written.check_keys(&mut store)?;
         }
-        if written.behind || written.draft != before {
+        if written.behind {
             written.keep(&mut store)?;
         }
         Ok(written.state())

@@ -25,9 +25,9 @@ import email.merle.android.design.isLargeText
 import email.merle.core.Person
 import email.merle.core.Suggestion
 
-/** Those who [typed] may be the start of. Return takes the first. */
+/** Those who [typed] may be the start of. Return takes the first, unless [typed] [isWhole]. */
 @Composable
-fun Suggestions(suggestions: List<Suggestion>, typed: String, choose: (Person) -> Unit) = Column(
+fun Suggestions(suggestions: List<Suggestion>, typed: String, isWhole: Boolean, choose: (Person) -> Unit) = Column(
     Modifier.padding(vertical = 8.dp),
     Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
 ) {
@@ -40,7 +40,7 @@ fun Suggestions(suggestions: List<Suggestion>, typed: String, choose: (Person) -
         }
         val isLarge = isLargeText
         SegmentedListItem(
-            selected = position == 0,
+            selected = position == 0 && !isWhole,
             onClick = { choose(suggestion.person) },
             shapes = ListItemDefaults.segmentedShapes(position, suggestions.size),
             modifier = Modifier.fillMaxWidth(),

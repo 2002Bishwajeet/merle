@@ -36,8 +36,11 @@ private val typography = Typography(
 val reading = TextStyle(fontSize = 16.sp, lineHeight = 26.sp)
 
 /** Links in text. */
+val linkStyle: SpanStyle
+    @Composable get() = SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)
+
 val linkStyles: TextLinkStyles
-    @Composable get() = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    @Composable get() = TextLinkStyles(linkStyle)
 
 /** Material 3 Expressive in Merle's own colours, never the wallpaper's. */
 @Composable

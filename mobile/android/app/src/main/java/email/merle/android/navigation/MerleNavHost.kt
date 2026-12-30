@@ -2,6 +2,7 @@ package email.merle.android.navigation
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
 import email.merle.android.design.enter
 import email.merle.android.design.exit
+import email.merle.android.design.isLargeText
 import email.merle.android.list.MailListAction
 import email.merle.android.list.MailListScreen
 import email.merle.android.list.MailListViewModel
@@ -80,13 +82,12 @@ fun MerleNavHost(
                 MailListScreen(list, session) { action ->
                     val route: Any = when (action) {
                         is MailListAction.OpenDraft -> DraftRoute(action.draft.toLong())
-                        is MailListAction.OpenUnsent -> DraftRoute(action.message.draft.toLong(), action.message.reason)
                         is MailListAction.Open -> {
                             val isDraft = list.uiState.value.folder?.role == FolderRole.DRAFTS
                             val (folder, thread) = action.folder.toLong() to action.thread.toLong()
                             if (isDraft) SavedDraftRoute(folder, thread) else ReaderRoute(folder, thread)
                         }
-                        else -> WriteRoute
+                        MailListAction.Compose -> WriteRoute
                     }
                     nav.navigate(route) { launchSingleTop = true }
                 }
@@ -96,7 +97,7 @@ fun MerleNavHost(
                 val isLeft = current?.destination?.hasRoute<MailListRoute>() == true
                 val route = entry.toRoute<ReaderRoute>()
                 val reader = viewModel { ReaderViewModel(mail, route.folder.toULong(), route.thread.toULong()) }
-                val answer = { message: ULong, kind: AnswerKind -> nav.navigate(AnswerRoute(message.toLong(), kind.ordinal)) { launchSingleTop = true } }
+                val answer = { message: ULong, kind: AnswerKind -> nav.navigate(AnswerRoute(message.toLong(), kind)) { launchSingleTop = true } }
                 ReaderScreen(reader, list, isLeft, answer) { nav.popBackStack<MailListRoute>(inclusive = false) }
             }
             composable<WriteRoute> {
@@ -104,7 +105,7 @@ fun MerleNavHost(
             }
             composable<DraftRoute> { entry ->
                 val route = entry.toRoute<DraftRoute>()
-                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle(), route.refusal) { mail.read { it.openDraft(route.draft.toULong()) } } }, ended)
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.openDraft(route.draft.toULong()) } }, ended)
             }
             composable<SavedDraftRoute> { entry ->
                 val route = entry.toRoute<SavedDraftRoute>()
@@ -117,11 +118,13 @@ fun MerleNavHost(
             }
             composable<AnswerRoute> { entry ->
                 val route = entry.toRoute<AnswerRoute>()
-                val answer = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.answer(route.message.toULong(), AnswerKind.entries[route.kind], account.id) } }
+                val answer = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.answer(route.message.toULong(), route.kind, account.id) } }
                 ComposeScreen(answer, ended)
             }
         }
-        Notices(list, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
+        // Above what is at the bottom: Compose or the reader's toolbar, or the lower bar of a message being written, which large text makes as high.
+        val isWriting = current?.destination?.run { !hasRoute<MailListRoute>() && !hasRoute<ReaderRoute>() } == true
+        Notices(list, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = if (isWriting && !isLargeText) 56.dp else 88.dp))
     }
 }
 

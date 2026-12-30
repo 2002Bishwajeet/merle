@@ -1,12 +1,12 @@
 package email.merle.android.compose
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -29,20 +29,22 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
+import email.merle.android.design.isLargeText
+import email.merle.core.Person
 
 /** Who the message goes to. Cc and Bcc come when they are asked for or have someone in them. */
 @Composable
 fun AddressFields(
-    state: ComposeUiState,
+    people: Map<Recipients, List<Person>>,
+    looksUp: Boolean,
     typed: Map<Recipients, TextFieldState>,
     focus: Map<Recipients, FocusRequester>,
     focused: Recipients?,
@@ -50,26 +52,32 @@ fun AddressFields(
     goOn: () -> Unit,
     onAction: (ComposeAction) -> Unit,
 ) {
-    val hasCopies = state.people[Recipients.Cc].orEmpty().isNotEmpty() || state.people[Recipients.Bcc].orEmpty().isNotEmpty()
+    val hasCopies = people[Recipients.Cc].orEmpty().isNotEmpty() || people[Recipients.Bcc].orEmpty().isNotEmpty()
     var showsCopies by rememberSaveable { mutableStateOf(hasCopies) }
     var asksForCopies by rememberSaveable { mutableStateOf(false) }
     val field = @Composable { recipients: Recipients, modifier: Modifier ->
-        AddressField(recipients, state, typed.getValue(recipients), modifier.focusRequester(focus.getValue(recipients)), {
+        AddressField(recipients, people[recipients].orEmpty(), typed.getValue(recipients), modifier.focusRequester(focus.getValue(recipients)), {
             if (it) onFocus(recipients) else if (focused == recipients) {
                 onAction(ComposeAction.Leave(recipients))
                 onFocus(null)
             }
         }, goOn, onAction)
     }
-    val looksUp = focused != null && state.suggestions.isNotEmpty()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f)) { field(Recipients.To, Modifier) }
+    val isLarge = isLargeText
+    val askForCopies = @Composable {
         if (!showsCopies && focused == Recipients.To) {
             TextButton({
                 showsCopies = true
                 asksForCopies = true
-            }) { Text(stringResource(R.string.cc_bcc), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }, Modifier.offset(x = if (isLarge) (-12).dp else 0.dp)) { Text(stringResource(R.string.cc_bcc), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            field(Recipients.To, Modifier)
+            if (isLarge) askForCopies()
+        }
+        if (!isLarge) askForCopies()
     }
     if (showsCopies && !(looksUp && focused == Recipients.To)) {
         HorizontalDivider()
@@ -89,7 +97,7 @@ fun AddressFields(
 @Composable
 private fun AddressField(
     field: Recipients,
-    state: ComposeUiState,
+    people: List<Person>,
     typed: TextFieldState,
     modifier: Modifier,
     onFocus: (Boolean) -> Unit,
@@ -97,28 +105,18 @@ private fun AddressField(
     onAction: (ComposeAction) -> Unit,
 ) {
     val name = stringResource(field.label)
-    Row(Modifier.heightIn(min = 52.dp).padding(vertical = 2.dp), Arrangement.spacedBy(8.dp)) {
-        // Beside the first line, however many there are.
-        Text(name, Modifier.clearAndSetSemantics {}.heightIn(min = 48.dp).wrapContentHeight(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Named(name) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            for (person in state.people[field].orEmpty()) PersonChip(person) { onAction(ComposeAction.Remove(person, field)) }
+            for (person in people) PersonChip(person) { onAction(ComposeAction.Remove(person, field)) }
             BasicTextField(
                 typed,
                 modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).onFocusChanged { onFocus(it.isFocused) }.semantics {
-                    contentDescription = name
+                    hintText = name
                     contentType = ContentType.EmailAddress
                 },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Email, ImeAction.Next),
-                // Return takes the first suggestion, then what was typed as it is, and on an empty field it goes on.
-                onKeyboardAction = {
-                    val first = state.suggestions.firstOrNull()
-                    when {
-                        first != null -> onAction(ComposeAction.Add(first.person, field))
-                        typed.text.isNotEmpty() -> onAction(ComposeAction.Leave(field))
-                        else -> goOn()
-                    }
-                },
+                onKeyboardAction = { if (typed.text.isEmpty()) goOn() else onAction(ComposeAction.Enter(field)) },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 decorator = { Row(verticalAlignment = Alignment.CenterVertically) { it() } },

@@ -1,5 +1,6 @@
 package email.merle.android.navigation
 
+import email.merle.core.AnswerKind
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -13,14 +14,14 @@ data class ReaderRoute(val folder: Long, val thread: Long)
 @Serializable
 data object WriteRoute
 
-/** Going on with a message being written, which wasn't sent because of [refusal] if there is one. */
+/** Going on with a message being written. */
 @Serializable
-data class DraftRoute(val draft: Long, val refusal: String? = null)
+data class DraftRoute(val draft: Long)
 
 /** Going on with a conversation of Drafts, perhaps begun elsewhere. */
 @Serializable
 data class SavedDraftRoute(val folder: Long, val thread: Long)
 
-/** Answering [message]; [kind] is the place of the `AnswerKind`. */
+/** Answering [message]. */
 @Serializable
-data class AnswerRoute(val message: Long, val kind: Int)
+data class AnswerRoute(val message: Long, val kind: AnswerKind)

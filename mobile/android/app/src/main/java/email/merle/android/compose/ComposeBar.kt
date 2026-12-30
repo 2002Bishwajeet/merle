@@ -4,8 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
-import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,14 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -45,6 +38,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.data.PickedFile
+import email.merle.android.design.BarButton
 import email.merle.android.design.Mark
 import email.merle.android.design.extendedColors
 
@@ -74,7 +68,8 @@ private fun ToolsBar(state: ComposeUiState, letter: Letter, format: () -> Unit, 
     if (state.draft?.plain == false) BarButton(R.drawable.ic_type, R.string.formatting, format)
     Box(Modifier.weight(1f)) { Encryption(state) { onAction(ComposeAction.Encrypt(it)) } }
     BarButton(R.drawable.ic_trash, R.string.delete_draft) {
-        val isBlank = state.state?.saved == null && state.files.isEmpty() && letter.text.text.isEmpty()
+        // What was typed last isn't in the state yet.
+        val isBlank = state.state?.blank == true && state.attaching == 0 && letter.text.text.isBlank()
         if (isBlank) onAction(ComposeAction.Discard) else asksToDiscard = true
     }
     if (asksToDiscard) {
@@ -144,7 +139,3 @@ private fun Encryption(state: ComposeUiState, encrypt: (Boolean) -> Unit) {
         )
     }
 }
-
-@Composable
-fun BarButton(@DrawableRes icon: Int, @StringRes label: Int, onClick: () -> Unit) =
-    IconButton(onClick, IconButtonDefaults.shapes()) { Icon(painterResource(icon), stringResource(label), Modifier.size(24.dp)) }

@@ -8,6 +8,7 @@ import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -37,6 +38,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
         when {
             message != null && line != "." -> null.also { message.append(line).append('\n') }
             message != null -> "250 taken".also {
+                hold.await()
                 arriving.remove()
                 sent += message.toString()
             }
@@ -50,6 +52,11 @@ class FakeMailServer(private val password: String) : AutoCloseable {
 
     /** The message a client is sending; each client has its own thread. */
     private val arriving = ThreadLocal<StringBuilder?>()
+
+    @Volatile private var hold = CountDownLatch(0)
+
+    /** From now on no message is taken, until the answer is counted down. */
+    fun stalls() = CountDownLatch(1).also { hold = it }
 
     /** The messages that were sent, as they arrived. */
     val sent = CopyOnWriteArrayList<String>()

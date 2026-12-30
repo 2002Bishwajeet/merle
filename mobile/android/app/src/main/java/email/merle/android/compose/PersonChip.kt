@@ -19,14 +19,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Avatar
+import email.merle.android.design.isLargeText
 import email.merle.core.Person
 
 /** Someone the message goes to, with a way to take them out. */
 @Composable
 fun PersonChip(person: Person, remove: () -> Unit) = Surface(Modifier.padding(vertical = 4.dp), CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh) {
-    Row(Modifier.padding(start = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Avatar(person, 24.dp)
-        Text(person.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    // The largest text needs the room for the name.
+    val isLarge = isLargeText
+    Row(Modifier.padding(start = if (isLarge) 14.dp else 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (!isLarge) Avatar(person, 24.dp)
+        Text(person.name, Modifier.weight(1f, fill = false).padding(vertical = 4.dp), style = MaterialTheme.typography.bodyMedium, maxLines = if (isLarge) 3 else 1, overflow = TextOverflow.Ellipsis)
         IconButton(remove, Modifier.size(36.dp)) {
             Icon(painterResource(R.drawable.ic_close), stringResource(R.string.remove, person.name), Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -1,7 +1,6 @@
 package email.merle.android.list
 
 import androidx.compose.runtime.Immutable
-import email.merle.core.DraftSummary
 import email.merle.core.Folder
 import email.merle.core.InboxTab
 import email.merle.core.Listed
@@ -31,7 +30,7 @@ data class MailListUiState(
     val lines: List<Line> = emptyList(),
     val rows: Map<ULong, ThreadSummary> = emptyMap(),
     /** In Drafts, those the server has no copy of. */
-    val draftsHere: List<DraftSummary> = emptyList(),
+    val draftsHere: List<ThreadSummary> = emptyList(),
     val notice: Notice? = null,
     val isChecking: Boolean = false,
 ) {
