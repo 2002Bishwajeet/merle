@@ -475,14 +475,11 @@ mod tests {
                 .expect("Esc goes back to the panel");
             assert_eq!(place.size, area(600., 472.));
         }
-        opened.press(cx, &[keys::UNDO]);
-        let undone = opened.text(cx).expect("open");
-        assert!(
-            undone.len() < text.len() + "The end.".len(),
-            "{} left",
-            undone.len()
-        );
-        assert!(text.starts_with(&undone));
+        // Undo takes back a word at a time, whatever was done to the panel since.
+        for left in ["The ", ""] {
+            opened.press(cx, &[keys::UNDO]);
+            assert_eq!(opened.text(cx), Some(format!("{text}{left}")));
+        }
     }
 
     #[gpui_kit::test]
