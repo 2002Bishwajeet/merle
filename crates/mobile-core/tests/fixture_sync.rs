@@ -133,6 +133,24 @@ fn an_account_that_cannot_sign_in_says_why_and_is_not_kept() {
         matches!(&away, Err(MailError::Unreachable { port, .. }) if *port == closed),
         "{away:?}"
     );
+    // By this name it gets no exception for the certificate it signed itself.
+    let fixture = servers(fixture::IMAPS_PORT);
+    let name = "localhost".to_owned();
+    let imap = Servers {
+        imap_host: name.clone(),
+        ..fixture.clone()
+    };
+    let smtp = Servers {
+        smtp_host: name,
+        ..fixture
+    };
+    for untrusted in [imap, smtp] {
+        let stopped = store.add_account(ALICE.email, ALICE.password, untrusted);
+        assert!(
+            matches!(&stopped, Err(MailError::Untrusted { host }) if host == "localhost"),
+            "{stopped:?}"
+        );
+    }
     assert!(store.accounts().unwrap().is_empty());
 
     let account = store

@@ -1,8 +1,9 @@
 //! Mail that keeps coming while the app is open.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{AccountId, SyncEvent, Wake};
+use engine::{AccountId, Error, SyncEvent, Wake};
 use mail_service::{Report, Status, Worker, runtime};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::unbounded_channel;
@@ -19,6 +20,8 @@ pub enum SyncNews {
     Changed,
     /// Everything the server has is here, and new mail comes as it arrives.
     InStep,
+    /// Something to tell once: the server didn't take a change, or a mailbox couldn't be read.
+    Problem { words: String },
     /// The server can't be reached or trusted. The sync tries again by itself.
     Waiting { reason: String },
     /// The sync ended by itself, and stays so until it is started again; `sign_in` when the server refused the
@@ -60,7 +63,14 @@ impl MailStore {
             sender,
         );
         runtime.spawn(async move {
+            let mut failed = HashSet::new();
             while let Some(report) = reports.recv().await {
+                // Every round tries it again, and fails the same way.
+                if let Report::Sync(_, SyncEvent::Failed { mailbox, .. }) = &report
+                    && !failed.insert(mailbox.clone())
+                {
+                    continue;
+                }
                 if let Some(news) = news(report, &account.host, account.port) {
                     watcher.heard(news);
                 }
@@ -116,11 +126,6 @@ fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
                 mailbox,
                 stored,
                 total,
-            }
-            | SyncEvent::Progress {
-                mailbox,
-                done: stored,
-                total,
             },
         ) if mailbox.eq_ignore_ascii_case("INBOX") => SyncNews::Inbox {
             stored: count(stored),
@@ -130,6 +135,21 @@ fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
         | Report::Inbox(_)
         | Report::Filtered => SyncNews::Changed,
         Report::Sync(_, SyncEvent::Watching) => SyncNews::InStep,
+        Report::Sync(_, SyncEvent::Refused { .. }) => SyncNews::Problem {
+            words: format!("{host} didn't take a change you made, so Merle put it back."),
+        },
+        Report::Sync(_, SyncEvent::Failed { mailbox, .. }) => SyncNews::Problem {
+            words: format!("Merle couldn't get the mail in {mailbox}."),
+        },
+        Report::Sync(
+            _,
+            SyncEvent::Retrying {
+                error: Error::Network(_),
+                ..
+            },
+        ) => SyncNews::Waiting {
+            reason: format!("Can't reach {host}. Merle keeps trying, and your changes are kept."),
+        },
         Report::Sync(_, SyncEvent::Retrying { error, .. }) => SyncNews::Waiting {
             reason: explain(&error, host, port).to_string(),
         },
@@ -152,7 +172,7 @@ fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
 mod tests {
     use std::time::Duration;
 
-    use engine::Error;
+    use engine::Action;
 
     use super::*;
 
@@ -180,6 +200,29 @@ mod tests {
             })
         );
         assert_eq!(history("Archive"), Some(SyncNews::Changed));
+        // One new email while older ones still come doesn't make the Inbox complete.
+        let arrived = SyncEvent::Progress {
+            mailbox: "INBOX".to_owned(),
+            done: 1,
+            total: 1,
+        };
+        assert_eq!(heard(arrived), Some(SyncNews::Changed));
+    }
+
+    #[test]
+    fn a_change_the_server_refuses_and_a_mailbox_it_cannot_read_are_told() {
+        let refused = SyncEvent::Refused {
+            action: Action::DeleteMailbox {
+                name: "Lists".to_owned(),
+            },
+            error: Error::Rejected("no".into()),
+        };
+        assert!(matches!(heard(refused), Some(SyncNews::Problem { words }) if words.contains("put it back")));
+        let failed = SyncEvent::Failed {
+            mailbox: "Lists".to_owned(),
+            error: Error::Protocol("no".into()),
+        };
+        assert!(matches!(heard(failed), Some(SyncNews::Problem { words }) if words.contains("Lists")));
     }
 
     #[test]
@@ -190,7 +233,7 @@ mod tests {
             error,
         });
         assert!(
-            matches!(lost, Some(SyncNews::Waiting { reason }) if reason.contains("imap.example.org:993"))
+            matches!(lost, Some(SyncNews::Waiting { reason }) if reason.starts_with("Can't reach imap.example.org. "))
         );
         let refused = news(
             Report::Stopped(ACCOUNT, Status::LoginRefused),

@@ -2,6 +2,7 @@
 //! reader opens before its text is here. The app keeps the password, in the Keychain or under the Keystore,
 //! and hands it over with each call.
 
+use std::net::ToSocketAddrs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use mail_store::Store;
 use rustls::ClientConfig;
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::servers::offline;
 use crate::{MailError, MailStore};
 
 /// How long a sync that is in step waits for mail still being filed, or an answer to that, before it ends.
@@ -209,6 +211,7 @@ pub(crate) fn explain(error: &Error, host: &str, port: u16) -> MailError {
     let host = host.to_owned();
     match error {
         Error::Auth(_) => MailError::SignInRefused { host },
+        Error::Network(_) if (&*host, port).to_socket_addrs().is_err() && offline() => MailError::Offline,
         Error::Network(_) => MailError::Unreachable { host, port },
         Error::Certificate(_) => MailError::Untrusted { host },
         Error::TooLarge => MailError::TooLarge,

@@ -384,27 +384,28 @@ fn engine_error(error: lettre::transport::smtp::Error) -> Error {
             })
         }
         _ if error.is_transient() => Error::Deferred(reply),
-        _ if error.is_client() || error.is_response() || error.is_tls() || failed_tls(&error) => {
-            Error::Protocol(reply)
-        }
-        _ => Error::Network(reply),
+        _ if error.is_client() || error.is_response() || error.is_tls() => Error::Protocol(reply),
+        _ => failed_tls(&error, &reply).unwrap_or(Error::Network(reply)),
     }
 }
 
-/// A refused certificate or a garbled handshake, which lettre reports as a connection error.
-/// rustls surfaces these as `InvalidData`; retrying won't fix them.
-fn failed_tls(error: &(dyn std::error::Error + 'static)) -> bool {
+/// What went wrong with TLS, which lettre reports as a connection error: a refused certificate or a garbled
+/// handshake. rustls surfaces these as `InvalidData`; retrying won't fix them.
+fn failed_tls(error: &(dyn std::error::Error + 'static), reply: &str) -> Option<Error> {
     let mut source = error.source();
     while let Some(cause) = source {
-        if cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::InvalidData)
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::InvalidData
         {
-            return true;
+            let refused = io.get_ref().and_then(|tls| tls.downcast_ref::<rustls::Error>());
+            return Some(match refused {
+                Some(rustls::Error::InvalidCertificate(_)) => Error::Certificate(reply.to_owned()),
+                _ => Error::Protocol(reply.to_owned()),
+            });
         }
         source = cause.source();
     }
-    false
+    None
 }
 
 #[cfg(test)]

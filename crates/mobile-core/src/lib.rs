@@ -58,7 +58,9 @@ pub enum MailError {
     Offline,
     #[error("Can't reach {host}:{port}. Check the server and port.")]
     Unreachable { host: String, port: u16 },
-    #[error("{host} can't prove who it is, so Merle stopped before signing in.")]
+    #[error(
+        "{host} can't prove who it is, so Merle didn't send it your password. Check the server's name, or ask your provider about its certificate."
+    )]
     Untrusted { host: String },
     #[error("{host} couldn't do that: {reason}.")]
     Server { host: String, reason: String },

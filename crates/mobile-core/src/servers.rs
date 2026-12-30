@@ -68,9 +68,13 @@ pub fn find_servers(email: &str) -> Result<Option<FoundServers>, MailError> {
     let email = email.trim();
     match lookup(email, Arc::new(HttpNet::new())) {
         Some(found) => Ok(Some(offered(found, email))),
-        None if ("autoconfig.thunderbird.net", 443).to_socket_addrs().is_err() => Err(MailError::Offline),
+        None if offline() => Err(MailError::Offline),
         None => Ok(None),
     }
+}
+
+pub(crate) fn offline() -> bool {
+    ("autoconfig.thunderbird.net", 443).to_socket_addrs().is_err()
 }
 
 /// The address typed, without the spaces a keyboard adds around it.
