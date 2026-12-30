@@ -23,6 +23,9 @@ mod secret;
 mod send;
 mod server_search;
 mod settings;
+#[cfg(test)]
+#[path = "../tests/shared/uid.rs"]
+mod shared_uid;
 mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

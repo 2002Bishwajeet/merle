@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use engine::AccountId;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
@@ -692,7 +693,7 @@ impl SettingsScreen {
                 .test_support()
                 .text_role(TextRole::Chrome)
                 .text_color(colour)
-                .child(line),
+                .child(div().child(line.clone()).test_text(line)),
         )
     }
 }

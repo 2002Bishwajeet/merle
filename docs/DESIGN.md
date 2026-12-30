@@ -44,7 +44,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
   - A `Compose` button (40 px, 10 px radius) at the top: `sheet` with a `line` edge, a `cta` icon and its label at 500.
   - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
   - Scheduled also lists mail waiting to go out, before what is scheduled. In place of a time its row says "When online", and beside it "Goes out once the server is reachable" with `Edit` and `Delete`. Once the sender has it, it says "Sending" and has neither button.
-  - Then Labels when they exist. Settings is one row at the sidebar's foot, 12 px from the bottom, however few folders there are. When the folders don't fit, they scroll above it. The icon rail does the same.
+  - Then Labels when they exist. Contacts and Settings are two rows at the sidebar's foot, 12 px from the bottom, however few folders there are. When the folders don't fit, they scroll above it. The icon rail does the same.
   - Rows are 32 px, with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with a `cta` icon, its label at 600 and its count in `ink`. Group labels are 12/500 `mute`, in sentence case.
   - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
   - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040", or "Checking for new mail…" from the user's check until it is done), or a glyph beside the name, with a tooltip, only while its mail can't sync. A first sync keeps the line in every folder until all older mail is here, and names there what stopped it (see First sync). There is no footer paragraph.
@@ -126,7 +126,7 @@ One strip of 36 px over an Inbox's list, one tab per category: Primary, Updates,
   - Order: drag the grip, or Alt-↑ and Alt-↓ on a focused row. Primary has no grip and stays first.
   - While a row is open the list beside it is the live preview: the messages of the Inbox that tab takes now, each with a `chip` naming the rule that caught it ("list", "Théo", "rehearsal"), under "5 messages in your Inbox belong here". None: "Nothing in your Inbox matches yet." Where one pane is shown there is no preview, only the count.
   - A name already used, or an empty one, is refused under the field and the old name is kept.
-- **Moving a message** ([picture](design/tabs-drag.webp)). A row dragged over the strip gives the tab under it a 2 px `cta` edge and an `active` fill; dropped, that thread moves, and the toast says "Moved to Choir" with `Undo` and `Always from Marek`. The same is in the row's menu and the palette (`Move to Choir`). "n more" opens while a row is held over it.
+- **Moving a message** ([picture](design/tabs-drag.webp)). A row dragged over the strip gives the tab under it a 2 px `cta` edge and an `active` fill; dropped, that thread moves, and the toast says "Moved to Choir" with `Undo` and `Always from Marek Dvořák`. The same is in the row's menu and the palette (`Move to Choir`). "n more" opens while a row is held over it.
 
 ## Photos
 
@@ -153,7 +153,16 @@ One strip of 36 px over an Inbox's list, one tab per category: Primary, Updates,
 - One lookup per address per month at most, kept in the encrypted store with a size limit; an address without a photo is remembered as such. A photo comes in where the letter was, at the same size, with no fade; a failed lookup says nothing.
 - A company's logo is a 36 px rounded square (8 px), never a circle, so it isn't taken for a person.
 - The order is: the user's own account photo, the photo in the key, Gravatar, the letter.
-- **Sender's card.** A click on the avatar in the reader opens a 320 px popover: the photo at 56 px, name, address, and one `mute` line, "Photo from gravatar.com" or "Photo from their key". A photo never proves who wrote, and nothing in the app says so or places it in the trust line.
+- **Sender's card.** A click on the avatar in the reader opens a 320 px popover: the photo at 56 px, name, address, and one `mute` line, "Photo from gravatar.com" or "Photo from their key". A photo never proves who wrote, and nothing in the app says so or places it in the trust line. Last comes `Add to contacts`, or "In your contacts"; junk has neither.
+
+## Contacts
+
+The address book stands in the place of the mail, with the sidebar kept and its row `active`.
+- **List.** The header says "Contacts" over the count ("10 people", or "Syncing…"), with `+` for a new one and `⋯` for `Import from a file…`, `Export all…` and, where an account syncs them, `Sync now`. Under it a search field, which `/` focuses. Rows are those of the mail: the avatar, the name, and the first address in `mute`, or the phone or organisation without one.
+- **Sheet.** The photo circle at 88 px, the name at 22/600 over the organisation, and `Export…`, `Delete` and `Edit`. Then the addresses, each with `Write` and one line about its key when Merle keeps one ("Encryption key: Checked"), the phone, the notes, and where the contact is kept.
+- **Form.** In the same place: 40 px fields, one for each address with `Add another address`, then `Save` and `Cancel`. An address that isn't one is said over the buttons, with its field edged in `error`.
+- `Delete` asks in a dialog that says whether the contact goes from the server too. Esc goes one step back: out of the form, to the list, out of the search, to the mail.
+- Without contacts the sheet is a quiet page, "Nobody here yet.", with Archive's towers, `New contact` and `Import from a file…`. A sync that stopped is a strip under the header with `Try again`.
 
 ## Compose
 
@@ -195,6 +204,7 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - the photo at 88 px, `Name others see`, and `Change photo…`;
 - a `field` band, "Email carries no photo, so each person's app looks for one.", with two circles as others see them: `Apps that ask Gravatar`, `Everyone else`. A circle is the photo only where Merle knows it is there, and the letter otherwise;
 - `On Gravatar` ("Found for this address. Change it at gravatar.com.", or "Not found." or "Not looked up yet." with `Look now`). Merle puts no photo in the user's key: Autocrypt has no room for one and public key directories strip it (`docs/PRIOR-ART.md`, "Photos inside OpenPGP keys");
+- `Contacts` ("Keep your contacts in step with this account's address book." with `Sync contacts`, then "In step with mail.example.org. Last synced 08:52." with `Stop syncing` and `Sync now`). The field for a server of its own shows only once the usual one has no address book. An account signed in with OAuth has no such row;
 - `Servers and password…`, `Test the connection`, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button.
 
 `Add account` and `Import mail…` are the last rows.

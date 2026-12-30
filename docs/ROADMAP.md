@@ -9,7 +9,7 @@ Engine types, local IMAP/SMTP fixture, io-imap spike, encrypted store + FTS5, MI
 
 ## M1 — Daily driver (epic: M1)
 
-Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. JMAP, CalDAV/CardDAV, Gmail/Graph APIs and the rest come later.
+Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. JMAP, CalDAV, Gmail/Graph APIs and the rest come later. Contacts sync over CardDAV came forward with the address book (#162, owner, 2026-12-15).
 
 | Feature | Seen in | Plan |
 |---|---|---|
@@ -37,6 +37,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Junk / Not junk, and a local filter that learns from them (per account; can follow the server's `X-Spam-*` verdict) | Thunderbird, Apple Mail | ✓ (#164) |
 | Templates / snippets | Superhuman, Spark | ✓ |
 | Read later / pin / mute thread | Spark, Gmail | ✓ |
+| Address book: contacts with notes, vCard import and export, CardDAV sync per account | Thunderbird, Apple Mail | ✓ (#162) |
 | Split inbox (people vs newsletters vs notifications) | Superhuman, Spark, Hey | ✓ (#175: five local categories, no cloud) |
 | Unsubscribe button (List-Unsubscribe, RFC 8058 one-click) | Gmail, Apple Mail | ✓ |
 | Calendar invite (iCalendar) display + accept/decline | all | ✓ (#825; no calendar of our own) |
