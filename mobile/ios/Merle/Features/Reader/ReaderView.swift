@@ -10,7 +10,7 @@ struct ReaderView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let failure = reader.failure {
-                    Text(failure).font(.subheadline).foregroundStyle(Color.failed).padding(.bottom, 12)
+                    FailureLine(words: failure).padding(.bottom, 12)
                 }
                 if let conversation = reader.conversation {
                     Text(conversation.subject ?? String(localized: "No subject"))

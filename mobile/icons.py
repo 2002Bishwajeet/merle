@@ -13,7 +13,7 @@ ICONS = {
     name: name
     for name in (
         "archive arrow-left badge-check bold chevron-down chevron-right circle-check ellipsis eye eye-off file-pen "
-        "file-text folder folders forward inbox italic link list lock octagon-alert paperclip reply reply-all search "
+        "file-text folder folders forward inbox italic link list lock octagon-alert paperclip reply search "
         "send shield-alert square-pen star trash triangle-alert type"
     ).split()
 } | {"close": "x"}

@@ -22,6 +22,6 @@ struct ShortRecipients: View {
     }
 
     private var names: String {
-        [Composer.Field.to, .cc, .bcc].flatMap { people[$0] ?? [] }.map(\.name).formatted(.list(type: .and))
+        Composer.Field.recipients.flatMap { people[$0] ?? [] }.map(\.name).formatted(.list(type: .and))
     }
 }

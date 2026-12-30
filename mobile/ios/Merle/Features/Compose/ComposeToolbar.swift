@@ -2,21 +2,23 @@ import SwiftUI
 
 /// Leaving the message for later, when it was last kept, and sending it.
 struct ComposeToolbar: ToolbarContent {
-    let saved: Date?
-    let close: () -> Void
-    let send: () -> Void
+    let composer: Composer
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) { Button(role: .close, action: close) }
-        ToolbarItem(placement: .topBarLeading) {
-            Text(saved.map { "Saved \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
-                .font(.subheadline)
-                .foregroundStyle(Color.mute)
-                .fixedSize()
+        ToolbarItem(placement: .topBarLeading) { Button(role: .close) { Task { await composer.close() } } }
+        if let saved = composer.state.saved {
+            ToolbarItem(placement: .topBarLeading) {
+                Text("Saved \(saved, format: .dateTime.hour().minute())")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mute)
+                    .fixedSize()
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
-        .sharedBackgroundVisibility(.hidden)
         ToolbarItem(placement: .topBarTrailing) {
-            Button(action: send) {
+            Button {
+                Task { await composer.send() }
+            } label: {
                 HStack(spacing: 8) {
                     Icon(.send, size: 18)
                     Text("Send").bold()

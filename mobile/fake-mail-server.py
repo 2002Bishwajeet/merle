@@ -119,8 +119,8 @@ class Smtp(Mail):
             name = line.split()[0].upper()
             if name == "DATA":
                 self.say("354 go on\r\n")
-                while (text := self.rfile.readline().decode().rstrip("\r\n")) != ".":
-                    print("SMTP text", text, flush=True)
+                while (text := self.rfile.readline().decode()) not in ("", ".\r\n"):
+                    print("SMTP text", text.rstrip("\r\n"), flush=True)
             if "REFUSED@EXAMPLE.ORG" in line.upper():
                 self.say("550 5.1.1 nobody here has that address\r\n")
                 continue

@@ -15,10 +15,12 @@ use mail_service::{draft_save, runtime, stream_part};
 use mail_store::Store;
 
 use crate::sync::{WHOLE_MESSAGE_MAX, explain};
-use crate::{MailError, MailStore, Person, RichText, count, place_of};
+use crate::{MailError, MailStore, Person, RichText, ThreadSummary, count, place_of};
 
 /// How many people are suggested for what was typed.
 const SUGGESTED: usize = 5;
+/// How many bytes of files a message may carry: it is built in memory, and hardly any server takes one this large.
+const FILES_MAX: u64 = 100_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum AnswerKind {
@@ -49,7 +51,6 @@ pub struct Draft {
     /// What goes under the text when it is sent; empty for none.
     pub signature: String,
     pub answers: Option<Answered>,
-    pub files: Vec<DraftFile>,
 }
 
 /// The email a message being written answers.
@@ -79,7 +80,10 @@ pub struct DraftState {
     /// Why it can't be sent as it stands: to show once Send is tapped.
     pub problem: Option<String>,
     /// What to ask before it is sent.
-    pub questions: Vec<SendQuestion>,
+    pub question: Option<String>,
+    pub files: Vec<DraftFile>,
+    /// Nothing the user wrote or attached is in it, so it can be thrown away unasked.
+    pub blank: bool,
     /// When its latest change was kept on this phone.
     pub saved: Option<SystemTime>,
 }
@@ -91,19 +95,14 @@ pub struct DraftNote {
     pub stops: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum SendQuestion {
-    NoSubject,
-    /// The text speaks of an attachment, and there is none.
-    ForgottenAttachment,
-}
-
-/// The people typed into an address field.
+/// The people in an address field.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TypedPeople {
     pub people: Vec<Person>,
-    /// The end of it, still being typed.
+    /// The end of what was typed, still being typed.
     pub rest: String,
+    /// `rest` is an address already, so it stands even where a suggestion goes on from it.
+    pub whole: bool,
 }
 
 /// Someone to write to, from the mail on this phone.
@@ -114,28 +113,30 @@ pub struct Suggestion {
     pub has_key: bool,
 }
 
-/// A message being written that is on this phone only.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct DraftSummary {
-    pub id: u64,
-    pub person: Person,
-    pub subject: String,
-    pub snippet: String,
-    pub encrypted: bool,
-    pub saved: SystemTime,
-}
-
-/// Splits what was typed into an address field at its commas. What is after the last one is still being typed,
-/// unless `finished` says that the field was left.
+/// Adds who was `typed` to the `people` in an address field, each address once. Commas end an address: what is after
+/// the last one is still being typed, unless `finished` says that the field was left.
 #[uniffi::export]
-pub fn typed_people(typed: &str, finished: bool) -> TypedPeople {
-    let (people, rest) = match finished {
+pub fn typed_people(people: Vec<Person>, typed: &str, finished: bool) -> TypedPeople {
+    let (added, rest) = match finished {
         true => (engine::parse_addresses(typed), String::new()),
         false => engine::split_typed(typed),
     };
+    let mut people = people;
+    for person in added.iter().map(|address| Person::of(Some(address))) {
+        if !people
+            .iter()
+            .any(|there| there.email.eq_ignore_ascii_case(&person.email))
+        {
+            people.push(person);
+        }
+    }
+    let ending = engine::parse_addresses(&rest);
     TypedPeople {
-        people: people.iter().map(|address| Person::of(Some(address))).collect(),
-        rest,
+        people,
+        whole: ending
+            .last()
+            .is_some_and(|address| is_valid_email(&address.email)),
+        rest: rest.trim().to_owned(),
     }
 }
 
@@ -255,8 +256,9 @@ impl MailStore {
     }
 
     /// The messages being written in `account` that its server has no copy of, newest first: those to be
-    /// encrypted, which never go there, and those it wasn't reached for yet.
-    pub fn drafts_here(&self, account: u64) -> Result<Vec<DraftSummary>, MailError> {
+    /// encrypted, which never go there, and those it wasn't reached for yet. Each `id` is the draft's, for
+    /// [`MailStore::open_draft`].
+    pub fn drafts_here(&self, account: u64) -> Result<Vec<ThreadSummary>, MailError> {
         let drafts = self.lock().drafts_kept_here(AccountId(account))?;
         let summary = |(draft, saved): (LocalDraft, SystemTime)| {
             let to = draft.to.first();
@@ -264,10 +266,11 @@ impl MailStore {
                 name: Some("(no recipients)".to_owned()),
                 email: String::new(),
             };
-            DraftSummary {
+            ThreadSummary {
                 id: draft.id,
                 person: Person::of(Some(to.unwrap_or(&nobody))),
-                subject: draft.subject,
+                subject: (!draft.subject.is_empty()).then_some(draft.subject),
+                date: Some(saved),
                 snippet: draft
                     .text
                     .split_whitespace()
@@ -275,7 +278,9 @@ impl MailStore {
                     .collect::<Vec<_>>()
                     .join(" "),
                 encrypted: draft.encrypt,
-                saved,
+                messages: 1,
+                unread: false,
+                starred: false,
             }
         };
         Ok(drafts.into_iter().map(summary).collect())
@@ -423,7 +428,6 @@ impl Writing {
             plain: draft.plain,
             signature: mail_mime::signature(&draft.text, &identity).to_owned(),
             answers: answered,
-            files: draft.attachments.iter().filter_map(file).collect(),
         })
     }
 
@@ -472,25 +476,32 @@ impl Writing {
     }
 
     /// Attaches a copy of the file at `path` as `name`. The app can delete its own afterwards.
-    pub fn attach(&self, name: String, path: &str) -> Result<DraftFile, MailError> {
-        let unreadable = |_| MailError::FileUnreadable { name: name.clone() };
+    pub fn attach(&self, name: &str, path: &str) -> Result<DraftState, MailError> {
+        let unreadable = |_| MailError::FileUnreadable {
+            name: name.to_owned(),
+        };
         let content = File::open(path).map_err(unreadable)?;
         let size = content.metadata().map_err(unreadable)?.len();
+        if self.lock().draft.attachments_size().saturating_add(size) > FILES_MAX {
+            return Err(MailError::FilesTooLarge {
+                megabytes: FILES_MAX / 1_000_000,
+            });
+        }
         // A connection of its own, so that typing goes on being kept meanwhile.
         let mut store = Store::open(&self.mail.place.0, &self.mail.place.1)?;
-        let id = store.keep_file(mail_mime::content_type(&name), content)?;
+        let id = store.keep_file(mail_mime::content_type(name), content)?;
         let mut written = self.lock();
         if written.over {
             return Err(MailError::Gone);
         }
         written.draft.attachments.push(engine::AttachedFile {
             path: String::new(),
-            name: name.clone(),
+            name: name.to_owned(),
             size,
             kept: Some(id),
         });
         written.keep(&mut store)?;
-        Ok(DraftFile { id, name, size })
+        Ok(written.state())
     }
 
     pub fn detach(&self, file: u64) -> Result<DraftState, MailError> {
@@ -527,7 +538,7 @@ impl Writing {
     pub fn send(&self) -> Result<(), MailError> {
         let mut written = self.lock();
         if written.over {
-            return Ok(());
+            return Err(MailError::Gone);
         }
         let mut store = self.mail.lock();
         // A key may have come or gone since the recipients were typed.
@@ -655,16 +666,19 @@ impl Written {
             });
         }
         let question = |check| match check {
-            Check::NoSubject => SendQuestion::NoSubject,
-            Check::ForgottenAttachment => SendQuestion::ForgottenAttachment,
+            Check::NoSubject => "It has no subject.",
+            Check::ForgottenAttachment => "It mentions an attachment, and no file is attached.",
         };
         let checks = compose::before_sending(&self.draft).unwrap_or_default();
+        let questions: Vec<_> = checks.into_iter().map(question).collect();
         DraftState {
             encrypted: self.draft.encrypt,
             can_encrypt: compose::encrypt_offered(&self.keys),
             notes,
             problem: self.stopped_by(),
-            questions: checks.into_iter().map(question).collect(),
+            question: (!questions.is_empty()).then(|| questions.join(" ")),
+            files: self.draft.attachments.iter().filter_map(file).collect(),
+            blank: self.is_empty(),
             saved: self.saved,
         }
     }

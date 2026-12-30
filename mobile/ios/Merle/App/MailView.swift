@@ -16,9 +16,8 @@ struct MailView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            MailListView(list: list, session: session, open: open, compose: compose) { draft, refusal in
-                session.forget(draft)
-                write(refusal: refusal) { try await list.mail.draft(draft) }
+            MailListView(list: list, session: session, open: open, compose: compose) { draft in
+                write { try await list.mail.draft(draft) }
             }
             .navigationDestination(for: Place.self) { place in
                 ReaderView(reader: Reader(thread: place.thread, folder: place.folder, mail: list.mail), list: list) { message, kind in
@@ -27,7 +26,7 @@ struct MailView: View {
             }
         }
         .toast($list.toast) { toast in Task { await list.undo(toast) } }
-        .fullScreenCover(item: $composer) { ComposeView(composer: $0, ended: ended) }
+        .fullScreenCover(item: $composer) { composer in ComposeView(composer: composer) { ended(composer, $0) } }
         .task { await goOn() }
     }
 
@@ -60,14 +59,17 @@ struct MailView: View {
         }
     }
 
-    private func write(refusal: String? = nil, _ begin: @escaping () async throws -> Writing) {
+    private func write(_ begin: @escaping () async throws -> Writing) {
         Task {
-            do { try await show(begin(), refusal: refusal) } catch { list.toast = Toast(text: error.words) }
+            do { try await show(begin()) } catch { list.toast = Toast(text: error.words) }
         }
     }
 
-    private func show(_ writing: Writing, refusal: String? = nil) async throws {
-        let opened = try await Composer(writing, mail: list.mail, refusal: refusal)
+    private func show(_ writing: Writing) async throws {
+        let opened = try await Composer(writing, mail: list.mail)
+        // A forward that had to get its files comes late: it never takes the place of what is being written now.
+        guard composer == nil else { return }
+        opened.refusal = session.forget(opened.draft.id)
         list.toast = nil
         unfinished = Int(clamping: opened.draft.id)
         composer = opened
@@ -80,12 +82,13 @@ struct MailView: View {
         if let writing = try? await list.mail.draft(UInt64(clamping: id)) { try? await show(writing) }
     }
 
-    private func ended(_ ending: Composer.Ending) {
+    private func ended(_ composer: Composer, _ ending: Composer.Ending) {
         unfinished = nil
         switch ending {
         case .sent:
+            session.handedOver(composer.draft.id)
             let waits = if case .waiting = session.link { true } else { false }
-            list.toast = Toast(text: waits ? String(localized: "It goes out once you're online") : String(localized: "Sending"))
+            list.toast = Toast(text: waits ? String(localized: "You're offline. Merle sends it when it's open and online") : String(localized: "Sending"))
         case .inDrafts: list.toast = Toast(text: String(localized: "Saved in Drafts"))
         case .gone: break
         }

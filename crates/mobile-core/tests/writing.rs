@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mobile_core::{
-    AnswerKind, Draft, DraftFields, FolderRole, Look, MailError, MailStore, Mark, Person, RichText,
-    SendQuestion, Writing, typed_people,
+    AnswerKind, Draft, DraftFields, FolderRole, Look, MailError, MailStore, Mark, Person, RichText, Writing,
+    typed_people,
 };
 use tempfile::TempDir;
 
@@ -49,7 +49,7 @@ fn answer(store: &Arc<MailStore>, subject: &str, kind: AnswerKind) -> Arc<Writin
 }
 
 fn people(typed: &str) -> Vec<Person> {
-    typed_people(typed, true).people
+    typed_people(Vec::new(), typed, true).people
 }
 
 fn emails(people: &[Person]) -> Vec<&str> {
@@ -111,7 +111,9 @@ fn a_message_nothing_was_written_in_leaves_nothing_behind() {
     let account = account(&store);
     let untouched = store.clone().write(account).unwrap();
     let id = untouched.draft().unwrap().id;
+    assert!(untouched.state().blank);
     assert!(!untouched.put_away().unwrap());
+    assert!(matches!(untouched.send(), Err(MailError::Gone)), "it isn't sent");
     assert!(matches!(store.clone().open_draft(id), Err(MailError::Gone)));
 
     let emptied = store.clone().write(account).unwrap();
@@ -121,8 +123,17 @@ fn a_message_nothing_was_written_in_leaves_nothing_behind() {
     assert!(!emptied.put_away().unwrap());
     assert!(store.drafts_here(account).unwrap().is_empty());
 
+    // Reopened, a subject alone is still worth asking about.
+    let titled = store.clone().write(account).unwrap();
+    changed(&titled, |fields| fields.subject = "Lisbon".to_owned());
+    titled.put_away().unwrap();
+    let titled = store.clone().open_draft(titled.draft().unwrap().id).unwrap();
+    assert!(!titled.state().blank);
+    titled.discard().unwrap();
+
     // An answer has recipients and a subject of its own accord.
     let answer = answer(&store, "Minutes", AnswerKind::ReplyAll);
+    assert!(answer.state().blank);
     changed(&answer, |fields| fields.body = text("Hello"));
     changed(&answer, |fields| fields.body = text(""));
     assert!(!answer.put_away().unwrap());
@@ -174,16 +185,16 @@ fn reply_all_leaves_out_the_user_and_a_second_answer_goes_on_with_the_first() {
 fn a_forward_keeps_the_attachments_and_one_can_be_taken_off() {
     let (_directory, store) = samples();
     let forward = answer(&store, "Invoice 218", AnswerKind::Forward);
-    let files = forward.draft().unwrap().files;
+    let files = forward.state().files;
     assert_eq!(
         (files[0].name.as_str(), files[0].size, files.len()),
         ("Invoice 218.pdf", 15, 1)
     );
     changed(&forward, |fields| fields.to = people("ada@example.org"));
     let reopened = store.open_draft(forward.draft().unwrap().id).unwrap();
-    assert_eq!(reopened.draft().unwrap().files, files);
+    assert_eq!(reopened.state().files, files);
     reopened.detach(files[0].id).unwrap();
-    assert!(reopened.draft().unwrap().files.is_empty());
+    assert!(reopened.state().files.is_empty());
 }
 
 #[test]
@@ -192,18 +203,17 @@ fn a_file_is_copied_so_the_app_can_delete_its_own() {
     let path = directory.path().join("picked");
     std::fs::write(&path, b"notes").unwrap();
     let writing = store.clone().write(account(&store)).unwrap();
-    let file = writing
-        .attach("Notes.txt".to_owned(), &path.to_string_lossy())
-        .unwrap();
+    let state = writing.attach("Notes.txt", &path.to_string_lossy()).unwrap();
+    let file = state.files[0].clone();
     std::fs::remove_file(&path).unwrap();
     assert_eq!((file.name.as_str(), file.size), ("Notes.txt", 5));
-    let gone = writing.attach("Other.txt".to_owned(), &path.to_string_lossy());
+    let gone = writing.attach("Other.txt", &path.to_string_lossy());
     assert!(matches!(gone, Err(MailError::FileUnreadable { name }) if name == "Other.txt"));
     changed(&writing, |fields| fields.to = people("ada@example.org"));
     // Saving to the server reads the copy.
     writing.put_away().unwrap();
     let reopened = store.open_draft(writing.draft().unwrap().id).unwrap();
-    assert_eq!(reopened.draft().unwrap().files, [file]);
+    assert_eq!(reopened.state().files, [file]);
 }
 
 #[test]
@@ -263,12 +273,13 @@ fn a_message_that_cannot_go_says_why_and_one_handed_over_can_be_taken_back() {
     let state = changed(&writing, |fields| fields.to = people("nobody@example.org"));
     assert_eq!(state.problem, None);
     assert_eq!(
-        state.questions,
-        [SendQuestion::NoSubject, SendQuestion::ForgottenAttachment]
+        state.question.unwrap(),
+        "It has no subject. It mentions an attachment, and no file is attached."
     );
 
     writing.send().unwrap();
     assert!(store.drafts_here(account).unwrap().is_empty(), "it is being sent");
+    assert!(matches!(writing.send(), Err(MailError::Gone)));
     changed(&writing, |fields| fields.body = text("too late"));
     writing.put_away().unwrap();
     let Draft { id, .. } = writing.draft().unwrap();
@@ -311,10 +322,31 @@ fn people_are_suggested_with_whether_they_have_a_key_and_not_twice() {
 #[test]
 fn commas_end_an_address_and_leaving_the_field_ends_the_last() {
     let typed = "\"Moreau, Ada\" <ada@example.org>, nora@exam";
-    let going_on = typed_people(typed, false);
+    let going_on = typed_people(Vec::new(), typed, false);
     assert_eq!(going_on.people[0].name, "Moreau, Ada");
     assert_eq!((going_on.people.len(), going_on.rest.as_str()), (1, "nora@exam"));
-    let left = typed_people(typed, true);
+    assert!(!going_on.whole);
+    let more = typed_people(going_on.people, "ADA@example.org, nora@example.org", false);
+    assert_eq!(emails(&more.people), ["ada@example.org"], "nobody twice");
+    assert!(more.whole);
+    let left = typed_people(Vec::new(), typed, true);
     assert_eq!(emails(&left.people), ["ada@example.org", "nora@exam"]);
     assert_eq!(left.rest, "");
+}
+
+#[test]
+fn files_no_server_would_take_are_refused_before_they_are_copied() {
+    let (directory, store) = samples();
+    let path = directory.path().join("film");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(100_000_001)
+        .unwrap();
+    let writing = store.clone().write(account(&store)).unwrap();
+    let refused = writing.attach("Film.mov", &path.to_string_lossy());
+    assert!(matches!(
+        refused,
+        Err(MailError::FilesTooLarge { megabytes: 100 })
+    ));
+    assert!(writing.state().blank);
 }

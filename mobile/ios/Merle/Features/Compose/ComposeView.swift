@@ -2,20 +2,22 @@ import SwiftUI
 
 /// Writing a message: who it goes to, what it says and what goes with it, on one white sheet.
 struct ComposeView: View {
-    @State var composer: Composer
+    @Bindable var composer: Composer
     let ended: (Composer.Ending) -> Void
     @FocusState private var focus: Composer.Field?
-    @State private var showsCopies = false
+    @State private var showsCopies: Bool
     /// An answer shows who it goes to on one line until that is tapped.
-    @State private var isShort = false
+    @State private var isShort: Bool
     @State private var isFormatting = false
     @State private var asksToDiscard = false
     @State private var height: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(composer: Composer, ended: @escaping (Composer.Ending) -> Void) {
-        _composer = State(initialValue: composer)
+        self.composer = composer
         let draft = composer.draft
         let isReply = draft.answers.map { $0.kind != .forward } ?? false
         _isShort = State(initialValue: isReply && !draft.fields.to.isEmpty)
@@ -39,9 +41,7 @@ struct ComposeView: View {
             .foregroundStyle(Color.ink)
             .background(Color.frame)
             .toolbarTitleDisplayMode(.inline)
-            .toolbar {
-                ComposeToolbar(saved: composer.state.saved, close: { Task { await composer.close() } }, send: send)
-            }
+            .toolbar { ComposeToolbar(composer: composer) }
             .safeAreaBar(edge: .bottom) { bar }
         }
         .tint(.cta)
@@ -56,7 +56,7 @@ struct ComposeView: View {
         .confirmationDialog("Send it like this?", isPresented: $composer.asks, titleVisibility: .visible) {
             Button("Send anyway") { Task { await composer.send(asItIs: true) } }
         } message: {
-            Text(composer.state.questions.map(\.words).joined(separator: " "))
+            Text(composer.state.question ?? "")
         }
         .confirmationDialog("Delete this draft?", isPresented: $asksToDiscard, titleVisibility: .visible) {
             Button("Delete draft", role: .destructive) { Task { await composer.discard() } }
@@ -65,31 +65,19 @@ struct ComposeView: View {
 
     private var sheet: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let failure = composer.failure {
-                Text(failure).font(.subheadline).foregroundStyle(Color.failed).padding(.vertical, 12)
+            ForEach([composer.refusal, composer.failure].compactMap(\.self), id: \.self) { words in
+                FailureLine(words: words).padding(.vertical, 12)
             }
             if isShort {
-                ShortRecipients(people: composer.people) { withAnimation(.snappy(duration: 0.25)) { isShort = false } }
+                ShortRecipients(people: composer.people) { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { isShort = false } }
             } else {
-                HStack(alignment: .firstTextBaseline) {
-                    AddressField(title: "To", field: .to, composer: composer, focus: $focus)
-                    if !showsCopies, focus == .to {
-                        Button {
-                            showsCopies = true
-                            focus = .cc
-                        } label: {
-                            Text("Cc, Bcc").font(.subheadline).foregroundStyle(Color.mute).frame(minHeight: 44).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
+                ForEach(fields, id: \.self) { field in
+                    if field != .to { line }
+                    HStack(alignment: .firstTextBaseline) {
+                        AddressField(field: field, composer: composer, focus: $focus)
+                        if !textSize.isAccessibilitySize { copies }
                     }
-                }
-                if !(looksUp && focus == .to), showsCopies {
-                    line
-                    AddressField(title: "Cc", field: .cc, composer: composer, focus: $focus)
-                    if !(looksUp && focus == .cc) {
-                        line
-                        AddressField(title: "Bcc", field: .bcc, composer: composer, focus: $focus)
-                    }
+                    if textSize.isAccessibilitySize { copies }
                 }
             }
             line
@@ -97,7 +85,26 @@ struct ComposeView: View {
         }
     }
 
-    private var looksUp: Bool { !composer.suggestions.isEmpty && [.to, .cc, .bcc].contains(focus) }
+    private var looksUp: Bool { !composer.suggestions.isEmpty && Composer.Field.recipients.contains { $0 == focus } }
+
+    /// The address fields down to the one that looks someone up, whose suggestions come right below it.
+    private var fields: ArraySlice<Composer.Field> {
+        let shown = showsCopies ? Composer.Field.recipients : [.to]
+        guard looksUp, let place = shown.firstIndex(where: { $0 == focus }) else { return shown[...] }
+        return shown[...place]
+    }
+
+    @ViewBuilder private var copies: some View {
+        if !showsCopies, focus == .to {
+            Button {
+                showsCopies = true
+                focus = .cc
+            } label: {
+                Text("Cc, Bcc").font(.subheadline).foregroundStyle(Color.mute).frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
 
     private func suggestions(for field: Composer.Field) -> some View {
         VStack(spacing: 0) {
@@ -112,35 +119,15 @@ struct ComposeView: View {
 
     @ViewBuilder private var letter: some View {
         if !isShort {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Subject").foregroundStyle(Color.mute).accessibilityHidden(true)
-                TextField("Subject", text: $composer.subject, prompt: Text(verbatim: ""))
-                    .focused($focus, equals: .subject)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .body }
-                    .frame(minHeight: 52)
-                    .accessibilityLabel("Subject")
-            }
+            SubjectField(composer: composer, focus: $focus)
             line
         }
-        DraftNotes(notes: composer.state.notes)
-        TextEditor(text: $composer.body, selection: $composer.selection)
-            .attributedTextFormattingDefinition(LetterFormatting())
-            .font(.body)
-            .focused($focus, equals: .body)
-            .scrollDisabled(true)
-            .scrollContentBackground(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
-            // The text begins where the fields above do: the system keeps five points at its side.
-            .padding(.horizontal, -5)
-            .padding(.top, 4)
-            .accessibilityLabel("Message")
-            // ponytail: TextEditor takes a change of ours a frame later, so a letter typed within that frame ends up
-            // before the marker. A UITextView of our own could put both in at once.
-            .onChange(of: composer.body) { old, _ in composer.continueList(from: old) }
-        ForEach(composer.files, id: \.id) { file in
+        DraftNotes(composer: composer)
+        LetterField(composer: composer, focus: $focus)
+        ForEach(composer.state.files, id: \.id) { file in
             DraftFileRow(file: file) { Task { await composer.detach(file) } }.padding(.top, 12)
         }
+        if composer.attaching > 0 { AttachingRow(count: composer.attaching).padding(.top, 12) }
         if !composer.draft.signature.isEmpty {
             Text(composer.draft.signature).font(.subheadline).foregroundStyle(Color.mute).padding(.top, 20)
         }
@@ -158,7 +145,7 @@ struct ComposeView: View {
                     isFormatting = true
                     focus = .body
                 } discard: {
-                    if composer.isBlank { Task { await composer.discard() } } else { asksToDiscard = true }
+                    Task { if await composer.isBlank() { await composer.discard() } else { asksToDiscard = true } }
                 }
             }
         }
@@ -168,22 +155,11 @@ struct ComposeView: View {
         .frame(minHeight: 52)
         .glassEffect(.regular.interactive(), in: .capsule)
         .padding(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
-        .animation(.snappy(duration: 0.2), value: isFormatting)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: isFormatting)
     }
 
     private var firstField: Composer.Field {
         let fields = composer.draft.fields
         return fields.to.isEmpty ? .to : fields.subject.isEmpty ? .subject : .body
-    }
-
-    private func send() { Task { await composer.send() } }
-}
-
-private extension SendQuestion {
-    var words: String {
-        switch self {
-        case .noSubject: String(localized: "It has no subject.")
-        case .forgottenAttachment: String(localized: "It mentions an attachment, and no file is attached.")
-        }
     }
 }

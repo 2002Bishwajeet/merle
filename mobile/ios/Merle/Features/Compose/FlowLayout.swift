@@ -2,9 +2,9 @@ import SwiftUI
 
 /// Lays views out in lines, as words are, and gives the last one, a text field, what is left of its line.
 struct FlowLayout: Layout {
-    var spacing: CGFloat = 6
+    private let spacing: CGFloat = 6
     /// The least the last view gets before it moves to a line of its own.
-    var leastRest: CGFloat = 96
+    private let leastRest: CGFloat = 96
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let frames = frames(in: proposal.width ?? .infinity, subviews)

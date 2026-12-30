@@ -4,10 +4,11 @@ import SwiftUI
 struct AnsweredView: View {
     let answered: Answered
     @State private var isOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.snappy(duration: 0.25)) { isOpen.toggle() } } label: {
+            Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { isOpen.toggle() } } label: {
                 HStack(spacing: 10) {
                     Icon(.chevronRight, size: 18).rotationEffect(.degrees(isOpen ? 90 : 0))
                     title.font(.subheadline).multilineTextAlignment(.leading)

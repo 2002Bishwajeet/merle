@@ -10,9 +10,9 @@ struct FormattingBar: View {
     var body: some View {
         let looks = composer.looks
         HStack(spacing: 0) {
-            BarButton(title: "Bold", icon: .bold, isOn: looks.bold, action: composer.toggleBold)
+            BarButton(title: "Bold", icon: .bold, isOn: looks.bold, action: { composer.toggle(\.bold) })
             Spacer(minLength: 0)
-            BarButton(title: "Italic", icon: .italic, isOn: looks.italic, action: composer.toggleItalic)
+            BarButton(title: "Italic", icon: .italic, isOn: looks.italic, action: { composer.toggle(\.italic) })
             Spacer(minLength: 0)
             BarButton(title: "Bulleted list", icon: .list, isOn: looks.list, action: composer.toggleList)
             Spacer(minLength: 0)
@@ -32,7 +32,7 @@ struct FormattingBar: View {
                 if let whole = linkAddress(typed: address) {
                     composer.link(to: whole, words: address)
                 } else {
-                    composer.fail(String(localized: "\(address) isn't a web or email address."))
+                    composer.problem = String(localized: "\(address) isn't a web or email address.")
                 }
             }
             if looks.link != nil { Button("Remove link", role: .destructive, action: composer.unlink) }

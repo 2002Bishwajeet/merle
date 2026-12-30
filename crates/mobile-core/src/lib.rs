@@ -24,8 +24,8 @@ use zeroize::Zeroizing;
 
 pub use actions::Undoable;
 pub use compose::{
-    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, DraftSummary, SendQuestion,
-    Suggestion, TypedPeople, Writing, typed_people,
+    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Suggestion, TypedPeople,
+    Writing, typed_people,
 };
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
 pub use reader::{
@@ -88,6 +88,8 @@ pub enum MailError {
     BeingSent,
     #[error("Merle can't read {name}. Pick it again.")]
     FileUnreadable { name: String },
+    #[error("A message can't carry more than {megabytes} MB of files. Send a link to this one instead.")]
+    FilesTooLarge { megabytes: u64 },
 }
 
 impl From<mail_store::Error> for MailError {
