@@ -429,7 +429,6 @@ fn deliver_people(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
         let id = demo::deliver(store, raw.as_bytes())?;
         from_nora = id.filter(|_| name.starts_with("Nora")).or(from_nora);
     }
-    // Mail that waits for the junk filter shows no photo.
     store.junk_wanted(account)?;
     let [(ines, in_key), (nora, on_gravatar), _] = demo::FACES;
     let key = TestKey::new(&[ines]).with_photo(in_key).public_key();
@@ -1484,7 +1483,6 @@ impl Driver {
                 let mail = self.mail.clone();
                 self.cx.update(|cx| {
                     mail.update(cx, |mail, cx| {
-                        // Nobody but Nora may be asked about, who already was.
                         mail.change_settings(|settings| settings.sender_photos = SenderPhotos::WrittenTo, cx)
                             .map_err(|error| error.to_string())?;
                         deliver_people(mail.store_mut())

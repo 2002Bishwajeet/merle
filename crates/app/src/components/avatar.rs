@@ -29,6 +29,11 @@ impl Avatar {
         }
     }
 
+    /// The avatar of who wrote, tinted by their name when they have no address.
+    pub(crate) fn of_sender(name: &str, address: &str) -> Self {
+        Self::new(name, if address.is_empty() { name } else { address })
+    }
+
     /// Draws the avatar at `diameter` rather than a list row's.
     pub fn diameter(mut self, diameter: Rems) -> Self {
         self.diameter = diameter;

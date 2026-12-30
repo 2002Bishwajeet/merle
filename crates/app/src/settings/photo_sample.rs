@@ -42,7 +42,6 @@ impl RenderOnce for PhotoSample {
         let faces = window.use_keyed_state("photo-sample-faces", cx, |_, cx| Faces::new(cx));
         let photos = faces.read(cx).photos.clone();
         let theme = cx.theme();
-        // One whose photo is in their key, one the user has written to, and one they haven't.
         let shown = [
             true,
             self.0 != SenderPhotos::KeysOnly,

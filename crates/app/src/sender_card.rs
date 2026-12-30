@@ -50,12 +50,8 @@ impl SenderCard {
     }
 
     fn face(&self) -> Avatar {
-        let tint = match self.address.is_empty() {
-            true => &self.name,
-            false => &self.address,
-        };
         let photo = self.photo.as_ref().map(|found| found.photo.clone());
-        Avatar::new(&self.name, tint).photo(photo)
+        Avatar::of_sender(&self.name, &self.address).photo(photo)
     }
 
     fn card(&self, cx: &App) -> impl IntoElement + use<> {
@@ -140,20 +136,13 @@ mod tests {
         });
     }
 
-    fn text(text: &'static str) -> Body {
-        Body::Text {
-            text: text.into(),
-            quote_start: None,
-        }
-    }
-
     /// The reader on a message with `signature`, whose sender's photo is from `source`.
     async fn open(
         cx: &mut TestAppContext,
         source: Option<PhotoSource>,
         signature: Signature,
     ) -> (AnyWindowHandle, Entity<Reader>) {
-        let mut shown = message(1, text("Noon works."));
+        let mut shown = message(1, Body::text("Noon works."));
         shown.trust = Some(Trust {
             signature,
             ..Trust::default()
@@ -218,7 +207,7 @@ mod tests {
 
         press(cx, window, "enter");
         reader.update(cx, |reader, cx| {
-            reader.show(message(2, text("One works too.")), cx);
+            reader.show(message(2, Body::text("One works too.")), cx);
         });
         settle(cx, window);
         assert!(!state(cx, window).0, "another message");

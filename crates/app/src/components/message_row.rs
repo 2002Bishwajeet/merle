@@ -297,12 +297,7 @@ impl MessageRow {
                 .size(theme::avatar_size())
                 .into_any_element();
         }
-        let address = if self.address.is_empty() {
-            &self.sender
-        } else {
-            &self.address
-        };
-        Avatar::new(&self.sender, address)
+        Avatar::of_sender(&self.sender, &self.address)
             .photo(self.photo.clone())
             .into_any_element()
     }

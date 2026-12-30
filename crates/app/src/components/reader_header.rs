@@ -266,11 +266,6 @@ impl RenderOnce for ReaderHeader {
         let theme = cx.theme();
         let space = theme::spacing(window, cx);
         let line = self.trust.as_ref().and_then(Trust::line);
-        let tint = if self.address.is_empty() {
-            self.sender.clone()
-        } else {
-            self.address.clone()
-        };
         let subject = h_flex()
             .items_start()
             .gap(space.md)
@@ -388,7 +383,7 @@ impl RenderOnce for ReaderHeader {
                     .items_start()
                     .gap(space.md)
                     .child(self.avatar.unwrap_or_else(|| {
-                        Avatar::new(&self.sender, &tint)
+                        Avatar::of_sender(&self.sender, &self.address)
                             .diameter(theme::reader_avatar_size())
                             .into_any_element()
                     }))
