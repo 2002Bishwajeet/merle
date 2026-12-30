@@ -69,7 +69,7 @@ class MerleAppTest {
     @Test
     fun signingInGoesAsFarAsTheServerThatCannotBeReached() {
         val mail = place.open()
-        val signIn = SignInViewModel(mail, SavedStateHandle(), { FoundServers(null, null, false) }) { error("signed in") }
+        val signIn = SignInViewModel(mail, SavedStateHandle(), { FoundServers(null, "Nothing found.", false) }) { error("signed in") }
         val session = SessionViewModel(mail)
         app.setContent { MerleTheme { SignInScreen(mail, session, signIn) } }
 
