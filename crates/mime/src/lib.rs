@@ -37,6 +37,8 @@ pub use quote::{History, html_history, text_history};
 pub use rich::{escape_html, markdown_to_html, markdown_to_text};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html, written_text};
 pub use saved::SavedMessage;
-pub use unpainted::{image_content_ids, image_texts, with_image_sources};
+pub use unpainted::{
+    image_content_ids, image_texts, with_image_sources, with_remote_sources, without_window_heights,
+};
 pub use unsubscribe::Unsubscribe;
 pub use written::{MAX_AGENT_HTML_BYTES, TAGS as AGENT_HTML_TAGS, sanitize_agent_html};

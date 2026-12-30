@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".LightActivity" android:exported="true" />
+        <activity android:name=".DarkActivity" android:exported="true" />
+        <activity android:name=".LargeTextActivity" android:exported="true" />
+    </application>
+</manifest>
