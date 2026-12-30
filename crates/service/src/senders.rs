@@ -304,7 +304,9 @@ async fn verify(
         let found = judge(fields, Some(sender), known, body, |signature| {
             good.contains(signature)
         });
-        let settled = stands(&found, known, signatures);
+        let mut open = signatures.to_vec();
+        open.retain(|signature| !good.contains(signature));
+        let settled = stands(&found, known, &open);
         if settled && found.domain.is_some() {
             return Ok(found);
         }

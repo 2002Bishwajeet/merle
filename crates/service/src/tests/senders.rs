@@ -758,6 +758,58 @@ async fn the_signature_a_sender_is_known_by_goes_over_another_of_theirs() {
 }
 
 #[tokio::test]
+async fn a_signature_that_covers_too_little_settles_nothing_another_could() {
+    use AuthStatus::{Pass, Unchecked, Unverified};
+    const OWN: &str = "one._domainkey.example.net";
+    const OTHER: &str = "one._domainkey.mail.example.net";
+    let (own, other) = (domain_key(), domain_key());
+    let by_own = own.sign("example.net", &COVERED, true, &from_bob());
+    let by_other = other.sign("mail.example.net", &COVERED, true, &from_bob());
+    // It leaves out the Content-Type.
+    let too_little = own.sign("example.net", &COVERED[..5], true, &from_bob());
+    let both = format!("{}{by_other}", signature_of(&too_little));
+    let says = format!(
+        "Authentication-Results: mx.example.org; dkim=pass header.d=example.net; \
+         dkim=temperror header.d=mail.example.net\r\n{}{both}",
+        came_in(now())
+    );
+    // The message, the mail Bob is known by, and what comes of it without the other key and with it.
+    let table = [
+        (&both, &[][..], [Unchecked, Pass]),
+        (&both, &[&by_own, &by_other], [Unchecked, Pass]),
+        // That other domain isn't one Bob is known by.
+        (&both, &[&by_own], [Unverified, Unverified]),
+        (&says, &[], [Unchecked, Pass]),
+        (&says, &[&by_own, &by_other], [Unchecked, Pass]),
+        (&says, &[&by_own], [Unverified, Unverified]),
+    ];
+    let answers = MadeUp::with(&[(OWN, &own.record), (OTHER, &other.record)]);
+    let silent = MadeUp::with(&[(OWN, &own.record), (OTHER, NOBODY)]);
+    for (at, (raw, before, expected)) in table.into_iter().enumerate() {
+        let mut checked = Checked::trusting(&["mx.example.org"], true);
+        for signed in before {
+            assert_eq!(checked.opened(&answers, signed).await, Pass);
+        }
+        if !before.is_empty() {
+            let known = KnownBy::Added;
+            checked.store.know_sender(BOB, known, SystemTime::now()).unwrap();
+        }
+        // The key of the other domain was looked up too long ago.
+        let long_ago = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
+        checked
+            .store
+            .keep_txt_record(OTHER, &other.record, long_ago)
+            .unwrap();
+        let message = checked.fetched(raw);
+        let mut found = Vec::new();
+        for dns in [&silent, &answers] {
+            found.push(checked.check(dns, message, true).await);
+        }
+        assert_eq!(found, expected, "{at}");
+    }
+}
+
+#[tokio::test]
 async fn a_known_sender_is_never_expected_to_be_signed_for_by_another_domain() {
     use AuthStatus::{Forged, Unverified};
     let (key, other) = (domain_key(), domain_key());

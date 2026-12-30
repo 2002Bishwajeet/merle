@@ -532,13 +532,16 @@ pub fn judge(
     }
 }
 
-/// Whether `found` stands whatever comes of the signatures in `open`, any of which may be good: one by a domain in
-/// `known` would count over one by another domain, which counts against a sender the user knows as none at all does.
+/// Whether `found` stands whatever comes of the signatures in `open`, any of which may be good: one that covers all
+/// it must would count over one that doesn't, and one by a domain in `known` over one by another domain, which counts
+/// against a sender the user knows as none at all does.
 pub fn stands(found: &Authentication, known: &[String], open: &[Signature]) -> bool {
     let is_known = |domain: &String| known.contains(domain);
     let expected = open.iter().any(|signature| is_known(&signature.domain));
-    let by = found.domain.as_ref();
-    open.is_empty() || by.is_some_and(is_known) || !expected && (by.is_some() || !known.is_empty())
+    let passes = found.status == AuthStatus::Pass;
+    open.is_empty()
+        || !expected && (passes || !known.is_empty())
+        || passes && found.domain.as_ref().is_some_and(is_known)
 }
 
 const RESULTS: &str = "Authentication-Results";
