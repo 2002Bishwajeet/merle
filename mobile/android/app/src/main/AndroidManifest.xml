@@ -4,6 +4,7 @@
 
     <!-- No backup: the store's key stays on this phone, so a copy of the store couldn't be opened elsewhere. -->
     <application
+        android:name=".MerleApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/no_backup"
         android:icon="@mipmap/ic_launcher"

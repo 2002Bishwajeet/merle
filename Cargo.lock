@@ -6720,6 +6720,7 @@ dependencies = [
  "mail-mime",
  "parley",
  "peniko",
+ "thiserror 2.0.24",
  "ureq",
 ]
 
@@ -7075,11 +7076,20 @@ dependencies = [
 name = "mobile-core"
 version = "0.2.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "engine",
+ "fixture",
+ "imap",
+ "mail-mime",
+ "mail-pgp",
+ "mail-service",
+ "mail-smtp",
  "mail-store",
  "mobile-core",
+ "rustls",
  "tempfile",
  "thiserror 2.0.24",
+ "tokio",
  "uniffi",
  "zeroize",
 ]

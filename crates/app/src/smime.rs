@@ -3,151 +3,11 @@
 //! certificates Settings shows. `mail_service` protects outgoing mail. Private keys never leave
 //! the encrypted store (ADR-0003).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use engine::Address;
-pub use mail_service::smime::{identities, outgoing, own};
-use mail_service::smime::{identity_for, recipient_certificate};
-use mail_smime::{Certificate, Distrust, Error, Identity, Opened, SignatureStatus};
+pub use mail_service::smime::{identities, keep, key_status, outgoing, own, read};
+use mail_smime::{Certificate, Error, Identity};
 use mail_store::Store;
 
-use crate::components::{Signature, Trust};
-use crate::openpgp::{KeyStatus, Readable};
 use crate::reasons::said;
-
-/// Reads the S/MIME message `raw` from `from`: decrypts it with the user's certificates and
-/// checks its signature against `roots`. A good signature by the sender keeps the certificate
-/// the message offers to encrypt to them with, while it is valid. Mail that can't be decrypted
-/// is shown as it came, saying why. Call it off the UI thread.
-pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Certificate]) -> Readable {
-    let own = own(store);
-    match mail_smime::open(&raw, &own, roots, SystemTime::now()) {
-        Ok(opened) => {
-            if let Some(from) = from {
-                collect(&opened, from, &own, store);
-            }
-            Readable {
-                trust: trust(&opened, from),
-                raw: opened.entity.unwrap_or(raw),
-                message: opened.message,
-            }
-        }
-        Err(error) => Readable {
-            message: mail_mime::parse(&raw),
-            raw,
-            trust: Trust {
-                encrypted: true,
-                undecryptable: Some(undecryptable(&error).into()),
-                ..Trust::default()
-            },
-        },
-    }
-}
-
-fn undecryptable(error: &Error) -> &'static str {
-    match error {
-        Error::NoDecryptionKey => "none of your certificates opens it",
-        Error::Unsupported(_) => "it uses encryption Merle can't read",
-        _ => "it is damaged",
-    }
-}
-
-fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store) {
-    let Some(check) = &opened.signature else {
-        return;
-    };
-    let by_sender = check.status == SignatureStatus::Valid
-        && check
-            .signer
-            .as_ref()
-            .is_some_and(|signer| signer.has_email(&from.email));
-    let Some(cert) = check.encrypt_to.as_ref().filter(|cert| {
-        by_sender
-            && cert.valid_at(SystemTime::now())
-            && cert.has_email(&from.email)
-            && cert.encrypts()
-            && !own.iter().any(|identity| identity.certificate() == *cert)
-    }) else {
-        return;
-    };
-    if let Err(error) = keep(store, &from.email, cert) {
-        log::warn!("a sender's certificate wasn't kept: {error}");
-    }
-}
-
-/// Keeps `cert` for a correspondent's `email`, unless the one kept for them is as new. A failure is told
-/// in English, for the log.
-pub fn keep(store: &mut Store, email: &str, cert: &Certificate) -> Result<(), String> {
-    let der = cert.to_der().map_err(|error| error.to_string())?;
-    let not_before = cert
-        .not_before()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
-    store
-        .save_smime_certificate(email, &der, not_before)
-        .map_err(|error| error.to_string())
-}
-
-/// The trust line of `opened` from `from`.
-fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
-    let sender = from.map_or_default(|from| from.email.as_str());
-    let signature = match &opened.signature {
-        None => Signature::None,
-        Some(check) => match (check.status, &check.signer) {
-            (SignatureStatus::Invalid, _) => Signature::Bad,
-            (_, None) => Signature::UnknownKey(sender.into()),
-            (_, Some(cert)) if !cert.has_email(sender) => Signature::OtherSigner(
-                cert.emails()
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| cert.name())
-                    .into(),
-            ),
-            (SignatureStatus::Uncheckable, Some(_)) => {
-                Signature::Unverified(sender.into(), "the signature can't be checked".into())
-            }
-            (SignatureStatus::Valid, Some(_)) => Signature::Verified(sender.into()),
-            (SignatureStatus::Unverified(distrust), Some(_)) => {
-                Signature::Unverified(sender.into(), distrusted(distrust).into())
-            }
-        },
-    };
-    Trust {
-        encrypted: opened.encrypted,
-        signature,
-        subject_signed: opened.subject_signed,
-        protected_part: opened.message.protected_part,
-        ..Trust::default()
-    }
-}
-
-fn distrusted(distrust: Distrust) -> &'static str {
-    match distrust {
-        Distrust::Expired => "the certificate has expired",
-        Distrust::SelfSigned => "the certificate is self-signed",
-        Distrust::Untrusted => "no trusted authority issued the certificate",
-        Distrust::Revoked => "the certificate was revoked",
-    }
-}
-
-/// What compose can do for a draft from `from` to `recipients` with S/MIME: `None` when the
-/// sender has no certificate of their own to sign with that is valid now.
-pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<KeyStatus> {
-    let own = own(store);
-    identity_for(&own, from, Certificate::signs)?;
-    let missing = recipients
-        .iter()
-        .filter(|address| recipient_certificate(store, &own, &address.email).is_none())
-        .map(|address| address.email.clone())
-        .collect();
-    Some(KeyStatus {
-        own: true,
-        encrypts: identity_for(&own, from, Certificate::encrypts).is_some(),
-        missing,
-        smime: true,
-        ..KeyStatus::default()
-    })
-}
 
 /// Imports each certificate in a PKCS#12 file that has its private key, kept in the store
 /// without the file's password, and says whose they are.
@@ -192,14 +52,16 @@ pub fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String>
 
 #[cfg(test)]
 mod tests {
-    use engine::LocalDraft;
+    use engine::{Address, LocalDraft};
     use mail_mime::Draft;
-    use mail_smime::SignatureCheck;
+    use mail_service::smime::{identity_for, recipient_certificate};
+    use mail_service::trust::{Signature, Trust, Undecryptable};
     use mail_smime::testing::{Ca, opaque_signed, pkcs12, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::openpgp::KeyStatus;
 
     const ANN: &str = "ann@example.org";
     const BOB: &str = "bob@example.org";
@@ -334,53 +196,6 @@ mod tests {
         assert_eq!(read.trust.signature, Signature::OtherSigner(ANN.into()));
     }
 
-    fn signed(status: SignatureStatus, signer: Option<Certificate>) -> Opened {
-        Opened {
-            message: mail_mime::parse(b"Subject: Plans\r\n\r\nMeet at noon.\r\n"),
-            encrypted: false,
-            signature: Some(SignatureCheck {
-                status,
-                encrypt_to: signer.clone(),
-                signer,
-            }),
-            subject_signed: false,
-            entity: None,
-        }
-    }
-
-    #[test]
-    fn a_certificate_that_has_expired_since_it_signed_is_not_kept() {
-        let ca = Ca::new("Test CA");
-        let (_dir, mut store) = store();
-        let expired = ca.issue_expired(ANN).certificate().clone();
-        collect(
-            &signed(SignatureStatus::Valid, Some(expired)),
-            &address(ANN),
-            &[],
-            &mut store,
-        );
-        assert_eq!(certificates(&store).unwrap(), Vec::new());
-    }
-
-    #[test]
-    fn an_uncheckable_signature_by_a_certificate_for_another_address_names_its_signer() {
-        let eve = self_signed("eve@example.org");
-        let opened = signed(SignatureStatus::Uncheckable, Some(eve.certificate().clone()));
-        assert_eq!(
-            trust(&opened, Some(&address(ANN))).signature,
-            Signature::OtherSigner("eve@example.org".into())
-        );
-    }
-
-    #[test]
-    fn a_signature_without_its_certificate_does_not_name_the_sender_as_signer() {
-        let opened = signed(SignatureStatus::Uncheckable, None);
-        assert_eq!(
-            trust(&opened, Some(&address(ANN))).signature,
-            Signature::UnknownKey(ANN.into())
-        );
-    }
-
     #[test]
     fn the_certificate_valid_now_signs_whichever_comes_first() {
         let ca = Ca::new("Test CA");
@@ -459,10 +274,7 @@ mod tests {
         let raw = send(&ann_store, ANN, ANN, true, false).unwrap();
         let (_dir, mut bob_store) = with_identity(&ca.issue(BOB));
         let read = read(raw, Some(&address(ANN)), &mut bob_store, &[]);
-        assert_eq!(
-            read.trust.undecryptable.as_deref(),
-            Some("none of your certificates opens it")
-        );
+        assert_eq!(read.trust.undecryptable, Some(Undecryptable::NoCertificate));
     }
 
     #[test]

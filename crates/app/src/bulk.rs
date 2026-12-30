@@ -1,6 +1,7 @@
 //! What acting on several threads at once, and on folders, decide before they queue anything.
 
 use engine::{AccountId, Messages, StoreMode};
+use gpui_kit::SharedString;
 
 /// One batch of `messages` per mailbox, so a selection of many threads is one action each.
 pub(crate) fn grouped(
@@ -47,17 +48,17 @@ pub(crate) fn name_problem<'a>(
     parent: &str,
     delimiter: Option<char>,
     others: impl IntoIterator<Item = &'a str>,
-) -> Option<&'static str> {
+) -> Option<SharedString> {
     let name = name.trim();
     if name.is_empty() {
-        return Some("Give the folder a name.");
+        return Some(text!("folder.no_name"));
     }
     if delimiter.is_some_and(|delimiter| name.contains(delimiter)) {
-        return Some("A folder name can't hold that separator.");
+        return Some(text!("folder.separator"));
     }
     let full = format!("{parent}{name}");
     let taken = others.into_iter().any(|other| other.eq_ignore_ascii_case(&full));
-    taken.then_some("A folder with that name exists.")
+    taken.then(|| text!("folder.exists"))
 }
 
 /// `old` with its last name, after the last `delimiter`, replaced by `name`.
@@ -118,15 +119,15 @@ mod tests {
         let siblings = ["INBOX", "Receipts"];
         assert_eq!(
             name_problem("  ", "", Some('/'), siblings),
-            Some("Give the folder a name.")
+            Some("Give the folder a name.".into())
         );
         assert_eq!(
             name_problem("a/b", "", Some('/'), siblings),
-            Some("A folder name can't hold that separator.")
+            Some("A folder name can't hold that separator.".into())
         );
         assert_eq!(
             name_problem("receipts", "", Some('/'), siblings),
-            Some("A folder with that name exists.")
+            Some("A folder with that name exists.".into())
         );
         assert_eq!(name_problem(" Taxes ", "", Some('/'), siblings), None);
     }
@@ -136,7 +137,7 @@ mod tests {
         let others = ["Bills", "Work/Bills"];
         assert_eq!(
             name_problem("Bills", "Work/", Some('/'), others),
-            Some("A folder with that name exists.")
+            Some("A folder with that name exists.".into())
         );
         assert_eq!(name_problem("Taxes", "Work/", Some('/'), others), None);
         assert_eq!(name_problem("Bills", "Home/", Some('/'), others), None);

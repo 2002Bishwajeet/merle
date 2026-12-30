@@ -53,7 +53,7 @@ impl RenderOnce for BodyNotice {
                 notice.child(
                     Button::new("download-anyway")
                         .small()
-                        .label("Download anyway")
+                        .label(text!("reader.download_anyway"))
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             })

@@ -17,6 +17,7 @@ use crate::components::{
 use crate::mail::homebase::HomebaseAccount;
 use crate::mail::{AccountError, AccountField, NotKept};
 use crate::reasons::said;
+use crate::texts::paragraph;
 use crate::theme::{StyledText as _, TextRole};
 
 /// How the mailbox is protected and what became of its keys, a sentence each.
@@ -29,13 +30,11 @@ pub(crate) fn summary(added: &HomebaseAccount, cx: &App) -> impl IntoElement {
         0 => text!("homebase.added_no_keys"),
         keys => plural!("homebase.added_keys", keys),
     };
-    let mut said = format!("{mailbox} {keys}");
+    let mut sentences = vec![mailbox, keys];
     if added.unreadable > 0 {
-        said = format!(
-            "{said} {}",
-            plural!("homebase.added_unreadable", added.unreadable)
-        );
+        sentences.push(plural!("homebase.added_unreadable", added.unreadable));
     }
+    let said = paragraph(&sentences);
     div()
         .id("homebase-added")
         .test_support()

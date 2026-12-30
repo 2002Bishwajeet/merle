@@ -17,6 +17,7 @@ use rustls::ClientConfig;
 use crate::autoconfig::Offline;
 use crate::google::Google;
 use crate::gravatar::Gravatar;
+use crate::reasons::said;
 
 pub use mail_store::{HOME_VARIABLE, Passwords};
 
@@ -47,11 +48,11 @@ impl Profile {
     /// certificates.
     pub fn user() -> Result<Profile, String> {
         let (OpenedProfile { database, key, .. }, passwords) =
-            open_profile(profile_directory(), Backend::Keyring, true).map_err(|error| error.to_string())?;
+            open_profile(profile_directory(), Backend::Keyring, true).map_err(said)?;
         Ok(Profile {
             database,
             key,
-            passwords: passwords.map_err(|error| error.to_string())?,
+            passwords: passwords.map_err(said)?,
             tls: imap::web_tls(),
             smtp: Smtp::new,
             oauth: Arc::new(Provider::client),

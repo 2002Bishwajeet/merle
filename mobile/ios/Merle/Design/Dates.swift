@@ -1,0 +1,46 @@
+import Foundation
+
+extension Date {
+    /// "Today", "Yesterday", "Tuesday 8 December", and with the year outside this one.
+    var dayHeading: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(self) { return String(localized: "Today") }
+        if calendar.isDateInYesterday(self) { return String(localized: "Yesterday") }
+        let day = FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        return formatted(isThisYear ? day : day.year())
+    }
+
+    /// "Today, 08:49", "Yesterday, 17:20", "19 Dec, 10:02".
+    var inReader: String {
+        let time = formatted(date: .omitted, time: .shortened)
+        return "\(shortDay), \(time)"
+    }
+
+    /// "today at 08:49", "19 December 2026 at 10:02".
+    var inSentence: String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .long
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        formatter.formattingContext = .middleOfSentence
+        return formatter.string(from: self)
+    }
+
+    /// "Today", "Yesterday", "19 Dec".
+    var shortDay: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(self) || calendar.isDateInYesterday(self) { return dayHeading }
+        let day = FormatStyle.dateTime.day().month(.abbreviated)
+        return formatted(isThisYear ? day : day.year())
+    }
+
+    /// "3 December".
+    var longDay: String {
+        let day = FormatStyle.dateTime.day().month(.wide)
+        return formatted(isThisYear ? day : day.year())
+    }
+
+    private var isThisYear: Bool { Calendar.current.isDate(self, equalTo: .now, toGranularity: .year) }
+}
+
+private typealias FormatStyle = Date.FormatStyle

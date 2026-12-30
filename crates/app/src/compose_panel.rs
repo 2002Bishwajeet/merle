@@ -17,8 +17,8 @@ use gpui_kit::{
 use crate::components::{Hint, Hinted as _};
 use crate::compose::{self, Close, Compose};
 use crate::inbox::Inbox;
-use crate::inbox_tabs::{fit, label_width, more_width};
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::inbox_tabs::{fit, more_width};
+use crate::theme::{self, StyledText as _, TextRole, label_width};
 
 /// A new message in the panel's strip.
 #[derive(Debug, Clone)]
@@ -240,9 +240,9 @@ pub(crate) fn strip(
         }
     };
     let (icon, resize) = if large {
-        (IconName::Minimize2, SharedString::new_static("Back to the panel"))
+        (IconName::Minimize2, text!("compose.back_to_panel"))
     } else {
-        (IconName::Maximize2, SharedString::new_static("Large"))
+        (IconName::Maximize2, text!("compose.large"))
     };
     let minimise = text!("compose.minimise");
     let several = message.tabs().len() > 1;
@@ -291,12 +291,12 @@ pub(crate) fn strip(
 }
 
 fn close_button(size: gpui_kit::Rems, cx: &mut Context<Compose>) -> Button {
-    let close = "Close and keep the draft";
+    let close = text!("compose.close");
     Button::new("compose-close")
         .ghost()
         .size(size)
         .icon(Icon::new(IconName::Close))
-        .accessibility_label(close)
+        .accessibility_label(close.clone())
         .hint(Hint::new(close), cx)
         .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx)))
 }
