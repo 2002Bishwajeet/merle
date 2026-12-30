@@ -101,14 +101,14 @@ pub(crate) fn over<E: ParentElement>(
 pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) -> impl IntoElement {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
-    let button = |id: &'static str, icon: IconName, label: &'static str| {
+    let button = |id: &'static str, icon: IconName, label: SharedString| {
         Button::new(id)
             .ghost()
             .size(theme::control_height())
             .icon(Icon::new(icon))
             .accessibility_label(label)
     };
-    let by_escape = |text: &'static str, escape: bool| {
+    let by_escape = |text: SharedString, escape: bool| {
         let hint = Hint::new(text);
         if escape {
             hint.key(&Close, compose::KEY_CONTEXT)
@@ -117,11 +117,11 @@ pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) 
         }
     };
     let (icon, resize) = if large {
-        (IconName::Minimize2, "Back to the panel")
+        (IconName::Minimize2, text!("compose.back_to_panel"))
     } else {
-        (IconName::Maximize2, "Large")
+        (IconName::Maximize2, text!("compose.large"))
     };
-    let close = "Close and keep the draft";
+    let close = text!("compose.close");
     h_flex()
         .id("compose-strip")
         .test_support()
@@ -144,12 +144,12 @@ pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) 
                 .child(name),
         )
         .child(
-            button("compose-large", icon, resize)
+            button("compose-large", icon, resize.clone())
                 .hint(by_escape(resize, large), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_large(window, cx))),
         )
         .child(
-            button("compose-close", IconName::Close, close)
+            button("compose-close", IconName::Close, close.clone())
                 .hint(by_escape(close, !large), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx))),
         )

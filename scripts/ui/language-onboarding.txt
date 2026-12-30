@@ -1,0 +1,66 @@
+# The first launch in the made-up test language at 900x700 (#831): the welcome, the address, signing in with
+# Google, a server that is only guessed, one found, its servers as fields and those of POP3, and signing in. The
+# steps after that need a server: fixture/first-launch/language.txt has them. As in language-narrow.txt, no text
+# of our own may show in English, and none may be cut off.
+resize 900x700
+appearance light
+language en-XA
+wait-idle
+expect welcome
+wait 600
+expect-translated
+screenshot language-onboarding-01-welcome-light.png
+key enter
+wait-idle
+expect setup-address
+wait 600
+expect-translated
+screenshot language-onboarding-02-address-light.png
+type ada@gmail.com
+key enter
+wait-idle
+expect setup-sign-in
+wait 600
+expect-translated
+screenshot language-onboarding-03-google-light.png
+click onboarding-back
+key ctrl-a
+type grace@example.net
+key enter
+wait-idle
+wait 600
+click add-account
+wait 100
+expect setup-error-trust
+expect-translated
+screenshot language-onboarding-04-untrusted-light.png
+click onboarding-back
+key ctrl-a
+type ada@example.com
+key enter
+wait-idle
+expect setup-found
+wait 600
+expect-translated
+screenshot language-onboarding-05-found-light.png
+click setup-edit-servers
+wait 600
+expect setup-host
+expect-translated
+screenshot language-onboarding-06-servers-light.png
+click setup-protocol-pop3
+wait 300
+expect-translated
+screenshot language-onboarding-07-pop3-light.png
+click setup-protocol-imap
+wait 300
+# A server that never answers (TEST-NET-1) keeps it signing in.
+click setup-host
+key ctrl-a
+type 192.0.2.1
+click setup-password
+type app password
+click add-account
+wait 600
+expect-translated
+screenshot language-onboarding-08-signing-in-light.png

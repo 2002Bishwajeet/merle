@@ -237,6 +237,11 @@ impl Editor {
         editor
     }
 
+    pub fn set_placeholder(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
+        self.placeholder = placeholder;
+        cx.notify();
+    }
+
     pub fn document(&self) -> &Document {
         &self.document
     }
@@ -1004,7 +1009,7 @@ impl Render for Editor {
             .key_context("Input")
             .track_focus(&self.focus_handle)
             .role(Role::MultilineTextInput)
-            .aria_label("Message")
+            .aria_label(text!("compose.text"))
             .aria_placeholder(self.placeholder.clone())
             .aria_value(self.value())
             .when_some(runs, |text, runs| {

@@ -5,14 +5,12 @@ use engine::{Address, InlineImage, LocalDraft};
 use mail_mime::{Draft, NewAttachment, document_to_html};
 use mail_store::{SendDigest, Store};
 
-use crate::outbox::build_draft;
+use crate::outbox::{NotSent, build_draft};
 
 /// `draft`, which `store` keeps, as it goes out.
-pub fn built(store: &Store, draft: &LocalDraft) -> Result<Draft, String> {
-    let identities = store
-        .identities(draft.account)
-        .map_err(|error| error.to_string())?;
-    build_draft(&identities, draft, Some(store)).map_err(|error| error.to_string())
+pub fn built(store: &Store, draft: &LocalDraft) -> Result<Draft, NotSent> {
+    let identities = store.identities(draft.account)?;
+    Ok(build_draft(&identities, draft, Some(store))?)
 }
 
 /// A digest of everything that is sent of `built`, made from `draft`: from which account, to whom, and each part of

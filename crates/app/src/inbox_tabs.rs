@@ -22,7 +22,7 @@ use crate::format;
 use crate::inbox::{Inbox, Listing, Place};
 use crate::reasons::said;
 use crate::settings::category_name;
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::theme::{self, StyledText as _, TextRole, label_width};
 use crate::thread_list::Dragged;
 
 /// How long a row is held over "n more" before its tabs open.
@@ -86,15 +86,6 @@ impl TabLabel {
             cut: whole > widest,
         }
     }
-}
-
-fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixels {
-    let mut style = window.text_style();
-    style.font_weight = weight;
-    let run = style.to_run(text.len());
-    let size = TextRole::Label.size().to_pixels(window.rem_size());
-    let line = window.text_system().layout_line(text, size, &[run], None);
-    line.width.ceil()
 }
 
 /// The width of "n more" for some of `tabs` tabs.
@@ -190,7 +181,7 @@ impl Inbox {
             mail.change_settings(|settings| settings.categories.turn_on(category, false), cx)
         });
         if let Err(error) = hidden {
-            window.push_notification(format!("That didn't work: {}", said(error)), cx);
+            window.push_notification(text!("error.did_not_work", error = said(error)), cx);
         } else if self.category == category {
             self.show_category(Category::Primary, window, cx);
         } else {

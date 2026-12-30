@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::{Hint, Hinted as _};
 use crate::settings;
+use crate::texts::in_english;
 use crate::theme::{self, StyledText as _, TextRole};
 
 struct UndoToast;
@@ -44,15 +45,16 @@ pub fn undo_toast(
     status_toast(window, message, cx)
         .action(move |_, _, cx| {
             let on_undo = on_undo.clone();
+            let undo = text!("action.undo");
             Button::new("undo")
                 .ghost()
                 .child(
                     div()
                         .text_role(TextRole::Label)
                         .text_color(cx.theme().primary)
-                        .child("Undo"),
+                        .child(undo.clone()),
                 )
-                .accessibility_label("Undo")
+                .accessibility_label(undo)
                 .when(settings::show_keys(cx), |button| {
                     button.child(Kbd::label(UNDO_HINT))
                 })
@@ -68,13 +70,19 @@ pub fn undo_toast(
 /// A toast with no Undo, in the undo toast's place: it replaces the undo toast, so one action
 /// never shows two. The whole stack of toasts moves beside the sidebar, not the toast inside it: a
 /// click on the stack's empty part takes the focus, and the row under it then does nothing.
+/// Its one line has room for the English texts; in another language it takes a second one for more.
 pub fn status_toast(window: &Window, message: impl Into<SharedString>, cx: &mut App) -> Notification {
     let message = message.into();
     Theme::global_mut(cx).notification.margins.left = theme::toast_left(window);
     Notification::new()
         .id::<UndoToast>()
         .placement(Anchor::BottomLeft)
-        .h(theme::toast_height())
+        .map(|toast| match in_english() {
+            true => toast.h(theme::toast_height()),
+            false => toast
+                .min_h(theme::toast_height())
+                .py(cx.theme().spacing_tokens().xs),
+        })
         .content(move |_, _, _| sentence(&message).into_any_element())
         .autohide(true)
 }
@@ -89,24 +97,27 @@ pub fn with_offer(
 ) -> Notification {
     let (message, on_accept) = (message.into(), Rc::new(on_accept));
     let (offer, hint) = (offer.into(), hint.into());
-    toast.h_auto().content(move |_, _, cx| {
-        let on_accept = on_accept.clone();
-        v_flex()
-            .gap(cx.theme().spacing_tokens().sm)
-            .child(sentence(&message))
-            .child(
-                h_flex().child(
-                    Button::new("toast-offer")
-                        .outline()
-                        .small()
-                        .max_w_full()
-                        .label(offer.clone())
-                        .hint(Hint::new(hint.clone()), cx)
-                        .on_click(move |_, window, cx| on_accept(window, cx)),
-                ),
-            )
-            .into_any_element()
-    })
+    toast
+        .h_auto()
+        .py(theme::toast_padding())
+        .content(move |_, _, cx| {
+            let on_accept = on_accept.clone();
+            v_flex()
+                .gap(cx.theme().spacing_tokens().sm)
+                .child(sentence(&message))
+                .child(
+                    h_flex().child(
+                        Button::new("toast-offer")
+                            .outline()
+                            .small()
+                            .max_w_full()
+                            .label(offer.clone())
+                            .hint(Hint::new(hint.clone()), cx)
+                            .on_click(move |_, window, cx| on_accept(window, cx)),
+                    ),
+                )
+                .into_any_element()
+        })
 }
 
 /// A toast's message that changes while the toast is up, as a countdown does.
@@ -140,11 +151,59 @@ fn sentence(message: &SharedString) -> impl IntoElement + use<> {
         .test_support()
         .aria_label(message.clone())
         .text_role(TextRole::List)
-        .truncate()
+        .map(|line| match in_english() {
+            true => line.truncate(),
+            false => line.line_clamp(2),
+        })
         .child(message.clone())
 }
 
 /// Closes the undo toast, once what it offers to undo was undone or can no longer be.
 pub fn dismiss_undo_toast(window: &mut Window, cx: &mut App) {
     window.remove_notification::<UndoToast>(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Empty, Pixels, TestAppContext, WindowOptions};
+
+    use super::*;
+    use crate::texts::tests::in_the_test_language;
+
+    /// How high the text of a toast that says `message` is.
+    async fn height(message: &str, cx: &mut TestAppContext) -> Pixels {
+        let opening =
+            cx.update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty)));
+        let (window, _) = opening.await.unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.push_notification(undo_toast(window, message.to_owned(), |_, _| {}, cx), cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("toast-message").bounds().size.height
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn a_toast_with_no_room_in_its_line_takes_a_second_one_but_in_english(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let long = "Scheduled for the day after tomorrow at eight in the morning";
+        let line = height("Sent", cx).await;
+        assert_eq!(height(long, cx).await, line, "English");
+        in_the_test_language();
+        assert_eq!(
+            (height("Sent", cx).await, height(long, cx).await),
+            (line, line * 2.)
+        );
+    }
 }

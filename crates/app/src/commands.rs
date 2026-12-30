@@ -19,29 +19,16 @@ pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// gpui-kit's inputs set the "Input" key context.
 const TYPING_FREE: &str = "Inbox && !Input && !Compose && !Settings && !AccountPage && !TabEditor";
 
-/// Each format of a message's text: its key, toolbar button, label and icon.
-pub(crate) const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
-    (Format::Bold, keys::BOLD, "compose-bold", "Bold", IconName::Bold),
-    (
-        Format::Italic,
-        keys::ITALIC,
-        "compose-italic",
-        "Italic",
-        IconName::Italic,
-    ),
-    (Format::Link, keys::LINK, "compose-link", "Link", IconName::Link),
-    (
-        Format::Bullets,
-        keys::BULLETS,
-        "compose-bullets",
-        "Bulleted list",
-        IconName::List,
-    ),
+/// Each format of a message's text: its key, toolbar button and icon.
+pub(crate) const FORMATS: [(Format, &str, &str, IconName); 5] = [
+    (Format::Bold, keys::BOLD, "compose-bold", IconName::Bold),
+    (Format::Italic, keys::ITALIC, "compose-italic", IconName::Italic),
+    (Format::Link, keys::LINK, "compose-link", IconName::Link),
+    (Format::Bullets, keys::BULLETS, "compose-bullets", IconName::List),
     (
         Format::Numbers,
         keys::NUMBERS,
         "compose-numbers",
-        "Numbered list",
         IconName::ListOrdered,
     ),
 ];
@@ -76,8 +63,8 @@ pub(crate) struct Command {
 }
 
 impl Command {
-    fn named(mut self, when: When, name: impl Into<SharedString>) -> Self {
-        self.names.push((when, name.into()));
+    fn named(mut self, when: When, name: SharedString) -> Self {
+        self.names.push((when, name));
         self
     }
 }
@@ -99,67 +86,66 @@ pub(crate) fn commands() -> Vec<Command> {
     use When::{Always, Invitation, Mail, Meeting, Notifying, OwnFolder, Paused, SettingsClosed, Trash};
 
     let mut commands = vec![
-        command(inbox::Archive, &[("e", TYPING_FREE)]).named(Mail, "Archive"),
-        command(inbox::Delete, &[("#", TYPING_FREE)]).named(Mail, "Delete"),
-        command(inbox::Junk, &[("!", TYPING_FREE)]).named(Mail, "Mark as junk"),
-        command(inbox::NotJunk, &[("shift-j", TYPING_FREE)]).named(Mail, "Mark as not junk"),
-        command(inbox::MoveTo, &[("v", TYPING_FREE)]).named(Mail, "Move to a mailbox"),
-        command(inbox::ToggleCheck, &[("x", TYPING_FREE)]).named(Mail, "Select or unselect"),
-        command(inbox::SelectAll, &[(keys::SELECT_ALL, LIST)]).named(Mail, "Select all"),
-        command(inbox::MarkAllRead, &[]).named(Mail, "Mark all as read"),
-        command(inbox::NewFolder, &[]).named(Mail, "New folder"),
-        command(inbox::ToggleFlag, &[("s", TYPING_FREE)]).named(Mail, "Flag or unflag"),
-        command(inbox::ToggleRead, &[("u", TYPING_FREE)]).named(Mail, "Mark as read or unread"),
-        command(inbox::Snooze, &[("b", TYPING_FREE)]).named(Mail, "Snooze"),
-        command(inbox::Unsnooze, &[("shift-b", TYPING_FREE)]).named(Mail, "Unsnooze"),
-        command(inbox::ShowSnoozed, &[]).named(Mail, "Go to Snoozed"),
-        command(inbox::ShowScheduled, &[]).named(Mail, "Go to Scheduled"),
+        command(inbox::Archive, &[("e", TYPING_FREE)]).named(Mail, text!("action.archive")),
+        command(inbox::Delete, &[("#", TYPING_FREE)]).named(Mail, text!("action.delete")),
+        command(inbox::Junk, &[("!", TYPING_FREE)]).named(Mail, text!("palette.junk")),
+        command(inbox::NotJunk, &[("shift-j", TYPING_FREE)]).named(Mail, text!("action.mark_not_junk")),
+        command(inbox::MoveTo, &[("v", TYPING_FREE)]).named(Mail, text!("palette.move")),
+        command(inbox::ToggleCheck, &[("x", TYPING_FREE)]).named(Mail, text!("palette.select")),
+        command(inbox::SelectAll, &[(keys::SELECT_ALL, LIST)]).named(Mail, text!("action.select_all")),
+        command(inbox::MarkAllRead, &[]).named(Mail, text!("action.mark_all_read")),
+        command(inbox::NewFolder, &[]).named(Mail, text!("folder.new")),
+        command(inbox::ToggleFlag, &[("s", TYPING_FREE)]).named(Mail, text!("palette.flag")),
+        command(inbox::ToggleRead, &[("u", TYPING_FREE)]).named(Mail, text!("palette.read")),
+        command(inbox::Snooze, &[("b", TYPING_FREE)]).named(Mail, text!("action.snooze")),
+        command(inbox::Unsnooze, &[("shift-b", TYPING_FREE)]).named(Mail, text!("action.unsnooze")),
+        command(inbox::ShowSnoozed, &[]).named(Mail, text!("palette.snoozed")),
+        command(inbox::ShowScheduled, &[]).named(Mail, text!("palette.scheduled")),
         command(
             inbox::SearchOnServer,
             &[(keys::SERVER_SEARCH, WINDOW_KEY_CONTEXT)],
         )
-        .named(Mail, "Search on server"),
-        command(inbox::NewMessage, &[("c", TYPING_FREE)]).named(Mail, "New message"),
-        command(inbox::Reply, &[("r", TYPING_FREE)]).named(Mail, "Reply"),
-        command(inbox::ReplyAll, &[("a", TYPING_FREE)]).named(Mail, "Reply all"),
-        command(inbox::Forward, &[("f", TYPING_FREE)]).named(Mail, "Forward"),
-        command(inbox::EditDraft, &[("shift-e", TYPING_FREE)]).named(Mail, "Edit draft"),
-        command(inbox::PrintMessage, &[(keys::PRINT, TYPING_FREE)]).named(Mail, "Print…"),
-        command(inbox::PrintConversation, &[]).named(Mail, "Print conversation…"),
-        command(inbox::SavePdf, &[]).named(Mail, "Save as PDF…"),
-        command(reader::NextInThread, &[("n", TYPING_FREE)]).named(Mail, "Next message in the thread"),
+        .named(Mail, text!("search.on_server")),
+        command(inbox::NewMessage, &[("c", TYPING_FREE)]).named(Mail, text!("palette.new_message")),
+        command(inbox::Reply, &[("r", TYPING_FREE)]).named(Mail, text!("action.reply")),
+        command(inbox::ReplyAll, &[("a", TYPING_FREE)]).named(Mail, text!("action.reply_all")),
+        command(inbox::Forward, &[("f", TYPING_FREE)]).named(Mail, text!("action.forward")),
+        command(inbox::EditDraft, &[("shift-e", TYPING_FREE)]).named(Mail, text!("action.edit_draft")),
+        command(inbox::PrintMessage, &[(keys::PRINT, TYPING_FREE)]).named(Mail, text!("menu.print")),
+        command(inbox::PrintConversation, &[]).named(Mail, text!("message.print_conversation")),
+        command(inbox::SavePdf, &[]).named(Mail, text!("menu.save_pdf")),
+        command(reader::NextInThread, &[("n", TYPING_FREE)]).named(Mail, text!("palette.next_in_thread")),
         command(reader::PreviousInThread, &[("p", TYPING_FREE)])
-            .named(Mail, "Previous message in the thread"),
-        command(reader::ToggleSimplified, &[("shift-v", TYPING_FREE)]).named(Mail, "Simplified view"),
-        command(reader::ToggleRemoteContent, &[("i", TYPING_FREE)])
-            .named(Mail, "Load or block remote content"),
-        command(reader::AlwaysLoadRemoteContent, &[])
-            .named(Mail, "Always load remote content from this sender"),
+            .named(Mail, text!("palette.previous_in_thread")),
+        command(reader::ToggleSimplified, &[("shift-v", TYPING_FREE)])
+            .named(Mail, text!("palette.simplified")),
+        command(reader::ToggleRemoteContent, &[("i", TYPING_FREE)]).named(Mail, text!("palette.remote")),
+        command(reader::AlwaysLoadRemoteContent, &[]).named(Mail, text!("palette.always_remote")),
         command(reader::LoadAllRemoteContent, &[("shift-l", TYPING_FREE)])
-            .named(Mail, "Load all remote content in this message"),
-        command(reader::ToggleQuoted, &[("q", TYPING_FREE)]).named(Mail, "Show or hide quoted text"),
-        command(reader::FindInMessage, &[(keys::FIND, TYPING_FREE)]).named(Mail, "Find in message"),
-        command(reader::Unsubscribe, &[]).named(Mail, "Unsubscribe"),
-        command(inbox::UndoLast, &[(keys::UNDO, TYPING_FREE)]).named(Mail, "Undo"),
-        command(inbox::RenameFolder, &[]).named(OwnFolder, "Rename this folder"),
-        command(inbox::DeleteFolder, &[]).named(OwnFolder, "Delete this folder"),
-        command(inbox::EmptyTrash, &[]).named(Trash, "Empty Trash"),
-        command(reader::AcceptInvitation, &[]).named(Invitation, "Accept the invitation"),
-        command(reader::MaybeInvitation, &[]).named(Invitation, "Answer the invitation with maybe"),
-        command(reader::DeclineInvitation, &[]).named(Invitation, "Decline the invitation"),
-        command(reader::OpenInCalendar, &[]).named(Meeting, "Open in calendar"),
-        command(inbox::FocusSearch, &[("/", TYPING_FREE)]).named(Always, "Search"),
+            .named(Mail, text!("palette.all_remote")),
+        command(reader::ToggleQuoted, &[("q", TYPING_FREE)]).named(Mail, text!("palette.quoted")),
+        command(reader::FindInMessage, &[(keys::FIND, TYPING_FREE)]).named(Mail, text!("reader.find")),
+        command(reader::Unsubscribe, &[]).named(Mail, text!("action.unsubscribe")),
+        command(inbox::UndoLast, &[(keys::UNDO, TYPING_FREE)]).named(Mail, text!("action.undo")),
+        command(inbox::RenameFolder, &[]).named(OwnFolder, text!("palette.rename_folder")),
+        command(inbox::DeleteFolder, &[]).named(OwnFolder, text!("palette.delete_folder")),
+        command(inbox::EmptyTrash, &[]).named(Trash, text!("action.empty_trash")),
+        command(reader::AcceptInvitation, &[]).named(Invitation, text!("palette.accept_invitation")),
+        command(reader::MaybeInvitation, &[]).named(Invitation, text!("palette.maybe_invitation")),
+        command(reader::DeclineInvitation, &[]).named(Invitation, text!("palette.decline_invitation")),
+        command(reader::OpenInCalendar, &[]).named(Meeting, text!("palette.open_in_calendar")),
+        command(inbox::FocusSearch, &[("/", TYPING_FREE)]).named(Always, text!("palette.search")),
         command(inbox::CheckForMail, &[(keys::CHECK_MAIL, WINDOW_KEY_CONTEXT)])
-            .named(Always, "Check for new mail"),
+            .named(Always, text!("action.check_mail")),
         command(inbox::ToggleDoNotDisturb, &[("shift-d", TYPING_FREE)])
-            .named(Notifying(true), "Turn on do not disturb")
-            .named(Notifying(false), "Turn off do not disturb"),
+            .named(Notifying(true), text!("palette.do_not_disturb_on"))
+            .named(Notifying(false), text!("palette.do_not_disturb_off")),
         command(inbox::ResumeNotifications, &[]).named(Paused(true), pause_label(true)),
         command(inbox::PauseUntilTomorrow, &[]).named(Paused(false), pause_label(false)),
-        command(inbox::AddAccount, &[]).named(Always, "Add an account"),
-        command(inbox::ImportMail, &[]).named(Always, "Import mail from another app"),
+        command(inbox::AddAccount, &[]).named(Always, text!("palette.add_account")),
+        command(inbox::ImportMail, &[]).named(Always, text!("palette.import")),
         command(inbox::OpenSettings, &[(keys::SETTINGS, WINDOW_KEY_CONTEXT)])
-            .named(SettingsClosed, "Settings"),
+            .named(SettingsClosed, text!("palette.settings")),
         command(inbox::OpenPalette, &[(keys::PALETTE, WINDOW_KEY_CONTEXT)]),
         command(inbox::FocusMessageList, &[("escape", WINDOW_KEY_CONTEXT)]),
         command(inbox::FocusNextPane, &[("f6", WINDOW_KEY_CONTEXT)]),

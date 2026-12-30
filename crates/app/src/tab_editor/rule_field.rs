@@ -338,6 +338,9 @@ impl Render for RuleField {
             (false, false) => theme.muted,
         };
         let label = self.kind.label();
+        let label_width = theme::rule_label_width()
+            .to_pixels(window.rem_size())
+            .max(theme::widest_label(Kind::ALL.map(Kind::label), window));
         let ring = theme::accounts::field_ring();
         let field = h_flex()
             .id(id.clone())
@@ -385,7 +388,7 @@ impl Render for RuleField {
             .child(
                 h_flex()
                     .flex_none()
-                    .w(theme::rule_label_width())
+                    .w(label_width)
                     .h(theme::form_control_height())
                     .text_role(TextRole::List)
                     .child(label),

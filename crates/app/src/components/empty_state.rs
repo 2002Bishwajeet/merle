@@ -55,7 +55,7 @@ impl EmptyState {
         retry: impl Into<ElementId>,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(Variant::Error, sentence).action(retry, "Retry", handler)
+        Self::new(Variant::Error, sentence).action(retry, text!("action.retry"), handler)
     }
 
     pub fn action(

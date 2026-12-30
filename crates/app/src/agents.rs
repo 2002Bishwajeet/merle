@@ -19,7 +19,7 @@ use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
 use crate::attachments::preview;
 use crate::format;
 use crate::reader::{Body, OpenMessage};
-use crate::texts::paragraph;
+use crate::texts::{in_a_row, listed, paragraph};
 use crate::update::Install;
 
 /// How many logged calls `Lately` shows.
@@ -188,28 +188,6 @@ pub(crate) fn folder_label(mailbox: &Mailbox) -> String {
     role.map_or_else(|| mailbox.name.clone(), String::from)
 }
 
-/// `items` as the language lists them: "a, b and c".
-pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
-    let Some((last, rest)) = items.split_last() else {
-        return String::new();
-    };
-    let last = last.as_ref();
-    let rest = rest
-        .iter()
-        .map(|item| SharedString::from(item.as_ref().to_owned()));
-    listed(rest).map_or_else(
-        || last.to_owned(),
-        |list| text!("list.last", list = list, item = last).into(),
-    )
-}
-
-/// `items` one after another: "a, b, c".
-pub(crate) fn listed(items: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
-    let mut items = items.into_iter();
-    let first = items.next()?;
-    Some(items.fold(first, |list, item| text!("list.next", list = list, item = item)))
-}
-
 /// How many kinds of change the user allowed in `account`.
 fn changes(agents: &Agents, account: AccountId) -> usize {
     agents.tools.iter().filter(|tool| tool.account == account).count()
@@ -217,19 +195,22 @@ fn changes(agents: &Agents, account: AccountId) -> usize {
 
 /// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too, and
 /// the text of each image in its HTML, which goes out unseen behind the image.
-pub fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
+pub fn approval_fields(draft: &LocalDraft) -> Vec<(SharedString, String)> {
     let list = |addresses: &[Address]| addresses.iter().map(shown_address).collect::<Vec<_>>().join(", ");
-    let mut fields = vec![("From", shown_address(&draft.from)), ("To", list(&draft.to))];
+    let mut fields = vec![
+        (text!("mail.from"), shown_address(&draft.from)),
+        (text!("mail.to"), list(&draft.to)),
+    ];
     if !draft.cc.is_empty() {
-        fields.push(("Cc", list(&draft.cc)));
+        fields.push((text!("mail.cc"), list(&draft.cc)));
     }
     if !draft.bcc.is_empty() {
-        fields.push(("Bcc", list(&draft.bcc)));
+        fields.push((text!("mail.bcc"), list(&draft.bcc)));
     }
-    fields.push(("Subject", format::subject(Some(&draft.subject))));
+    fields.push((text!("mail.subject"), format::subject(Some(&draft.subject))));
     if !draft.plain {
         let texts = image_texts(&draft.written_html);
-        fields.extend(texts.into_iter().map(|text| ("Image text", text)));
+        fields.extend(texts.into_iter().map(|text| (text!("approve.image_text"), text)));
     }
     fields
 }
@@ -266,8 +247,8 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         message: MessageId(send),
         subject: format::subject(Some(&draft.subject)).into(),
         sender: display_address(&draft.from).into(),
-        date: "Not sent yet".into(),
-        folder: "Draft".into(),
+        date: text!("approve.not_sent_yet"),
+        folder: text!("approve.draft"),
         recipients: format::addressees(&draft.to, &draft.cc, &draft.from.email).into(),
         body: parsed.body,
         sender_email: None,
@@ -407,12 +388,7 @@ pub(crate) fn waiting_words(send: &AgentSend, draft: &LocalDraft, waiting: usize
 
 /// Under the card's title: the name above is the agent's own word, and how much text follows.
 pub fn approval_note(body: &str) -> String {
-    format!(
-        "Via agent. The name above is what the agent reported about itself, not verified. \
-         Nothing goes until you approve it: check every recipient, every attachment and all {} \
-         characters of the text.",
-        body.chars().count()
-    )
+    plural!("approve.note", body.chars().count()).into()
 }
 
 /// Whether a card scrolled to `offset` (zero or negative) of `max` has shown its last line.
@@ -630,11 +606,15 @@ mod tests {
     use engine::MailboxRole;
 
     use super::*;
-    use crate::texts::tests::{in_the_test_language, is_put_together};
+    use crate::texts::tests::{as_written, in_the_test_language, is_put_together};
 
     const ADA: AccountId = AccountId(1);
     const STUDIO: AccountId = AccountId(2);
     const CHOIR: AccountId = AccountId(3);
+
+    fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
+        as_written(super::approval_fields(draft))
+    }
 
     /// Agents on, with these levels, and `people` they may write to.
     fn agents(levels: &[(AccountId, AgentAccess)], people: usize) -> Agents {

@@ -5,7 +5,7 @@ use std::ops::Range;
 use engine::document::{IMAGE, LINE_BREAK};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
-use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, SharedString, Styled as _, Window, div};
 
 use crate::editor::Editor;
 use crate::theme::{StyledText as _, TextRole};
@@ -62,37 +62,42 @@ fn open(editor: &Entity<Editor>, range: Range<usize>, linked: String, window: &m
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let label = |name: &'static str| div().text_role(TextRole::Label).child(name);
+        let label = |name: SharedString| div().text_role(TextRole::Label).child(name);
         let fields = v_flex()
             .pt(space.sm)
             .gap(space.sm)
             .children(asks_text.then(|| {
                 v_flex()
                     .gap(space.xs)
-                    .child(label("Text"))
-                    .child(Input::new(&text).aria_label("Text"))
+                    .child(label(text!("link.text")))
+                    .child(Input::new(&text).aria_label(text!("link.text")))
             }))
             .child(
                 v_flex()
                     .gap(space.xs)
-                    .child(label("Address"))
-                    .child(Input::new(&goes_to).aria_label("Address")),
+                    .child(label(text!("link.address")))
+                    .child(Input::new(&goes_to).aria_label(text!("link.address"))),
             );
         let (editor, text, goes_to) = (editor.clone(), text.clone(), goes_to.clone());
         let (range, selected) = (range.clone(), selected.clone());
         alert
-            .title(if exists { "Edit link" } else { "Add link" })
+            .title(if exists {
+                text!("link.edit")
+            } else {
+                text!("link.add")
+            })
             .description(fields)
-            .ok_text(if exists { "Save" } else { "Add" })
-            .cancel_text("Cancel")
+            .ok_text(if exists {
+                text!("dialog.save")
+            } else {
+                text!("link.add_button")
+            })
+            .cancel_text(text!("dialog.cancel"))
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 let typed = goes_to.read(cx).value();
                 let Some(address) = address(&typed) else {
-                    window.push_notification(
-                        format!("\u{201c}{typed}\u{201d} isn't a web or email address."),
-                        cx,
-                    );
+                    window.push_notification(text!("link.not_an_address", typed = typed), cx);
                     return false;
                 };
                 let shown = if asks_text {

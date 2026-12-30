@@ -70,6 +70,17 @@ pub struct AttachmentUnreadable {
     pub source: std::io::Error,
 }
 
+/// Why a saved draft can't be written on again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Uneditable {
+    #[error("An encrypted draft can't be edited here.")]
+    Encrypted,
+    #[error("A draft with attachments can't be edited here.")]
+    Attachments,
+    #[error("A draft with formatting can't be edited here.")]
+    Formatted,
+}
+
 /// The files `files` name, read for sending; `kept` reads the type and bytes of one the store
 /// keeps. Blocks on disk: call it off the UI thread.
 pub fn read_attachments(
@@ -378,15 +389,15 @@ impl Draft {
     /// holds it. It is sent as the identity it was written as, or the default. Refused when it
     /// is encrypted, formatted (HTML) or has attachments, since none is carried over and replacing it would
     /// lose them.
-    pub fn edit(saved: &ParsedMessage, identities: &Identities) -> Result<Draft, String> {
+    pub fn edit(saved: &ParsedMessage, identities: &Identities) -> Result<Draft, Uneditable> {
         if matches!(saved.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
-            return Err("An encrypted draft can't be edited here.".to_owned());
+            return Err(Uneditable::Encrypted);
         }
         if !saved.attachments.is_empty() {
-            return Err("A draft with attachments can't be edited here.".to_owned());
+            return Err(Uneditable::Attachments);
         }
         if saved.html.is_some() {
-            return Err("A draft with formatting can't be edited here.".to_owned());
+            return Err(Uneditable::Formatted);
         }
         let envelope = &saved.envelope;
         let identity = envelope.from.first().map_or_else(
@@ -1073,12 +1084,12 @@ mod tests {
         encrypted.pgp = Some(Pgp::MimeEncrypted);
         let mut html = original();
         html.html = Some("<p>Lunch?</p>".into());
-        for (what, saved) in [
-            ("attachments", with_file),
-            ("encryption", encrypted),
-            ("HTML", html),
+        for (saved, why) in [
+            (with_file, Uneditable::Attachments),
+            (encrypted, Uneditable::Encrypted),
+            (html, Uneditable::Formatted),
         ] {
-            assert!(Draft::edit(&saved, &identities).is_err(), "{what}");
+            assert_eq!(Draft::edit(&saved, &identities), Err(why));
         }
     }
 

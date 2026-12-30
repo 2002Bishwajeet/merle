@@ -33,7 +33,8 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    div,
 };
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smime::Certificate;
@@ -45,6 +46,7 @@ use crate::spelling::Languages;
 use crate::tab_editor::{TabEditor, TabEditorEvent};
 use crate::texts;
 use crate::theme;
+use crate::{desktop, menu};
 
 pub(crate) use accounts::item;
 pub(crate) use controls::{fingerprint, segment};
@@ -71,9 +73,21 @@ impl Global for Current {}
 /// Makes `settings` the ones in effect and redraws every window with them.
 pub(crate) fn publish(settings: &Settings, cx: &mut App) {
     cx.set_global(Current(settings.clone()));
-    texts::speak(settings.language.as_deref());
+    if texts::speak(settings.language.as_deref()) {
+        menu::show(cx);
+        desktop::show_tray(cx);
+    }
     theme::apply(settings, cx);
     cx.refresh_windows();
+}
+
+/// Has `change` give a view the texts it holds, rather than asks for as it draws, in a new language.
+pub(crate) fn on_change<V: 'static>(
+    window: &Window,
+    cx: &mut Context<V>,
+    change: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Subscription {
+    cx.observe_global_in::<Current>(window, change)
 }
 
 pub fn appearance(cx: &App) -> Appearance {

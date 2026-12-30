@@ -14,6 +14,7 @@ use mail_store::{PasswordError, Passwords, Store};
 
 use super::{AccountError, AccountField, CancelOnDrop, Mail, MailEvent, NewAccount, NotKept};
 use crate::reasons::said;
+use crate::texts::paragraph;
 
 /// How long quitting waits for the app passwords of removed accounts to be revoked.
 const QUIT_REVOKE: Duration = Duration::from_secs(10);
@@ -163,13 +164,13 @@ impl Mail {
                 let revoked = cx.update(|cx| revoke(homebase, kept, cx)).await;
                 let revoked =
                     revoked.inspect_err(|error| log::warn!("an app password wasn't revoked: {error}"));
-                let mut message = text!("homebase.not_added", why = error.message).to_string();
+                let mut message = vec![text!("homebase.not_added", why = error.message)];
                 if revoked.is_err() {
-                    message = format!("{message} {still_works}");
+                    message.push(still_works);
                 }
                 return Err(AccountError {
                     field: AccountField::Form,
-                    message,
+                    message: paragraph(&message),
                     detail: error.detail,
                 });
             }
@@ -396,7 +397,7 @@ impl Mail {
         cx.spawn(async move |this, cx| {
             if let Err(error) = revoking.await {
                 log::warn!("the app password of a removed account wasn't revoked: {error}");
-                let problem = format!("{} {still_works}", text!("homebase.not_revoked", email = email));
+                let problem = paragraph(&[text!("homebase.not_revoked", email = email), still_works]);
                 this.update(cx, |_, cx| cx.emit(MailEvent::Problem(problem))).ok();
             }
         })
@@ -427,8 +428,8 @@ fn revoke(homebase: Arc<dyn Homebase>, kept: Kept, cx: &App) -> Task<Result<(), 
 }
 
 /// Where the user revokes the app password themselves.
-fn still_works(kept: &Kept) -> String {
-    text!("homebase.revoke_there", label = &kept.password_label).into()
+fn still_works(kept: &Kept) -> SharedString {
+    text!("homebase.revoke_there", label = &kept.password_label)
 }
 
 #[cfg(test)]

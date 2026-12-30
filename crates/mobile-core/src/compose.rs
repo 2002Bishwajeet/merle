@@ -245,7 +245,7 @@ impl MailStore {
                     let mut accounts = store.accounts()?.into_iter();
                     let of = accounts.find(|of| of.id == account).ok_or(MailError::Gone)?;
                     let draft = compose::editable(&readable(&mut store, saved.id)?, &of.identities)
-                        .map_err(|why| MailError::CannotEdit { why })?;
+                        .map_err(|why| MailError::CannotEdit { why: why.to_string() })?;
                     let draft = compose::local_draft(store.next_draft_id(), account, None, draft);
                     store.adopt_draft(&draft, copy)?;
                     draft.id
@@ -646,9 +646,10 @@ impl Written {
 
     fn stopped_by(&self) -> Option<String> {
         let notes = compose::key_notes(&self.typed_out(), &self.keys).lines;
-        let stops = |(words, stops): (String, bool)| stops.then_some(words);
+        let stops = |(note, stops): (compose::Note, bool)| stops.then(|| note.to_string());
         compose::before_sending(&self.draft)
             .err()
+            .map(|why| why.to_string())
             .or_else(|| notes.into_iter().find_map(stops))
     }
 
@@ -656,7 +657,10 @@ impl Written {
         let notes = compose::key_notes(&self.typed_out(), &self.keys).lines;
         let mut notes: Vec<DraftNote> = notes
             .into_iter()
-            .map(|(words, stops)| DraftNote { words, stops })
+            .map(|(note, stops)| DraftNote {
+                words: note.to_string(),
+                stops,
+            })
             .collect();
         if self.draft.attachments_size() > LARGE_ATTACHMENTS {
             notes.push(DraftNote {
