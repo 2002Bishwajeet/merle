@@ -1,6 +1,5 @@
 //! Leaving a mailing list (RFC 2369, RFC 8058), the same in every app: what is asked first, and how it is done.
 
-use std::fmt;
 use std::time::Duration;
 
 use engine::{AccountId, Address, Envelope, Identities, LocalDraft};
@@ -8,34 +7,22 @@ use mail_mime::{Draft, Unsubscribe};
 
 use crate::compose::local_draft;
 
-/// What the confirmation says happens when a list is left the way it offers.
-pub struct Question<'a>(pub &'a Unsubscribe);
-
-impl fmt::Display for Question<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let target = self.0.target();
-        match self.0 {
-            Unsubscribe::OneClick(_) => write!(f, "{target} is asked to take you off the list."),
-            Unsubscribe::Mail { .. } => write!(
-                f,
-                "An email asking to unsubscribe is sent to {target} from your address."
-            ),
-            Unsubscribe::Browser(_) => write!(
-                f,
-                "The list's page on {target} opens in your browser, where you finish unsubscribing."
-            ),
-        }
-    }
-}
-
-impl Question<'_> {
-    /// The label of the button that agrees to it, in English.
-    pub fn button(&self) -> &'static str {
-        match self.0 {
-            Unsubscribe::OneClick(_) => "Unsubscribe",
-            Unsubscribe::Mail { .. } => "Send email",
-            Unsubscribe::Browser(_) => "Open page",
-        }
+/// What the confirmation says happens when a list is left `how` it offers, and its button, in English.
+pub fn question(how: &Unsubscribe) -> (String, &'static str) {
+    let target = how.target();
+    match how {
+        Unsubscribe::OneClick(_) => (
+            format!("{target} is asked to take you off the list."),
+            "Unsubscribe",
+        ),
+        Unsubscribe::Mail { .. } => (
+            format!("An email asking to unsubscribe is sent to {target} from your address."),
+            "Send email",
+        ),
+        Unsubscribe::Browser(_) => (
+            format!("The list's page on {target} opens in your browser, where you finish unsubscribing."),
+            "Open page",
+        ),
     }
 }
 
@@ -109,10 +96,7 @@ mod tests {
             },
             Unsubscribe::Browser("https://lists.example/u".into()),
         ]
-        .map(|how| {
-            let question = Question(&how);
-            (question.to_string(), question.button())
-        });
+        .map(|how| question(&how));
         assert_eq!(
             asked,
             [

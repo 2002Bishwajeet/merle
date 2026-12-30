@@ -465,6 +465,7 @@ mod tests {
         assert_eq!(
             (
                 updated.starts,
+                updated.ends,
                 updated.place.as_deref(),
                 words(&updated.notes),
                 updated.answers,
@@ -473,6 +474,7 @@ mod tests {
             ),
             (
                 moment("2027-01-13T08:00:00Z"),
+                moment("2027-01-13T09:00:00Z"),
                 Some("Studio 5"),
                 vec!["The meeting changed after this message. Answer the newest invitation to it.".into()],
                 None,
@@ -480,7 +482,7 @@ mod tests {
                 false
             )
         );
-        let was = moment("2027-01-12T14:00:00Z");
+        let was = (moment("2027-01-12T14:00:00Z"), moment("2027-01-12T15:00:00Z"));
         let at = Some("Studio 2, 14 Rue de la Lune, Paris");
         for cancelled in [
             google(&known(true), |_, _| ()),
@@ -488,7 +490,7 @@ mod tests {
         ] {
             assert_eq!(
                 (
-                    cancelled.starts,
+                    (cancelled.starts, cancelled.ends),
                     cancelled.place.as_deref(),
                     words(&cancelled.notes),
                     cancelled.answers,

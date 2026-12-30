@@ -127,7 +127,6 @@ fn send(
 mod tests {
     use engine::{Address, Flags, Identity, MailboxRole, MessageSummary, Uid};
     use gpui_kit::TestAppContext;
-    use mail_service::unsubscribe::Question;
 
     use super::*;
 
@@ -225,9 +224,9 @@ mod tests {
             Unsubscribe::Browser("https://lists.example/u".into()),
         ]
         .map(|how| {
-            let english = Question(&how);
             let (description, ok) = question(&how);
-            assert_eq!((&*description, &*ok), (&*english.to_string(), english.button()));
+            let (english, button) = mail_service::unsubscribe::question(&how);
+            assert_eq!((&*description, &*ok), (&*english, button));
             (description, ok)
         });
         assert_eq!(
