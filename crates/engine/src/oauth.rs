@@ -60,6 +60,8 @@ impl From<Unfinished> for Error {
     }
 }
 
+type Finished<T> = std::result::Result<T, Unfinished>;
+
 /// How long the browser has to come back with the redirect.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 /// An access token this close to its expiry is refreshed before use.
@@ -286,7 +288,7 @@ impl CodeRequest {
         })
     }
 
-    fn trade(self, code: &Secret) -> Result<Grant, Unfinished> {
+    fn trade(self, code: &Secret) -> Finished<Grant> {
         let tokens = request_tokens(
             &self.client,
             &[
@@ -332,7 +334,7 @@ impl fmt::Debug for SignIn {
 
 impl SignIn {
     /// Opens the loopback listener and builds the authorization request for `email`.
-    pub fn start(client: Client, email: &str) -> Result<SignIn, Unfinished> {
+    pub fn start(client: Client, email: &str) -> Finished<SignIn> {
         let loopback = Loopback::open(&client.redirect_host)?;
         Ok(SignIn {
             request: CodeRequest::new(client, loopback.redirect.clone(), email)?,
@@ -351,7 +353,7 @@ impl SignIn {
     }
 
     /// Waits up to `timeout` for the browser's redirect, then trades its code for a grant. Blocks.
-    pub fn finish(self, timeout: Duration) -> Result<Grant, Unfinished> {
+    pub fn finish(self, timeout: Duration) -> Finished<Grant> {
         let answer = self.loopback.finish(&["code"], timeout)?;
         self.request.trade(&answer[0])
     }
@@ -386,7 +388,7 @@ impl PastedSignIn {
         Ok(self.0.trade(&answer[0])?)
     }
 
-    fn answer(&self, address: &str) -> Option<Result<Vec<Secret>, Unfinished>> {
+    fn answer(&self, address: &str) -> Option<Finished<Vec<Secret>>> {
         let query = address
             .trim()
             .strip_prefix(&self.0.redirect.uri())?
@@ -707,7 +709,7 @@ fn post(client: &Client, url: &str, form: &[(&str, &str)]) -> Result<(u16, Zeroi
     Ok((status, Zeroizing::new(body)))
 }
 
-fn request_tokens(client: &Client, form: &[(&str, &str)]) -> Result<Tokens, Unfinished> {
+fn request_tokens(client: &Client, form: &[(&str, &str)]) -> Finished<Tokens> {
     let asked = unix_now();
     let (status, body) = post(client, &client.token_url, form)?;
     tokens_from(status, &serde_json::from_str(&body).unwrap_or_default(), asked)
@@ -745,7 +747,7 @@ fn refusal(status: u16, code: &'static str) -> Unfinished {
 }
 
 /// The tokens in a token endpoint's answer (RFC 6749 §5.1), or why it refused.
-fn tokens_from(status: u16, json: &serde_json::Value, asked: u64) -> Result<Tokens, Unfinished> {
+fn tokens_from(status: u16, json: &serde_json::Value, asked: u64) -> Finished<Tokens> {
     if status != 200 {
         return Err(refusal(status, error_code(json)));
     }
@@ -800,7 +802,7 @@ impl fmt::Debug for Loopback {
 
 impl Loopback {
     /// Takes a free port, for a page that sends browsers to `host`: `127.0.0.1` or `localhost`.
-    pub fn open(host: &str) -> Result<Loopback, Unfinished> {
+    pub fn open(host: &str) -> Finished<Loopback> {
         let (listeners, port) = bind(host == "localhost")?;
         Ok(Loopback {
             listeners,
@@ -825,7 +827,7 @@ impl Loopback {
 
     /// Waits up to `timeout` for the browser to bring the answer, and gives the values that it has for
     /// `names`, in their order. [`Unfinished::Declined`] when the owner declined. Blocks.
-    pub fn finish(self, names: &[&str], timeout: Duration) -> Result<Vec<Secret>, Unfinished> {
+    pub fn finish(self, names: &[&str], timeout: Duration) -> Finished<Vec<Secret>> {
         let started = Instant::now();
         while started.elapsed() < timeout {
             if self.cancelled.load(Ordering::Relaxed) {
@@ -855,7 +857,7 @@ impl Loopback {
 /// A listener on an ephemeral port of 127.0.0.1 and, for a redirect to `localhost`, the same
 /// port of `::1`: a browser may try either, so no other program may hold the second. A machine
 /// without IPv6 needs only the first.
-fn bind(both: bool) -> Result<(Vec<TcpListener>, u16), Unfinished> {
+fn bind(both: bool) -> Finished<(Vec<TcpListener>, u16)> {
     let failed = |e: std::io::Error| Unfinished::NoPort(e.to_string());
     for _ in 0..8 {
         let v4 = TcpListener::bind("127.0.0.1:0").map_err(failed)?;
@@ -883,7 +885,7 @@ fn answer_redirect(
     mut stream: TcpStream,
     redirect: &Redirect,
     names: &[&str],
-) -> Option<Result<Vec<Secret>, Unfinished>> {
+) -> Option<Finished<Vec<Secret>>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = [0; 8192];
@@ -915,11 +917,7 @@ fn answer_redirect(
 /// `Host` header naming the listener and the request's `state`. A query with the state that
 /// carries an error instead is the user declining, reported as [`Unfinished::Declined`] without
 /// reflecting what it says.
-fn redirected_values(
-    request: &str,
-    redirect: &Redirect,
-    names: &[&str],
-) -> Option<Result<Vec<Secret>, Unfinished>> {
+fn redirected_values(request: &str, redirect: &Redirect, names: &[&str]) -> Option<Finished<Vec<Secret>>> {
     let mut words = request.lines().next()?.split_whitespace();
     if words.next()? != "GET" {
         return None;
@@ -946,7 +944,7 @@ fn redirected_values(
 /// The values for `names`, in their order, in a redirect's query whose `state` is `state` and that has them
 /// all. A repeated name, `state` or `error`, or a value beside an error, is refused, so a polluted redirect
 /// can't slip in another code.
-fn callback_values(query: &str, state: &str, names: &[&str]) -> Option<Result<Vec<Secret>, Unfinished>> {
+fn callback_values(query: &str, state: &str, names: &[&str]) -> Option<Finished<Vec<Secret>>> {
     let (mut values, mut given, mut error) = (vec![None; names.len()], None, None);
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
