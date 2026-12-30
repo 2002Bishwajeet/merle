@@ -50,6 +50,13 @@ pub(crate) struct SenderPhoto {
     pub(crate) source: PhotoSource,
 }
 
+#[derive(Clone, Copy)]
+struct LookedUp {
+    at: Instant,
+    drawn: Instant,
+    has_photo: bool,
+}
+
 struct Held {
     address: String,
     photo: SenderPhoto,
@@ -60,8 +67,7 @@ struct Held {
 pub(crate) struct SenderPhotos {
     /// The photos drawn last, the latest at the end.
     photos: Vec<Held>,
-    /// When each sender was last looked up here, and whether they have a photo.
-    looked_up: HashMap<Sender, (Instant, bool)>,
+    looked_up: HashMap<Sender, LookedUp>,
     to_look_up: Vec<Sender>,
     looking_up: Option<Task<()>>,
     /// Whom to ask about, and when each was queued.
@@ -117,19 +123,28 @@ impl SenderPhotos {
 
     /// Has the next draw look again for those who had no photo, as the junk filter has judged more mail.
     pub(crate) fn look_for_missing(&mut self) {
-        self.looked_up.retain(|_, (_, has_photo)| *has_photo);
+        self.looked_up.retain(|_, known| known.has_photo);
     }
 
-    /// Queues `sender` to be looked up, in place of the one drawn longest ago when too many wait.
+    /// Queues `sender` to be looked up, in place of the one drawn longest ago when too many wait or are
+    /// remembered.
     fn look_up_soon(&mut self, sender: Sender, now: Instant) {
-        if self.looked_up.len() >= LOOKED_UP {
-            self.looked_up.retain(|_, (at, _)| *at + LOOK_AGAIN > now);
+        if let Some(known) = self.looked_up.get_mut(&sender) {
+            known.at = now;
+        } else {
+            if self.looked_up.len() >= LOOKED_UP {
+                let passed = self.looked_up.iter().min_by_key(|(_, known)| known.drawn);
+                if let Some(passed) = passed.map(|(sender, _)| sender.clone()) {
+                    self.looked_up.remove(&passed);
+                }
+            }
+            let known = LookedUp {
+                at: now,
+                drawn: now,
+                has_photo: false,
+            };
+            self.looked_up.insert(sender.clone(), known);
         }
-        if self.looked_up.len() >= LOOKED_UP {
-            self.looked_up.clear();
-        }
-        let has_photo = self.looked_up.get(&sender).is_some_and(|(_, photo)| *photo);
-        self.looked_up.insert(sender.clone(), (now, has_photo));
         if let Some(passed) = queue(&mut self.to_look_up, sender) {
             self.looked_up.remove(&passed);
         }
@@ -249,11 +264,14 @@ impl Mail {
             return None;
         }
         let now = cx.background_executor().now();
-        let known = self.sender_photos.looked_up.get(&sender).copied();
+        let known = self.sender_photos.looked_up.get_mut(&sender).map(|known| {
+            known.drawn = now;
+            *known
+        });
         let photo = known
-            .filter(|(_, has_photo)| *has_photo)
+            .filter(|known| known.has_photo)
             .and_then(|_| self.sender_photos.drawn(&sender.1, now));
-        if known.is_none_or(|(at, _)| at + LOOK_AGAIN <= now) {
+        if known.is_none_or(|known| known.at + LOOK_AGAIN <= now) {
             self.sender_photos.look_up_soon(sender, now);
             self.look_up_senders_soon(cx);
         }
@@ -329,9 +347,9 @@ impl Mail {
         for (Found { photo, may_ask }, sender) in found {
             let photos = &mut self.sender_photos;
             let (mut drawn, mut changed) = (now, false);
-            if let Some((at, has_photo)) = photos.looked_up.get_mut(&sender) {
-                drawn = *at;
-                changed = std::mem::replace(has_photo, photo.is_some()) != photo.is_some();
+            if let Some(known) = photos.looked_up.get_mut(&sender) {
+                drawn = known.at;
+                changed = std::mem::replace(&mut known.has_photo, photo.is_some()) != photo.is_some();
             }
             if let Some(photo) = photo {
                 if !photos.fits(&sender.1, drawn) {
@@ -417,7 +435,7 @@ mod tests {
     use fixture::HttpServer;
     use gpui_kit::base::test_support::snapshots;
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-    use gpui_kit::{ElementId, Entity, ScrollDelta, TestAppContext, point, px};
+    use gpui_kit::{ElementId, Entity, Pixels, ScrollDelta, TestAppContext, point};
     use image::{ImageFormat, Rgb, RgbImage};
     use mail_pgp::testing::TestKey;
     use mail_store::Store;
@@ -754,6 +772,37 @@ mod tests {
             assert_eq!(shown.count(), PHOTOS);
         }
         assert_eq!(redraws.get(), settled);
+    }
+
+    #[gpui_kit::test]
+    fn photos_on_screen_stay_when_many_more_senders_were_drawn(cx: &mut TestAppContext) {
+        let others: Vec<String> = (0..LOOKED_UP).map(|n| format!("sender{n}@example.com")).collect();
+        let others = others.iter().map(String::as_str);
+        let senders: Vec<&str> = [BOB, EVE].into_iter().chain(others).collect();
+        let mut setup = Setup::open(cx, Choice::KeysOnly, Vec::new(), |store| {
+            keep_key_with_photo(store, BOB);
+            keep_key_with_photo(store, EVE);
+            mail_from(store, MailboxRole::Inbox, &senders)
+        });
+        let all = std::mem::take(&mut setup.senders);
+        let (on_screen, others) = all.split_at(2);
+        let (scrolled_past, new) = others.split_at(LOOKED_UP - on_screen.len());
+        let mut draw = |cx: &mut TestAppContext, senders: &[Sender]| {
+            setup.senders = senders.to_vec();
+            setup.draw(cx)
+        };
+        for senders in scrolled_past.chunks(WAITING) {
+            draw(cx, senders);
+            pass(cx, 1);
+        }
+        draw(cx, on_screen);
+        pass(cx, LOOK_AGAIN.as_secs());
+        for _ in 0..2 {
+            assert_eq!(draw(cx, on_screen), [true, true], "after a rest");
+        }
+        pass(cx, 1);
+        draw(cx, new);
+        assert_eq!(draw(cx, on_screen), [true, true], "after more senders");
     }
 
     #[gpui_kit::test]
@@ -1132,10 +1181,11 @@ mod tests {
         let scroll = |cx: &mut TestAppContext| {
             let mut frames: Vec<Duration> = Vec::new();
             for frame in 0..FRAMES {
-                let by = if frame < FRAMES / 2 { px(-60.) } else { px(60.) };
+                let by = if frame < FRAMES / 2 { -60. } else { 60. };
                 frames.push(
                     cx.update_window(demo.window, |_, window, cx| {
-                        window.scroll("list-column", ScrollDelta::Pixels(point(px(0.), by)), cx);
+                        let by = point(Pixels::ZERO, Pixels::from(by));
+                        window.scroll("list-column", ScrollDelta::Pixels(by), cx);
                         let started = std::time::Instant::now();
                         window.render_frame(cx);
                         started.elapsed()

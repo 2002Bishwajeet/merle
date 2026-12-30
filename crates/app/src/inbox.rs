@@ -10965,7 +10965,6 @@ pub(crate) mod tests {
             );
             assert_eq!(opened(cx), loads, "always is {always}");
         }
-        cx.simulate_window_resize(demo.window, theme::window_size());
         click(&demo, cx, "pictures-setting");
         click(&demo, cx, "pictures-always");
         let area = cx.update(|cx| {
@@ -10977,6 +10976,34 @@ pub(crate) mod tests {
             (Some(Area::Inbox), true),
             "the bar over the message leads to the setting"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_bar_over_a_message_leads_past_the_photos_of_senders_to_pictures_in_mail(
+        cx: &mut TestAppContext,
+    ) {
+        let (demo, [open]) = pictures_from(cx, ["ada@example.org"]).await;
+        cx.simulate_window_resize(demo.window, theme::window_size());
+        assert!(!loads_when_opened(&demo, cx, open));
+        let in_view = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(demo.window, |_, window, _| {
+                let view = window.find("settings-view/Inbox").bounds();
+                let setting = window.find("pictures-always").bounds();
+                setting.top() >= view.top() && setting.bottom() <= view.bottom()
+            })
+            .unwrap()
+        };
+        click(&demo, cx, "pictures-setting");
+        assert!(in_view(cx), "from the message");
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_settings_at(Area::Inbox, window, cx);
+        });
+        assert!(!in_view(cx), "the photos come first");
     }
 
     #[gpui_kit::test]
