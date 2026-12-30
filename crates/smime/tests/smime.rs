@@ -181,13 +181,14 @@ fn a_file_with_a_signing_and_an_encryption_key_gives_both_and_each_does_its_part
 #[test]
 fn a_signer_an_intermediate_authority_issued_is_valid() {
     let ca = Ca::new("Test CA");
-    for (key, intermediate) in [
+    for (what, intermediate) in [
         ("RSA", ca.intermediate("Test Mail CA", None)),
+        ("path length 0", ca.intermediate("Last CA", Some(0))),
         ("ECDSA", ca.ecdsa_intermediate("Test ECC Mail CA")),
     ] {
         let raw = protect(&draft(BOB), Protection::Sign, &[], &intermediate.issue(ANN)).unwrap();
         let opened = open_now(&raw, &[], &ca).unwrap();
-        assert_eq!(status(&opened), Some(SignatureStatus::Valid), "{key}");
+        assert_eq!(status(&opened), Some(SignatureStatus::Valid), "{what}");
     }
 }
 
@@ -323,6 +324,20 @@ fn a_message_wrapped_in_one_from_another_sender_is_neither_signed_nor_opened() {
             (false, None, Some("Wire the money"), shown, Some(part))
         );
     }
+}
+
+#[test]
+fn the_signed_message_in_the_corpus_is_as_its_signer_wrote_it() {
+    let raw = include_bytes!("../../mime/tests/corpus/37-smime-signed.eml");
+    let opened = open(raw, &[], &[], SystemTime::now()).unwrap();
+    let signature = opened.signature.unwrap();
+    assert_eq!(
+        (signature.status, signature.signer.unwrap().emails()),
+        (
+            SignatureStatus::Unverified(Distrust::Untrusted),
+            vec!["dave@example.net".to_owned()]
+        )
+    );
 }
 
 #[test]

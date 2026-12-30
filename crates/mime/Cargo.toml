@@ -22,8 +22,13 @@ markdown = "1"
 thiserror = "2"
 
 [dev-dependencies]
+criterion.workspace = true
 insta = { version = "1", features = ["glob"] }
 proptest.workspace = true
+
+[[bench]]
+name = "parse"
+harness = false
 
 [lints]
 workspace = true

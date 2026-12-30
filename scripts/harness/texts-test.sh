@@ -50,6 +50,7 @@ expect "a word that names an id on a label" 1 "src/screen.rs:5: 'Archive' is not
 expect "a small word in a hint" 1 "src/screen.rs:7: 'close' is not" "${screen/Button::new(\"close\")/Hint::new(\"close\")}" "$texts" "$notes"
 expect "a small word in a condition" 1 "src/screen.rs:7: 'close' is not" "${screen/Button::new(\"close\")/\"close\"}" "$texts" "$notes"
 expect "a small word after an id" 1 "src/screen.rs:7: 'reopen' is not" "${screen/\"open\", title/\"open\", \"reopen\"}" "$texts" "$notes"
+expect "a small word that names a command" 1 "src/screen.rs:7: 'reopen' is not" "${screen/step_button(\"open\", title)/archive.named(Mail, \"reopen\")}" "$texts" "$notes"
 expect "a word in a format" 1 "src/screen.rs:5: '{} new' is not" "${screen/label(title)/label(format!(\"{\} new\", 3))}" "$texts" "$notes"
 expect "a key without a text" 1 "src/screen.rs:4: no English text for mail.sent_from" "${screen/mail.sent_to/mail.sent_from}" "$texts" "$notes"
 expect "a count without a form" 1 "no English text for mail.count.one" "$screen" "$(grep -v count.one <<<"$texts")" "$notes"

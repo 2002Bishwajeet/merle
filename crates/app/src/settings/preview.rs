@@ -14,10 +14,11 @@ use gpui_kit::{
 use jiff::civil::Date;
 
 use super::inbox::category_label;
+use crate::commands::WINDOW_KEY_CONTEXT;
 use crate::components::{MessageRow, ReaderHeader, Signature, ToolbarButton, Trust, mark};
 use crate::demo::{LETTERS, LETTERS_READ, Letter, OPEN_LETTER};
 use crate::format;
-use crate::inbox::{Archive, Delete, Junk, MoveTo, Snooze, ToggleRead, WINDOW_KEY_CONTEXT, toolbar_rule};
+use crate::inbox::{Archive, Delete, Junk, MoveTo, Snooze, ToggleRead, toolbar_rule};
 use crate::inbox_tabs::{tab_name, tab_underline};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::day_heading;

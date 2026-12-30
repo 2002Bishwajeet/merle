@@ -11,6 +11,7 @@ publish = false
 
 # Shared dev-dependencies only: each crate still lists its own runtime dependencies.
 [workspace.dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
 
 # Our patched copies of published crates: third_party/README.md says why and how to upgrade them.
@@ -106,6 +107,11 @@ inherits = "release"
 lto = false
 incremental = true
 codegen-units = 256
+
+# Benchmarks (docs/BENCHMARKS.md): release without the link that needs more than 6 GB for a GPUI program.
+[profile.bench]
+lto = false
+codegen-units = 16
 
 # CI's UI checks: the release build without what only makes it smaller. Fat LTO took their build from 3 minutes to
 # between 10 and 24.

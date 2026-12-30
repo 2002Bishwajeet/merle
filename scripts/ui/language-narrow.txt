@@ -2,9 +2,10 @@
 # room: the list, its menu, rows checked, the reader and its menu, a reply, a new message and the question
 # before sending it, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
 # before printing, an empty folder, each area of Settings, the editor of the tabs, an account being edited and
-# added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card about a sender,
-# an invitation, the strips about an account's trouble and a first sync, and an import. The first launch is in
-# language-onboarding.txt and fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
+# added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card about a sender, an
+# invitation, a search, the Junk folder, a message to go out later, the strips about an account's trouble and a
+# first sync, and an import. The first launch is in language-onboarding.txt and
+# fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
 # what a unit test plays this file for; look at the pictures for one that is cut off.
 seed 30
 own-key backed-up
@@ -202,6 +203,12 @@ click add-rule-1
 wait 300
 expect-translated
 screenshot language-900x700-19-rule-light.png
+type Reports
+click finish-rule
+wait 300
+expect rule-error
+expect-translated
+screenshot language-900x700-19b-unfinished-rule-light.png
 click settings/Notifications
 wait 300
 expect-translated
@@ -359,6 +366,89 @@ expect-gone answer-accept
 expect-translated
 screenshot language-900x700-33-superseded-light.png
 click back
+wait-idle
+# Search: what it found, that the server needs a connection, messages with only some of the words, and none.
+key /
+type invoice
+wait-idle
+expect search-on-server
+expect-translated
+screenshot language-900x700-33b-search-light.png
+key ctrl-enter
+wait-idle
+expect server-search-status
+expect-translated
+screenshot language-900x700-33c-server-offline-light.png
+key escape
+key /
+type invoice shipped
+wait-idle
+expect any-word-notice
+expect-translated
+screenshot language-900x700-33d-any-word-light.png
+key escape
+key /
+type quarterly zebra
+wait-idle
+expect no-match
+expect-translated
+screenshot language-900x700-33e-no-match-light.png
+key escape
+wait-idle
+# Junk, and taking a message out of it.
+click demo1@example.org/Junk
+wait-idle
+expect-translated
+screenshot language-900x700-33f-junk-folder-light.png
+key enter
+wait-idle
+expect junk-bar
+expect-translated
+screenshot language-900x700-33g-junk-light.png
+click not-junk-banner
+wait 500
+expect undo
+expect-translated
+screenshot language-900x700-33h-not-junk-light.png
+wait 12000
+expect-gone undo
+# A message to go out later: the times, its place in Scheduled, and the question before it is deleted.
+click sidebar-compose
+wait-idle
+click compose-to
+type grace
+key enter
+click compose-subject
+type Lunch
+click compose-body
+type At noon?
+key ctrl-shift-enter
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-33i-send-later-light.png
+type Ñééxţ
+wait 300
+key enter
+wait 500
+expect-gone compose
+expect undo
+expect-translated
+screenshot language-900x700-33j-scheduled-light.png
+wait 12000
+expect-gone undo
+click local/Scheduled
+wait-idle
+expect-translated
+screenshot language-900x700-33k-scheduled-list-light.png
+key #
+wait 300
+expect dialog
+expect-translated
+screenshot language-900x700-33l-delete-scheduled-light.png
+key escape
+wait 300
+click demo1@example.org/Inbox
 wait-idle
 # What the strip over the mail says when an account has a problem, and how far a first sync is.
 status offline

@@ -253,9 +253,8 @@ pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
 
 /// `items` one after another: "a, b, c".
 pub(crate) fn listed(items: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
-    let mut items = items.into_iter();
-    let first = items.next()?;
-    Some(items.fold(first, |list, item| text!("list.next", list = list, item = item)))
+    let items: Vec<_> = items.into_iter().collect();
+    (!items.is_empty()).then(|| items.join(&*text!("list.separator")).into())
 }
 
 /// One of the numbered texts under `key`, such as the name of a month.
@@ -550,6 +549,16 @@ pub(crate) mod tests {
     fn a_text_in_another_or_words_beside_one_are_put_together() {
         let shown = ["[Åļļ 5]", "[Öñéé.] [Ţŵöö.]", "[Öñéé [ţŵöö]]", "Sent [ţŵöö]"];
         assert_eq!(shown.map(is_put_together), [false, false, true, true]);
+    }
+
+    #[test]
+    fn perf_the_twenty_thousand_people_a_message_goes_to_are_listed_within_100_ms() {
+        let people: Vec<_> = (0..20_000).map(|at| format!("person{at}@example.org")).collect();
+        let started = std::time::Instant::now();
+        let list = listed(people.iter().map(Into::into));
+        let took = started.elapsed();
+        assert_eq!(list.as_deref(), Some(&*people.join(", ")));
+        assert!(took.as_millis() < 100, "took {took:?}");
     }
 
     #[test]

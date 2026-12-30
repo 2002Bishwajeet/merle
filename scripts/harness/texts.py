@@ -27,13 +27,14 @@ IN_EVERY_LANGUAGE = {
 # Literals by file that no screen shows: ids, key contexts, protocols, the log.
 NOT_SHOWN = {
     "attachments.rs": {"the decoded length isn't known before reading it", "seek before the start"},
+    "commands.rs": {"Inbox && !Input && !Compose && !Settings && !AccountPage && !TabEditor"},
     "desktop.rs": {
         "keep-running 0",
         "macOS doesn't let Merle show a number on its icon",
         "macOS doesn't let Merle show notifications",
         "macOS doesn't let Merle show notifications or a number on its icon",
     },
-    "desktop/linux.rs": {"CloseNotification"},
+    "desktop/linux.rs": {"CloseNotification", "LowMemoryWarning"},
     "desktop/macos.rs": {"Copyright"},
     "desktop/windows.rs": {"DisplayName", "Merle.Mail", "Software\\Classes\\AppUserModelId\\{APP_ID}"},
     "format/clock.rs": {"Control Panel\\International", "ReadOne"},
@@ -74,11 +75,11 @@ MARKUP = re.compile(r"<\w+>")
 SHOWN_BY = re.compile(
     r"(?:\.(?:label|child|children|(?:set_)?placeholder|set_text|aria_label|accessibility_label|tooltip|description|title"
     r"|note|detail|spoken|ok_text|cancel_text|push_notification)"
-    r"|\b(?:Hint|Group|Row|Menu|PopupMenuItem|SidebarGroup|MailboxRow|Problem)::new|\b(?:MenuItem|Entry)::action"
+    r"|\b(?:Hint|Group|Row|Menu|PopupMenuItem|SidebarGroup|MailboxRow|Problem)::new|\bMenuItem::action"
     r"|\bEmptyState::(?:quiet|empty)|\bSyncStrip::\w+|\bPromptButton::\w+|\bBody::text|\bPlaceholder::Notice"
     r"|\b(?:muted|error)_line|\b(?:page|step)_heading|\bstatus_toast)\s*\($"
 )
-SHOWN_AFTER_ID = re.compile(r"\b(?:(?:ToolbarButton|BodyNotice)::new|(?:step|page|small|first)_button|segment)\($")
+SHOWN_AFTER_ID = re.compile(r"(?:\.named|\b(?:(?:ToolbarButton|BodyNotice)::new|(?:step|page|small|first)_button|segment))\($")
 # What hands on what it holds: a block, a list, a format, a condition.
 HANDS_ON = re.compile(r"(?:\{|\[|\bformat!\(|\bSome\(|\.then\(|\.then_some\(|[^\w!>]\()$")
 ASKED = re.compile(r"\b(text|plural)!\s*\($")

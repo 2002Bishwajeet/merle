@@ -40,7 +40,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
     cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
     cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
-    if cfg!(target_os = "macos") {
+    if crate::MACOS {
         cx.bind_keys(bindings());
     }
     show(cx);

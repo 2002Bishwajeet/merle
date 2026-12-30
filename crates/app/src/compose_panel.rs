@@ -301,11 +301,7 @@ mod tests {
         }
     }
 
-    const PASTE_KEY: &str = if cfg!(target_os = "macos") {
-        "cmd-v"
-    } else {
-        "ctrl-v"
-    };
+    const PASTE_KEY: &str = keys::command!("v");
 
     const SIZES: [(f32, f32); 3] = [(1280., 800.), (1000., 700.), (900., 700.)];
 

@@ -700,7 +700,7 @@ impl Onboarding {
         let (side, radius) = theme::welcome_mark_size();
         let viewport = window.viewport_size();
         let ink = theme::welcome_art_opacity(window.rem_size());
-        let return_key = if cfg!(target_os = "macos") {
+        let return_key = if crate::MACOS {
             text!("welcome.return_key")
         } else {
             text!("welcome.enter_key")
@@ -766,7 +766,7 @@ impl Onboarding {
                             .max_w(theme::welcome_text_width())
                             .mt(space.lg)
                             .text_role(TextRole::Lead)
-                            .child(match cfg!(target_os = "macos") {
+                            .child(match crate::MACOS {
                                 true => text!("welcome.note_mac"),
                                 false => text!("welcome.note"),
                             }),
@@ -921,7 +921,7 @@ impl Onboarding {
             .gap(space.xl)
             .child(step_heading(
                 text!("seal.title"),
-                Some(match cfg!(target_os = "macos") {
+                Some(match crate::MACOS {
                     true => text!("seal.note_mac"),
                     false => text!("seal.note"),
                 }),

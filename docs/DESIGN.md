@@ -148,6 +148,7 @@ One strip of 36 px over an Inbox's list, one tab per category: Primary, Updates,
 ![Photos of senders in the list and the reader](design/senders-photos.webp)
 
 - **Off by default.** As Merle comes, only a photo inside a key the user has shows, and nobody is asked. Settings › Inbox has two wider choices that ask Gravatar, each with what Gravatar learns, and a separate switch for company logos.
+- **Asked once** (owner, 25 Dec 2026). After the first account is added, and once for a profile that already has accounts, a 480 px dialog asks "Show photos of people who write to you?": the three choices of Settings › Inbox with what Gravatar learns from each, `Only from their keys` preselected, and `Use this choice`, which has the focus. Esc counts as `Only from their keys`, and it never comes back. A profile that already chose a wider one isn't asked.
 - Junk is never looked up, in the Junk mailbox or marked as junk, whatever the choice.
 - One lookup per address per month at most, kept in the encrypted store with a size limit; an address without a photo is remembered as such. A photo comes in where the letter was, at the same size, with no fade; a failed lookup says nothing.
 - A company's logo is a 36 px rounded square (8 px), never a circle, so it isn't taken for a person.

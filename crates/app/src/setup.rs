@@ -1462,7 +1462,7 @@ fn error_id(field: AccountField) -> &'static str {
 
 /// How to come by an app password, and where it is kept, by the name the system gives it.
 fn app_password_note() -> SharedString {
-    match cfg!(target_os = "macos") {
+    match crate::MACOS {
         true => text!("setup.app_password_note_macos"),
         false => text!("setup.app_password_note"),
     }

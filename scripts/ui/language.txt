@@ -55,6 +55,27 @@ expect-translated
 screenshot language-01d-sender-light.png
 key escape
 wait 300
+# A message to go out later, whose note stands beside the list.
+key c
+wait-idle
+type grace
+key enter
+click compose-subject
+type Lunch
+key ctrl-shift-enter
+wait 300
+key enter
+wait 500
+expect undo
+expect-translated
+screenshot language-01e-scheduled-toast-light.png
+click local/Scheduled
+wait-idle
+expect draft-note
+expect-translated
+screenshot language-01f-scheduled-light.png
+click demo1@example.org/Inbox
+wait-idle
 appearance dark
 click open-settings
 click settings/Appearance

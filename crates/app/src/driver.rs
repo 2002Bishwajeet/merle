@@ -1140,7 +1140,12 @@ impl Driver {
             }
             Command::Resize(size) => {
                 self.size = size;
+                let before = self.window;
                 (self.window, self.inbox) = open(&mut self.cx, &self.mail, View::Inbox, size)?;
+                // Left open, it would go on answering what the mail reports, and ask what is asked once.
+                self.cx
+                    .update_window(before, |_, window, _| window.remove_window())
+                    .map_err(|error| error.to_string())?;
                 Ok(format!(
                     ",\"size\":\"{}x{}\"",
                     f32::from(size.width),

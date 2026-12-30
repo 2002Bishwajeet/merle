@@ -17,8 +17,9 @@ use image::imageops::FilterType;
 use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::assets::Etching;
+use crate::commands::WINDOW_KEY_CONTEXT;
 use crate::components::{Hint, Hinted as _};
-use crate::inbox::{SearchOnServer, WINDOW_KEY_CONTEXT};
+use crate::inbox::SearchOnServer;
 use crate::theme::{self, QuietLayout, StyledText as _, TextRole};
 
 /// Ink fainter than this is the noise the WebP leaves on bare paper.

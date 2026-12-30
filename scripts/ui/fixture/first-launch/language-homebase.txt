@@ -1,6 +1,6 @@
 # What a Homebase set up, in the made-up test language at 900x700 (#831), against the local mail fixture as its
-# mail server: on the first launch, then on the page that adds an account. No text of our own may show in English
-# (`expect-translated`), and none may be cut off.
+# mail server: on the first launch, then the question whose photos show, then the page that adds an account. No
+# text of our own may show in English (`expect-translated`), and none may be cut off.
 resize 900x700
 appearance light
 language en-XA
@@ -24,6 +24,13 @@ key enter
 wait-idle 60000
 expect first-sync
 click first-sync-continue
+wait 500
+# Whose photos show (#764).
+expect sender-photos-question
+expect-translated
+screenshot language-homebase-02b-photos-question-light.png
+key escape
+wait 500
 wait-idle 60000
 click open-settings
 wait-idle
