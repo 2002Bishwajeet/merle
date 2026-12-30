@@ -18,6 +18,8 @@ use gpui_kit::{
     TestSupportExt as _, Window, actions, div,
 };
 
+use mail_service::trust::{Doubt, Undecryptable};
+
 use crate::components::{
     BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Sender, Signature,
     ToolbarButton, Trust, error_line, undo_toast,
@@ -230,7 +232,7 @@ impl Gallery {
             },
             Trust {
                 encrypted: false,
-                signature: Signature::Unverified("Carol".into(), "the certificate has expired".into()),
+                signature: Signature::Unverified("Carol".into(), Doubt::Expired),
                 ..Trust::default()
             },
             Trust {
@@ -240,7 +242,7 @@ impl Gallery {
             },
             Trust {
                 encrypted: true,
-                undecryptable: Some("none of your keys opens it".into()),
+                undecryptable: Some(Undecryptable::NoKey),
                 missing_key: true,
                 ..Trust::default()
             },
@@ -431,7 +433,7 @@ impl Gallery {
         let frame = || div().border_1().border_color(theme.border).rounded(theme.radius);
         v_flex()
             .gap(space.sm)
-            .child(frame().child(EmptyState::quiet(crate::reader::NO_SELECTION)))
+            .child(frame().child(EmptyState::quiet(crate::reader::no_selection())))
             .child(frame().child(EmptyState::empty("No drafts")))
             .child(frame().child(EmptyState::error(
                 "Inbox didn't sync. Last synced at 09:41.",

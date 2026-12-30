@@ -1,7 +1,12 @@
 //! What a message being written may do, the same in every app: how an answer starts, whether it goes out
-//! protected, and what stops or questions sending it.
+//! protected, and what stops or questions sending it. What it has to say comes as types, which `Display` puts in
+//! English and the desktop in the language in use.
+
+use std::fmt;
 
 use engine::{AccountId, Answer, Identities, LocalDraft, MessageId, is_valid_email, mentions_attachment};
+use mail_mime::Uneditable;
+use mail_pgp::Unusable;
 
 use crate::openpgp::{KeyStatus, Readable};
 
@@ -12,17 +17,23 @@ pub enum Check {
     ForgottenAttachment,
 }
 
+/// Why a draft can't be sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unsendable {
+    #[error("Add a recipient to send the message.")]
+    NoRecipient,
+    #[error("\u{201c}{0}\u{201d} isn't an email address. Correct it to send the message.")]
+    NotAnAddress(String),
+}
+
 /// The questions to ask before sending `draft`, in order, or why it can't be sent.
-pub fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, String> {
+pub fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, Unsendable> {
     let recipients = draft.recipients();
     if recipients.is_empty() {
-        return Err("Add a recipient to send the message.".into());
+        return Err(Unsendable::NoRecipient);
     }
     if let Some(wrong) = recipients.iter().find(|address| !is_valid_email(&address.email)) {
-        return Err(format!(
-            "\u{201c}{}\u{201d} isn't an email address. Correct it to send the message.",
-            wrong.email
-        ));
+        return Err(Unsendable::NotAnAddress(wrong.email.clone()));
     }
     let mut checks = Vec::new();
     if draft.subject.trim().is_empty() {
@@ -52,140 +63,231 @@ pub fn encrypt_offered(keys: &KeyStatus) -> bool {
     (keys.own || keys.encrypts) && !(keys.smime && !keys.missing.is_empty())
 }
 
-fn key_word(keys: &KeyStatus) -> &'static str {
-    if keys.smime { "certificate" } else { "key" }
+/// Why some of the recipients can't be encrypted to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyLack {
+    /// No key at all, or with `smime` no certificate, for these addresses.
+    Missing { addresses: Vec<String>, smime: bool },
+    /// The key found for these addresses isn't accepted yet.
+    Unaccepted(Vec<String>),
+    /// The key kept for the address can't be encrypted to now.
+    Unusable(String, Unusable),
+}
+
+impl fmt::Display for KeyLack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { addresses, smime } => {
+                write!(f, "No {} for {}.", key_word(*smime), addresses.join(", "))
+            }
+            Self::Unaccepted(addresses) => {
+                write!(f, "The key found for {} isn't in use yet.", addresses.join(", "))
+            }
+            Self::Unusable(address, why) => write!(f, "The key for {address} {why}."),
+        }
+    }
+}
+
+fn key_word(smime: bool) -> &'static str {
+    if smime { "certificate" } else { "key" }
+}
+
+fn sentences(lacking: &[KeyLack]) -> String {
+    let sentences: Vec<_> = lacking.iter().map(KeyLack::to_string).collect();
+    sentences.join(" ")
 }
 
 /// Which recipients' keys are missing, and why, as far as that is known.
-pub fn lacking(keys: &KeyStatus) -> String {
-    let without_keys: Vec<&str> = keys
+pub fn lacking(keys: &KeyStatus) -> Vec<KeyLack> {
+    let without_keys: Vec<String> = keys
         .missing
         .iter()
         .filter(|email| {
             !keys.unaccepted.contains(email) && !keys.unusable.iter().any(|(unusable, _)| unusable == *email)
         })
-        .map(String::as_str)
+        .cloned()
         .collect();
     let mut lacking = Vec::new();
     if !without_keys.is_empty() {
-        lacking.push(format!("No {} for {}.", key_word(keys), without_keys.join(", ")));
+        lacking.push(KeyLack::Missing {
+            addresses: without_keys,
+            smime: keys.smime,
+        });
     }
     if !keys.unaccepted.is_empty() {
-        lacking.push(format!(
-            "The key found for {} isn't in use yet.",
-            keys.unaccepted.join(", ")
-        ));
+        lacking.push(KeyLack::Unaccepted(keys.unaccepted.clone()));
     }
     lacking.extend(
         keys.unusable
             .iter()
-            .map(|(email, why)| format!("The key for {email} {why}.")),
+            .map(|(email, why)| KeyLack::Unusable(email.clone(), *why)),
     );
-    lacking.join(" ")
+    lacking
+}
+
+/// What to do about recipients who can't be encrypted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFix {
+    AskForSignedMail,
+    ImportNew,
+    Import,
+    Check,
+}
+
+impl fmt::Display for KeyFix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AskForSignedMail => "Ask them to send you signed mail, or turn off Encrypt.",
+            Self::ImportNew => "Import a new one in Settings or turn off Encrypt.",
+            Self::Import => "Import it in Settings or turn off Encrypt.",
+            Self::Check => "Check it in Settings or turn off Encrypt.",
+        })
+    }
+}
+
+/// One line about encryption or signing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// The sender's key has expired or was revoked, with Encrypt and Sign as they are.
+    Lapsed {
+        address: String,
+        encrypt: bool,
+        sign: bool,
+    },
+    NoKeyOfYours(String),
+    CannotEncrypt(String),
+    CannotSign(String),
+    Bcc,
+    /// Encrypt is on and these recipients can't be encrypted to.
+    Lacking(Vec<KeyLack>, KeyFix),
+    /// Mail from these addresses offered a new key.
+    NewKeyOffered(Vec<String>),
+    /// Encrypt is off, only because there is no key, or with `smime` no certificate, for these.
+    WontEncryptWithout {
+        addresses: Vec<String>,
+        smime: bool,
+    },
+    /// Encrypt is off, and the keys that would be needed aren't in use or can't be.
+    WontEncrypt(Vec<KeyLack>),
+}
+
+impl fmt::Display for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Lapsed {
+                address,
+                encrypt,
+                sign,
+            } => {
+                write!(
+                    f,
+                    "No key that can be used now for {address}: it has expired or was revoked. "
+                )?;
+                let toggles = match (encrypt, sign) {
+                    (true, true) => "Encrypt and Sign",
+                    (true, false) => "Encrypt",
+                    (false, true) => "Sign",
+                    (false, false) => {
+                        return f.write_str(
+                            "This message won't be encrypted or signed. Make or import a key in Settings.",
+                        );
+                    }
+                };
+                write!(
+                    f,
+                    "This message can't be encrypted or signed. Make or import a key in Settings, or turn off {toggles}."
+                )
+            }
+            Self::NoKeyOfYours(address) => write!(
+                f,
+                "No key of yours for {address}. Generate or import one in Settings, or turn off Encrypt."
+            ),
+            Self::CannotEncrypt(address) => write!(
+                f,
+                "Your key for {address} can't encrypt. Import one that can in Settings, or turn off Encrypt."
+            ),
+            Self::CannotSign(address) => write!(
+                f,
+                "No key of yours can sign for {address}. Generate or import one in Settings, or turn off Sign."
+            ),
+            Self::Bcc => {
+                f.write_str("Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.")
+            }
+            Self::Lacking(lacking, fix) => write!(f, "{} {fix}", sentences(lacking)),
+            Self::NewKeyOffered(addresses) => write!(
+                f,
+                "Mail from {} offered a new key. Nothing changes until you review it in Settings.",
+                addresses.join(", ")
+            ),
+            Self::WontEncryptWithout { addresses, smime } => write!(
+                f,
+                "Won't be encrypted: there's no {} for {}.",
+                key_word(*smime),
+                addresses.join(", ")
+            ),
+            Self::WontEncrypt(lacking) => write!(f, "Won't be encrypted. {}", sentences(lacking)),
+        }
+    }
 }
 
 /// The lines over the bottom bar, each with whether it stops the draft being sent.
 pub struct Notes {
-    pub lines: Vec<(String, bool)>,
+    pub lines: Vec<(Note, bool)>,
     /// The line the Sign button stands beside.
     pub about_sign: Option<usize>,
 }
 
 /// The lines about encryption and signing.
 pub fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
+    let own = || draft.from.email.clone();
     let mut notes = Vec::new();
     let mut about_sign = None;
     if keys.lapsed {
-        let lapsed = format!(
-            "No key that can be used now for {}: it has expired or was revoked.",
-            draft.from.email
-        );
-        let turn_off = match (draft.encrypt, draft.sign) {
-            (true, true) => Some("Encrypt and Sign"),
-            (true, false) => Some("Encrypt"),
-            (false, true) => Some("Sign"),
-            (false, false) => None,
-        };
         about_sign = draft.sign.then_some(notes.len());
-        notes.push(match turn_off {
-            Some(toggles) => (
-                format!(
-                    "{lapsed} This message can't be encrypted or signed. Make or import a key in Settings, or turn off {toggles}."
-                ),
-                true,
-            ),
-            None => (
-                format!("{lapsed} This message won't be encrypted or signed. Make or import a key in Settings."),
-                false,
-            ),
-        });
+        let note = Note::Lapsed {
+            address: own(),
+            encrypt: draft.encrypt,
+            sign: draft.sign,
+        };
+        notes.push((note, draft.encrypt || draft.sign));
     } else {
         if draft.encrypt && !keys.own && !keys.encrypts {
-            notes.push((
-                format!(
-                    "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
-                    draft.from.email
-                ),
-                true,
-            ));
+            notes.push((Note::NoKeyOfYours(own()), true));
         } else if draft.encrypt && !keys.encrypts {
-            notes.push((
-                format!(
-                    "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
-                    draft.from.email
-                ),
-                true,
-            ));
+            notes.push((Note::CannotEncrypt(own()), true));
         }
         if draft.sign && !keys.own {
             about_sign = Some(notes.len());
-            notes.push((
-                format!(
-                    "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
-                    draft.from.email
-                ),
-                true,
-            ));
+            notes.push((Note::CannotSign(own()), true));
         }
     }
     if draft.encrypt && !draft.bcc.is_empty() {
-        notes.push((
-            "Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.".into(),
-            true,
-        ));
+        notes.push((Note::Bcc, true));
     }
-    let lacking = lacking(keys);
     if draft.encrypt && !keys.missing.is_empty() {
         let fix = if keys.smime {
-            "Ask them to send you signed mail, or turn off Encrypt."
+            KeyFix::AskForSignedMail
         } else if !keys.unusable.is_empty() {
-            "Import a new one in Settings or turn off Encrypt."
+            KeyFix::ImportNew
         } else if keys.unaccepted.is_empty() {
-            "Import it in Settings or turn off Encrypt."
+            KeyFix::Import
         } else {
-            "Check it in Settings or turn off Encrypt."
+            KeyFix::Check
         };
-        notes.push((format!("{lacking} {fix}"), true));
+        notes.push((Note::Lacking(lacking(keys), fix), true));
     }
     if !keys.pending.is_empty() {
-        notes.push((
-            format!(
-                "Mail from {} offered a new key. Nothing changes until you review it in Settings.",
-                keys.pending.join(", ")
-            ),
-            false,
-        ));
+        notes.push((Note::NewKeyOffered(keys.pending.clone()), false));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     if !draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys {
         let note = if keys.unaccepted.is_empty() && keys.unusable.is_empty() {
-            format!(
-                "Won't be encrypted: there's no {} for {}.",
-                key_word(keys),
-                keys.missing.join(", ")
-            )
+            Note::WontEncryptWithout {
+                addresses: keys.missing.clone(),
+                smime: keys.smime,
+            }
         } else {
-            format!("Won't be encrypted. {lacking}")
+            Note::WontEncrypt(lacking(keys))
         };
         notes.push((note, false));
     }
@@ -249,9 +351,9 @@ pub fn answer(
 
 /// The draft a saved message in Drafts opens as. Decrypting PGP/MIME hands back the inner entity,
 /// so only the read's trust says the saved copy was encrypted.
-pub fn editable(saved: &Readable, identities: &Identities) -> Result<mail_mime::Draft, String> {
+pub fn editable(saved: &Readable, identities: &Identities) -> Result<mail_mime::Draft, Uneditable> {
     if saved.trust.encrypted {
-        return Err("An encrypted draft can't be edited here.".to_owned());
+        return Err(Uneditable::Encrypted);
     }
     mail_mime::Draft::edit(&saved.message, identities)
 }
@@ -259,7 +361,6 @@ pub fn editable(saved: &Readable, identities: &Identities) -> Result<mail_mime::
 #[cfg(test)]
 mod tests {
     use engine::{Address, AttachedFile};
-    use mail_pgp::Unusable;
 
     use super::*;
     use crate::trust::Trust;
@@ -279,6 +380,11 @@ mod tests {
             plain: true,
             ..LocalDraft::new(1, AccountId(1), ada)
         }
+    }
+
+    fn worded(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
+        let lines = key_notes(draft, keys).lines.into_iter();
+        lines.map(|(note, blocks)| (note.to_string(), blocks)).collect()
     }
 
     fn keys(own: bool, missing: &[&str]) -> KeyStatus {
@@ -308,7 +414,7 @@ mod tests {
             ..keys(true, &["barbara@example.org"])
         };
         assert_eq!(
-            key_notes(&encrypted, &status).lines,
+            worded(&encrypted, &status),
             vec![
                 (
                     "No key for barbara@example.org. Import it in Settings or turn off Encrypt.".into(),
@@ -330,7 +436,7 @@ mod tests {
             ..keys(true, &["barbara@example.org"])
         };
         assert_eq!(
-            key_notes(&grace_alan_and_barbara(), &status).lines,
+            worded(&grace_alan_and_barbara(), &status),
             vec![
                 (
                     "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
@@ -347,7 +453,7 @@ mod tests {
 
     /// Every note `key_notes` gives, joined by newlines, and whether any blocks sending.
     fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
-        let notes = key_notes(draft, keys).lines;
+        let notes = worded(draft, keys);
         let blocks = notes.iter().any(|(_, blocks)| *blocks);
         let text = notes
             .into_iter()
@@ -580,7 +686,7 @@ mod tests {
                 sign,
                 ..draft()
             };
-            key_notes(&draft, &lapsed).lines
+            worded(&draft, &lapsed)
         });
         let note = |text: &str, blocks| {
             vec![(
@@ -633,7 +739,7 @@ mod tests {
             ..draft()
         };
         assert_eq!(
-            [before_sending(&nobody), before_sending(&wrong)],
+            [&nobody, &wrong].map(|draft| before_sending(draft).map_err(|why| why.to_string())),
             [
                 Err("Add a recipient to send the message.".into()),
                 Err("\u{201c}grace at example.org\u{201d} isn't an email address. Correct it to send the message.".into())

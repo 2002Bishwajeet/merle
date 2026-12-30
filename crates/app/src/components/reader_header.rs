@@ -10,11 +10,57 @@ use gpui_kit::{
     ParentElement as _, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
+use mail_mime::ProtectedPart;
+use mail_service::trust::Tone;
 pub use mail_service::trust::{Sender, Signature, Trust};
-use mail_service::trust::{Tone, TrustLine};
 
 use super::{Avatar, Hint};
+use crate::openpgp::origin_label;
+use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
+
+/// [`Trust::summary`] in the language in use.
+fn summary(trust: &Trust) -> SharedString {
+    if let Some(reason) = trust.undecryptable {
+        return text!("trust.cant_decrypt", reason = said(reason));
+    }
+    let signature = match &trust.signature {
+        Signature::None if trust.encrypted => Some(text!("trust.not_signed")),
+        Signature::None => None,
+        Signature::Verified(signer) => Some(text!("trust.signed_by", signer = signer)),
+        Signature::Accepted(signer) => Some(text!("trust.key_not_verified", signer = signer)),
+        Signature::Undecided(signer, origin) => Some(text!(
+            "trust.key_offered",
+            signer = signer,
+            origin = origin_label(*origin)
+        )),
+        Signature::Rejected(signer) => Some(text!("trust.key_rejected", signer = signer)),
+        Signature::UnknownKey(address) => Some(text!("trust.no_key", address = address)),
+        Signature::OtherSigner(address) => Some(text!("trust.other_signer", address = address)),
+        Signature::Bad => Some(text!("trust.bad")),
+        Signature::Unverified(signer, doubt) => {
+            Some(text!("trust.unverified", signer = signer, reason = said(*doubt)))
+        }
+    };
+    let subject = !trust.subject_signed && !matches!(trust.signature, Signature::None | Signature::Bad);
+    let part = trust.protected_part.map(|part| match part {
+        ProtectedPart::Signed => text!("trust.signed_part"),
+        ProtectedPart::Encrypted => text!("trust.encrypted_part"),
+    });
+    let pieces: Vec<SharedString> = [
+        trust.encrypted.then(|| text!("trust.encrypted")),
+        signature,
+        subject.then(|| text!("trust.subject_not_signed")),
+        trust
+            .unprotected_attachments
+            .then(|| text!("trust.attachments_not_protected")),
+        part,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    pieces.join(" · ").into()
+}
 
 fn icon(tone: Tone) -> IconName {
     match tone {
@@ -37,34 +83,30 @@ fn colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla) {
 /// The tier of the message, the whole address and the domain that signed for it; or `None` when nobody
 /// checked, as a line that is always there teaches people to ignore it. Nor for mail from the user, as what they
 /// sent has no signature, unless it is forged.
-fn sender_line(sender: &Sender) -> Option<TrustLine> {
+fn sender_line(sender: &Sender) -> Option<(SharedString, Tone)> {
     let status = sender.found.status;
     if sender.own && status != AuthStatus::Forged {
         return None;
     }
     let (state, tone) = match (sender.tier, status) {
-        (Tier::VerifiedKey, _) => (text!("trust.verified_key"), Tone::Ok),
-        (_, AuthStatus::Forged) => (text!("trust.forged"), Tone::Failed),
-        (Tier::KnownMismatch, _) => (text!("trust.mismatch"), Tone::Failed),
+        (Tier::VerifiedKey, _) => (text!("sender_line.verified_key"), Tone::Ok),
+        (_, AuthStatus::Forged) => (text!("sender_line.forged"), Tone::Failed),
+        (Tier::KnownMismatch, _) => (text!("sender_line.mismatch"), Tone::Failed),
         (_, AuthStatus::Unchecked) => return None,
-        (Tier::KnownAuthenticated, _) => (text!("trust.known"), Tone::Ok),
-        (Tier::NewAuthenticated, _) => (text!("trust.new"), Tone::Plain),
-        (Tier::NewUnauthenticated, AuthStatus::Pass) => (text!("trust.automatic"), Tone::Plain),
-        (Tier::NewUnauthenticated, _) => (text!("trust.not_confirmed"), Tone::Plain),
+        (Tier::KnownAuthenticated, _) => (text!("sender_line.known"), Tone::Ok),
+        (Tier::NewAuthenticated, _) => (text!("sender_line.new"), Tone::Plain),
+        (Tier::NewUnauthenticated, AuthStatus::Pass) => (text!("sender_line.automatic"), Tone::Plain),
+        (Tier::NewUnauthenticated, _) => (text!("sender_line.not_confirmed"), Tone::Plain),
     };
     let signed_by = match (&sender.found.domain, status) {
-        (Some(domain), AuthStatus::Pass) => Some(text!("trust.signed_by", domain = domain)),
+        (Some(domain), AuthStatus::Pass) => Some(text!("sender_line.signed_by", domain = domain)),
         _ => None,
     };
     let pieces: Vec<_> = [state, sender.address.as_str().into()]
         .into_iter()
         .chain(signed_by)
         .collect();
-    Some(TrustLine {
-        text: pieces.join(" · "),
-        tone,
-        review_key: false,
-    })
+    Some((pieces.join(" · ").into(), tone))
 }
 
 /// What each check came to, for who looks closer.
@@ -73,16 +115,16 @@ fn sender_details(sender: &Sender) -> SharedString {
     let of = |name: &Option<String>| name.clone().unwrap_or_default();
     let dkim = match found.status {
         AuthStatus::Pass => text!(
-            "trust.dkim_pass",
+            "sender_line.dkim_pass",
             domain = of(&found.domain),
             selector = of(&found.selector),
             algorithm = of(&found.algorithm)
         ),
-        AuthStatus::Unverified => text!("trust.dkim_unverified"),
-        AuthStatus::Forged => text!("trust.dkim_forged"),
-        AuthStatus::Unchecked => text!("trust.dkim_unchecked"),
+        AuthStatus::Unverified => text!("sender_line.dkim_unverified"),
+        AuthStatus::Forged => text!("sender_line.dkim_forged"),
+        AuthStatus::Unchecked => text!("sender_line.dkim_unchecked"),
     };
-    text!("trust.details", dkim = dkim)
+    text!("sender_line.details", dkim = dkim)
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -199,14 +241,17 @@ impl RenderOnce for ReaderHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme::spacing(window, cx);
-        let line = self.trust.as_ref().and_then(Trust::line);
+        let line = self
+            .trust
+            .as_ref()
+            .and_then(|trust| Some((trust.line()?, summary(trust))));
         let sender_line = self.trust.as_ref().and_then(|trust| {
             let sender = trust.sender.as_ref()?;
-            let (line, details) = (self::sender_line(sender)?, sender_details(sender));
+            let ((words, tone), details) = (self::sender_line(sender)?, sender_details(sender));
             Some(
-                trust_line("sender-line", &line, theme)
+                trust_line("sender-line", words.clone(), tone, theme)
                     .test_support()
-                    .aria_label(format!("{}. {details}", line.text))
+                    .aria_label(format!("{words}. {details}"))
                     .tooltip(Hint::new(details).view()),
             )
         });
@@ -275,7 +320,7 @@ impl RenderOnce for ReaderHeader {
                     Button::new("unsubscribe")
                         .text()
                         .text_color(theme.muted_foreground)
-                        .label("Unsubscribe")
+                        .label(text!("action.unsubscribe"))
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             });
@@ -287,19 +332,18 @@ impl RenderOnce for ReaderHeader {
                 .label(label)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let protection_line = line.map(|line| {
-            trust_line("trust-line", &line, theme).test_support().when_some(
-                self.on_review_key.filter(|_| line.review_key),
-                |line, handler| {
+        let protection_line = line.map(|(line, words)| {
+            trust_line("trust-line", words, line.tone, theme)
+                .test_support()
+                .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
                     line.child(
                         Button::new("review-key")
                             .ghost()
                             .small()
-                            .label("Review key")
+                            .label(text!("trust.review_key"))
                             .on_click(move |event, window, cx| handler(event, window, cx)),
                     )
-                },
-            )
+                })
         });
         let date = div()
             .id("reader-date")
@@ -353,37 +397,33 @@ impl RenderOnce for ReaderHeader {
     }
 }
 
-fn trust_line(id: &'static str, line: &TrustLine, theme: &Theme) -> Stateful<Div> {
-    let (glyph, text) = colors(line.tone, theme);
+fn trust_line(id: &'static str, words: SharedString, tone: Tone, theme: &Theme) -> Stateful<Div> {
+    let (glyph, text) = colors(tone, theme);
     h_flex()
         .id(id)
         .items_start()
         .gap(theme.spacing_tokens().xs)
         .text_role(TextRole::Chrome)
-        .when(line.tone == Tone::Failed, |line| {
-            line.font_weight(FontWeight::MEDIUM)
-        })
+        .when(tone == Tone::Failed, |line| line.font_weight(FontWeight::MEDIUM))
         .text_color(text)
         .child(
             h_flex()
                 .h(TextRole::Chrome.line_height())
                 .flex_shrink_0()
                 .text_color(glyph)
-                .child(Icon::new(icon(line.tone)).small()),
+                .child(Icon::new(icon(tone)).small()),
         )
-        .child(
-            div()
-                .min_w_0()
-                .child(line.text.clone())
-                .test_text(line.text.clone()),
-        )
+        .child(div().min_w_0().child(words.clone()).test_text(words))
 }
 
 #[cfg(test)]
 mod tests {
+    use engine::KeyOrigin;
     use engine::trust::Authentication;
+    use mail_service::trust::{Doubt, Undecryptable};
 
     use super::*;
+    use crate::texts::tests::in_the_test_language;
 
     const ALICE: &str = "alice@example.org";
 
@@ -428,7 +468,7 @@ mod tests {
         ];
         for (tier, status, expected) in table {
             let line = sender_line(&sender(tier, status));
-            let shown = line.as_ref().map(|line| (line.text.as_str(), line.tone));
+            let shown = line.as_ref().map(|(words, tone)| (words.as_ref(), *tone));
             assert_eq!(shown, expected, "{tier:?} {status:?}");
         }
     }
@@ -459,8 +499,8 @@ mod tests {
                 "Probably forged · alice@example.org",
             ),
         ] {
-            let line = sender_line(&sender(tier, status)).unwrap();
-            assert_eq!((line.text.as_str(), line.tone), (says, Tone::Failed));
+            let (words, tone) = sender_line(&sender(tier, status)).unwrap();
+            assert_eq!((words.as_ref(), tone), (says, Tone::Failed));
         }
     }
 
@@ -472,7 +512,7 @@ mod tests {
                 own: true,
                 ..sender(Tier::NewUnauthenticated, status)
             };
-            Some(sender_line(&sender)?.text)
+            Some(sender_line(&sender)?.0)
         };
         assert_eq!([Unchecked, Unverified, Pass].map(line), [None, None, None]);
         assert_eq!(line(Forged).unwrap(), "Probably forged · alice@example.org");
@@ -490,5 +530,68 @@ mod tests {
             passed,
             "DKIM: signed by example.org (one, rsa-sha256) · SPF: not checked locally"
         );
+    }
+
+    #[test]
+    fn the_trust_line_is_the_shared_one_in_english_and_every_part_of_it_is_translated() {
+        let who = || "ann@example.org".to_owned();
+        let signed = |signature| Trust {
+            signature,
+            subject_signed: true,
+            ..Trust::default()
+        };
+        let unreadable = |reason| Trust {
+            undecryptable: Some(reason),
+            ..Trust::default()
+        };
+        let part = |part| Trust {
+            protected_part: Some(part),
+            ..Trust::default()
+        };
+        let lines: Vec<(Trust, String)> = [
+            Trust {
+                encrypted: true,
+                ..Trust::default()
+            },
+            Trust {
+                subject_signed: false,
+                unprotected_attachments: true,
+                ..signed(Signature::Verified(who()))
+            },
+            signed(Signature::Accepted(who())),
+            signed(Signature::Undecided(who(), KeyOrigin::Autocrypt)),
+            signed(Signature::Undecided(who(), KeyOrigin::Wkd)),
+            signed(Signature::Undecided(who(), KeyOrigin::Keyserver)),
+            signed(Signature::Rejected(who())),
+            signed(Signature::UnknownKey(who())),
+            signed(Signature::OtherSigner(who())),
+            signed(Signature::Bad),
+            signed(Signature::Unverified(who(), Doubt::Expired)),
+            signed(Signature::Unverified(who(), Doubt::SelfSigned)),
+            signed(Signature::Unverified(who(), Doubt::Untrusted)),
+            signed(Signature::Unverified(who(), Doubt::Revoked)),
+            signed(Signature::Unverified(who(), Doubt::Uncheckable)),
+            unreadable(Undecryptable::NoKey),
+            unreadable(Undecryptable::NoCertificate),
+            unreadable(Undecryptable::TooLarge),
+            unreadable(Undecryptable::Unsupported),
+            unreadable(Undecryptable::Damaged),
+            part(ProtectedPart::Signed),
+            part(ProtectedPart::Encrypted),
+        ]
+        .map(|trust| {
+            let english = trust.summary();
+            (trust, english)
+        })
+        .into();
+        for (trust, english) in &lines {
+            assert_eq!(summary(trust).as_ref(), english);
+        }
+        in_the_test_language();
+        for (trust, english) in &lines {
+            for piece in summary(trust).split(" · ") {
+                assert!(!english.split(" · ").any(|told| told == piece), "{piece}");
+            }
+        }
     }
 }

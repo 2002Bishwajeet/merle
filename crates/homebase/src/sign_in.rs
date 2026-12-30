@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use engine::oauth::{CancelSignIn, Loopback, url_encode};
+use engine::oauth::{CancelSignIn, Loopback, Unfinished, url_encode};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -123,10 +123,9 @@ impl SignIn {
     /// Waits up to `timeout` for the browser to come back, then fetches the login. [`Error::Declined`] when
     /// the owner declined, or could only cancel because email isn't set up.
     pub fn finish(self, timeout: Duration) -> Result<Login> {
-        let canceller = self.loopback.canceller();
         let answer = self.loopback.finish(&["public_key", "salt"], timeout);
         let answer = answer.map_err(|error| match error {
-            engine::Error::Auth(_) if !canceller.is_cancelled() => Error::Declined,
+            Unfinished::Declined => Error::Declined,
             error => Error::SignIn(error),
         })?;
         let key = self

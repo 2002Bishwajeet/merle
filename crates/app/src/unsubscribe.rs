@@ -27,10 +27,10 @@ pub(crate) fn confirm(
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (mail, how, asked) = (mail.clone(), how.clone(), asked.clone());
         alert
-            .title(format!("Unsubscribe from {sender}?"))
+            .title(text!("unsubscribe.ask", sender = sender))
             .description(description.clone())
-            .ok_text(ok)
-            .cancel_text("Cancel")
+            .ok_text(ok.clone())
+            .cancel_text(text!("dialog.cancel"))
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 if unsubscribe(&mail, key, how.clone(), window, cx) {
@@ -42,22 +42,19 @@ pub(crate) fn confirm(
 }
 
 /// What the confirmation says happens, and its button.
-fn question(how: &Unsubscribe) -> (String, &'static str) {
+fn question(how: &Unsubscribe) -> (SharedString, SharedString) {
     match how {
         Unsubscribe::OneClick(_) => (
-            format!("{} is asked to take you off the list.", how.target()),
-            "Unsubscribe",
+            text!("unsubscribe.one_click", list = how.target()),
+            text!("action.unsubscribe"),
         ),
         Unsubscribe::Mail { to, .. } => (
-            format!("An email asking to unsubscribe is sent to {to} from your address."),
-            "Send email",
+            text!("unsubscribe.mail", to = to),
+            text!("unsubscribe.send_email"),
         ),
         Unsubscribe::Browser(_) => (
-            format!(
-                "The list's page on {} opens in your browser, where you finish unsubscribing.",
-                how.target()
-            ),
-            "Open page",
+            text!("unsubscribe.browser", site = how.target()),
+            text!("unsubscribe.open_page"),
         ),
     }
 }
@@ -78,8 +75,8 @@ fn unsubscribe(
             window
                 .spawn(cx, async move |cx| {
                     let notice = match posting.await {
-                        Ok(()) => format!("Unsubscribed. {target} took you off the list."),
-                        Err(error) => format!("Unsubscribing didn't work: {error}. Try again later."),
+                        Ok(()) => text!("unsubscribe.done", target = target),
+                        Err(error) => text!("unsubscribe.failed", error = said(error)),
                     };
                     cx.update(|window, cx| window.push_notification(notice, cx)).ok();
                 })
@@ -90,8 +87,8 @@ fn unsubscribe(
             let sent = mail.update(cx, |mail, cx| send(mail, key, to.clone(), subject, body, cx));
             let handed_over = sent.is_ok();
             let notice = match sent {
-                Ok(()) => format!("The unsubscribe email to {to} is on its way."),
-                Err(error) => format!("The unsubscribe email wasn't sent: {error}"),
+                Ok(()) => text!("unsubscribe.sent", to = to),
+                Err(error) => text!("unsubscribe.not_sent", error = error),
             };
             window.push_notification(notice, cx);
             handed_over
@@ -116,11 +113,11 @@ fn send(
         .accounts()
         .iter()
         .find(|state| state.account.id == key.account)
-        .ok_or("the account is gone")?;
+        .ok_or(text!("error.account_gone"))?;
     let envelope = mail
         .store()
         .message_at(key.mailbox, key.uid)
-        .map_err(|error| error.to_string())?
+        .map_err(said)?
         .map_or_default(|message| message.envelope);
     let mut draft = mail_mime::Draft::new(&account.account.identities.for_reply(&envelope));
     // The list named the address, so writing to it doesn't mean that the user knows it.
@@ -249,18 +246,17 @@ mod tests {
             asked,
             [
                 (
-                    "lists.example is asked to take you off the list.".to_owned(),
-                    "Unsubscribe"
+                    "lists.example is asked to take you off the list.".into(),
+                    "Unsubscribe".into()
                 ),
                 (
-                    "An email asking to unsubscribe is sent to leave@lists.example from your address."
-                        .to_owned(),
-                    "Send email"
+                    "An email asking to unsubscribe is sent to leave@lists.example from your address.".into(),
+                    "Send email".into()
                 ),
                 (
                     "The list's page on lists.example opens in your browser, where you finish unsubscribing."
-                        .to_owned(),
-                    "Open page"
+                        .into(),
+                    "Open page".into()
                 ),
             ]
         );

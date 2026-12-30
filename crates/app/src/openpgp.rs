@@ -9,11 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
-use mail_pgp::{
-    Fingerprint, KeyClient, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key,
-};
+use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key};
 pub use mail_service::openpgp::{KeyStatus, Keys, Readable, key_status, outgoing, own_keys, read, sender};
-use mail_service::openpgp::{contact_key, decide, origin_name, usable_keys};
+use mail_service::openpgp::{contact_key, decide, usable_keys};
 use mail_service::{put_in_place, staged};
 use mail_store::Store;
 
@@ -35,7 +33,9 @@ pub(crate) fn usable(key: &PublicKey, does: fn(&PublicKey, &str, SystemTime) -> 
 pub fn origin_label(origin: KeyOrigin) -> SharedString {
     match origin {
         KeyOrigin::Imported => text!("keys.origin.imported"),
-        found => origin_name(found).into(),
+        KeyOrigin::Autocrypt => "Autocrypt".into(),
+        KeyOrigin::Wkd => text!("keys.origin.wkd"),
+        KeyOrigin::Keyserver => "keys.openpgp.org".into(),
     }
 }
 
@@ -125,42 +125,6 @@ pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String>
     let contact =
         contact_key(store, email).ok_or_else(|| text!("keys.none_kept", email = email).to_string())?;
     contact.key.to_armored().map_err(said)
-}
-
-/// Looks up `email`'s key online (WKD, then keys.openpgp.org) and keeps what it finds, undecided
-/// until the user accepts it. Says what came of it. Blocks on the network: call it off the UI
-/// thread.
-pub fn find_key(store: &mut Store, client: &dyn KeyClient, email: &str) -> Result<String, String> {
-    let typed = email.trim();
-    let email = typed.to_lowercase();
-    let found = mail_pgp::find_key(typed, client)
-        .map_err(|error| text!("keys.lookup_failed", email = email, error = said(error)).to_string())?;
-    let Some((key, origin)) = found else {
-        return Ok(text!("keys.none_found", email = email).into());
-    };
-    let bytes = key.to_bytes().map_err(said)?;
-    let kept = store.keep_found_key(&email, &bytes, origin).map_err(said)?;
-    let from = origin_label(origin);
-    if kept {
-        return Ok(text!("keys.found", email = email, from = from).into());
-    }
-    let undecided = store
-        .public_key(&email)
-        .map_err(said)?
-        .filter(|had| had.acceptance == Acceptance::Undecided);
-    Ok(match undecided {
-        Some(had) if had.origin == KeyOrigin::Imported => {
-            text!("keys.found_kept_imported", email = email, from = from)
-        }
-        Some(had) => text!(
-            "keys.found_kept_online",
-            email = email,
-            from = from,
-            had = origin_label(had.origin)
-        ),
-        None => text!("keys.found_decided", email = email, from = from),
-    }
-    .into())
 }
 
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
@@ -423,21 +387,57 @@ impl<'k> OwnKeys<'k, '_> {
     }
 }
 
+/// One way a draft is protected, without words: the language can change while it waits for approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Protection {
+    Unprotected,
+    /// With no key when none can sign.
+    SignedWith(Option<Fingerprint>),
+    EncryptedTo {
+        email: String,
+        key: Fingerprint,
+    },
+}
+
+impl Protection {
+    /// Its line on the approval card, which names the fingerprint.
+    pub(crate) fn line(&self) -> (SharedString, String) {
+        match self {
+            Self::Unprotected => (
+                text!("approve.protection"),
+                text!("approve.unprotected").to_string(),
+            ),
+            Self::SignedWith(key) => (
+                text!("approve.signed_with"),
+                key.as_ref()
+                    .map_or_else(|| text!("approve.no_key").to_string(), Fingerprint::to_string),
+            ),
+            Self::EncryptedTo { email, key } => {
+                let shown = mail_mime::shown_address(&Address {
+                    name: None,
+                    email: email.clone(),
+                });
+                (text!("approve.encrypted_to"), format!("{shown}: {key}"))
+            }
+        }
+    }
+}
+
 /// How `draft`, which an agent asks to send, would be protected, and with which keys, for the
-/// approval card: one line for signing and one for encrypting, each naming fingerprints.
-pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
+/// approval card: one for signing and one for each address it is encrypted to.
+pub(crate) fn protections(store: &Store, draft: &LocalDraft) -> Vec<Protection> {
     if !draft.sign && !draft.encrypt {
-        return vec![("Protection", "Not signed, not encrypted".to_owned())];
+        return vec![Protection::Unprotected];
     }
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
     let recipients = [&draft.to, &draft.cc].into_iter().flatten();
     let usable = usable_keys(store, &own, &draft.from.email, recipients);
-    let mut lines = Vec::new();
+    let mut protections = Vec::new();
     if draft.sign {
-        let key = usable.signing.map(|key| key.fingerprint().0);
-        lines.push(("Signed with", key.unwrap_or_else(|| "no key".to_owned())));
+        let key = usable.signing.map(PublicKey::fingerprint);
+        protections.push(Protection::SignedWith(key));
     }
     if draft.encrypt {
         let to = usable
@@ -453,16 +453,12 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
         let mut seen = Vec::new();
         for (email, key) in to {
             if !seen.contains(&email) {
-                let shown = mail_mime::shown_address(&Address {
-                    name: None,
-                    email: email.clone(),
-                });
-                lines.push(("Encrypted to", format!("{shown}: {}", key.0)));
-                seen.push(email);
+                seen.push(email.clone());
+                protections.push(Protection::EncryptedTo { email, key });
             }
         }
     }
-    lines
+    protections
 }
 
 #[cfg(test)]
@@ -471,14 +467,18 @@ pub(crate) mod tests {
     use engine::{Envelope, Flags, MailboxRole, MessageSummary, Query, Uid};
     use mail_mime::Draft;
     use mail_service::openpgp::recipient_key;
-    use mail_service::trust::{Signature, Trust};
+    use mail_service::trust::{Signature, Trust, Undecryptable};
     use mail_smime::testing::{Ca, pkcs12};
     use mail_store::{Key, Order};
     use tempfile::TempDir;
 
     use super::*;
     use crate::smime;
-    use crate::texts::tests::in_the_test_language;
+    use crate::texts::tests::{as_written, in_the_test_language};
+
+    fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
+        as_written(protections(store, draft).iter().map(Protection::line))
+    }
 
     fn store() -> (TempDir, Store) {
         let dir = TempDir::new().unwrap();
@@ -1111,10 +1111,8 @@ pub(crate) mod tests {
             signature: String::new(),
         });
         assert_eq!(
-            mail_service::compose::editable(&read, &identities)
-                .err()
-                .as_deref(),
-            Some("An encrypted draft can't be edited here.")
+            mail_service::compose::editable(&read, &identities),
+            Err(mail_mime::Uneditable::Encrypted)
         );
     }
 
@@ -1123,10 +1121,7 @@ pub(crate) mod tests {
         let (raw, _, _, _dirs) = ann_to_bob(true, false);
         let (_dir, mut carol_store, _) = with_key(&address("Carol", "carol@example.org"));
         let read = read(raw, Some(&ann()), None, &mut carol_store);
-        assert_eq!(
-            read.trust.undecryptable.as_deref(),
-            Some("none of your keys opens it")
-        );
+        assert_eq!(read.trust.undecryptable, Some(Undecryptable::NoKey));
     }
 
     #[test]
@@ -1514,88 +1509,6 @@ pub(crate) mod tests {
         assert_eq!(
             (status.missing, status.unaccepted, status.unknown),
             (vec!["bob@example.org".to_owned()], Vec::new(), Vec::new())
-        );
-    }
-
-    const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\
-                           jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
-
-    #[test]
-    fn a_key_found_on_wkd_is_kept_undecided() {
-        let (_dir, mut store) = store();
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        let bob_as_typed = BOB_WKD.replace("?l=bob", "?l=Bob");
-        let server = fixture::HttpServer::start(vec![(bob_as_typed, 200, bob_key.to_bytes().unwrap())]);
-        let client = mail_pgp::HttpsKeys::via(&server.base());
-        let note = find_key(&mut store, &client, "Bob@example.org").unwrap();
-        let kept = contact_keys(&store).unwrap();
-        assert_eq!(
-            (note.as_str(), kept),
-            (
-                "Found a key for bob@example.org (Web Key Directory). Compare it, or use it without checking.",
-                vec![ContactKey {
-                    origin: KeyOrigin::Wkd,
-                    acceptance: Acceptance::Undecided,
-                    encrypts: false,
-                    ..contact("bob@example.org", &bob_key)
-                }]
-            )
-        );
-    }
-
-    /// What `Look for a key` says of bob's key on WKD when `kept` already holds another key for him.
-    fn found_beside(kept: impl FnOnce(&mut Store)) -> String {
-        let (_dir, mut store) = store();
-        kept(&mut store);
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        let server = fixture::HttpServer::start(vec![(BOB_WKD.to_owned(), 200, bob_key.to_bytes().unwrap())]);
-        find_key(
-            &mut store,
-            &mail_pgp::HttpsKeys::via(&server.base()),
-            "bob@example.org",
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn a_key_found_beside_an_undecided_autocrypt_key_says_that_one_is_kept() {
-        let (_dir, _, other) = with_key(&bob());
-        let note = found_beside(|store| {
-            store
-                .collect_autocrypt_key(
-                    "bob@example.org",
-                    &other.to_bytes().unwrap(),
-                    SystemTime::UNIX_EPOCH,
-                )
-                .unwrap();
-        });
-        assert_eq!(
-            note,
-            "Found a key for bob@example.org (Web Key Directory), but kept the Autocrypt key you already have."
-        );
-    }
-
-    #[test]
-    fn a_key_found_beside_an_accepted_one_says_that_one_is_kept() {
-        let (_dir, _, other) = with_key(&bob());
-        let note = found_beside(|store| found(store, "bob@example.org", &other, Acceptance::Accepted));
-        assert_eq!(
-            note,
-            "Found a key for bob@example.org (Web Key Directory), but kept the one you already decided on."
-        );
-    }
-
-    #[test]
-    fn an_address_with_no_key_online_keeps_none() {
-        let (_dir, mut store) = store();
-        let server = fixture::HttpServer::start(Vec::new());
-        let client = mail_pgp::HttpsKeys::via(&server.base());
-        assert_eq!(
-            (
-                find_key(&mut store, &client, "bob@example.org"),
-                store.public_keys().unwrap()
-            ),
-            (Ok("No key found for bob@example.org.".to_owned()), Vec::new())
         );
     }
 

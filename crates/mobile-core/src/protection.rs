@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use engine::{Acceptance, Address};
 use mail_mime::ProtectedPart;
 use mail_pgp::PublicKey;
+use mail_service::openpgp::origin_name;
 use mail_service::trust::{Signature, Tone, Trust};
 use mail_store::Store;
 
@@ -169,7 +170,7 @@ fn signature(trust: &Trust, name: &str) -> Option<Fact> {
         Signature::Undecided(signer, origin) => (
             Unchecked,
             format!("Signed by {signer}"),
-            format!("{not_checked} The key came from {origin}."),
+            format!("{not_checked} The key came from {}.", origin_name(*origin)),
         ),
         Signature::Rejected(signer) => (
             Failed,

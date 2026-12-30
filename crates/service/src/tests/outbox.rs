@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::outbox::{SEND_TRIES, Sender, not_sent, send_drafts};
-use crate::{Report, Sending, approval, wait_for_rounds};
+use crate::{NotSent, Report, Sending, Unprotected, approval, wait_for_rounds};
 
 /// Answers each message with the next of its answers, then takes them all, keeping the
 /// messages it was given.
@@ -180,7 +180,7 @@ fn a_send_that_fails_is_given_back() {
         .unwrap();
     store.decide_agent_send(send, true).unwrap();
     let draft = store.draft(draft.id).unwrap().unwrap();
-    not_sent(&mut store, draft, "the server said no");
+    not_sent(&mut store, draft, Error::Rejected("no".into()).into());
     assert_eq!(
         store.agent_send(send).unwrap().map(|send| send.state),
         Some(mail_store::AgentSendState::Returned)
@@ -257,7 +257,13 @@ fn a_send_changed_after_its_approval_is_refused() {
         let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
         assert!(given.is_empty());
         assert!(
-            matches!(&*outcomes, [Sending::Failed(why)] if why.contains("isn't what was approved")),
+            matches!(
+                &*outcomes,
+                [Sending::Failed {
+                    why: NotSent::NotApproved,
+                    ..
+                }]
+            ),
             "{outcomes:?}"
         );
         let send = store.queued_send(send, SystemTime::now()).unwrap().unwrap();
@@ -274,12 +280,12 @@ fn a_changed_send_that_can_not_go_back_in_the_drafts_is_still_refused() {
     store.put_draft(&draft).unwrap();
     store.hand_over(draft.id, None).unwrap();
     draft.account = engine::AccountId(99);
-    not_sent(&mut store, draft, "it isn't what was approved");
+    not_sent(&mut store, draft, NotSent::NotApproved);
     assert_eq!(queued(&store).state, mail_store::AgentSendState::Approved);
 
     let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
     assert!(given.is_empty());
-    assert!(matches!(&*outcomes, [Sending::Failed(_)]), "{outcomes:?}");
+    assert!(matches!(&*outcomes, [Sending::Failed { .. }]), "{outcomes:?}");
     assert_eq!(queued(&store).state, mail_store::AgentSendState::Returned);
 }
 
@@ -313,17 +319,21 @@ fn refused_mail_goes_back_to_the_drafts_and_suggests_nobody() {
     assert_eq!(
         (outcomes, afterwards(&store)),
         (
-            vec![Sending::Failed(
-                "Couldn't send \u{201c}Notes\u{201d}: rejected: 550 no such user. It's in your drafts."
-                    .into()
-            )],
+            vec![notes_failed(Error::Rejected("550 no such user".into()).into())],
             (Some(false), Vec::new())
         )
     );
 }
 
-const MAYBE_SENT: &str = "\u{201c}Notes\u{201d} may have gone out: the server didn't confirm it. \
-    Check Sent before sending it again; it's in your drafts.";
+fn notes_failed(why: NotSent) -> Sending {
+    let subject = "Notes".into();
+    Sending::Failed { subject, why }
+}
+
+fn notes_unconfirmed() -> Sending {
+    let subject = "Notes".into();
+    Sending::Unconfirmed { subject }
+}
 
 #[test]
 fn mail_whose_answer_was_lost_goes_back_to_the_drafts_and_is_not_sent_again() {
@@ -331,7 +341,7 @@ fn mail_whose_answer_was_lost_goes_back_to_the_drafts_and_is_not_sent_again() {
     let (_directory, store, outcomes, given) = delivered(vec![lost, Ok(())]);
     assert_eq!(
         (outcomes, given.len(), afterwards(&store).0),
-        (vec![Sending::Failed(MAYBE_SENT.into())], 1, Some(false))
+        (vec![notes_unconfirmed()], 1, Some(false))
     );
 }
 
@@ -355,7 +365,7 @@ fn mail_the_sender_stopped_on_after_its_data_ended_is_reported_and_not_sent_agai
         ));
     assert_eq!(
         (outcomes, afterwards(&store).0),
-        (vec![(41, Sending::Failed(MAYBE_SENT.into()))], Some(false))
+        (vec![(41, notes_unconfirmed())], Some(false))
     );
 }
 
@@ -448,11 +458,11 @@ fn mail_goes_to_the_accounts_stored_smtp_server() {
         delivered_by(directory, store, &submission, vec![deferred; SEND_TRIES as usize]);
     assert_eq!(
         outcomes.last(),
-        Some(&Sending::Failed(
-            "Couldn't send \u{201c}Notes\u{201d}: outgoing.example.net:2525 didn't take it after 5 \
-             tries. It's in your drafts."
-                .into()
-        ))
+        Some(&notes_failed(NotSent::NotTaken {
+            host: "outgoing.example.net".into(),
+            port: 2525,
+            tries: SEND_TRIES,
+        }))
     );
 }
 
@@ -461,11 +471,11 @@ fn mail_the_smtp_server_keeps_not_taking_waits_counted_then_goes_back_to_the_dra
     let deferred = Err(Error::Deferred("452 too many recipients".into()));
     let (_directory, store, outcomes, _) = delivered(vec![deferred; SEND_TRIES as usize]);
     let mut expected = vec![Sending::Waiting; SEND_TRIES as usize - 1];
-    expected.push(Sending::Failed(
-        "Couldn't send \u{201c}Notes\u{201d}: smtp.example.org:465 didn't take it after 5 tries. \
-         It's in your drafts."
-            .into(),
-    ));
+    expected.push(notes_failed(NotSent::NotTaken {
+        host: "smtp.example.org".into(),
+        port: 465,
+        tries: SEND_TRIES,
+    }));
     assert_eq!(
         (outcomes, afterwards(&store)),
         (
@@ -687,12 +697,31 @@ fn mail_that_cannot_be_encrypted_goes_back_to_the_drafts_and_nothing_is_sent() {
     draft.encrypt = true;
     store.put_draft(&draft).unwrap();
     let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
-    let [Sending::Failed(why)] = outcomes.as_slice() else {
-        panic!("{outcomes:?}");
-    };
-    assert!(
-        why.contains("there's no key of yours for demo1@example.org"),
-        "{why}"
-    );
+    let no_key = Unprotected::NoSecretKey("demo1@example.org".into());
+    assert_eq!(outcomes, [notes_failed(no_key.into())]);
     assert_eq!((given.len(), afterwards(&store)), (0, (Some(false), vec![])));
+}
+
+#[test]
+fn mail_whose_file_is_gone_goes_back_to_the_drafts_and_nothing_is_sent() {
+    let (directory, _profile, mut store, submission) = handed_over();
+    let mut draft = store.draft(41).unwrap().unwrap();
+    draft.attachments = vec![engine::AttachedFile {
+        path: directory.path().join("gone").display().to_string(),
+        name: "menu.pdf".into(),
+        size: 8,
+        kept: None,
+    }];
+    store.put_draft(&draft).unwrap();
+    let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    let detail = std::io::Error::from_raw_os_error(2).to_string();
+    let name = "menu.pdf".into();
+    assert_eq!(
+        (outcomes, given.len(), afterwards(&store).0),
+        (
+            vec![notes_failed(NotSent::FileUnread { name, detail })],
+            0,
+            Some(false)
+        )
+    );
 }

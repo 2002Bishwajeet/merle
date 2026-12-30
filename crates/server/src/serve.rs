@@ -525,7 +525,7 @@ impl Server<'_> {
                 self.settle_send(draft, "ok");
             }
             Sending::Waiting => log::info!("account {id}: draft {draft} waits to be sent"),
-            Sending::Failed(_) => {
+            Sending::Failed { .. } | Sending::Unconfirmed { .. } => {
                 log::warn!("account {id} didn't send draft {draft}, which is back in its drafts");
                 self.settle_send(draft, "failed");
                 self.save_owed_drafts();

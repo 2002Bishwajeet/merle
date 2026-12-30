@@ -4,7 +4,6 @@
 //! copied and found through the laid-out document. Plain-text bodies are shown as they are, a few thousand
 //! bytes of lines at a time, so only the lines on screen are laid out and painted.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
@@ -47,9 +46,11 @@ use crate::components::{
     Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
 };
 use crate::mail::{Download, Transfer};
-use crate::meeting::{ANSWERS, Card};
+use crate::meeting::{ANSWERS, Card, answer_label};
 use crate::sender_card::SenderCard;
 use crate::sender_photos::{Listed, SenderPhoto};
+use crate::settings;
+use crate::texts::listed;
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(
@@ -102,8 +103,6 @@ const FIELD_CONTEXT: &str = "Input";
 
 /// The most bytes of a plain-text body laid out as one piece.
 const PIECE: usize = 4096;
-const TRUNCATED_NOTICE: &str =
-    "This message is too long to show in full. Switch to the simplified text to read all of it.";
 
 /// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
 const OVERSCAN_TILES: u32 = 1;
@@ -114,7 +113,9 @@ const REPAINT: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_secs(5);
 
 /// What the reader says with no message selected (docs/DESIGN.md, "States").
-pub const NO_SELECTION: &str = "Choose a message to read it here.";
+pub fn no_selection() -> SharedString {
+    text!("reader.no_selection")
+}
 
 /// How much of the body's width each line's bar fills while it loads, a blank line between two
 /// paragraphs.
@@ -134,7 +135,7 @@ const LOADING_LINES: [Option<f32>; 8] = [
 pub enum Placeholder {
     /// Nothing, when the list's own empty state says it all.
     Blank,
-    /// No selection: [`NO_SELECTION`].
+    /// No selection: [`no_selection`].
     Hint,
     /// Why the message selected can't open.
     Notice(SharedString),
@@ -277,12 +278,12 @@ impl Body {
     /// The sentence shown in place of a body that isn't here yet, or has no text.
     pub fn notice(&self) -> Option<SharedString> {
         let notice = match self {
-            Body::Fetching => "Downloading the message…".into(),
-            Body::Offline => "Not downloaded – you're offline.".into(),
-            Body::TooLarge => "This message is too large to download automatically.".into(),
-            Body::Failed(error) => format!("The message didn't download: {error}").into(),
-            Body::Empty => "This message has no text.".into(),
-            Body::Preparing => "Rendering the message…".into(),
+            Body::Fetching => text!("reader.downloading"),
+            Body::Offline => text!("reader.not_downloaded_offline"),
+            Body::TooLarge => text!("reader.too_large"),
+            Body::Failed(error) => text!("reader.not_downloaded", error = error),
+            Body::Empty => text!("reader.no_text"),
+            Body::Preparing => text!("reader.rendering"),
             Body::Html { .. } | Body::Text { .. } => return None,
         };
         Some(notice)
@@ -464,7 +465,7 @@ struct FindBar {
     input: Entity<InputState>,
     /// The match selected, once the query has been looked for.
     found: Option<Option<Found>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 enum RemoteState {
@@ -657,6 +658,12 @@ impl Reader {
             .filter(|current| current.id() == message.id())
         {
             let loaded_by_itself = current.loads_by_itself();
+            current.subject = message.subject;
+            current.sender = message.sender;
+            current.recipients = message.recipients;
+            if !current.folder.is_empty() && !message.folder.is_empty() {
+                current.folder = message.folder;
+            }
             current.date = message.date;
             current.thread = message.thread;
             current.junk = message.junk;
@@ -1086,7 +1093,7 @@ impl Reader {
         let Some(message) = &self.message else {
             return match &self.placeholder {
                 Placeholder::Blank => None,
-                Placeholder::Hint => Some(NO_SELECTION.into()),
+                Placeholder::Hint => Some(no_selection()),
                 Placeholder::Notice(notice) => Some(notice.clone()),
             };
         };
@@ -1218,9 +1225,10 @@ impl Reader {
             if self.markdown.is_none() && !self.markdown_in_flight {
                 self.markdown_in_flight = true;
                 let shown = (self.shown(), self.quoted);
+                let cut = text!("reader.cut");
                 let conversion = cx
                     .background_executor()
-                    .spawn(async move { mail_render::to_markdown(&html.html) });
+                    .spawn(async move { mail_render::to_markdown(&html.html, &cut) });
                 self._markdown = Some(cx.spawn(async move |this, cx| {
                     let markdown = conversion.await;
                     this.update(cx, |this, cx| this.converted(shown, markdown, cx))
@@ -1734,12 +1742,21 @@ impl Reader {
             return;
         }
         let find = self.find.get_or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in message"));
-            let subscription = cx.subscribe_in(&input, window, Self::on_find_event);
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(text!("reader.find")));
+            let subscriptions = [
+                cx.subscribe_in(&input, window, Self::on_find_event),
+                settings::on_change(window, cx, |this: &mut Self, window, cx| {
+                    if let Some(find) = &this.find {
+                        find.input.update(cx, |input, cx| {
+                            input.set_placeholder(text!("reader.find"), window, cx);
+                        });
+                    }
+                }),
+            ];
             FindBar {
                 input,
                 found: None,
-                _subscription: subscription,
+                _subscriptions: subscriptions,
             }
         });
         find.input.update(cx, |input, cx| input.focus(window, cx));
@@ -1827,7 +1844,9 @@ impl Reader {
         }
         match self.stage(name) {
             Ok(to) => self.download(index, to, true, window, cx),
-            Err(error) => window.push_notification(format!("{name} can't be opened: {error}"), cx),
+            Err(error) => {
+                window.push_notification(text!("attachment.cant_open", name = name, error = error), cx);
+            }
         }
     }
 
@@ -1913,8 +1932,11 @@ impl Reader {
                 match written {
                     _ if transfer.cancelled() => {}
                     Ok(()) if open => cx.open_with_system(&to),
-                    Ok(()) => window.push_notification(format!("Saved {name}."), cx),
-                    Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
+                    Ok(()) => window.push_notification(text!("attachment.saved", name = name), cx),
+                    Err(error) => window.push_notification(
+                        text!("attachment.not_downloaded", name = name, error = error),
+                        cx,
+                    ),
                 }
                 cx.notify();
             })
@@ -1980,15 +2002,15 @@ impl Reader {
         let account = message.key.account;
         let star = self.flagged.map(|flagged| {
             let (icon, label) = match flagged {
-                true => (IconName::StarFill, "Unflag"),
-                false => (IconName::Star, "Flag"),
+                true => (IconName::StarFill, text!("reader.unflag")),
+                false => (IconName::Star, text!("reader.flag")),
             };
             Button::new("flag-thread")
                 .ghost()
                 .size(theme::control_height())
                 .mr(-space.sm)
                 .icon(Icon::new(icon))
-                .accessibility_label(label)
+                .accessibility_label(label.clone())
                 .toggled(flagged)
                 .hint(
                     Hint::new(label).key(&crate::inbox::ToggleFlag, WINDOW_KEY_CONTEXT),
@@ -2040,7 +2062,7 @@ impl Reader {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let beside_note = remote.is_some();
-        let view = |id: &'static str, label: &'static str, view: BodyView, hint: &'static str| {
+        let view = |id: &'static str, label: SharedString, view: BodyView, hint: SharedString| {
             let shown = self.view == view;
             Button::new(id)
                 .ghost()
@@ -2073,12 +2095,12 @@ impl Reader {
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::TextQuote))
-                .accessibility_label("Quoted text")
-                .when(!beside_note, |button| button.label("Quoted text"))
+                .accessibility_label(text!("reader.quoted"))
+                .when(!beside_note, |button| button.label(text!("reader.quoted")))
                 .selected(self.quoted)
                 .toggled(self.quoted)
                 .hint(
-                    Hint::new("Show the quoted messages")
+                    Hint::new(text!("reader.quoted_hint"))
                         .key(&ToggleQuoted, WINDOW_KEY_CONTEXT)
                         .beside_label(!beside_note),
                     cx,
@@ -2090,22 +2112,22 @@ impl Reader {
                 .id("body-view")
                 .test_support()
                 .role(Role::Group)
-                .aria_label("How the message is shown")
+                .aria_label(text!("reader.view"))
                 .flex_shrink_0()
                 .p(theme::segment_inset())
                 .rounded(theme.radius)
                 .bg(theme.muted)
                 .child(view(
                     "show-original",
-                    "Original",
+                    text!("reader.original"),
                     BodyView::Original,
-                    "Show the message as its sender laid it out",
+                    text!("reader.original_hint"),
                 ))
                 .child(view(
                     "show-simplified",
-                    "Simplified",
+                    text!("reader.simplified"),
                     BodyView::Simplified,
-                    "Show the message as simplified text",
+                    text!("reader.simplified_hint"),
                 ))
         });
         Some(
@@ -2113,9 +2135,10 @@ impl Reader {
                 h_flex()
                     .id("note-bar")
                     .test_support()
-                    .h(theme::remote_bar_height())
+                    .min_h(theme::remote_bar_height())
+                    .flex_wrap()
                     .gap(space.sm)
-                    .child(h_flex().flex_1().min_w_0().children(remote))
+                    .child(h_flex().flex_1().children(remote))
                     .children(quoted)
                     .children(views),
             ),
@@ -2144,7 +2167,7 @@ impl Reader {
             let name = file.name();
             let previewed = file.preview.is_some();
             let transfer = self.downloading.get(&index);
-            let button = |id: &'static str, icon: IconName, name: String| {
+            let button = |id: &'static str, icon: IconName, name: SharedString| {
                 Button::new(SharedString::from(format!("{id}-{index}")))
                     .ghost()
                     .xsmall()
@@ -2157,16 +2180,24 @@ impl Reader {
                     button(
                         "cancel-attachment",
                         IconName::Close,
-                        format!("Stop downloading {name}"),
+                        text!("attachment.stop", name = name),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.cancel(index, cx))),
                 ],
                 None => {
-                    let save = button("save-attachment", IconName::Download, format!("Save {name}"))
-                        .on_click(cx.listener(move |this, _, window, cx| this.save(index, window, cx)));
+                    let save = button(
+                        "save-attachment",
+                        IconName::Download,
+                        text!("attachment.save", name = name),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.save(index, window, cx)));
                     let open = file.opens().then(|| {
-                        button("open-attachment", IconName::ExternalLink, format!("Open {name}"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
+                        button(
+                            "open-attachment",
+                            IconName::ExternalLink,
+                            text!("attachment.open", name = name),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
                     });
                     std::iter::once(save).chain(open).collect()
                 }
@@ -2282,9 +2313,9 @@ impl Reader {
                         .id(id)
                         .role(Role::List)
                         .aria_label(if older {
-                            "Earlier messages"
+                            text!("reader.earlier")
                         } else {
-                            "Later messages"
+                            text!("reader.later")
                         })
                         .max_h(theme::thread_list_height())
                         .overflow_y_scroll()
@@ -2317,7 +2348,7 @@ impl Reader {
                             .justify_center()
                             .child(Icon::new(IconName::Ellipsis).small()),
                     )
-                    .child(format!("{hidden} more messages")),
+                    .child(plural!("reader.more_messages", hidden)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.unfolded = true;
@@ -2361,8 +2392,12 @@ impl Reader {
     fn find_result(&self, cx: &App) -> Option<SharedString> {
         let find = self.find.as_ref()?;
         match find.found {
-            Some(Some(found)) => Some(format!("{} of {}", found.index + 1, found.total).into()),
-            Some(None) if !find.input.read(cx).value().is_empty() => Some("No matches".into()),
+            Some(Some(found)) => Some(text!(
+                "reader.find_at",
+                index = found.index + 1,
+                total = found.total
+            )),
+            Some(None) if !find.input.read(cx).value().is_empty() => Some(text!("reader.find_none")),
             _ => None,
         }
     }
@@ -2387,7 +2422,7 @@ impl Reader {
                         Input::new(&find.input)
                             .small()
                             .prefix(Icon::new(IconName::Search).small())
-                            .aria_label("Find in message"),
+                            .aria_label(text!("reader.find")),
                     ),
                 )
                 .children(result.map(|result| {
@@ -2403,8 +2438,11 @@ impl Reader {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Close))
-                        .accessibility_label("Close find")
-                        .hint(Hint::new("Close find").key(&Escape, FIELD_CONTEXT), cx)
+                        .accessibility_label(text!("reader.close_find"))
+                        .hint(
+                            Hint::new(text!("reader.close_find")).key(&Escape, FIELD_CONTEXT),
+                            cx,
+                        )
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
@@ -2431,15 +2469,15 @@ impl Reader {
                     .text_role(TextRole::Chrome)
                     .text_color(theme.foreground)
                     .child(Icon::new(IconName::OctagonAlert).small())
-                    .child(div().min_w_0().truncate().child("This looks like junk"))
+                    .child(div().min_w_0().truncate().child(text!("reader.looks_like_junk")))
                     .when(!message.imported_junk, |bar| {
                         bar.child(div().flex_shrink_0().child("·")).child(
                             Button::new("not-junk-banner")
                                 .ghost()
                                 .small()
-                                .label("Not junk")
+                                .label(text!("action.not_junk"))
                                 .hint(
-                                    Hint::new("Mark as not junk")
+                                    Hint::new(text!("action.mark_not_junk"))
                                         .key(&crate::inbox::NotJunk, WINDOW_KEY_CONTEXT)
                                         .beside_label(true),
                                     cx,
@@ -2521,12 +2559,12 @@ impl Reader {
                 .child(fact(note).min_w_0())
         });
         let answers = card.answers.is_some().then_some(ANSWERS).into_iter().flatten();
-        let answers = answers.map(|(answer, label, _)| {
+        let answers = answers.map(|(answer, name)| {
             let given = card.answer == Some(answer);
-            Button::new(SharedString::from(format!("answer-{}", label.to_lowercase())))
+            Button::new(SharedString::from(format!("answer-{name}")))
                 .outline()
                 .h(theme::control_height())
-                .label(label)
+                .label(answer_label(answer))
                 .toggled(given)
                 .selected(given)
                 .when(given, |button| button.icon(Icon::new(IconName::Check)))
@@ -2538,7 +2576,7 @@ impl Reader {
                     .id("invitation")
                     .test_support()
                     .role(Role::Group)
-                    .aria_label(format!("Invitation: {}", card.title))
+                    .aria_label(text!("meeting.card", title = card.title))
                     .aria_description(facts_and_notes.join(". "))
                     .max_w(theme::reader_text_width())
                     .p(space.lg)
@@ -2561,7 +2599,7 @@ impl Reader {
                         let open = Button::new("open-in-calendar")
                             .h(theme::control_height())
                             .icon(Icon::new(IconName::CalendarPlus))
-                            .label("Open in calendar")
+                            .label(text!("meeting.open_in_calendar"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_in_calendar(window, cx);
                             }));
@@ -2592,44 +2630,42 @@ impl Reader {
         let never = message.never_loads_remote();
         let asks_each_time = message.asks_each_time();
         let always = message.loads_remote_content && !in_all_mail && self.remote == Remote::Allowed;
-        let text: Cow<str> = match (&state, &sender) {
-            (RemoteState::Blocked, _) if decrypted => "Images never load in encrypted mail".into(),
-            (RemoteState::Blocked, _) if never => "Images never load in junk mail".into(),
-            (RemoteState::Blocked, _) => "Images blocked".into(),
-            (RemoteState::Loading, _) => "Loading images…".into(),
+        let text = match (&state, &sender) {
+            (RemoteState::Blocked, _) if decrypted => text!("remote.never_encrypted"),
+            (RemoteState::Blocked, _) if never => text!("remote.never_junk"),
+            (RemoteState::Blocked, _) => text!("remote.blocked"),
+            (RemoteState::Loading, _) => text!("remote.loading"),
             (RemoteState::Loaded, Some(sender)) if always => {
-                format!("Images from {sender} always load").into()
+                text!("remote.always_from", sender = sender)
             }
-            (RemoteState::Loaded, _) => "Images loaded".into(),
-            (RemoteState::Failed(failed), _) => failed_text(*failed).into(),
+            (RemoteState::Loaded, _) => text!("remote.loaded"),
+            (RemoteState::Failed(failed), _) => failed_text(*failed),
         };
         let why = match (decrypted, never) {
-            (true, _) => Some("A tampered message could use remote images and styles to leak what it says."),
-            (false, true) => Some("Loading them tells the sender that you read this."),
+            (true, _) => Some(text!("remote.tampered")),
+            (false, true) => Some(text!("remote.tells_sender")),
             (false, false) => None,
         };
         let blocked = matches!(state, RemoteState::Blocked);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let dot = || div().flex_shrink_0().child("·");
-        let button = |id: &'static str, label: &'static str, name: &'static str| {
+        let button = |id: &'static str, label: SharedString, name: &SharedString| {
             Button::new(id)
                 .ghost()
                 .small()
                 .label(label)
-                .accessibility_label(name)
+                .accessibility_label(name.clone())
         };
-        let key = |name: &'static str, action: &dyn gpui_kit::Action| {
+        let key = |name: SharedString, action: &dyn gpui_kit::Action| {
             Hint::new(name).key(action, WINDOW_KEY_CONTEXT).beside_label(true)
         };
         Some(
             h_flex()
                 .id("remote-bar")
                 .test_support()
-                .min_w_0()
                 .h(theme::remote_bar_height())
                 .gap(space.xs)
-                .overflow_hidden()
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::ImageOff).small())
@@ -2637,36 +2673,36 @@ impl Reader {
                     div()
                         .id("remote-bar-text")
                         .test_support()
-                        .min_w_0()
+                        .min_w(theme::remote_text_min_width())
                         .pr(space.sm)
                         .truncate()
                         .child(text)
                         .when_some(why, |text, why| text.tooltip(Hint::new(why).view())),
                 )
                 .when(self.can_retry(), |bar| {
-                    let name = "Retry loading remote content";
+                    let name = text!("remote.retry_long");
                     bar.child(dot()).child(
-                        button("retry-remote-content", "Retry", name)
+                        button("retry-remote-content", text!("remote.retry"), &name)
                             .hint(key(name, &RetryRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
                 .when(self.can_load_all(), |bar| {
-                    let name = "Load all remote content in this message";
+                    let name = text!("remote.load_all_long");
                     bar.child(dot()).child(
-                        button("load-all-remote-content", "Load all", name)
+                        button("load-all-remote-content", text!("remote.load_all"), &name)
                             .hint(key(name, &LoadAllRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.load_all_remote_content(cx))),
                     )
                 })
                 .when(!always && !never, |bar| {
                     let (label, name) = if blocked {
-                        ("Load", "Load remote content")
+                        (text!("remote.load"), text!("remote.load_long"))
                     } else {
-                        ("Block", "Block remote content")
+                        (text!("remote.block"), text!("remote.block_long"))
                     };
                     bar.child(dot()).child(
-                        button("toggle-remote-content", label, name)
+                        button("toggle-remote-content", label, &name)
                             .hint(key(name, &ToggleRemoteContent), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
@@ -2674,11 +2710,14 @@ impl Reader {
                 .when(
                     sender.is_some() && blocked && !never && !in_all_mail && !asks_each_time,
                     |bar| {
-                        let name = "Always for this sender";
+                        let name = text!("remote.always_sender");
                         let shortened = message.body.quotes();
-                        let label = if shortened { "Always" } else { name };
+                        let label = match shortened {
+                            true => text!("remote.always"),
+                            false => name.clone(),
+                        };
                         bar.child(dot()).child(
-                            button("always-load-remote-content", label, name)
+                            button("always-load-remote-content", label, &name)
                                 .hint(
                                     Hint::new(name)
                                         .key(&AlwaysLoadRemoteContent, WINDOW_KEY_CONTEXT)
@@ -2693,21 +2732,24 @@ impl Reader {
                 )
                 .when(always, |bar| {
                     bar.child(dot()).child(
-                        button("ask-remote-content", "Ask every time", "Ask every time").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.load_remote_content_from_sender(false, cx);
-                            }),
-                        ),
+                        button(
+                            "ask-remote-content",
+                            text!("remote.ask_each_time"),
+                            &text!("remote.ask_each_time"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_remote_content_from_sender(false, cx);
+                        })),
                     )
                 })
                 .when(!never && !asks_each_time && !self.preview, |bar| {
-                    let leads = "Choose for all mail in Settings";
+                    let leads = text!("remote.all_mail");
                     bar.child(
                         Button::new("pictures-setting")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Settings))
-                            .accessibility_label(leads)
+                            .accessibility_label(leads.clone())
                             .hint(Hint::new(leads), cx)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::PicturesSetting))),
                     )
@@ -2721,11 +2763,11 @@ impl Reader {
     fn render_reply(&self, draft: bool, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let button =
-            |id: &'static str, icon: IconName, label: &'static str, action: &dyn gpui_kit::Action| {
+            |id: &'static str, icon: IconName, label: SharedString, action: &dyn gpui_kit::Action| {
                 let action = action.boxed_clone();
                 Button::new(id)
                     .icon(Icon::new(icon))
-                    .label(label)
+                    .label(label.clone())
                     .h(theme::control_height())
                     .hint(
                         Hint::new(label)
@@ -2741,23 +2783,39 @@ impl Reader {
                 button(
                     "edit-draft",
                     IconName::SquarePen,
-                    "Edit draft",
+                    text!("action.edit_draft"),
                     &crate::inbox::EditDraft,
                 )
                 .outline(),
             ),
             false => row
-                .child(button("reply", IconName::Reply, "Reply", &crate::inbox::Reply).outline())
+                .child(
+                    button(
+                        "reply",
+                        IconName::Reply,
+                        text!("action.reply"),
+                        &crate::inbox::Reply,
+                    )
+                    .outline(),
+                )
                 .child(
                     button(
                         "reply-all",
                         IconName::ReplyAll,
-                        "Reply all",
+                        text!("action.reply_all"),
                         &crate::inbox::ReplyAll,
                     )
                     .ghost(),
                 )
-                .child(button("forward", IconName::Forward, "Forward", &crate::inbox::Forward).ghost()),
+                .child(
+                    button(
+                        "forward",
+                        IconName::Forward,
+                        text!("action.forward"),
+                        &crate::inbox::Forward,
+                    )
+                    .ghost(),
+                ),
         };
         let (line, body, lines) = (
             cx.theme().border,
@@ -2818,7 +2876,7 @@ impl Reader {
                         div()
                             .text_role(TextRole::Chrome)
                             .text_color(muted)
-                            .child("The original layout couldn't be shown, so this is the simplified text."),
+                            .child(text!("reader.layout_failed")),
                     )
                 })
                 .child(
@@ -2860,8 +2918,8 @@ impl Reader {
                             .id(("truncated-notice", id))
                             .text_role(TextRole::Chrome)
                             .text_color(muted)
-                            .aria_label(TRUNCATED_NOTICE)
-                            .child(TRUNCATED_NOTICE)
+                            .aria_label(text!("reader.truncated"))
+                            .child(text!("reader.truncated"))
                             .test_support(),
                     )
                 })
@@ -2922,7 +2980,7 @@ impl Render for Reader {
                 .min_w_0()
                 .children(match &self.placeholder {
                     Placeholder::Blank => None,
-                    Placeholder::Hint => Some(EmptyState::quiet(NO_SELECTION)),
+                    Placeholder::Hint => Some(EmptyState::quiet(no_selection())),
                     Placeholder::Notice(notice) => Some(EmptyState::empty(notice.clone())),
                 });
         };
@@ -2955,9 +3013,7 @@ impl Render for Reader {
             .role(Role::Document)
             .aria_label(message.subject.clone())
             .when(self.shows_page(), |body| {
-                body.aria_description(
-                    "The message is shown as its sender laid it out. Press Shift-V for the simplified text, which a screen reader reads in order.",
-                )
+                body.aria_description(text!("reader.laid_out"))
             })
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &LineUp, window, cx| {
@@ -3250,29 +3306,15 @@ fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
     first..end
 }
 
-fn failed_text(failed: FailedRemote) -> String {
+fn failed_text(failed: FailedRemote) -> SharedString {
     let total = failed.total();
-    let (images, werent, theyre) = match total {
-        1 => ("1 image".to_owned(), "wasn't", "it's"),
-        _ => (format!("{total} images"), "weren't", "they're"),
-    };
     match failed {
-        FailedRemote { unreachable, .. } if unreachable == total => {
-            format!("{images} could not be reached. Check your connection, then retry.")
-        }
-        FailedRemote { timed_out, .. } if timed_out == total => {
-            format!("{images} took too long to load. Retry in a moment.")
-        }
-        FailedRemote { refused, .. } if refused == total => format!("The image host refused {images}."),
-        FailedRemote { unavailable, .. } if unavailable == total => {
-            format!("The image host couldn't send {images}. Retry in a moment.")
-        }
-        FailedRemote { over_limit, .. } if over_limit == total => {
-            format!("{images} {werent} loaded because this message has too many.")
-        }
-        FailedRemote { too_large, .. } if too_large == total => {
-            format!("{images} {werent} loaded because {theyre} too large.")
-        }
+        FailedRemote { unreachable, .. } if unreachable == total => plural!("remote.unreachable", total),
+        FailedRemote { timed_out, .. } if timed_out == total => plural!("remote.timed_out", total),
+        FailedRemote { refused, .. } if refused == total => plural!("remote.refused", total),
+        FailedRemote { unavailable, .. } if unavailable == total => plural!("remote.unavailable", total),
+        FailedRemote { over_limit, .. } if over_limit == total => plural!("remote.over_limit", total),
+        FailedRemote { too_large, .. } if too_large == total => plural!("remote.too_large", total),
         FailedRemote {
             unreachable,
             timed_out,
@@ -3281,19 +3323,16 @@ fn failed_text(failed: FailedRemote) -> String {
             over_limit,
             too_large,
         } => {
-            let reasons: Vec<String> = [
-                (unreachable, "unreachable"),
-                (timed_out, "took too long"),
-                (refused, "refused by the image host"),
-                (unavailable, "failed at the image host"),
-                (over_limit, "over the message's limit"),
-                (too_large, "too large"),
-            ]
-            .into_iter()
-            .filter(|&(count, _)| count > 0)
-            .map(|(count, why)| format!("{count} {why}"))
-            .collect();
-            format!("{images} did not load: {}.", reasons.join(", "))
+            let of_them = [
+                (unreachable > 0).then(|| plural!("remote.of_them.unreachable", unreachable)),
+                (timed_out > 0).then(|| plural!("remote.of_them.timed_out", timed_out)),
+                (refused > 0).then(|| plural!("remote.of_them.refused", refused)),
+                (unavailable > 0).then(|| plural!("remote.of_them.unavailable", unavailable)),
+                (over_limit > 0).then(|| plural!("remote.of_them.over_limit", over_limit)),
+                (too_large > 0).then(|| plural!("remote.of_them.too_large", too_large)),
+            ];
+            let reasons = listed(of_them.into_iter().flatten()).unwrap_or_default();
+            plural!("remote.mixed", total, reasons = reasons)
         }
     }
 }
@@ -4595,6 +4634,31 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!((thread, listed), ((false, false), true));
+    }
+
+    #[gpui_kit::test]
+    async fn the_shown_message_takes_its_words_in_the_language_it_is_shown_again_in(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            let opened = OpenMessage {
+                folder: "Drafts".into(),
+                ..message(1, Body::text("Hello"))
+            };
+            reader.show(opened, cx);
+            let translated = OpenMessage {
+                subject: "(kein Betreff)".into(),
+                sender: "Unbekannt".into(),
+                folder: "Entwürfe".into(),
+                recipients: "an mich".into(),
+                ..message(1, Body::Preparing)
+            };
+            reader.show(translated, cx);
+        });
+        let words = cx.update(|cx| {
+            let shown = reader.read(cx).message.as_ref().expect("a shown message");
+            [&shown.subject, &shown.sender, &shown.folder, &shown.recipients].map(ToString::to_string)
+        });
+        assert_eq!(words, ["(kein Betreff)", "Unbekannt", "Entwürfe", "an mich"]);
     }
 
     #[gpui_kit::test]
