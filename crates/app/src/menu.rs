@@ -3,7 +3,7 @@
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::inbox::{CheckForMail, NewMessage, OpenSettings, PrintMessage, SavePdf, ShowKeyboard};
+use crate::inbox::{CheckForMail, NewMessage, OpenSettings, PrintMessage, SavePdf};
 use crate::keys;
 
 actions!(
@@ -14,6 +14,9 @@ actions!(
         /// Checks for updates and says what it found, also before an account is added.
         CheckForUpdates,
         Hide,
+        /// Help > Keyboard. Not `ShowKeyboard`: AppKit would give the item its `?`, and with no
+        /// modifier the menu takes it from a text field.
+        KeyboardHelp,
         Quit,
         CloseWindow,
         Minimize,
@@ -37,8 +40,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &NewMessage, cx| cx.defer(crate::compose_message));
     // As above, but for a closed window: sync goes on without one.
     cx.on_action(|_: &CheckForMail, cx| crate::check_for_mail(cx));
-    // As New Message: the window takes it first.
-    cx.on_action(|_: &ShowKeyboard, cx| cx.defer(crate::show_keyboard));
+    cx.on_action(|_: &KeyboardHelp, cx| cx.defer(crate::show_keyboard));
     cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
     cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
     cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
@@ -125,7 +127,7 @@ fn window_menu() -> Menu {
 }
 
 fn help_menu() -> Menu {
-    Menu::new("Help").items([MenuItem::action("Keyboard", ShowKeyboard)])
+    Menu::new("Help").items([MenuItem::action("Keyboard", KeyboardHelp)])
 }
 
 #[cfg(test)]
@@ -335,7 +337,7 @@ mod tests {
             })
             .collect();
         // With the window closed it opens one, with the sheet over it.
-        pick(&ShowKeyboard, cx);
+        pick(&KeyboardHelp, cx);
         let window = cx.windows()[0];
         let sheet = cx
             .update_window(window, |_, window, cx| window.has_active_dialog(cx))
@@ -369,6 +371,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         });
+        assert!(
+            shown.iter().flatten().all(|key| key.modifiers.modified()),
+            "a menu key with no modifier is taken from text fields"
+        );
         let key = |chord| Some(Keystroke::parse(chord).unwrap());
         assert_eq!(
             shown,
@@ -385,7 +391,7 @@ mod tests {
                 key("cmd-w"),
                 key("cmd-m"),
                 None,
-                key("?"),
+                None,
             ]
         );
     }

@@ -510,7 +510,8 @@ mod tests {
             let at = row(cx);
             demo.press(cx, "pagedown");
             let scrolled = row(cx) < at;
-            let margin = px(31.5);
+            // Half a pixel of rounding.
+            let margin = theme::keyboard_sheet_margin() * (63. / 64.);
             let inside = surface.origin.x >= margin
                 && surface.origin.y >= margin
                 && surface.right() <= window.width - margin
