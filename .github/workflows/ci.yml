@@ -42,7 +42,8 @@ jobs:
   gate:
     name: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Red/green builds the app on the base commit for each new or changed test, about a minute each.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -314,5 +315,45 @@ jobs:
         run: cargo run -p app --locked -- --check-spelling
       - name: Test the platform-neutral crates
         if: steps.scope.outputs.run == 'true'
+        env:
+          FIXTURE_OPTIONAL: "1" # these runners have no podman, so the tests that need the mail server skip
         # perf_* budgets are set for the Linux test job; shared macOS and Windows runners miss them without a regression.
         run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp -E 'not test(/(^|::)perf_/)'
+
+  # The iPhone app: its unit tests, its UI tests and Apple's accessibility audit, in a simulator.
+  iphone:
+    name: iphone
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # As in `platforms`: PRs run it only when they can change it, and it fails closed.
+      - name: Does this change touch the iPhone app?
+        id: scope
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! changed=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD); then
+            echo "diff failed; running"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if grep -qE '^(mobile/(ios/|build-ios\.sh$|fake-mail-server\.py$)|scripts/mobile-ios\.sh$|crates/(mobile-core|service|engine|store|imap|pop3|smtp|mime|pgp|smime|homebase|fixture|app/assets/quiet)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else echo "no change to the iPhone app; skipping"; fi
+      - if: steps.scope.outputs.run == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
+        with:
+          key: iphone
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/mobile-ios.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: iphone-tests
+          path: mobile/ios/build/tests.xcresult
+          retention-days: 7

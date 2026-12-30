@@ -76,8 +76,8 @@ pub use format::follow_system_clock;
 use engine::MailKey;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
-    WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, SharedString, TaskExt as _,
+    TitlebarOptions, WeakEntity, WindowBounds, WindowOptions,
 };
 
 pub use assets::AppAssets;
@@ -89,8 +89,8 @@ pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
 pub use profile::Profile;
 pub use reader::{
-    Body, BodyView, NO_SELECTION, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader,
-    ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+    Body, BodyView, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader, ReaderEvent,
+    RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified, no_selection,
 };
 #[cfg(debug_assertions)]
 pub use spelling::check_system_spelling;
@@ -117,6 +117,11 @@ pub fn init(cx: &mut App) {
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
+}
+
+/// What the window says when the mail can't be opened.
+pub fn cant_open(error: &str) -> SharedString {
+    text!("app.cant_open", error = error)
 }
 
 /// The main window's size, centred, and title. On macOS the title bar is transparent, the

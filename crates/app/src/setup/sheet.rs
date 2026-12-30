@@ -9,16 +9,17 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
 
-use super::{AccountSetup, SetupStage, asks_for, error_id, keychain, named, security};
+use super::{AccountSetup, SetupStage, app_password_note, asks_for, error_id, named, security};
 use crate::components::{
     Avatar, address_lines, choice, choices, error_line, labelled_field, muted_line, note_card, page_button,
     page_cancel, page_field, page_heading,
 };
 use crate::mail::AccountField;
+use crate::texts::{in_a_row, paragraph};
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The longest domain a title takes, in characters.
@@ -57,24 +58,19 @@ impl AccountSetup {
             .test_support()
             .gap(space.xl)
             .child(page_heading(
-                "Which address?",
-                Some(self.address_note(cx).into()),
+                text!("setup.which_address"),
+                Some(self.address_note(cx)),
                 cx,
             ))
-            .child(
-                v_flex()
-                    .gap(space.sm)
-                    .child(named("setup-email", field))
-                    .child(error.unwrap_or_else(|| {
-                        muted_line("Merle looks up only the part after the @.", cx).into_any_element()
-                    })),
-            )
+            .child(v_flex().gap(space.sm).child(named("setup-email", field)).child(
+                error.unwrap_or_else(|| muted_line(text!("setup.only_the_domain"), cx).into_any_element()),
+            ))
             .child(h_flex().child(self.commit_button(
                 "setup-continue",
                 if self.advancing {
-                    "Looking up…"
+                    text!("setup.looking_up")
                 } else {
-                    "Continue"
+                    text!("setup.continue")
                 },
                 self.advancing,
                 cx,
@@ -84,13 +80,13 @@ impl AccountSetup {
     }
 
     /// How the next page signs in, naming only the providers this build has an OAuth client for.
-    fn address_note(&self, cx: &App) -> &'static str {
+    fn address_note(&self, cx: &App) -> SharedString {
         let mail = self.mail.read(cx);
         match [Provider::Google, Provider::Microsoft].map(|provider| mail.signs_in_with(provider)) {
-            [true, true] => "Gmail signs in at Google, Outlook at Microsoft. Others take an app password.",
-            [true, false] => "Gmail signs in at Google. Others take an app password.",
-            [false, true] => "Outlook signs in at Microsoft. Others take an app password.",
-            [false, false] => "The next page asks for an app password.",
+            [true, true] => text!("setup.note.both"),
+            [true, false] => text!("setup.note.google"),
+            [false, true] => text!("setup.note.microsoft"),
+            [false, false] => text!("setup.note.password"),
         }
     }
 
@@ -102,16 +98,16 @@ impl AccountSetup {
         let nothing_found = matches!(&self.looked_up, Some((_, None)));
         let domain = self.domain(cx);
         let title = match oauth {
-            Some(provider) => format!("Sign in with {}", provider.name()),
-            None if self.password_only => "Update the password".to_owned(),
-            None if domain.chars().count() > DOMAIN_IN_TITLE => "Sign in to your provider".to_owned(),
-            None => format!("Sign in to {domain}"),
+            Some(provider) => text!("sign_in.with", name = provider.name()),
+            None if self.password_only => text!("setup.update_password"),
+            None if domain.chars().count() > DOMAIN_IN_TITLE => text!("setup.sign_in_to_provider"),
+            None => text!("setup.sign_in_to", domain = domain),
         };
-        let note = nothing_found
-            .then(|| "Merle found no settings for it. Your provider's help page has them.".into());
+        let note = nothing_found.then(|| text!("setup.no_settings"));
         v_flex()
             .id("setup-sign-in")
             .test_support()
+            .when(servers, |page| page.min_w(Self::columns_width(window, cx)))
             .gap(space.xl)
             .child(
                 v_flex()
@@ -124,11 +120,10 @@ impl AccountSetup {
             .child(match oauth {
                 Some(provider) => div()
                     .text_role(TextRole::List)
-                    .child(format!(
-                        "{}'s own page opens in your browser. Merle never sees your password. {}",
-                        provider.name(),
-                        asks_for(provider)
-                    ))
+                    .child(paragraph(&[
+                        text!("setup.own_browser_page", provider = provider.name()),
+                        asks_for(provider),
+                    ]))
                     .into_any_element(),
                 None => self.password_question(!servers, window, cx),
             })
@@ -142,25 +137,21 @@ impl AccountSetup {
         let field = page_field(&self.password, big, error.is_some(), window, cx)
             .disabled(self.checking.is_some())
             .mask_toggle();
-        labelled_field("App password", false, named("setup-password", field), cx)
-            .child(error.unwrap_or_else(|| {
-                muted_line(
-                    format!(
-                        "Make one in your provider's security settings. Merle keeps it in the {}.",
-                        keychain()
-                    ),
-                    cx,
-                )
-                .into_any_element()
-            }))
-            .into_any_element()
+        labelled_field(
+            text!("setup.app_password"),
+            false,
+            named("setup-password", field),
+            cx,
+        )
+        .child(error.unwrap_or_else(|| muted_line(app_password_note(), cx).into_any_element()))
+        .into_any_element()
     }
 
     /// The page's button: it signs in at `oauth` in the browser, or does what `label` says.
     fn main_button(
         &self,
         oauth: Option<Provider>,
-        label: &'static str,
+        label: SharedString,
         window: &Window,
         cx: &Context<Self>,
     ) -> Button {
@@ -179,13 +170,13 @@ impl AccountSetup {
         let space = cx.theme().spacing_tokens();
         let (waiting, checking) = (self.signing_in.is_some(), self.checking.is_some());
         let label = match &self.error {
-            _ if checking => "Signing in…",
-            Some(error) if self.in_a_card(error.field, cx) => "Try again",
-            _ => "Sign in",
+            _ if checking => text!("sign_in.signing_in"),
+            Some(error) if self.in_a_card(error.field, cx) => text!("trouble.try_again"),
+            _ => text!("setup.sign_in"),
         };
         let progress = match (waiting, checking) {
-            (true, _) => Some("Finish in the browser window that just opened.".to_owned()),
-            (false, true) => Some(format!("Asking {}", self.servers(cx).host)),
+            (true, _) => Some(text!("setup.finish_in_browser")),
+            (false, true) => Some(text!("setup.asking", host = self.servers(cx).host)),
             (false, false) => None,
         };
         v_flex()
@@ -211,15 +202,20 @@ impl AccountSetup {
         let password = page_field(&self.password, false, password_error.is_some(), window, cx)
             .disabled(checking)
             .mask_toggle();
-        let label = if checking { "Checking…" } else { "Save" };
+        let label = if checking {
+            text!("setup.checking")
+        } else {
+            text!("dialog.save")
+        };
         v_flex()
             .id("setup-edit")
             .test_support()
+            .min_w(Self::columns_width(window, cx))
             .gap(space.xl)
             .child(
                 v_flex()
                     .gap(space.lg)
-                    .child(page_heading("Edit account", None, cx))
+                    .child(page_heading(text!("setup.edit"), None, cx))
                     .child(self.who(cx)),
             )
             .child(
@@ -229,11 +225,19 @@ impl AccountSetup {
                         h_flex()
                             .gap(space.xl)
                             .items_start()
-                            .child(labelled_field("Address", true, named("setup-email", email), cx).flex_1())
+                            .child(
+                                labelled_field(
+                                    text!("agents.address"),
+                                    true,
+                                    named("setup-email", email),
+                                    cx,
+                                )
+                                .flex_1(),
+                            )
                             .when(oauth.is_none(), |row| {
                                 row.child(
                                     labelled_field(
-                                        "App password",
+                                        text!("setup.app_password"),
                                         true,
                                         named("setup-password", password),
                                         cx,
@@ -333,7 +337,7 @@ impl AccountSetup {
                 row.child(
                     Button::new("setup-edit-servers")
                         .ghost()
-                        .label("Change")
+                        .label(text!("setup.change"))
                         .disabled(self.checking.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.servers_shown = true;
@@ -356,7 +360,7 @@ impl AccountSetup {
         }
         let servers = self.servers(cx);
         if self.editing.is_some() {
-            return Some((format!("Signs in at {}", servers.host), false));
+            return Some((text!("setup.signs_in_at", host = servers.host).into(), false));
         }
         let works = !self
             .error
@@ -365,16 +369,16 @@ impl AccountSetup {
         let hosts = match servers.smtp_host.as_str() {
             "" => servers.host.clone(),
             smtp if smtp == servers.host => servers.host.clone(),
-            smtp => format!("{} and {smtp}", servers.host),
+            smtp => in_a_row(&[&servers.host, smtp]),
         };
         let line = match self.oauth(cx) {
-            Some(provider) => format!("Mail for this address is at {}", provider.name()),
+            Some(provider) => text!("setup.mail_at", provider = provider.name()),
             None if hosts.chars().count() > HOSTS_IN_LINE => {
-                format!("Found the servers of {}", self.domain(cx))
+                text!("setup.found_servers_of", domain = self.domain(cx))
             }
-            None => format!("Found {hosts}"),
+            None => text!("setup.found_hosts", hosts = hosts),
         };
-        Some((line, works))
+        Some((line.into(), works))
     }
 
     /// The card between the address and the password: the servers to check before they are used, or
@@ -397,8 +401,8 @@ impl AccountSetup {
                     .child(format!("{host}  {port}"))
             };
             let title = match &found.source {
-                Source::Mx(_) => "Check this server first",
-                _ => "Check these servers first",
+                Source::Mx(_) => text!("setup.check_server"),
+                _ => text!("setup.check_servers"),
             };
             let (card, words) = note_card(
                 Icon::new(IconName::TriangleAlert).text_color(theme.muted_foreground),
@@ -412,7 +416,7 @@ impl AccountSetup {
                 .child(
                     div().pt(space.xs).child(
                         Checkbox::new("setup-servers-checked")
-                            .label("These are my provider's servers")
+                            .label(text!("setup.my_servers"))
                             .checked(self.unchecked_servers(cx).is_none())
                             .disabled(self.checking.is_some())
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -436,15 +440,13 @@ impl AccountSetup {
         let (icon, title, text) = match error.field {
             AccountField::Certificate => (
                 Icon::new(IconName::TriangleAlert).text_color(theme.danger),
-                format!("{host} can't prove who it is"),
-                "Its certificate didn't pass the check, so Merle stopped before sending your password. \
-                 Whoever runs the server has to fix this.",
+                text!("trouble.untrusted", host = host),
+                text!("setup.untrusted_note"),
             ),
             _ => (
                 Icon::new(IconName::WifiOff).text_color(theme.muted_foreground),
-                format!("Can't reach {host}"),
-                "Check your connection and try again. If it still fails, check the server with your \
-                 provider.",
+                text!("trouble.unreachable_long", host = host),
+                text!("setup.unreachable_note"),
             ),
         };
         let (card, words) = note_card(icon, title, text, cx);
@@ -485,9 +487,9 @@ impl AccountSetup {
                         .link()
                         .text_color(theme.foreground)
                         .label(if self.details_shown {
-                            "Hide details"
+                            text!("setup.hide_details")
                         } else {
-                            "Details"
+                            text!("setup.details")
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.details_shown = !this.details_shown;
@@ -506,6 +508,18 @@ impl AccountSetup {
                     )
                 }),
         )
+    }
+
+    /// The room two columns of fields need so that what they ask for isn't cut off.
+    fn columns_width(window: &Window, cx: &App) -> Pixels {
+        let space = cx.theme().spacing_tokens();
+        let same_as = [
+            text!("setup.same_as_address"),
+            text!("setup.same_as_imap"),
+            text!("setup.same_as_pop3"),
+        ];
+        let column = theme::widest_label(same_as, window) + (space.md + theme::accounts::field_ring()) * 2.;
+        column * 2. + space.xl
     }
 
     /// The incoming and SMTP servers side by side; an error runs under both.
@@ -534,7 +548,7 @@ impl AccountSetup {
                 .items_start()
                 .gap(space.sm)
                 .child(
-                    labelled_field("Port", true, digits(id, state, wrong), cx)
+                    labelled_field(text!("setup.port"), true, digits(id, state, wrong), cx)
                         .flex_shrink_0()
                         .w(theme::accounts::port_width()),
                 )
@@ -550,7 +564,7 @@ impl AccountSetup {
             })
             .child(pair(
                 labelled_field(
-                    "Server",
+                    text!("setup.server"),
                     true,
                     field(
                         "setup-host",
@@ -560,7 +574,7 @@ impl AccountSetup {
                     cx,
                 ),
                 labelled_field(
-                    "Server",
+                    text!("setup.server"),
                     true,
                     field(
                         "setup-smtp-host",
@@ -594,13 +608,13 @@ impl AccountSetup {
             .children(self.page_error(AccountField::SmtpPort, cx))
             .child(pair(
                 labelled_field(
-                    "Username",
+                    text!("setup.username"),
                     true,
                     field("setup-username", &self.username, false),
                     cx,
                 ),
                 labelled_field(
-                    "Username",
+                    text!("setup.username"),
                     true,
                     field(
                         "setup-smtp-username",
@@ -647,7 +661,7 @@ impl AccountSetup {
                 }))
         };
         labelled_field(
-            "Security",
+            text!("setup.security"),
             true,
             choices(cx)
                 .id(id)

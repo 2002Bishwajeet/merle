@@ -1,0 +1,40 @@
+package email.merle.android.design
+
+import android.text.format.DateUtils
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import email.merle.android.R
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+// Dates, in the phone's own language and clock.
+
+/** "Today", "Yesterday", "Tuesday 8 December", and with the year outside this one. */
+@Composable
+fun dayHeading(day: LocalDate): String = when (day) {
+    LocalDate.now() -> stringResource(R.string.today)
+    LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
+    else -> formatted(day.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant(), DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE)
+}
+
+/** "08:49". */
+@Composable
+fun timeOf(date: Instant): String = formatted(date, DateUtils.FORMAT_SHOW_TIME)
+
+/** "Today", "Yesterday", "19 Dec". */
+@Composable
+fun shortDay(date: Instant): String {
+    val day = date.atZone(ZoneId.systemDefault()).toLocalDate()
+    return if (day >= LocalDate.now().minusDays(1)) dayHeading(day) else formatted(date, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+}
+
+val Instant.isToday get() = atZone(ZoneId.systemDefault()).toLocalDate() == LocalDate.now()
+
+/** "3 December". */
+@Composable
+fun longDay(date: Instant): String = formatted(date, DateUtils.FORMAT_SHOW_DATE)
+
+@Composable
+private fun formatted(date: Instant, flags: Int): String = DateUtils.formatDateTime(LocalContext.current, date.toEpochMilli(), flags)

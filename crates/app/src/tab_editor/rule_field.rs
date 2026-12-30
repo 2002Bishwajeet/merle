@@ -85,6 +85,8 @@ pub(super) struct RuleField {
     chips: Vec<Chip>,
     input: Entity<InputState>,
     suggestions: Vec<Address>,
+    /// What was typed when `suggestions` were looked up.
+    offered_for: String,
     /// The suggestion Return takes in place of what is typed.
     selected: Option<usize>,
     /// What was typed when it was no rule or the last change wasn't saved, and why. It stands until
@@ -123,6 +125,7 @@ impl RuleField {
             chips: Vec::new(),
             input,
             suggestions: Vec::new(),
+            offered_for: String::new(),
             selected: None,
             refused: None,
             _typing: typing,
@@ -166,7 +169,10 @@ impl RuleField {
 
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.input.read(cx).value();
-        if typed.contains([',', '\n']) {
+        if let Some((before, _)) = typed.split_once([',', '\n']) {
+            if before.trim() != self.offered_for {
+                self.selected = None;
+            }
             self.finish(window, cx);
             return;
         }
@@ -183,6 +189,7 @@ impl RuleField {
         let mut suggestions = self.mail.read(cx).suggest(typed);
         suggestions.retain(|address| !self.has(&TabRule::From(address.email.to_lowercase())));
         self.suggestions = suggestions;
+        typed.clone_into(&mut self.offered_for);
         // A whole address or a domain is taken as it is typed.
         let names = !self.suggestions.is_empty() && !typed.contains(['@', '.']);
         self.selected = names.then_some(0);
@@ -227,14 +234,17 @@ impl RuleField {
         cx.notify();
     }
 
+    /// Takes the suggestion at `index` in place of what is typed, up to the first comma.
     fn accept(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
         let Some(address) = self.suggestions.get(index) else {
             return;
         };
-        let email = address.email.clone();
+        let typed = self.input.read(cx).value();
+        let rest = typed.find([',', '\n']).map_or("", |at| &typed[at..]);
+        let accepted = format!("{}{rest}", address.email);
         self.input
-            .update(cx, |input, cx| input.set_value(email, window, cx));
+            .update(cx, |input, cx| input.set_value(accepted, window, cx));
         self.finish(window, cx);
     }
 
@@ -328,6 +338,9 @@ impl Render for RuleField {
             (false, false) => theme.muted,
         };
         let label = self.kind.label();
+        let label_width = theme::rule_label_width()
+            .to_pixels(window.rem_size())
+            .max(theme::widest_label(Kind::ALL.map(Kind::label), window));
         let ring = theme::accounts::field_ring();
         let field = h_flex()
             .id(id.clone())
@@ -375,7 +388,7 @@ impl Render for RuleField {
             .child(
                 h_flex()
                     .flex_none()
-                    .w(theme::rule_label_width())
+                    .w(label_width)
                     .h(theme::form_control_height())
                     .text_role(TextRole::List)
                     .child(label),

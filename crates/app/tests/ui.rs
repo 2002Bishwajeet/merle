@@ -544,7 +544,9 @@ async fn a_key_and_two_buttons_switch_between_the_original_and_the_simplified_te
     let view = |cx: &mut TestAppContext| {
         let checked = ["show-original", "show-simplified"]
             .map(|id| find_in(cx, *window, id).and_then(|button| button.checked()) == Some(true));
-        let markdown = is_shown(cx, *window, ("simplified-text", NEWEST_NEWSLETTER));
+        let markdown = texts_in(cx, *window, ("simplified-text", NEWEST_NEWSLETTER))
+            .concat()
+            .contains("This week in Rust mail clients");
         cx.update(|cx| {
             (
                 reader.read(cx).view(),
@@ -615,7 +617,7 @@ fn shown_with_hint(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str
     cx.update_window(window, |_, window, _| {
         (
             window.try_find_by_label(label).is_some(),
-            window.try_find_by_label(app::NO_SELECTION).is_some(),
+            window.try_find_by_label(&app::no_selection()).is_some(),
         )
     })
     .unwrap()
@@ -1410,7 +1412,7 @@ async fn a_search_offers_the_server_which_needs_a_connection_and_one_that_finds_
     press(cx, *window, SERVER_SEARCH_KEY);
     assert_eq!(
         (before, status(cx), row_count(cx, inbox)),
-        (None, Some(NEEDS_CONNECTION), 1),
+        (None, Some(NEEDS_CONNECTION.into()), 1),
         "asked with the key"
     );
     press(cx, *window, "escape");
@@ -1648,15 +1650,12 @@ async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_a
     let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
     mail.update(cx, |_, cx| cx.emit(MailEvent::Body(message)));
     settle(cx, opened.window);
-    let text = cx
-        .update_window(opened.window, |_, window, _| {
-            window.try_find(("plain-text", message.0)).is_some()
-        })
-        .unwrap();
+    let text = texts_in(cx, opened.window, ("plain-text", message.0)).concat();
     assert_eq!(
-        (offline.as_deref(), cx.update(|cx| reader.read(cx).notice()), text),
-        (Some("Not downloaded – you're offline."), None, true)
+        (offline.as_deref(), cx.update(|cx| reader.read(cx).notice())),
+        (Some("Not downloaded – you're offline."), None)
     );
+    assert!(text.contains("Here at last."), "{text}");
 }
 
 #[gpui_kit::test]
@@ -2907,12 +2906,13 @@ fn key(chord: &'static str) -> String {
 }
 
 /// The small texts drawn inside the element `id`, such as a key.
-fn texts_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Vec<String> {
+fn texts_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         texts(window)
             .into_iter()
-            .filter(|text| text.path().contains(&ElementId::from(id)))
+            .filter(|text| text.path().contains(&id))
             .map(|text| text.text().to_owned())
             .collect()
     })

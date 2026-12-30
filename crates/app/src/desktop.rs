@@ -602,13 +602,14 @@ fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, St
         return;
     }
     let kept = written.map_err(|(error, still)| {
-        let (notifier, keep_running) = load(&still);
-        set_notifies(!notifier.quiet(), cx);
+        let (kept, keep_running) = load(&still);
+        set_notifies(!kept.quiet(), cx);
         set_keep_running(keep_running, cx);
-        let paused = notifier.paused_until(&TimeZone::system()).is_some();
-        if paused != paused_until(cx).is_some() {
-            set_paused(paused, cx);
-        }
+        let (now, zone, settings) = (now(cx), TimeZone::system(), settings(cx));
+        let notifier = &mut cx.global_mut::<Desktop>().notifier;
+        let ended = notifier.take_pause(&kept, now, &zone, &settings);
+        quiet_changed(ended, cx);
+        watch_clock(cx);
         error
     });
     let _ = changed.try_send(kept);
@@ -880,6 +881,13 @@ fn close(ids: Vec<u32>, cx: &mut App) {
     let _ = (ids, cx);
 }
 
+/// Shows the tray icon and its menu, if there is one, in the language in use.
+pub(crate) fn show_tray(cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        update_tray(cx);
+    }
+}
+
 fn update_tray(cx: &mut App) {
     #[cfg(test)]
     {
@@ -1018,8 +1026,11 @@ fn notice(alert: Alert, cx: &App) -> Notice {
     };
     let (title, body, opens) = match alert.kind {
         AlertKind::Message { key, .. } if !names_senders => {
-            let title = in_account("New mail", account(key));
-            (title, String::new(), Request::Open(Some(key)))
+            let title = match account(key) {
+                None => text!("notify.new_mail"),
+                Some(account) => text!("notify.new_mail_in", account = account),
+            };
+            (title.into(), String::new(), Request::Open(Some(key)))
         }
         AlertKind::Message {
             key,
@@ -1030,7 +1041,7 @@ fn notice(alert: Alert, cx: &App) -> Notice {
             let body = if alert.shows == NotifyShows::SenderOnly {
                 String::new()
             } else if encrypted {
-                "Encrypted message".into()
+                text!("notify.encrypted").into()
             } else {
                 format::subject(subject.as_deref())
             };
@@ -1083,24 +1094,16 @@ fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
 }
 
 fn summary_title(count: usize, account: Option<String>) -> String {
-    let messages = match count {
-        1 => "1 new message".to_owned(),
-        count => format!("{count} new messages"),
-    };
-    in_account(&messages, account)
-}
-
-/// `what` came, and in which of the user's accounts.
-fn in_account(what: &str, account: Option<String>) -> String {
     match account {
-        None => what.to_owned(),
-        Some(account) => format!("{what} in {account}"),
+        None => plural!("notify.new", count),
+        Some(account) => plural!("notify.new_in", count, account = account),
     }
+    .into()
 }
 
 fn summary_body(senders: &[String]) -> String {
     match senders {
-        [first, second, _, ..] => format!("{first}, {second} and others"),
+        [first, second, _, ..] => text!("notify.and_others", first = first, second = second).into(),
         senders => senders.join(", "),
     }
 }
@@ -1122,9 +1125,8 @@ fn newest_unread(mail: &[MailKey], cx: &App) -> Option<MailKey> {
 fn unread_label(unread: Option<usize>) -> String {
     match unread {
         None => String::new(),
-        Some(0) => "No unread mail".into(),
-        Some(1) => "1 unread message".into(),
-        Some(unread) => format!("{unread} unread messages"),
+        Some(0) => text!("tray.no_unread").into(),
+        Some(unread) => plural!("tray.unread", unread).into(),
     }
 }
 
@@ -2007,6 +2009,38 @@ mod tests {
         assert!(first.try_recv().is_err_and(|error| error.is_closed()));
         assert!(second.try_recv().unwrap().is_err());
         assert!(cx.update(|cx| notifies(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_that_is_not_written_leaves_the_pause_with_the_end_it_had(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notifications");
+        cx.update(|cx| start_on(path.clone(), cx));
+        set_clock(cx, "2026-12-29T15:00");
+        cx.update(|cx| set_paused(true, cx));
+        cx.run_until_parked();
+        std::fs::create_dir(path.with_extension("new")).unwrap();
+        let failed = |set: fn(&mut App), cx: &mut gpui_kit::TestAppContext| {
+            let kept = cx.update(|cx| super::change(set, cx));
+            cx.run_until_parked();
+            kept.try_recv().unwrap().is_err()
+        };
+
+        set_clock(cx, "2026-12-30T01:00");
+        let resumed = (
+            failed(|cx| set_paused(false, cx), cx),
+            cx.update(|cx| paused_until(cx)),
+        );
+        assert_eq!(resumed, (true, Some("Today, 08:00".to_owned())));
+
+        set_clock(cx, "2026-12-30T09:00");
+        pass(cx, CLOCK_CHECK);
+        let over = cx.update(|cx| paused_until(cx));
+        let quieted = (
+            failed(|cx| set_notifies(false, cx), cx),
+            cx.update(|cx| paused_until(cx)),
+        );
+        assert_eq!((over, quieted), (None, (true, None)));
     }
 
     struct Switches {

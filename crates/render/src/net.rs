@@ -225,9 +225,20 @@ fn public_agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
     engine::public::agent(config, cfg!(any(test, feature = "testing")))
 }
 
+/// Why [`unsubscribe_one_click`] didn't.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotUnsubscribed {
+    #[error("the list's server answered {0}")]
+    Refused(u16),
+    #[error("the list's server could not be found")]
+    HostNotFound,
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
 /// public address, with no cookies or credentials, and follows no redirect. Blocking.
-pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
+pub fn unsubscribe_one_click(url: &str) -> Result<(), NotUnsubscribed> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .max_redirects(0);
@@ -236,9 +247,9 @@ pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
         .send_form([("List-Unsubscribe", "One-Click")])
         .map(drop)
         .map_err(|error| match error {
-            ureq::Error::StatusCode(status) => format!("the list's server answered {status}"),
-            ureq::Error::HostNotFound => "the list's server could not be found".to_owned(),
-            error => error.to_string(),
+            ureq::Error::StatusCode(status) => NotUnsubscribed::Refused(status),
+            ureq::Error::HostNotFound => NotUnsubscribed::HostNotFound,
+            error => NotUnsubscribed::Failed(error.to_string()),
         })
 }
 
@@ -821,10 +832,7 @@ pub(crate) mod tests {
     #[test]
     fn one_click_unsubscribe_reports_a_refusal() {
         let (url, _asked) = one_request_server("404 Not Found");
-        assert_eq!(
-            unsubscribe_one_click(&url),
-            Err("the list's server answered 404".to_owned())
-        );
+        assert_eq!(unsubscribe_one_click(&url), Err(NotUnsubscribed::Refused(404)));
     }
 
     #[test]
@@ -1143,7 +1151,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stylesheets_importing_two_more_stop_at_the_request_cap() {
+    fn perf_stylesheets_importing_two_more_stop_at_the_request_cap() {
         let (origin, requests) = server(Duration::ZERO, |origin, path| {
             let n: usize = path
                 .trim_matches(|c: char| !c.is_ascii_digit())
@@ -1175,7 +1183,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
+    fn perf_a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
         let (origin, requests) = server(Duration::ZERO, |origin, _| {
             format!(r#"@import url("{origin}/a.css");"#)
                 .repeat(10)
@@ -1242,7 +1250,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cancelling_stops_a_render_waiting_on_the_network() {
+    fn perf_cancelling_stops_a_render_waiting_on_the_network() {
         let (url, _) = image_server(&GREEN_PNG, Duration::from_secs(6));
         let session = Session::default();
         let selection_changes = session.clone();
@@ -1281,7 +1289,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stylesheet_that_fails_ends_the_wait() {
+    fn perf_a_stylesheet_that_fails_ends_the_wait() {
         let html = SanitizedHtml {
             html: r#"<html><head><link rel="stylesheet" href="remote:0"></head><body></body></html>"#
                 .to_owned(),

@@ -13,7 +13,16 @@ use crate::attachments::render_image;
 use crate::reasons::said;
 use crate::thumbnail::{limits, png_size, thumbnail_within};
 
-pub(crate) const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
+/// Why a picture can't be a photo.
+#[derive(Debug)]
+pub(crate) enum NoPhoto {
+    NotAPicture,
+    /// A side is over this many pixels.
+    TooLarge(u32),
+    Damaged,
+    Unread(std::io::Error),
+}
+
 /// The side of the photo in the store: the largest avatar ([`crate::theme::accounts::settings_photo`]) at 2x.
 pub(crate) const SIDE: u32 = 176;
 /// The side of what is kept of a Gravatar, which is only drawn as a [`crate::theme::accounts::settings_avatar`].
@@ -115,23 +124,20 @@ impl Picture {
     /// The picture at `path`, or why it can't be a photo. Reads and decodes it: call it off the UI
     /// thread.
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let unread = |error: std::io::Error| format!("That file can't be read: {error}");
+        let unread = |error: std::io::Error| text!("photo.unread", error = error);
         let file = fs::metadata(path).map_err(unread)?;
         if !file.is_file() {
-            return Err(NOT_A_PICTURE.into());
+            return Err(said(NoPhoto::NotAPicture));
         }
         if file.len() > MAX_FILE {
-            return Err(format!(
-                "That file is over {} MB. Choose a smaller one.",
-                MAX_FILE >> 20
-            ));
+            return Err(text!("photo.file_too_large", megabytes = MAX_FILE >> 20).into());
         }
         Self::decode(BufReader::new(File::open(path).map_err(unread)?))
     }
 
     /// The picture `source` holds, at most [`PLACED_SIDE`] on its short side.
     pub(crate) fn decode(source: impl BufRead + Seek) -> Result<Self, String> {
-        let image = decoded(DECODE_BUDGET, MAX_SIDE, source, (PLACED_SIDE, PLACED_MAX))?;
+        let image = decoded(DECODE_BUDGET, MAX_SIDE, source, (PLACED_SIDE, PLACED_MAX)).map_err(said)?;
         Ok(Self {
             shown: Photo::of(image.clone()),
             image,
@@ -173,15 +179,15 @@ fn decoded(
     max_side: u32,
     mut source: impl BufRead + Seek,
     (short_side, longest): (u32, u32),
-) -> Result<RgbaImage, String> {
+) -> Result<RgbaImage, NoPhoto> {
     let mut reader = ImageReader::new(&mut source)
         .with_guessed_format()
-        .map_err(said)?;
+        .map_err(NoPhoto::Unread)?;
     if !matches!(
         reader.format(),
         Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
     ) {
-        return Err(NOT_A_PICTURE.into());
+        return Err(NoPhoto::NotAPicture);
     }
     let size = if reader.format() == Some(ImageFormat::Png) {
         png_size(reader.into_inner())
@@ -189,17 +195,14 @@ fn decoded(
         reader.limits(limits(budget));
         reader.into_dimensions().ok()
     };
-    let (width, height) = size.ok_or(NOT_A_PICTURE)?;
+    let (width, height) = size.ok_or(NoPhoto::NotAPicture)?;
     let (short, long) = (width.min(height), width.max(height));
     if long > max_side {
-        return Err(format!(
-            "That image is over {max_side} pixels wide or tall. Choose a smaller one."
-        ));
+        return Err(NoPhoto::TooLarge(max_side));
     }
-    source.seek(SeekFrom::Start(0)).map_err(said)?;
+    source.seek(SeekFrom::Start(0)).map_err(NoPhoto::Unread)?;
     let fits = (short_side * long).div_ceil(short.max(1)).min(longest);
-    thumbnail_within(budget, source, fits)
-        .ok_or_else(|| "That image is damaged or too large to open. Choose another one.".into())
+    thumbnail_within(budget, source, fits).ok_or(NoPhoto::Damaged)
 }
 
 /// The middle of a sender's picture, as the PNG to keep; `None` when `encoded` is over
@@ -332,6 +335,7 @@ mod tests {
 
     const RED: [u8; 3] = [255, 0, 0];
     const GREEN: [u8; 3] = [0, 255, 0];
+    const NOT_A_PICTURE: &str = "That file isn't a picture Merle can open.";
 
     /// Green in the middle square, red on both sides of it.
     fn wide(width: u32, height: u32) -> DynamicImage {
@@ -562,7 +566,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_senders_picture_is_decoded_within_4_mb() {
+    fn perf_a_senders_picture_is_decoded_within_4_mb() {
         let baseline = encoded(&wide(900, 225), ImageFormat::Jpeg);
         let extended_xmp = [&b"http://ns.adobe.com/xmp/extension/\0"[..], &[0; 40]].concat();
         for (what, side, picture) in [

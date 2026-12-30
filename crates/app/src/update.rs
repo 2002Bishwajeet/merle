@@ -28,6 +28,7 @@ use tempfile::NamedTempFile;
 use crate::format;
 use crate::mail::Mail;
 use crate::settings;
+use crate::texts::paragraph;
 
 /// The manifest the release workflow attaches to every stable release. GitHub redirects this to
 /// the newest release that isn't a pre-release.
@@ -716,23 +717,23 @@ fn tell(window: &mut Window, cx: &mut App) {
     let ready = matches!(state, Some(State::Ready(_)));
     let message = headline(state);
     let detail = match state {
-        None => "Download new versions from Merle's page on GitHub.".to_owned(),
-        Some(State::Ready(_)) => "Merle restarts to install it.".to_owned(),
+        None => text!("update.from_github").to_string(),
+        Some(State::Ready(_)) => text!("update.restarts").to_string(),
         Some(State::Available(_)) => text!("update.use_package_manager").into(),
         Some(State::Failed { reason, .. }) => reason.clone(),
         Some(State::InstallFailed { reason, .. }) => {
-            format!("{reason} Check for updates to download it again.")
+            paragraph(&[reason.clone().into(), text!("update.check_again")])
         }
-        Some(_) => format!("You have version {}.", env!("CARGO_PKG_VERSION")),
+        Some(_) => text!("update.your_version", version = env!("CARGO_PKG_VERSION")).into(),
     };
     let answers = if ready {
         cx.global_mut::<Updates>().toasted = true;
         vec![
             PromptButton::ok(text!("update.restart")),
-            PromptButton::cancel("Later"),
+            PromptButton::cancel(text!("update.later")),
         ]
     } else {
-        vec![PromptButton::ok("OK")]
+        vec![PromptButton::ok(text!("dialog.ok"))]
     };
     window.remove_notification::<UpdateToast>(cx);
     let answer = window.prompt(PromptLevel::Info, &message, Some(&detail), &answers, cx);

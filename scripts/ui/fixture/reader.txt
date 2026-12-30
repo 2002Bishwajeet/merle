@@ -15,6 +15,7 @@ key k
 wait-idle 60000
 expect unsubscribe
 expect remote-bar
+expect-label toggle-remote-content Load remote content
 screenshot reader-55-01-newsletter-light.png
 appearance dark
 screenshot reader-55-01-newsletter-dark.png

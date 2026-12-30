@@ -87,23 +87,27 @@ A laptop with an AMD Ryzen 5 4600HS and 16 GB, running CachyOS with Linux 7.3.9 
 
 #### Results
 
-Taken on 30 December 2026 on the desktop, with nothing else running. Merle was built from commit 5acfed0d with thin link-time optimisation. That is before #915, since which Merle loads only the driver of the card it draws with, and there is no reading after it yet. Thunderbird wasn't installed.
+Taken on 30 December 2026 on the desktop, with nothing else running. Merle was built from commit ef250b44 with thin link-time optimisation. Thunderbird wasn't installed.
 
-The script as it comes, with five minutes of rest before each reading: the median of five runs, with the lowest and highest.
-
-| Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
-|---|---|---|---|---|---|---|
-| merle 0.2.0-alpha.4 | 5 | 135 (133-136) | 134 (132-134) | 140 (137-140) | 15 | not in use |
-
-Of the 135 MB, 89 is graphics driver code, 26 the heap, 9 Merle's own binary and 11 everything else. At rest Merle used 0.006% of one core. The spec asks for under 100 MB, and this reading is over it.
-
-One more run let the same build load only the Radeon driver, with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json RUNS=1 REST=100`. It is a single run after 100 seconds of rest, so it doesn't compare with the table above, and it isn't what that build takes on this computer with its default settings.
+The script with `REST=100`, so 100 seconds of rest before each reading instead of five minutes: the median of five runs, with the lowest and highest.
 
 | Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
 |---|---|---|---|---|---|---|
-| merle 0.2.0-alpha.4, Radeon driver only | 1 | 64 | 63 | 68 | 15 | not in use |
+| merle 0.2.0-alpha.4 | 5 | 65 (64-66) | 63 (63-65) | 69 (68-70) | 15 | not in use |
 
-Here the driver code was 31 MB instead of 89. The other 58 MB are the drivers of the card Merle doesn't draw with.
+Of the 65 MB, 31 is graphics driver code, 19 the heap, 9 Merle's own binary and 6 everything else.
+
+Two more runs went on from there: 50 messages opened one after the other, then the window closed to the background. Each was read after a minute of rest, with `scripts/rss.sh --gpu`.
+
+| State | PSS, MB, both runs | Spec asks for |
+|---|---|---|
+| window open | 65, 65 | under 100 |
+| after 50 messages | 62, 67 | under 100 |
+| window closed | 45, 36 | under 50 |
+
+With the window closed, the two runs differ mostly in graphics driver code (16 and 9 MB), which the kernel takes back when it wants to. In every reading Merle used at most 0.007% of one core.
+
+Before #915 Merle also loaded the drivers of the card it doesn't draw with. The same script, with five minutes of rest, read 135 MB (133-136) at commit 5acfed0d, 89 MB of it graphics driver code.
 
 ### With the software renderer
 

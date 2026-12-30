@@ -90,7 +90,7 @@ pub(crate) fn open(mail: Entity<Mail>, window: &mut Window, cx: &mut App) {
         let room = window.viewport_size().width - theme::keyboard_sheet_margin() * 2.;
         let width = theme::keyboard_sheet_width().to_pixels(window.rem_size());
         dialog
-            .title(texts::text("keyboard.title"))
+            .title(text!("keyboard.title"))
             .w(width.min(room))
             .p(space.xl)
             .centered()
@@ -179,13 +179,47 @@ impl KeyboardSheet {
     }
 }
 
+/// The text of a heading or a row. Each key is asked for by name, so that the check of the texts sees it.
+fn sheet_text(key: &str) -> SharedString {
+    match key {
+        "keyboard.anywhere" => text!("keyboard.anywhere"),
+        "keyboard.archive" => text!("keyboard.archive"),
+        "keyboard.attach" => text!("keyboard.attach"),
+        "keyboard.back" => text!("keyboard.back"),
+        "keyboard.check_mail" => text!("keyboard.check_mail"),
+        "keyboard.delete" => text!("keyboard.delete"),
+        "keyboard.find" => text!("keyboard.find"),
+        "keyboard.forward" => text!("keyboard.forward"),
+        "keyboard.junk" => text!("keyboard.junk"),
+        "keyboard.move" => text!("keyboard.move"),
+        "keyboard.move_around" => text!("keyboard.move_around"),
+        "keyboard.new_message" => text!("keyboard.new_message"),
+        "keyboard.next_previous" => text!("keyboard.next_previous"),
+        "keyboard.open" => text!("keyboard.open"),
+        "keyboard.palette" => text!("keyboard.palette"),
+        "keyboard.read" => text!("keyboard.read"),
+        "keyboard.reply" => text!("keyboard.reply"),
+        "keyboard.reply_all" => text!("keyboard.reply_all"),
+        "keyboard.search" => text!("keyboard.search"),
+        "keyboard.send" => text!("keyboard.send"),
+        "keyboard.settings" => text!("keyboard.settings"),
+        "keyboard.snooze" => text!("keyboard.snooze"),
+        "keyboard.star" => text!("keyboard.star"),
+        "keyboard.this_sheet" => text!("keyboard.this_sheet"),
+        "keyboard.undo" => text!("keyboard.undo"),
+        "keyboard.with_message" => text!("keyboard.with_message"),
+        "keyboard.write" => text!("keyboard.write"),
+        _ => texts::text(key),
+    }
+}
+
 /// A heading and its rows.
 fn section(group: Group, heading: &str, rows: &[SheetRow], cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
-    let heading = texts::text(heading);
+    let heading = sheet_text(heading);
     let rows = rows.iter().filter(|row| row.listed.group == group).map(|row| {
-        let label = texts::text(row.listed.label);
+        let label = sheet_text(row.listed.label);
         let spoken: Vec<_> = row.keys.iter().map(Kbd::format).collect();
         h_flex()
             .id(SharedString::from(format!("keyboard-row/{}", row.listed.label)))

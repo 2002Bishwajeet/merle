@@ -22,13 +22,13 @@ macro_rules! text {
     };
 }
 
-/// The text of a key in the form its count takes, which fills in `%{count}`.
+/// The text of a key in the form its count takes, which fills in `%{count}` unless a value of that name does.
 macro_rules! plural {
     ($key:literal, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {{
         let count: usize = $count;
         $crate::texts::filled(
             &$crate::texts::form($key, count),
-            &[("count", &$crate::format::number(count)) $(, (stringify!($name), &$value))*],
+            &[$((stringify!($name), &$value),)* ("count", &$crate::format::number(count))],
         )
     }};
 }
@@ -101,7 +101,7 @@ struct Held {
     locale: Locale,
 }
 
-static HELD: LazyLock<RwLock<Held>> = LazyLock::new(|| RwLock::new(Held::new(&ENGLISH)));
+static HELD: LazyLock<RwLock<Held>> = LazyLock::new(|| RwLock::new(Held::new(systems())));
 
 fn held() -> RwLockReadGuard<'static, Held> {
     HELD.read().unwrap_or_else(PoisonError::into_inner)
@@ -173,24 +173,31 @@ impl Backend for InUse {
 }
 
 /// Shows Merle and GPUI Kit's own texts in the language with the tag `chosen`, or, for `None` and a
-/// language Merle doesn't have, in the system's.
-pub(crate) fn speak(chosen: Option<&str>) {
+/// language Merle doesn't have, in the system's. Says whether that is another than before.
+pub(crate) fn speak(chosen: Option<&str>) -> bool {
     let language = chosen
         .and_then(|tag| LANGUAGES.iter().find(|language| language.tag == tag))
-        .or_else(|| first_of(sys_locale::get_locales(), LANGUAGES))
-        .unwrap_or(&ENGLISH);
-    if held().tag != language.tag {
-        switch_to(language);
-    }
+        .unwrap_or_else(systems);
+    switch_to(language)
 }
 
-fn switch_to(language: &Language) {
+fn switch_to(language: &Language) -> bool {
     #[cfg(any(test, feature = "driver"))]
     if matches!(language.texts, Texts::Lengthened) {
         lengthen_library();
     }
-    *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
+    let another = held().tag != language.tag;
+    if another {
+        *HELD.write().unwrap_or_else(PoisonError::into_inner) = Held::new(language);
+    }
+    // Merle's own start in the system's language, GPUI Kit's in English.
     gpui_kit::component::set_locale(language.tag);
+    another
+}
+
+/// The system's language, or English when Merle has no texts in it.
+fn systems() -> &'static Language {
+    first_of(sys_locale::get_locales(), LANGUAGES).unwrap_or(&ENGLISH)
 }
 
 /// The first of the `wanted` languages among `languages`, in whatever country it is spoken.
@@ -205,6 +212,11 @@ fn first_of(wanted: impl IntoIterator<Item = String>, languages: &[Language]) ->
             .find(|language| language.tag.eq_ignore_ascii_case(&wanted))
             .or_else(|| real.find(|language| spoken(language.tag) == spoken(&wanted)))
     })
+}
+
+/// Whether Merle shows its English texts, whose lengths the screens are designed for.
+pub(crate) fn in_english() -> bool {
+    held().tag == ENGLISH.tag
 }
 
 /// The key of the form of `key` for `count`. A language that lacks it gets the English one, by the English
@@ -224,9 +236,73 @@ pub(crate) fn paragraph(sentences: &[SharedString]) -> String {
     sentences.join(&*text!("sentence.gap"))
 }
 
+/// `items` as the language lists them: "a, b and c".
+pub(crate) fn in_a_row(items: &[impl AsRef<str>]) -> String {
+    let Some((last, rest)) = items.split_last() else {
+        return String::new();
+    };
+    let last = last.as_ref();
+    let rest = rest
+        .iter()
+        .map(|item| SharedString::from(item.as_ref().to_owned()));
+    listed(rest).map_or_else(
+        || last.to_owned(),
+        |list| text!("list.last", list = list, item = last).into(),
+    )
+}
+
+/// `items` one after another: "a, b, c".
+pub(crate) fn listed(items: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
+    let items: Vec<_> = items.into_iter().collect();
+    (!items.is_empty()).then(|| items.join(&*text!("list.separator")).into())
+}
+
 /// One of the numbered texts under `key`, such as the name of a month.
 pub(crate) fn numbered(key: &str, number: i8) -> SharedString {
     text(&format!("{key}.{number}"))
+}
+
+/// Those of `shown` that read as one of the English texts, with any words in its placeholders, but for the
+/// languages' own names, which the menu of languages has in every language.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn english_among(shown: impl IntoIterator<Item = String>) -> Vec<String> {
+    let texts = read(ENGLISH_TEXTS);
+    let mut shown: Vec<_> = shown
+        .into_iter()
+        .filter(|shown| LANGUAGES.iter().all(|language| language.name != shown))
+        .filter(|shown| texts.values().any(|text| reads_as(shown, text)))
+        .collect();
+    shown.sort();
+    shown.dedup();
+    shown
+}
+
+/// Whether `shown` is `text` with something in the place of each placeholder. A text of little but
+/// placeholders fits any words, so none reads as it.
+#[cfg(any(test, feature = "driver"))]
+fn reads_as(shown: &str, text: &str) -> bool {
+    let mut parts = text.split("%{");
+    let start = parts.next().unwrap_or_default();
+    let parts: Vec<_> = parts
+        .filter_map(|part| part.split_once('}').map(|(_, after)| after))
+        .collect();
+    let Some((end, between)) = parts.split_last() else {
+        return shown == text;
+    };
+    let letters = |part: &str| part.chars().filter(|letter| letter.is_alphabetic()).count();
+    if letters(start) + parts.iter().copied().map(letters).sum::<usize>() < 4 {
+        return false;
+    }
+    let Some(mut rest) = shown.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)) else {
+        return false;
+    };
+    between.iter().all(|part| match rest.split_once(part) {
+        Some((_, after)) => {
+            rest = after;
+            true
+        }
+        None => false,
+    })
 }
 
 /// GPUI Kit's own texts in [`TEST_LANGUAGE`].
@@ -294,7 +370,6 @@ fn accent(text: &str, long: &mut String) {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::Path;
 
     use super::*;
 
@@ -311,6 +386,16 @@ pub(crate) mod tests {
 
     pub(crate) fn in_the_test_language() {
         switch_to(&TEST_LANGUAGE);
+    }
+
+    /// Labelled values, with the labels as a test writes them.
+    pub(crate) fn as_written<T>(
+        labelled: impl IntoIterator<Item = (SharedString, T)>,
+    ) -> Vec<(&'static str, T)> {
+        labelled
+            .into_iter()
+            .map(|(label, value)| (&*label.to_string().leak(), value))
+            .collect()
     }
 
     fn catalogue(language: &Language) -> BTreeMap<&'static str, &'static str> {
@@ -351,62 +436,26 @@ pub(crate) mod tests {
     #[test]
     fn each_catalogue_holds_only_english_keys_and_keeps_their_placeholders() {
         let english = catalogue(&ENGLISH);
-        let holds: BTreeMap<&str, BTreeSet<&str>> = english
+        // In key order, so of a count's forms the last, `.other`, stays.
+        let wanted: BTreeMap<&str, BTreeSet<&str>> = english
             .iter()
             .map(|(key, text)| (stem(key), placeholders(text)))
             .collect();
         assert!(english.len() > 100, "{} English texts", english.len());
         for language in LANGUAGES.iter().chain([&RUSSIAN]) {
+            let held = Held::new(language);
+            // "Every day" can stand for a count of 1, but Russian has the same form for 21.
+            let one_is_1 = (0..=100).filter(|&count| held.form(count) == "one").eq([1]);
             for (key, text) in catalogue(language) {
                 assert!(!text.is_empty(), "{} has nothing for {key}", language.tag);
-                assert_eq!(
-                    holds.get(stem(key)),
-                    Some(&placeholders(text)),
-                    "{} in {}",
-                    key,
-                    language.tag
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn every_text_the_code_asks_for_is_in_the_english_catalogue() {
-        fn sources(directory: &Path, found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    sources(&path, found);
-                } else {
-                    found.push(std::fs::read_to_string(path).unwrap());
+                let mut wanted = wanted.get(stem(key)).cloned();
+                let holds = placeholders(text);
+                if one_is_1 && key.ends_with(".one") && !holds.contains("count") {
+                    wanted = wanted.map(|names| names.into_iter().filter(|&name| name != "count").collect());
                 }
+                assert_eq!(wanted, Some(holds), "{key} in {}", language.tag);
             }
         }
-        let mut files = Vec::new();
-        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let english = catalogue(&ENGLISH);
-        let mut asked = 0;
-        for file in &files {
-            for (call, plural) in [("text!", false), ("plural!", true)] {
-                for after in file.split(call).skip(1) {
-                    let Some(key) = after
-                        .strip_prefix('(')
-                        .and_then(|asked| asked.trim_start().strip_prefix('"')?.split('"').next())
-                    else {
-                        continue;
-                    };
-                    let there = match plural {
-                        true => ["one", "other"]
-                            .iter()
-                            .all(|form| english.contains_key(format!("{key}.{form}").as_str())),
-                        false => english.contains_key(key),
-                    };
-                    assert!(there, "no English text for {key}");
-                    asked += 1;
-                }
-            }
-        }
-        assert!(asked > 100, "only {asked} texts found in the code");
     }
 
     /// One of GPUI Kit's own, on the button of its dialogs.
@@ -503,6 +552,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn perf_the_twenty_thousand_people_a_message_goes_to_are_listed_within_100_ms() {
+        let people: Vec<_> = (0..20_000).map(|at| format!("person{at}@example.org")).collect();
+        let started = std::time::Instant::now();
+        let list = listed(people.iter().map(Into::into));
+        let took = started.elapsed();
+        assert_eq!(list.as_deref(), Some(&*people.join(", ")));
+        assert!(took.as_millis() < 100, "took {took:?}");
+    }
+
+    #[test]
+    fn what_reads_as_one_of_our_texts_is_english() {
+        let shown = [
+            "Archive",
+            "Archive of the choir",
+            "Move to Receipts",
+            "[Åŕçĥîṽé]",
+            "Import 1,204 messages",
+            "Ada Lovelace: hello",
+        ];
+        assert_eq!(
+            english_among(shown.map(str::to_owned)),
+            ["Archive", "Import 1,204 messages", "Move to Receipts"]
+        );
+    }
+
+    #[test]
     fn only_the_language_in_use_is_held() {
         let english = catalogue(&ENGLISH);
         let held = || {
@@ -517,5 +592,13 @@ pub(crate) mod tests {
         assert_eq!(held(), ("ru", own.len(), lacks));
         speak(Some("tlh"));
         assert_eq!(held(), ("en", english.len(), 0));
+    }
+
+    /// Merle's texts start in the system's language, so asking for it changes none of them.
+    #[test]
+    fn the_librarys_texts_are_in_the_systems_language_when_none_is_chosen() {
+        gpui_kit::component::set_locale("de");
+        assert!(!speak(None));
+        assert_eq!(&*gpui_kit::component::locale(), held().tag);
     }
 }

@@ -1,0 +1,138 @@
+import Foundation
+import Observation
+
+/// A mailbox as the list shows it: its lines from top to bottom, and the rows near the ones on screen.
+@MainActor @Observable
+final class MailList {
+    /// How many rows are asked for at once, and how far from the row on screen they are kept: 200 at most, which is
+    /// also the most a store answers at once.
+    nonisolated static let page = 50
+    nonisolated static let kept = 100
+
+    let mail: Mail
+    let account: MailAccount
+    private(set) var folders: [Folder] = []
+    private(set) var tabs: [InboxTab] = []
+    private(set) var folder: Folder?
+    private(set) var tab: InboxTab?
+    /// False until `lines` are this mailbox's own.
+    private(set) var isRead = false
+    private(set) var lines: [Line] = []
+    private(set) var rows: [UInt64: ThreadSummary] = [:]
+    /// In Drafts, those that only this phone has.
+    private(set) var draftsHere: [ThreadSummary] = []
+    var toast: Toast?
+
+    private var loading: Set<UInt64> = []
+
+    init(mail: Mail, account: MailAccount) {
+        self.mail = mail
+        self.account = account
+    }
+
+    func choose(_ folder: Folder) async {
+        self.folder = folder
+        await startOver()
+    }
+
+    func choose(_ tab: InboxTab) async {
+        self.tab = tab
+        await startOver()
+    }
+
+    private func startOver() async {
+        isRead = false
+        lines = []
+        rows = [:]
+        draftsHere = []
+        await refresh()
+    }
+
+    /// Loads the rows around the one at `position`, and lets go of those far from it.
+    func show(_ position: Int) async {
+        guard let folder else { return }
+        let first = position / Self.page * Self.page
+        let wanted = threads(first..<first + Self.page).filter { rows[$0] == nil && !loading.contains($0) }
+        guard !wanted.isEmpty else { return }
+        loading.formUnion(wanted)
+        defer { loading.subtract(wanted) }
+        do {
+            let found = try await mail.threads(wanted, in: folder)
+            guard folder.id == self.folder?.id else { return }
+            for row in found { rows[row.id] = row }
+            if rows.count > 2 * Self.kept {
+                let near = Set(threads(position - Self.kept..<position + Self.kept))
+                rows = rows.filter { near.contains($0.key) }
+            }
+        } catch {
+            toast = Toast(text: error.words)
+        }
+    }
+
+    private func threads(_ positions: Range<Int>) -> [UInt64] {
+        lines[positions.clamped(to: lines.indices)].compactMap { line in
+            if case .thread(let id) = line.id { id } else { nil }
+        }
+    }
+
+    /// Reads everything shown again: the mailboxes, the list and the rows held. Opens on the Inbox.
+    func refresh() async {
+        let (shown, chosen, held) = (folder?.id, tab?.id, Array(rows.keys))
+        do {
+            let folders = try await mail.folders()
+            let tabs = try await mail.tabs()
+            let folder = folders.first { $0.id == shown } ?? folders.first { $0.role == .inbox } ?? folders.first
+            let tab = tabs.first { $0.id == chosen } ?? tabs.first
+            guard let folder else { return }
+            let lines = try await mail.lines(of: folder, tab: tab)
+            let found = try await mail.threads(held, in: folder)
+            let drafts = folder.role == .drafts ? try await mail.draftsHere(folder.account) : []
+            // Another mailbox was chosen meanwhile, which reads its own.
+            guard shown == self.folder?.id, chosen == self.tab?.id else { return }
+            self.folders = folders
+            self.tabs = tabs
+            self.folder = folder
+            self.tab = tab
+            self.lines = lines
+            draftsHere = drafts
+            isRead = true
+            for id in held { rows[id] = nil }
+            for row in found { rows[row.id] = row }
+        } catch {
+            toast = Toast(text: error.words)
+        }
+    }
+
+    func archive(_ thread: UInt64, in folder: Folder) async {
+        await move(String(localized: "Archived")) { try await mail.archive(thread, in: folder) }
+    }
+
+    func trash(_ thread: UInt64, in folder: Folder) async {
+        await move(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
+    }
+
+    private func move(_ done: String, _ move: () async throws -> Undoable) async {
+        do {
+            toast = Toast(text: done, change: try await move())
+        } catch {
+            toast = Toast(text: error.words)
+        }
+        await refresh()
+    }
+
+    func undo(_ toast: Toast) async {
+        guard let change = toast.change else { return }
+        self.toast = nil
+        do {
+            try await mail.undo(change)
+        } catch {
+            self.toast = Toast(text: error.words)
+        }
+        await refresh()
+    }
+
+    /// For what the mockups show and nobody has built yet.
+    func notBuilt(_ name: String) {
+        toast = Toast(text: "\(name) isn't built yet")
+    }
+}

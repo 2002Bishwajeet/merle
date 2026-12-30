@@ -2,31 +2,94 @@
 //! turns into Swift and Kotlin (ADR-0005). Every call blocks, so the apps make them off their main
 //! thread.
 
+mod actions;
+mod compose;
+mod protection;
+mod reader;
+mod rich;
 #[cfg(feature = "sample")]
 mod sample;
+mod servers;
+mod session;
+mod sync;
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use engine::{Address, MailboxId, MailboxRole, ThreadId};
-use mail_store::{Key, Store};
+use engine::{Account, AccountId, Address, Category, Mailbox, MailboxId, MailboxRole, ThreadId};
+use mail_service::avatar;
+use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
+
+pub use actions::Undoable;
+pub use compose::{
+    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Suggestion, TypedPeople,
+    Writing, typed_people,
+};
+pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
+pub use reader::{
+    AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
+};
+pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
+pub use servers::{
+    FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
+};
+pub use session::{SyncNews, SyncWatcher, Syncing};
+pub use sync::Servers;
 
 uniffi::setup_scaffolding!("merle");
 
 /// The most threads one page holds.
 const LARGEST_PAGE: u32 = 200;
 
+/// What went wrong. The apps get its words, as a sentence to show.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum MailError {
     /// The key doesn't open this store.
-    #[error("the key doesn't open this mail store")]
+    #[error("The key on this phone doesn't open this mail store.")]
     WrongKey,
-    #[error("the key has {length} bytes instead of 32")]
+    #[error("The key on this phone has {length} bytes instead of 32.")]
     KeyLength { length: u64 },
-    #[error("the mail store failed: {reason}")]
+    #[error("The mail store failed: {reason}.")]
     Store { reason: String },
+    /// The email or conversation is no longer where the app last saw it.
+    #[error("This email isn't here anymore.")]
+    Gone,
+    #[error("They sent a different key since. Compare the new one.")]
+    KeyChanged,
+    #[error("This phone no longer has the password of {email}.")]
+    NoPassword { email: String },
+    #[error("Microsoft wants its own sign-in page, which Merle can't open on a phone yet.")]
+    NeedsBrowser,
+    #[error("{host} refused this password. Make a new app password at your provider and type it here.")]
+    SignInRefused { host: String },
+    #[error("This phone is offline. Connect it and try again.")]
+    Offline,
+    #[error("Can't reach {host}:{port}. Check the server and port.")]
+    Unreachable { host: String, port: u16 },
+    #[error(
+        "{host} can't prove who it is, so Merle didn't send it your password. Check the server's name, or ask your provider about its certificate."
+    )]
+    Untrusted { host: String },
+    #[error("{host} couldn't do that: {reason}.")]
+    Server { host: String, reason: String },
+    #[error("This email is too large to download on a phone.")]
+    TooLarge,
+    #[error("Open this email once it has downloaded to answer it.")]
+    NotHereYet,
+    /// The message being written isn't ready to go: a sentence saying what to do.
+    #[error("{why}")]
+    CannotSend { why: String },
+    #[error("{why}")]
+    CannotEdit { why: String },
+    #[error("This message is on its way, so it can't be changed anymore.")]
+    BeingSent,
+    #[error("Merle can't read {name}. Pick it again.")]
+    FileUnreadable { name: String },
+    #[error("A message can't carry more than {megabytes} MB of files. Send a link to this one instead.")]
+    FilesTooLarge { megabytes: u64 },
 }
 
 impl From<mail_store::Error> for MailError {
@@ -40,14 +103,15 @@ impl From<mail_store::Error> for MailError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+/// In the order the mailboxes are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
 pub enum FolderRole {
     Inbox,
     Sent,
     Drafts,
-    Trash,
     Archive,
     Junk,
+    Trash,
     Other,
 }
 
@@ -73,27 +137,82 @@ pub struct Folder {
     pub role: FolderRole,
     /// How many of its messages are unread.
     pub unread: u64,
+    /// When it was last in step with the server.
+    pub updated: Option<SystemTime>,
+    pub can_archive: bool,
+    /// Trash itself can't: deleting for good asks first.
+    pub can_trash: bool,
+}
+
+/// An account whose mail is on this phone.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MailAccount {
+    pub id: u64,
+    /// Who it sends as.
+    pub person: Person,
+}
+
+/// A tab over the Inbox.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InboxTab {
+    pub id: String,
+    pub name: String,
+}
+
+/// A conversation's place in a list. The apps put the day headings between them, in their own calendar.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Listed {
+    pub id: u64,
+    pub date: Option<SystemTime>,
+}
+
+/// Someone an email is from or to, as a row and the reader show them.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Person {
+    /// Their name, or their address when they gave none.
+    pub name: String,
+    pub email: String,
+    pub initial: String,
+    /// Which of the four avatar colours is theirs, from 0.
+    pub tint: u8,
+}
+
+impl Person {
+    pub(crate) fn of(address: Option<&Address>) -> Self {
+        let name = address.map_or_else(|| "(no sender)".to_owned(), shown);
+        let email = address.map_or_default(|address| address.email.clone());
+        Self {
+            initial: avatar::initial(&name),
+            tint: avatar::tint(&email),
+            name,
+            email,
+        }
+    }
 }
 
 /// A conversation as one folder lists it: its newest message there, and what its messages there are.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ThreadSummary {
     pub id: u64,
-    /// The sender's name, or their address when they gave none; empty when the message names no sender.
-    pub sender: String,
+    /// Who the newest message is from; in Sent and Drafts, who it is to.
+    pub person: Person,
     pub subject: Option<String>,
     pub date: Option<SystemTime>,
+    /// The start of its text; empty when it is encrypted.
     pub snippet: String,
+    pub encrypted: bool,
     /// Messages of the conversation in the folder.
     pub messages: u64,
     pub unread: bool,
-    pub flagged: bool,
+    pub starred: bool,
 }
 
 /// The encrypted mail on this phone.
 #[derive(uniffi::Object)]
 pub struct MailStore {
     store: Mutex<Store>,
+    /// Where it is, for the connections a sync opens beside it.
+    place: (PathBuf, Key),
 }
 
 #[uniffi::export]
@@ -107,35 +226,79 @@ impl MailStore {
         let bytes = bytes.map_err(|_| MailError::KeyLength {
             length: u64::try_from(key.len()).unwrap_or(u64::MAX),
         })?;
-        let store = Store::open(Path::new(path), &Key::from_bytes(*bytes))?;
+        let place = (PathBuf::from(path), Key::from_bytes(*bytes));
+        let store = Store::open(&place.0, &place.1)?;
         Ok(Self {
             store: Mutex::new(store),
+            place,
         })
     }
 
-    /// The folders of every account, in the store's order.
+    pub fn accounts(&self) -> Result<Vec<MailAccount>, MailError> {
+        let accounts = self.lock().accounts()?;
+        let account = |account: Account| {
+            let identity = account.identities.default_identity();
+            let address = Address {
+                name: identity.name,
+                email: identity.email,
+            };
+            MailAccount {
+                id: account.id.0,
+                person: Person::of(Some(&address)),
+            }
+        };
+        Ok(accounts.into_iter().map(account).collect())
+    }
+
+    /// The folders of every account, each account's in the desktop's order: the user's own come last.
     pub fn folders(&self) -> Result<Vec<Folder>, MailError> {
         let store = self.lock();
         let mut folders = Vec::new();
         for account in store.accounts()? {
+            let first = folders.len();
             for (id, mailbox, unread) in store.mailboxes_with_unread(account.id)? {
+                let role = FolderRole::from(mailbox.purpose());
                 folders.push(Folder {
                     id: id.0,
                     account: account.id.0,
-                    role: mailbox.purpose().into(),
+                    role,
                     name: mailbox.name,
-                    unread: u64::try_from(unread).unwrap_or(u64::MAX),
+                    unread: count(unread),
+                    updated: store.synced_at(id)?,
+                    can_archive: matches!(role, FolderRole::Inbox | FolderRole::Sent | FolderRole::Other),
+                    can_trash: role != FolderRole::Trash,
                 });
             }
+            folders[first..].sort_by_key(|folder| folder.role);
         }
         Ok(folders)
     }
 
-    /// The ids of the conversations in `folder`, newest first. A list keeps these and asks for the rows it
-    /// shows with [`MailStore::threads`].
-    pub fn thread_ids(&self, folder: u64) -> Result<Vec<u64>, MailError> {
-        let threads = self.lock().threads(MailboxId(folder))?;
-        Ok(threads.into_iter().map(|thread| thread.0).collect())
+    /// The tabs the Inbox is split into, in order.
+    pub fn tabs(&self) -> Result<Vec<InboxTab>, MailError> {
+        let categories = self.lock().settings()?.categories;
+        let tab = |category: Category| InboxTab {
+            id: category.key().into_owned(),
+            name: categories.name(category).to_owned(),
+        };
+        Ok(categories.shown().into_iter().map(tab).collect())
+    }
+
+    /// The conversations in `folder`, newest first; of the Inbox, only those under `tab`. A list keeps
+    /// these and asks for the rows it shows with [`MailStore::threads`].
+    pub fn conversations(&self, folder: u64, tab: Option<String>) -> Result<Vec<Listed>, MailError> {
+        let store = self.lock();
+        let folder = [MailboxId(folder)];
+        let is_inbox = role_of(&store, folder[0])? == Some(MailboxRole::Inbox);
+        let tab = tab.filter(|_| is_inbox);
+        let threads = match tab.and_then(|tab| Category::from_key(&tab)) {
+            Some(category) => {
+                store.threads_filed(&folder, &store.settings()?.categories.listed_in(category))?
+            }
+            None => store.dated_threads_in(&folder)?,
+        };
+        let listed = |((_, thread), date): ((MailboxId, ThreadId), _)| Listed { id: thread.0, date };
+        Ok(threads.into_iter().map(listed).collect())
     }
 
     /// The rows of `ids` in `folder`, in the order given and at most 200 of them. A conversation that has
@@ -143,20 +306,13 @@ impl MailStore {
     pub fn threads(&self, folder: u64, ids: Vec<u64>) -> Result<Vec<ThreadSummary>, MailError> {
         let page = usize::try_from(LARGEST_PAGE).unwrap_or(usize::MAX);
         let ids: Vec<ThreadId> = ids.into_iter().take(page).map(ThreadId).collect();
-        let rows = self.lock().thread_rows(MailboxId(folder), &ids)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| ThreadSummary {
-                id: row.thread.0,
-                sender: row.from.into_iter().next().map_or_default(shown),
-                subject: row.subject,
-                date: row.date,
-                snippet: row.snippet,
-                messages: u64::try_from(row.count).unwrap_or(u64::MAX),
-                unread: row.unread,
-                flagged: row.flagged,
-            })
-            .collect())
+        let store = self.lock();
+        let role = role_of(&store, MailboxId(folder))?;
+        let outgoing = matches!(role, Some(MailboxRole::Sent | MailboxRole::Drafts));
+        let rows = store.thread_rows(MailboxId(folder), &ids)?;
+        rows.into_iter()
+            .map(|row| listed_row(&store, row, outgoing))
+            .collect()
     }
 }
 
@@ -166,10 +322,68 @@ impl MailStore {
     }
 }
 
-fn shown(address: Address) -> String {
-    match address.name {
-        Some(name) if !name.trim().is_empty() => name,
-        _ => address.email,
+fn listed_row(store: &Store, row: ThreadRow, outgoing: bool) -> Result<ThreadSummary, MailError> {
+    // Text says it isn't encrypted; without any, or with armor, the header tells.
+    let unreadable = row.snippet.is_empty() || row.snippet.starts_with("-----BEGIN PGP");
+    let encrypted = unreadable
+        && store
+            .message(row.message)?
+            .is_some_and(|message| message.envelope.marks.encrypted);
+    let mut person = Person::of(if outgoing {
+        row.to.first()
+    } else {
+        row.from.first()
+    });
+    if outgoing {
+        let names: Vec<String> = row.to.iter().map(shown).collect();
+        person.name = if names.is_empty() {
+            "(no recipients)".to_owned()
+        } else {
+            names.join(", ")
+        };
+    }
+    Ok(ThreadSummary {
+        id: row.thread.0,
+        person,
+        subject: row.subject,
+        date: row.date,
+        snippet: reader::preview(row.snippet, encrypted),
+        encrypted,
+        messages: count(row.count),
+        unread: row.unread,
+        starred: row.flagged,
+    })
+}
+
+/// The account `mailbox` belongs to, and the mailbox itself.
+fn place_of(store: &Store, mailbox: MailboxId) -> Result<Option<(AccountId, Mailbox)>, MailError> {
+    for account in store.accounts()? {
+        let mut mailboxes = store.mailboxes(account.id)?.into_iter();
+        if let Some((_, found)) = mailboxes.find(|(id, _)| *id == mailbox) {
+            return Ok(Some((account.id, found)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `mailbox` is where junk goes, also on a server that doesn't say so.
+fn holds_junk(store: &Store, mailbox: MailboxId) -> Result<bool, MailError> {
+    Ok(place_of(store, mailbox)?
+        .is_some_and(|(_, mailbox)| engine::holds_junk(&mailbox.name, mailbox.purpose())))
+}
+
+fn role_of(store: &Store, mailbox: MailboxId) -> Result<Option<MailboxRole>, MailError> {
+    Ok(place_of(store, mailbox)?.and_then(|(_, mailbox)| mailbox.purpose()))
+}
+
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+fn shown(address: &Address) -> String {
+    match &address.name {
+        Some(name) if !name.trim().is_empty() => name.clone(),
+        _ => address.email.clone(),
     }
 }
 

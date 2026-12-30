@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use common::{account, database, key, median_under, open};
 use engine::testing::{FakeServer, FakeSession};
@@ -662,13 +662,21 @@ async fn a_rule_takes_mail_from_someone_the_user_wrote_to() {
     assert_eq!(theirs, family);
 }
 
+/// A message with a date of its own: storing one looks through all mail of its subject and date for the
+/// one before it, which takes minutes for tens of thousands without a date.
+fn dated(uid: u32, subject: &str) -> engine::MessageSummary {
+    let mut message = common::message(uid, subject);
+    message.envelope.date = Some(UNIX_EPOCH + Duration::from_secs(uid.into()));
+    message
+}
+
 #[test]
 fn a_changed_rule_files_20000_messages_again_in_steps_and_leaves_the_moved_ones() {
     const STEP: usize = 1000;
     let mut fixture = open();
     let mail: Vec<_> = (1..=20_000)
         .map(|n| {
-            let mut message = common::message(n, if n % 2 == 0 { "Rehearsal" } else { "Lunch" });
+            let mut message = dated(n, if n % 2 == 0 { "Rehearsal" } else { "Lunch" });
             message.flags.seen = true;
             message
         })
@@ -1087,9 +1095,9 @@ fn large_inbox() -> (common::Fixture, Category) {
     let mut fixture = open();
     let mail: Vec<_> = (1..=20_000)
         .map(|n| match n % 50 {
-            0 => common::message(n, "Rehearsal tonight"),
-            _ if n % 4 == 0 => common::message(n, "Lunch at noon"),
-            _ => common::message(n, "Lunch tomorrow"),
+            0 => dated(n, "Rehearsal tonight"),
+            _ if n % 4 == 0 => dated(n, "Lunch at noon"),
+            _ => dated(n, "Lunch tomorrow"),
         })
         .collect();
     fixture.store.add_messages(fixture.inbox, &mail).unwrap();
@@ -1391,7 +1399,7 @@ fn ten_tabs_and_50_000_moved_messages_add_less_than_5_mb() {
         }
         words
     };
-    let mail: Vec<_> = (1..=50_000).map(|n| common::message(n, "Hello")).collect();
+    let mail: Vec<_> = (1..=50_000).map(|n| dated(n, "Hello")).collect();
     let store = &mut fixture.store;
     let ids = store.add_messages(fixture.inbox, &mail).unwrap();
     for round in ids.chunks(ROUND) {

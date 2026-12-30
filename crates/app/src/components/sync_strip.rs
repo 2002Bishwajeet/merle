@@ -105,7 +105,7 @@ pub(crate) enum FetchBar {
 }
 
 impl FetchBar {
-    pub(crate) fn progress(self, id: &'static str, label: &'static str) -> Progress {
+    pub(crate) fn progress(self, id: &'static str, label: SharedString) -> Progress {
         let bar = Progress::new(id).accessibility_label(label);
         match self {
             Self::Waiting => bar.loading(true),
@@ -131,11 +131,10 @@ pub(crate) fn first_sync(
             (Some(FetchBar::At(count.percent())), counted(count))
         }
         (Status::Syncing, None) => {
-            let sought = match state.account.protocol {
-                Protocol::Imap => "folders",
-                _ => "mail",
+            let signed_in = || match state.account.protocol {
+                Protocol::Imap => text!("sync.first_folders").into(),
+                _ => text!("sync.first_mail").into(),
             };
-            let signed_in = || format!("Signed in. Looking for your {sought}…");
             (
                 Some(FetchBar::Waiting),
                 state.sync_line().unwrap_or_else(signed_in),
@@ -185,7 +184,7 @@ impl RenderOnce for FetchLine {
             )
             .child(
                 self.bar
-                    .progress("fetch-bar", "Fetching mail")
+                    .progress("fetch-bar", text!("sync.fetching_mail"))
                     .with_size(theme::fetch_bar_height()),
             )
     }

@@ -1,0 +1,178 @@
+import Foundation
+
+/// The mail on this phone. Every call into the Rust side blocks: what reads the store runs on a queue of its own, one
+/// call at a time, and what waits for a server runs beside it, so the list never waits for the network.
+actor Mail {
+    private let store: MailStore
+    private let passwords: Passwords
+    private var running: Syncing?
+    private let queue = DispatchSerialQueue(label: "email.merle.mail", qos: .userInitiated)
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    init(directory: URL, key: Data, passwords: Passwords) throws {
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            // Mail stays readable after the first unlock, so it can arrive while the phone is locked.
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        // Its key stays on this phone, so a copy in a backup couldn't be opened on another.
+        var kept = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try kept.setResourceValues(values)
+        store = try MailStore.open(path: directory.appending(path: "mail.db").path(percentEncoded: false), key: key)
+        self.passwords = passwords
+        if try store.accounts().isEmpty { try passwords.removeAll() }
+    }
+
+    // MARK: Accounts
+
+    func accounts() throws -> [MailAccount] { try store.accounts() }
+
+    /// Signs in to both servers, then keeps the account and its password.
+    nonisolated func signIn(email: String, password: String, servers: Servers) async throws -> UInt64 {
+        try await blocking { [store, passwords] in
+            let known = try store.accounts().map(\.id)
+            let account = try store.addAccount(email: email, password: password, servers: servers)
+            do {
+                try passwords.save(password, for: account)
+            } catch {
+                if !known.contains(account) { try store.removeAccount(account: account) }
+                throw error
+            }
+            return account
+        }
+    }
+
+    /// Signs in to an account's own servers again, with a new password that is then kept.
+    nonisolated func signIn(again account: UInt64, password: String) async throws {
+        try await blocking { [store, passwords] in
+            try store.signInAgain(account: account, password: password)
+            try passwords.save(password, for: account)
+        }
+    }
+
+    /// Keeps `account` in step with its server until the task is cancelled, and tells `hear` how it goes.
+    func sync(_ account: UInt64, hear: @MainActor (SyncNews) -> Void) async throws {
+        let password = try passwords.load(account)
+        let (news, feed) = AsyncStream.makeStream(of: SyncNews.self)
+        let syncing = try await blocking { [store] in
+            try store.startSync(account: account, password: password, watcher: Feed(news: feed))
+        }
+        running = syncing
+        for await one in news { await hear(one) }
+        running = nil
+        try await blocking { syncing.stop() }
+    }
+
+    /// Checks every folder for new mail now.
+    func checkNow() { running?.refresh() }
+
+    // MARK: Lists
+
+    func folders() throws -> [Folder] { try store.folders() }
+    func tabs() throws -> [InboxTab] { try store.tabs() }
+
+    /// The lines of a folder's list. The days are the phone's own.
+    func lines(of folder: Folder, tab: InboxTab?) throws -> [MailList.Line] {
+        MailList.Line.lines(of: try store.conversations(folder: folder.id, tab: tab?.id), in: .current)
+    }
+
+    func threads(_ ids: [UInt64], in folder: Folder) throws -> [ThreadSummary] {
+        try store.threads(folder: folder.id, ids: ids)
+    }
+
+    // MARK: Reading
+
+    func conversation(_ thread: UInt64, in folder: Folder) throws -> Conversation {
+        try store.conversation(folder: folder.id, thread: thread)
+    }
+
+    func open(_ message: UInt64, loadingImages: Bool = false) throws -> OpenedMessage {
+        try store.openMessage(id: message, loadImages: loadingImages)
+    }
+
+    /// Gets the text of an email that isn't here yet.
+    nonisolated func download(_ message: UInt64, of account: UInt64) async throws {
+        try await blocking { [store, passwords] in
+            try store.download(message: message, password: try passwords.load(account))
+        }
+    }
+
+    func alwaysLoadImages(from email: String) throws { try store.alwaysLoadImages(email: email, load: true) }
+
+    func decide(_ decision: KeyDecision, on key: SenderKey) throws {
+        try store.decideKey(email: key.email, fingerprint: key.fingerprint, decision: decision)
+    }
+
+    // MARK: Changes, which a running sync takes to the server at once
+
+    func mark(_ message: MessageSummary, read: Bool) throws {
+        defer { running?.wake() }
+        try store.markRead(folder: message.folder, message: message.id, read: read)
+    }
+
+    func star(_ thread: UInt64, in folder: Folder, _ starred: Bool) throws {
+        defer { running?.wake() }
+        try store.setStarred(folder: folder.id, thread: thread, starred: starred)
+    }
+
+    func archive(_ thread: UInt64, in folder: Folder) throws -> Undoable {
+        defer { running?.wake() }
+        return try store.archive(folder: folder.id, thread: thread)
+    }
+
+    func trash(_ thread: UInt64, in folder: Folder) throws -> Undoable {
+        defer { running?.wake() }
+        return try store.trash(folder: folder.id, thread: thread)
+    }
+
+    func undo(_ change: Undoable) throws {
+        defer { running?.wake() }
+        try store.undo(change: change)
+    }
+
+    // MARK: Writing
+
+    func write(from account: UInt64) throws -> Writing { try store.write(account: account) }
+
+    /// The answer to `message`. A forward gets the files that are still on the server.
+    nonisolated func answer(_ message: UInt64, _ kind: AnswerKind, of account: UInt64) async throws -> Writing {
+        try await blocking { [store, passwords] in
+            try store.answer(message: message, kind: kind, password: kind == .forward ? try? passwords.load(account) : nil)
+        }
+    }
+
+    func draft(_ id: UInt64) throws -> Writing { try store.openDraft(id: id) }
+    func draft(_ thread: UInt64, in folder: Folder) throws -> Writing { try store.editDraft(folder: folder.id, thread: thread) }
+
+    /// The drafts of `account` that only this phone has.
+    func draftsHere(_ account: UInt64) throws -> [ThreadSummary] { try store.draftsHere(account: account) }
+
+    /// Does `work` to a message being written. After one that ends the writing, `wake` has the sync send or save it.
+    func with<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
+        try work(writing)
+    }
+
+    /// Attaches a copy of `file` beside the queue: what is typed goes on being kept while a large one is copied.
+    nonisolated func attach(_ file: URL, to writing: Writing) async throws {
+        try await blocking { _ = try writing.attach(name: file.lastPathComponent, path: file.path(percentEncoded: false)) }
+    }
+
+    func wake() { running?.wake() }
+
+    #if DEBUG
+    func addSamples(_ count: UInt32) throws { try store.addSampleMail(count: count) }
+    #endif
+}
+
+/// Hands a sync's news on in order, from the sync's own thread.
+private final class Feed: SyncWatcher {
+    private let news: AsyncStream<SyncNews>.Continuation
+
+    init(news: AsyncStream<SyncNews>.Continuation) { self.news = news }
+
+    func heard(news: SyncNews) { self.news.yield(news) }
+}

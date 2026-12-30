@@ -50,8 +50,11 @@ check manifest-test scripts/release/manifest-test.sh
 check alpha-channel-test scripts/release/alpha-channel-test.sh
 check channels-test scripts/release/channels-test.sh
 check rss-test scripts/rss-test.sh
+check affected-test scripts/affected-test.sh
 check patches scripts/harness/patches.sh
 check patches-test scripts/harness/patches-test.sh
+check texts scripts/harness/texts.py
+check texts-test scripts/harness/texts-test.sh
 check fmt cargo fmt --all -- --check
 if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   check clippy cargo clippy "${scope[@]}" --all-targets --locked -- -D warnings
@@ -67,7 +70,7 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   else
     # perf_* tests assert wall-clock budgets; a loaded local machine fails them without a regression.
     [ -z "${CI:-}" ] && tests+=(-E 'not test(/(^|::)perf_/)')
-    check test cargo nextest run "${tests[@]}" --locked --no-tests=warn
+    check test cargo nextest run ${CI:+--profile ci} "${tests[@]}" --locked --no-tests=warn
   fi
 fi
 # The branch's acceptance contract, when it has one: verify.sh on its trail ref, which the harness pushes before the

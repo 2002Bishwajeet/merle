@@ -20,13 +20,14 @@ mod written;
 
 pub use agent::AgentText;
 pub use build::{
-    AttachmentUnreadable, Draft, MessageReading, NewAttachment, build_body, build_encrypted, build_message,
-    build_signed, build_smime_enveloped, build_smime_signed, content_type, display_address, new_content_id,
-    prefixed, read_attachments, references, shown_address, shown_images, signature, smime_signed_entity,
+    AttachmentUnreadable, Draft, MessageReading, NewAttachment, Uneditable, build_body, build_encrypted,
+    build_message, build_signed, build_smime_enveloped, build_smime_signed, content_type, display_address,
+    new_content_id, prefixed, read_attachments, references, shown_address, shown_images, signature,
+    smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
-pub use invitation::{Invitation, Moment};
+pub use invitation::{Every, Invitation, Moment, Repeats, Until};
 pub use mbox::{Entry as MboxEntry, Mbox, is_mbox};
 pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, cms_content_type, decode_text,
@@ -37,6 +38,8 @@ pub use quote::{History, html_history, text_history};
 pub use rich::{escape_html, markdown_to_html, markdown_to_text};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html, written_text};
 pub use saved::SavedMessage;
-pub use unpainted::{image_content_ids, image_texts, with_image_sources};
+pub use unpainted::{
+    image_content_ids, image_texts, with_image_sources, with_remote_sources, without_window_heights,
+};
 pub use unsubscribe::Unsubscribe;
 pub use written::{MAX_AGENT_HTML_BYTES, TAGS as AGENT_HTML_TAGS, sanitize_agent_html};

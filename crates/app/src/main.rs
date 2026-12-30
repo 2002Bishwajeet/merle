@@ -107,7 +107,7 @@ fn main() {
             Err(error) => {
                 gpui_kit::open_window(app::window_options(cx), cx, move |window, cx| {
                     Theme::sync_system_appearance(Some(window), cx);
-                    cx.new(|_| StartupError(format!("Merle can't open its mail: {error}").into()))
+                    cx.new(|_| StartupError(app::cant_open(&error)))
                 })
                 .detach_and_log_err(cx);
             }

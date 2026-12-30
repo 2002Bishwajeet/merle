@@ -1,0 +1,27 @@
+package email.merle.android.navigation
+
+import email.merle.core.AnswerKind
+import kotlinx.serialization.Serializable
+
+@Serializable
+data object MailListRoute
+
+/** The ids are the store's, which navigation can't carry unsigned. */
+@Serializable
+data class ReaderRoute(val folder: Long, val thread: Long)
+
+/** Writing a new message. */
+@Serializable
+data object WriteRoute
+
+/** Going on with a message being written. */
+@Serializable
+data class DraftRoute(val draft: Long)
+
+/** Going on with a conversation of Drafts, perhaps begun elsewhere. */
+@Serializable
+data class SavedDraftRoute(val folder: Long, val thread: Long)
+
+/** Answering [message]. */
+@Serializable
+data class AnswerRoute(val message: Long, val kind: AnswerKind)

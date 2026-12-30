@@ -47,6 +47,11 @@ pub(crate) fn init(cx: &mut App) {
     if crate::MACOS {
         cx.bind_keys(bindings());
     }
+    show(cx);
+}
+
+/// Sets the menu bar, in the language in use.
+pub(crate) fn show(cx: &App) {
     cx.set_menus(menus());
 }
 
@@ -98,36 +103,37 @@ fn menus() -> [Menu; 4] {
 /// macOS names the first menu after the app, whatever its name here.
 fn app_menu() -> Menu {
     Menu::new("Merle").items([
-        MenuItem::action("About Merle", About),
-        MenuItem::action("Check for Updates…", CheckForUpdates),
+        MenuItem::action(text!("menu.about"), About),
+        MenuItem::action(text!("menu.updates"), CheckForUpdates),
         MenuItem::separator(),
-        MenuItem::action("Settings…", OpenSettings),
+        MenuItem::action(text!("menu.settings"), OpenSettings),
         MenuItem::separator(),
-        MenuItem::action("Hide Merle", Hide),
-        MenuItem::action("Quit Merle", Quit),
+        MenuItem::action(text!("menu.hide"), Hide),
+        MenuItem::action(text!("menu.quit"), Quit),
     ])
 }
 
 fn file_menu() -> Menu {
-    Menu::new("File").items([
-        MenuItem::action("New Message", NewMessage),
-        MenuItem::action("Check for New Mail", CheckForMail),
-        MenuItem::action("Save as PDF…", SavePdf),
-        MenuItem::action("Print…", PrintMessage),
-        MenuItem::action("Close Window", CloseWindow),
+    Menu::new(text!("menu.file")).items([
+        MenuItem::action(text!("menu.new_message"), NewMessage),
+        MenuItem::action(text!("menu.check_mail"), CheckForMail),
+        MenuItem::action(text!("menu.save_pdf"), SavePdf),
+        MenuItem::action(text!("menu.print"), PrintMessage),
+        MenuItem::action(text!("menu.close"), CloseWindow),
     ])
 }
 
-/// macOS adds its own window commands and the open windows to the menu of this name.
+/// macOS adds its own window commands and the open windows to this menu, which GPUI knows by its English name:
+/// in another language it has only ours.
 fn window_menu() -> Menu {
-    Menu::new("Window").items([
-        MenuItem::action("Minimize", Minimize),
-        MenuItem::action("Zoom", Zoom),
+    Menu::new(text!("menu.window")).items([
+        MenuItem::action(text!("menu.minimize"), Minimize),
+        MenuItem::action(text!("menu.zoom"), Zoom),
     ])
 }
 
 fn help_menu() -> Menu {
-    Menu::new("Help").items([MenuItem::action("Keyboard", KeyboardHelp)])
+    Menu::new(text!("menu.help")).items([MenuItem::action(text!("keyboard.title"), KeyboardHelp)])
 }
 
 #[cfg(test)]

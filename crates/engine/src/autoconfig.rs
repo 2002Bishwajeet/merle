@@ -601,18 +601,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_better_answer_is_used_without_waiting_for_worse_ones() {
+    /// What is found while a worse answer is still five seconds away, and how long that took.
+    fn found_before_a_worse_answer() -> (Option<(String, Source)>, Duration) {
         let net = FakeNet::default()
             .page(OWN, config("own.example.org"), Duration::ZERO)
             .page(LISTED, config("listed.example.org"), Duration::from_secs(5));
         let started = Instant::now();
-        assert!(found(net).is_some());
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
+        let chosen = host_and_source(found(net));
+        (chosen, started.elapsed())
+    }
+
+    #[test]
+    fn a_better_answer_is_used_without_waiting_for_worse_ones() {
+        let (chosen, _) = found_before_a_worse_answer();
+        assert_eq!(chosen, Some(("own.example.org".into(), Source::Domain)));
+    }
+
+    #[test]
+    fn perf_a_better_answer_is_used_without_waiting_for_worse_ones() {
+        let (_, took) = found_before_a_worse_answer();
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]

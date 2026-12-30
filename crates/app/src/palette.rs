@@ -38,7 +38,7 @@ pub(crate) struct Entry {
 /// Opens the palette over the window. A chosen action goes to `target`, the focus of what is
 /// drawn under it: the message list, or what covers it.
 pub(crate) fn open(
-    placeholder: &'static str,
+    placeholder: SharedString,
     entries: Vec<Entry>,
     inbox: WeakEntity<Inbox>,
     target: FocusHandle,
@@ -54,7 +54,7 @@ pub(crate) fn open(
         dialog.close_button(false).child(
             Command::new(&palette)
                 .items(items)
-                .placeholder(placeholder)
+                .placeholder(placeholder.clone())
                 .on_confirm(move |index, window, cx| {
                     window.close_dialog(cx);
                     match entries.get(index.row).map(|entry| &entry.run) {
