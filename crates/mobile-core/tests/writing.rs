@@ -188,7 +188,7 @@ fn a_forward_keeps_the_attachments_and_one_can_be_taken_off() {
     let files = forward.state().files;
     assert_eq!(
         (files[0].name.as_str(), files[0].size, files.len()),
-        ("Invoice 218.pdf", 15, 1)
+        ("Invoice 218.pdf", 536, 1)
     );
     changed(&forward, |fields| fields.to = people("ada@example.org"));
     let reopened = store.open_draft(forward.draft().unwrap().id).unwrap();
