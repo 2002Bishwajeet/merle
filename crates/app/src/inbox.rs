@@ -2084,8 +2084,8 @@ impl Inbox {
         }
     }
 
-    /// Drops Settings, the account page, the address book and the tab editor, and has the draft under them look at the keys
-    /// again.
+    /// Drops Settings, the account page, the address book and the tab editor, and has the draft under them
+    /// look at the keys again.
     fn leave_settings(&mut self, cx: &mut Context<Self>) {
         self.setup = None;
         self.contacts = None;
@@ -4647,8 +4647,8 @@ impl Inbox {
     }
 
     /// The Compose button, the folders (Snoozed and Scheduled after the first Inbox) under their
-    /// account's name and sync state, and Contacts and Settings after them (docs/DESIGN.md, "Shell"). Only the
-    /// folders scroll, so Settings is always in view.
+    /// account's name and sync state, and Contacts and Settings after them (docs/DESIGN.md, "Shell"). Only
+    /// the folders scroll, so Settings is always in view.
     fn render_sidebar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let elsewhere = self.list.read(cx).delegate().searching() || !self.no_page_open();
         let shown = |place| !elsewhere && self.local.is_none() && self.current == Some(place);

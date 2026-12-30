@@ -539,15 +539,8 @@ impl ContactsScreen {
 
     fn sync_now(&mut self, cx: &mut Context<Self>) {
         self.mail.update(cx, |mail, cx| {
-            let accounts: Vec<_> = mail.accounts().iter().map(|state| state.account.id).collect();
-            for account in accounts {
-                if mail
-                    .store()
-                    .contacts_server(account)
-                    .is_ok_and(|url| url.is_some())
-                {
-                    mail.sync_contacts_of(account, cx);
-                }
+            for account in mail.syncs_contacts() {
+                mail.sync_contacts_of(account, cx);
             }
         });
     }
@@ -558,12 +551,7 @@ impl ContactsScreen {
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let this = cx.weak_entity();
-        let mail = self.mail.read(cx);
-        let syncs = mail.accounts().iter().any(|state| {
-            mail.store()
-                .contacts_server(state.account.id)
-                .is_ok_and(|url| url.is_some())
-        });
+        let syncs = !self.mail.read(cx).syncs_contacts().is_empty();
         let none = self.list.read(cx).delegate().rows.is_empty();
         move |menu, _, _| {
             let item = |label: SharedString, run: Act| {

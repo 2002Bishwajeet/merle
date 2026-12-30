@@ -1062,6 +1062,7 @@ async fn the_sidebar_lists_the_folders_with_snoozed_and_scheduled_and_settings(c
             "Archive",
             "Junk",
             "Trash",
+            "Contacts",
             "Settings",
         ]
     );
@@ -1106,23 +1107,23 @@ async fn settings_stays_at_the_sidebars_foot_however_many_folders_there_are(cx: 
     let at = |cx: &mut TestAppContext, width, height| {
         resize(cx, *window, width, height);
         cx.update_window(*window, |_, window, _| {
-            let (settings, folders): (Vec<_>, Vec<_>) = window
+            let (foot, folders): (Vec<_>, Vec<_>) = window
                 .find_all("sidebar-item")
                 .into_iter()
-                .partition(|row| row.label() == Some("Settings"));
+                .partition(|row| matches!(row.label(), Some("Contacts" | "Settings")));
             let last_folder = folders.iter().map(|row| row.bounds().bottom()).max();
-            (last_folder.unwrap(), settings[0].bounds())
+            (last_folder.unwrap(), foot[0].bounds().union(&foot[1].bounds()))
         })
         .unwrap()
     };
-    let (last_folder, settings) = at(cx, 1280., 1200.);
+    let (last_folder, foot) = at(cx, 1280., 1200.);
     assert!(
-        settings.top() - last_folder > px(12.),
-        "the folders should leave room here: {settings:?}"
+        foot.top() - last_folder > px(12.),
+        "the folders should leave room here: {foot:?}"
     );
     for (width, height) in [(1280., 800.), (900., 1200.)] {
-        let (_, settings) = at(cx, width, height);
-        assert_eq!(settings.bottom(), px(height - 12.), "{width} x {height}");
+        let (_, foot) = at(cx, width, height);
+        assert_eq!(foot.bottom(), px(height - 12.), "{width} x {height}");
     }
 }
 

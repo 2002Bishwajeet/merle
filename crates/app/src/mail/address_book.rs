@@ -136,15 +136,18 @@ impl Mail {
         })
     }
 
+    /// The accounts whose contacts sync.
+    pub(crate) fn syncs_contacts(&self) -> Vec<AccountId> {
+        let accounts = self.accounts.iter().map(|state| state.account.id);
+        accounts
+            .filter(|&id| self.store.contacts_server(id).is_ok_and(|url| url.is_some()))
+            .collect()
+    }
+
     /// Syncs the contacts of every account that syncs them, and again after [`SYNC_EVERY`]. A server that
     /// refused the password isn't given it again before the user says so: some lock an account for that.
     pub(crate) fn sync_contacts(&mut self, cx: &mut Context<Self>) {
-        let syncing: Vec<AccountId> = self
-            .accounts
-            .iter()
-            .map(|state| state.account.id)
-            .filter(|&id| self.store.contacts_server(id).is_ok_and(|url| url.is_some()))
-            .collect();
+        let syncing = self.syncs_contacts();
         self.contacts.next = (!syncing.is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SYNC_EVERY).await;
