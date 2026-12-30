@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-30T08:47:11+05:30	start	new branch from origin/main	no earlier work on this issue	dd160bf1	started
+2026-12-30T08:47:11+05:30	plan	filed follow-up #916 for the re-exported key	the criterion asks for a follow-up issue, not code; none existed	issue #916	done
+2026-12-30T08:47:11+05:30	plan	always discard a new tab in the background and have finish() say which tab it took back	one path for deletes; delete() must not ask for a second delete while the first runs	crates/app/src/tab_editor.rs	chosen
+2026-12-30T08:47:11+05:30	plan	toast names the sender by the whole display name (labels::sender)	the issue allows it; guessing a first name caused the bug	crates/app/src/labels.rs:3	chosen
