@@ -99,7 +99,7 @@ impl Running {
     }
 
     /// What `found` makes of the first report it knows, waiting for it.
-    fn wait_for<T>(&mut self, found: impl Fn(Report) -> Option<T>) -> T {
+    fn wait_for<T>(&mut self, mut found: impl FnMut(Report) -> Option<T>) -> T {
         let Self { runtime, reports, .. } = self;
         let waiting = async {
             loop {
@@ -167,13 +167,19 @@ fn the_worker_downloads_the_maildrop_and_polls_again_when_asked() {
     running.runtime.block_on(deliver("Asked for"));
     running.worker.ask(Wake::Everything);
     running.wait_for(|report| matches!(report, Report::Checking(ACCOUNT)).then_some(()));
-    let arrived: Vec<_> = running.wait_for(|report| match report {
-        Report::Inbox(InboxChange::Arrived(mail)) => {
-            Some(mail.into_iter().map(|mail| mail.subject).collect())
+    // The poll and the junk filter report on their own, in either order.
+    let (mut arrived, mut up_to_date) = (Vec::new(), false);
+    running.wait_for(|report| {
+        match report {
+            Report::Inbox(InboxChange::Arrived(mail)) => {
+                arrived.extend(mail.into_iter().map(|mail| mail.subject));
+            }
+            Report::Inbox(change) => panic!("{change:?}"),
+            Report::Sync(_, SyncEvent::Watching) => up_to_date = true,
+            _ => {}
         }
-        _ => None,
+        (up_to_date && !arrived.is_empty()).then_some(())
     });
-    running.wait_until_up_to_date();
     let newest = running.subjects(MailboxRole::Inbox).pop().flatten();
     assert_eq!(
         (first, newest.as_deref(), arrived),
