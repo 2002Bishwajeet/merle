@@ -3247,7 +3247,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// The colour, underline and weight each stretch of the text is drawn in.
+    /// What the body draws.
     fn drawn(window: AnyWindowHandle, compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<Drawn> {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -3283,7 +3283,7 @@ mod tests {
         );
 
         // The same key on a link changes it, and no address takes it off.
-        press(window, &[link, "tab", SELECT_ALL, "backspace", "enter"], cx);
+        press(window, &[link, SELECT_ALL, "backspace", "enter"], cx);
         assert_eq!(html(cx), "<p>See the notes</p>\n");
     }
 
