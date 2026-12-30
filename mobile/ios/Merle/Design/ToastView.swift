@@ -6,16 +6,20 @@ private struct ToastView: View {
     let undo: () -> Void
 
     var body: some View {
-        HStack {
-            Text(toast.text).font(.subheadline).padding(.vertical, 12)
-            Spacer(minLength: 8)
-            if toast.change != nil {
-                Button("Undo", action: undo)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Color.cta)
-                    .frame(minWidth: 44, minHeight: 48)
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
+        // Counts down to the second it leaves in; anything else stays as it is.
+        TimelineView(.periodic(from: (toast.leaves ?? .distantFuture).addingTimeInterval(-60), by: 1)) { time in
+            HStack {
+                // VoiceOver heard the time once, and isn't told every second.
+                Text(toast.words(at: time.date)).monospacedDigit().accessibilityLabel(toast.text).font(.subheadline).padding(.vertical, 12)
+                Spacer(minLength: 8)
+                if toast.canUndo(at: time.date) {
+                    Button("Undo", action: undo)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Color.cta)
+                        .frame(minWidth: 44, minHeight: 48)
+                        .contentShape(.rect)
+                        .buttonStyle(.plain)
+                }
             }
         }
         .foregroundStyle(Color.ink)
@@ -26,7 +30,7 @@ private struct ToastView: View {
 }
 
 extension View {
-    /// Shows `toast` above the bottom bar for six seconds, and reads it out.
+    /// Shows `toast` above the bottom bar for six seconds, or that long after its message left, and reads it out.
     func toast(_ toast: Binding<Toast?>, undo: @escaping (Toast) -> Void) -> some View {
         modifier(ToastModifier(toast: toast, undo: undo))
     }
@@ -46,8 +50,8 @@ private struct ToastModifier: ViewModifier {
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 12)))
                         .id(shown.id)
                         .task {
-                            AccessibilityNotification.Announcement(shown.text).post()
-                            try? await Task.sleep(for: .seconds(6))
+                            AccessibilityNotification.Announcement(shown.words(at: .now)).post()
+                            try? await Task.sleep(for: .seconds(6 + max(0, shown.leaves?.timeIntervalSinceNow ?? 0)))
                             if !Task.isCancelled, toast?.id == shown.id { toast = nil }
                         }
                 }

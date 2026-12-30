@@ -44,9 +44,12 @@ final class Session {
     private var isStale = false
     private let open: @Sendable () async throws -> Mail
     private let copies: FileCopies
+    /// How long a server may take before a message counts as queued.
+    private let patience: Duration
 
-    init(copies: FileCopies = FileCopies(), open: @escaping @Sendable () async throws -> Mail = Mail.onThisPhone) {
+    init(copies: FileCopies = FileCopies(), patience: Duration = .seconds(5), open: @escaping @Sendable () async throws -> Mail = Mail.onThisPhone) {
         self.copies = copies
+        self.patience = patience
         self.open = open
     }
 
@@ -93,6 +96,7 @@ final class Session {
         self.isOnScreen = isOnScreen
         if isOnScreen { list?.wakeSnoozed() }
         if isOnScreen, isFinishing { return finish() }
+        if !isOnScreen, !handed.isEmpty { sendUndoable() }
         if !isOnScreen, isSending {
             finishing = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
             if isFinishing { return }
@@ -100,11 +104,49 @@ final class Session {
         restart()
     }
 
-    /// The message `draft` waits to be sent, which goes on when the app leaves the screen.
-    func handedOver(_ draft: UInt64) {
+    /// The message `draft` waits to be sent, which goes on when the app leaves the screen. It can be undone before it
+    /// `leaves`.
+    func handedOver(_ draft: UInt64, leaves: Date? = nil) {
         handed.insert(draft)
-        let waits = if case .waiting = link { true } else { false }
-        list?.toast = Toast(text: waits ? String(localized: "You're offline. Merle sends it when it's open and online") : String(localized: "Sending"))
+        list?.toast = Toast(text: String(localized: "Sending"), draft: leaves == nil ? nil : draft, leaves: leaves)
+        Task { await follow(draft, leaves: leaves ?? .now) }
+    }
+
+    private var isOffline: Bool { if case .waiting = link { true } else { false } }
+
+    /// Says when the message `draft` waits for the server, which the sync gives no news of.
+    private func follow(_ draft: UInt64, leaves: Date) async {
+        try? await Task.sleep(for: .seconds(leaves.timeIntervalSinceNow))
+        if !isOffline { try? await Task.sleep(for: patience) }
+        guard handed.contains(draft), let scheduled = try? await list?.mail.scheduled() else { return }
+        if scheduled.contains(where: { $0.row.id == draft && $0.leaving == .whenOnline }) {
+            tell(String(localized: "Queued, will send when online"), of: draft)
+        }
+        await list?.refresh()
+    }
+
+    /// Says how it goes with the message `draft`, unless another can still be undone.
+    private func tell(_ words: String, of draft: UInt64) {
+        if let toast = list?.toast, let other = toast.draft, other != draft, toast.canUndo(at: .now) { return }
+        list?.toast = Toast(text: words)
+    }
+
+    /// Nobody can undo what was sent once the app is gone, and the system gives it little time.
+    private func sendUndoable() {
+        if list?.toast?.leaves != nil { list?.toast = nil }
+        Task { try? await list?.mail.sendUndoableNow() }
+    }
+
+    /// Sends the message `draft`, which waited for its time.
+    func sendNow(_ draft: UInt64) async {
+        guard let list else { return }
+        do {
+            try await list.mail.send(draft, at: nil)
+            handedOver(draft)
+        } catch {
+            list.toast = Toast(text: error.words)
+        }
+        await list.refresh()
     }
 
     /// Answers the invitation in `message`. How it goes is said over the mail, as the reader can close meanwhile.
@@ -178,12 +220,10 @@ final class Session {
             readAgain()
         case .problem(let words): list?.toast = Toast(text: words)
         case .sent(let draft):
-            handed.remove(draft)
             forget(draft)
-            list?.toast = Toast(text: String(localized: "Sent"))
+            tell(String(localized: "Sent"), of: draft)
             readAgain()
         case .notSent(let draft, let words):
-            handed.remove(draft)
             forget(draft)
             unsent.append(Unsent(id: draft, reason: words))
             readAgain()
@@ -194,9 +234,10 @@ final class Session {
         if !isSending { finish() }
     }
 
-    /// The message `draft` is being seen to: why it wasn't sent, if it wasn't.
+    /// The message `draft` no longer waits to be sent: why it came back, if it did.
     @discardableResult
     func forget(_ draft: UInt64) -> String? {
+        handed.remove(draft)
         guard let place = unsent.firstIndex(where: { $0.id == draft }) else { return nil }
         return unsent.remove(at: place).reason
     }

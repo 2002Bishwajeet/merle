@@ -22,6 +22,9 @@ final class MailList {
     private(set) var rows: [UInt64: ThreadSummary] = [:]
     /// In Drafts, those that only this phone has.
     private(set) var draftsHere: [ThreadSummary] = []
+    private(set) var scheduled: [ScheduledMessage] = []
+    /// Whether Scheduled is shown in place of `folder`.
+    private(set) var isScheduledOpen = false
     var toast: Toast?
     /// The lines on screen, for the way back from a search.
     @ObservationIgnored var onScreen: Set<Line.ID> = []
@@ -37,7 +40,13 @@ final class MailList {
 
     func choose(_ folder: Folder) async {
         self.folder = folder
+        isScheduledOpen = false
         await startOver()
+    }
+
+    func openScheduled() async {
+        isScheduledOpen = true
+        await refresh()
     }
 
     func choose(_ tab: InboxTab) async {
@@ -95,6 +104,7 @@ final class MailList {
     private func refreshList() async {
         let (shown, chosen, held) = (folder?.id, tab?.id, Array(rows.keys))
         do {
+            scheduled = try await mail.scheduled()
             let folders = try await mail.folders()
             let tabs = try await mail.tabs()
             let folder = folders.first { $0.id == shown } ?? folders.first { $0.role == .inbox } ?? folders.first
@@ -167,9 +177,31 @@ final class MailList {
         }
     }
 
-    private func move(_ done: String, _ move: () async throws -> Undoable) async {
+    func move(_ done: String, _ move: () async throws -> Undoable) async {
         do {
-            toast = Toast(text: done, change: try await move())
+            let change = try await move()
+            toast = Toast(text: done, change: change.canUndo() ? change : nil)
+        } catch {
+            toast = Toast(text: error.words)
+        }
+        await refresh()
+    }
+
+    /// Sends a scheduled message at another time.
+    func reschedule(_ draft: UInt64, at time: Date) async {
+        do {
+            try await mail.send(draft, at: time)
+            toast = Toast(text: String(localized: "Scheduled for \(time.inSentence)"))
+        } catch {
+            toast = Toast(text: error.words)
+        }
+        await refresh()
+    }
+
+    func deleteScheduled(_ draft: UInt64) async {
+        do {
+            try await mail.deleteScheduled(draft)
+            toast = Toast(text: String(localized: "Message deleted"))
         } catch {
             toast = Toast(text: error.words)
         }

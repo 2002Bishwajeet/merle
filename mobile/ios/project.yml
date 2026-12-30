@@ -19,7 +19,6 @@ targets:
     sources:
       - Merle
       - path: ../../crates/app/assets/quiet
-        excludes: [clock.webp]
       - path: Generated
         includes: ["*.swift"]
     dependencies:

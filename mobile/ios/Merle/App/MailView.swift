@@ -32,7 +32,9 @@ struct MailView: View {
                 }
             }
         }
-        .toast($list.toast) { toast in Task { await list.undo(toast) } }
+        .toast($list.toast) { toast in
+            if let draft = toast.draft { takeBack(draft) } else { Task { await list.undo(toast) } }
+        }
         .fullScreenCover(item: $composer) { composer in ComposeView(composer: composer) { ended(composer, $0) } }
         .task { await goOn() }
     }
@@ -81,11 +83,20 @@ struct MailView: View {
         }
     }
 
-    private func show(_ writing: Writing) async throws {
+    /// Opens the message `draft`, which was just handed over: that it isn't sent any more goes without saying.
+    private func takeBack(_ draft: UInt64) {
+        list.toast = nil
+        Task {
+            do { try await show(list.mail.draft(draft), isUndone: true) } catch { list.toast = Toast(text: error.words) }
+        }
+    }
+
+    private func show(_ writing: Writing, isUndone: Bool = false) async throws {
         let opened = try await Composer(writing, mail: list.mail)
         // A forward that had to get its files comes late: it never takes the place of what is being written now.
         guard composer == nil else { return }
         opened.refusal = session.forget(opened.draft.id)
+        if isUndone { opened.isTakenBack = false }
         list.toast = nil
         unfinished = Int(clamping: opened.draft.id)
         composer = opened
@@ -101,7 +112,9 @@ struct MailView: View {
     private func ended(_ composer: Composer, _ ending: Composer.Ending) {
         unfinished = nil
         switch ending {
-        case .sent: session.handedOver(composer.draft.id)
+        case .sent(let leaves): session.handedOver(composer.draft.id, leaves: leaves)
+        case .scheduled(let time):
+            list.toast = Toast(text: String(localized: "Scheduled for \(time.inSentence)"), draft: composer.draft.id)
         case .inDrafts: list.toast = Toast(text: String(localized: "Saved in Drafts"))
         case .gone: break
         }

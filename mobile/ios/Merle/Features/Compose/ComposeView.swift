@@ -10,6 +10,10 @@ struct ComposeView: View {
     @State private var isShort: Bool
     @State private var isFormatting = false
     @State private var asksToDiscard = false
+    @State private var showsKeys = false
+    @State private var picksTime = false
+    /// The time picked, until its sheet is gone.
+    @State private var picked: Date?
     @State private var height: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var textSize
@@ -41,7 +45,7 @@ struct ComposeView: View {
             .foregroundStyle(Color.ink)
             .background(Color.frame)
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { ComposeToolbar(composer: composer) }
+            .toolbar { ComposeToolbar(composer: composer) { picksTime = true } }
             .safeAreaBar(edge: .bottom) { bar }
         }
         .tint(.cta)
@@ -54,17 +58,29 @@ struct ComposeView: View {
         }
         .alert(composer.problem ?? "", isPresented: Binding { composer.problem != nil } set: { if !$0 { composer.problem = nil } }) {}
         .confirmationDialog("Send it like this?", isPresented: $composer.asks, titleVisibility: .visible) {
-            Button("Send anyway") { Task { await composer.send(asItIs: true) } }
+            Button("Send anyway") { Task { await composer.send(at: composer.time, asItIs: true) } }
         } message: {
             Text(composer.state.question ?? "")
         }
+        .sheet(isPresented: $showsKeys) { EncryptionView(composer: composer) }
+        // Only then can what stops it be told.
+        .sheet(isPresented: $picksTime, onDismiss: sendPicked) { SendLaterView { picked = $0 } }
         .confirmationDialog("Delete this draft?", isPresented: $asksToDiscard, titleVisibility: .visible) {
             Button("Delete draft", role: .destructive) { Task { await composer.discard() } }
         }
     }
 
+    private func sendPicked() {
+        guard let time = picked else { return }
+        picked = nil
+        Task { await composer.send(at: time) }
+    }
+
     private var sheet: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if composer.isTakenBack {
+                Text("It won't be sent until you send or schedule it again.").font(.subheadline).foregroundStyle(Color.mute).padding(.vertical, 12)
+            }
             ForEach([composer.refusal, composer.failure].compactMap(\.self), id: \.self) { words in
                 FailureLine(words: words).padding(.vertical, 12)
             }
@@ -144,6 +160,8 @@ struct ComposeView: View {
                 ToolsBar(composer: composer) {
                     isFormatting = true
                     focus = .body
+                } showKeys: {
+                    showsKeys = true
                 } discard: {
                     Task { if await composer.isBlank() { await composer.discard() } else { asksToDiscard = true } }
                 }

@@ -46,7 +46,7 @@ struct FilingTests {
     @Test func aSnoozedConversationComesBackWithUndoAsItWas() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)
-        let times = await reader.snoozeTimes()
+        let times = await SnoozeTime.toCome()
         #expect(times.map(\.label).suffix(2) == ["Tomorrow", "Next week"])
         #expect(times.allSatisfy { $0.at > .now })
         let tomorrow = try #require(times.first { $0.label == "Tomorrow" }).at

@@ -87,6 +87,31 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
     }
 
+    func testSendingLater() throws { try sendLater(XCUIApplication.merle(samples: 50)) }
+
+    func testSendingLaterAtTheLargestText() throws {
+        try sendLater(XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL"))
+    }
+
+    private func sendLater(_ app: XCUIApplication) throws {
+        app.compose(to: ["Paola Conti <paola@example.net>"])
+        app.fill(app.textFields["Subject"], with: "Lisbon in March")
+        app.buttons["Not encrypted"].tap()
+        XCTAssert(app.buttons["Look for Paola's key"].waitForExistence(timeout: 5))
+        // The message shows through behind each sheet, where nothing can be reached.
+        try audit(app, except: .elementDetection)
+        app.buttons["Close"].firstMatch.tap()
+        app.buttons["Send later"].tap()
+        XCTAssert(app.row(from: "Tomorrow").waitForExistence(timeout: 5))
+        try audit(app, except: .elementDetection)
+        app.row(from: "Tomorrow").tap()
+        XCTAssert(app.buttons["Undo"].waitForExistence(timeout: 5))
+        try audit(app)
+        app.openMailbox("Scheduled")
+        XCTAssert(app.row(from: "Lisbon in March").waitForExistence(timeout: 5))
+        try audit(app)
+    }
+
     func testWriting() throws {
         let app = XCUIApplication.merle(samples: 50)
         app.compose()

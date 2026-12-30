@@ -79,7 +79,8 @@ final class ComposeUITests: XCTestCase {
         app.fill(app.textFields["Subject"], with: "Thursday")
         app.fill(app.textViews["Message"], with: "I will be there.")
         app.buttons["Send"].tap()
-        XCTAssert(app.staticTexts["Sent"].waitForExistence(timeout: 20))
+        // The first ten seconds are for Undo.
+        XCTAssert(app.staticTexts["Sent"].waitForExistence(timeout: 30))
 
         app.compose()
         app.fill(app.textFields["To"], with: "refused@example.org\n")
@@ -87,7 +88,7 @@ final class ComposeUITests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssert(app.staticTexts["It has no subject."].waitForExistence(timeout: 5))
         app.buttons["Send anyway"].firstMatch.tap()
-        XCTAssert(app.buttons["Open message"].waitForExistence(timeout: 20))
+        XCTAssert(app.buttons["Open message"].waitForExistence(timeout: 30))
         app.buttons["Open message"].tap()
         XCTAssertEqual(app.textViews["Message"].value as? String, "Is this you?")
         XCTAssert(app.text(containing: "nobody here has that address").exists)
@@ -101,6 +102,13 @@ extension XCUIApplication {
         XCTAssert(buttons["Compose"].waitForExistence(timeout: 15))
         buttons["Compose"].tap()
         XCTAssert(textFields["To"].waitForExistence(timeout: 5))
+    }
+
+    func compose(to people: [String]) {
+        compose()
+        textFields["To"].tap()
+        // One after the other: what the field holds is read too late to clear it in between.
+        for person in people { textFields["To"].typeText("\(person)\n") }
     }
 }
 

@@ -50,7 +50,7 @@ struct ThreadRow: View {
     private var large: some View {
         VStack(alignment: .leading, spacing: 4) {
             name.lineLimit(2)
-            time
+            if thread == nil || when != nil { time }
             subject.font(.subheadline).lineLimit(3)
             if let note { Text(note).font(.subheadline).foregroundStyle(Color.mute) }
         }

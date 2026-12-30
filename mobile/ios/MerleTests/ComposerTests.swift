@@ -149,7 +149,7 @@ struct ComposerTests {
         #expect(composer.state.question?.contains("no subject") == true)
         #expect(composer.ending == nil)
         await composer.send(asItIs: true)
-        #expect(composer.ending == .sent)
+        #expect(composer.isSent)
     }
 
     @Test func filesGoWithIt() async throws {
@@ -187,7 +187,7 @@ struct ComposerTests {
         composer.attach(file)
         #expect(composer.attaching == 1)
         if sends { await composer.send() } else { await composer.close() }
-        #expect(composer.ending == (sends ? .sent : .inDrafts))
+        #expect(sends ? composer.isSent : composer.ending == .inDrafts)
         #expect(composer.problem == nil)
         let again = try await Composer(mail.draft(composer.draft.id), mail: mail)
         #expect(again.state.files.map(\.size) == [8_000_000])
@@ -256,27 +256,11 @@ struct ComposerTests {
         await list.choose(try #require(list.folders.first { $0.role == .drafts }))
         #expect(list.draftsHere.map(\.subject) == ["Lisbon"])
     }
-
-    private func until(_ holds: () -> Bool) async throws {
-        for _ in 0..<100 where !holds() { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(holds())
-    }
-}
-
-private extension Mail {
-    static func withSamples() async throws -> Mail {
-        let mail = try Mail.forTests()
-        try await mail.addSamples(50)
-        return mail
-    }
-
-    @MainActor func newMessage() async throws -> Composer {
-        let account = try #require(try await accounts().first)
-        return try await Composer(write(from: account.id), mail: self)
-    }
 }
 
 private extension Composer {
+    var isSent: Bool { if case .sent = ending { true } else { false } }
+
     func choose(_ words: String) {
         if let range = body.range(of: words) { selection = AttributedTextSelection(range: range) }
     }

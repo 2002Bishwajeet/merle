@@ -59,3 +59,16 @@ import Testing
 extension Session {
     var shownList: MailList? { if case .signedIn(let list) = phase { list } else { nil } }
 }
+
+extension Mail {
+    static func withSamples() async throws -> Mail {
+        let mail = try Mail.forTests()
+        try await mail.addSamples(50)
+        return mail
+    }
+
+    @MainActor func newMessage() async throws -> Composer {
+        let account = try #require(try await accounts().first)
+        return try await Composer(write(from: account.id), mail: self)
+    }
+}

@@ -23,7 +23,7 @@ struct MoreView: View {
                 }
             case .date:
                 BottomSheet(title: "Snooze until…", detents: [.large]) {
-                    SnoozeDate { choose(.snooze($0)) }
+                    SnoozeDate(action: "Snooze") { choose(.snooze($0)) }
                 }
             case .move:
                 BottomSheet(title: "Move to") {
@@ -36,6 +36,6 @@ struct MoreView: View {
         // Over glass the times are hard to read in the dark, where a page of an email behind it is white.
         .presentationBackground(Color.sheet)
         .onChange(of: page) { AccessibilityNotification.ScreenChanged().post() }
-        .task { times = await reader.snoozeTimes() }
+        .task { times = await SnoozeTime.toCome() }
     }
 }
