@@ -27,7 +27,7 @@ pub enum Error {
     NotAnIdentity,
     /// The browser didn't come back from the sign-in, or the app cancelled it.
     #[error(transparent)]
-    SignIn(#[from] engine::Error),
+    SignIn(#[from] engine::oauth::Unfinished),
     /// The browser came back without the owner's consent. An identity without the email drive can't register
     /// Merle, and all that its page then lets the owner do is cancel, so the two look the same from here.
     #[error("the sign-in was declined in the browser, or email isn't set up on this identity")]

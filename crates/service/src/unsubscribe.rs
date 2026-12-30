@@ -7,30 +7,39 @@ use mail_mime::{Draft, Unsubscribe};
 
 use crate::compose::local_draft;
 
-/// What the confirmation says happens, and its button.
+/// What the confirmation says happens when a list is left `how` it offers, and its button, in English.
 pub fn question(how: &Unsubscribe) -> (String, &'static str) {
+    let target = how.target();
     match how {
         Unsubscribe::OneClick(_) => (
-            format!("{} is asked to take you off the list.", how.target()),
+            format!("{target} is asked to take you off the list."),
             "Unsubscribe",
         ),
-        Unsubscribe::Mail { to, .. } => (
-            format!("An email asking to unsubscribe is sent to {to} from your address."),
+        Unsubscribe::Mail { .. } => (
+            format!("An email asking to unsubscribe is sent to {target} from your address."),
             "Send email",
         ),
         Unsubscribe::Browser(_) => (
-            format!(
-                "The list's page on {} opens in your browser, where you finish unsubscribing.",
-                how.target()
-            ),
+            format!("The list's page on {target} opens in your browser, where you finish unsubscribing."),
             "Open page",
         ),
     }
 }
 
+/// Why [`one_click`] didn't.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotUnsubscribed {
+    #[error("the list's server answered {0}")]
+    Refused(u16),
+    #[error("the list's server could not be found")]
+    HostNotFound,
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
 /// public address, with no cookies or credentials, and follows no redirect. Blocking.
-pub fn one_click(url: &str) -> Result<(), String> {
+pub fn one_click(url: &str) -> Result<(), NotUnsubscribed> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .max_redirects(0);
@@ -39,9 +48,9 @@ pub fn one_click(url: &str) -> Result<(), String> {
         .send_form([("List-Unsubscribe", "One-Click")])
         .map(drop)
         .map_err(|error| match error {
-            ureq::Error::StatusCode(status) => format!("the list's server answered {status}"),
-            ureq::Error::HostNotFound => "the list's server could not be found".to_owned(),
-            error => error.to_string(),
+            ureq::Error::StatusCode(status) => NotUnsubscribed::Refused(status),
+            ureq::Error::HostNotFound => NotUnsubscribed::HostNotFound,
+            error => NotUnsubscribed::Failed(error.to_string()),
         })
 }
 
@@ -156,7 +165,7 @@ mod tests {
     #[test]
     fn one_click_unsubscribe_reports_a_refusal() {
         let (url, _asked) = one_request_server("404 Not Found");
-        assert_eq!(one_click(&url), Err("the list's server answered 404".to_owned()));
+        assert_eq!(one_click(&url), Err(NotUnsubscribed::Refused(404)));
     }
 
     #[test]

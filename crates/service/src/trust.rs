@@ -1,7 +1,12 @@
 //! How far a received message can be trusted, and the line that says it: the same words in every
 //! client (docs/DESIGN.md, "Trust is visible").
 
+use std::fmt;
+
+use engine::KeyOrigin;
 use mail_mime::ProtectedPart;
+
+use crate::openpgp::origin_name;
 
 /// The state of a message's OpenPGP signature.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14,7 +19,7 @@ pub enum Signature {
     Accepted(String),
     /// Signed by the sender, named here, with a key the user hasn't decided on, from where the
     /// second names: an Autocrypt header or a lookup online, which anyone could have answered.
-    Undecided(String, String),
+    Undecided(String, KeyOrigin),
     /// Signed by the sender, named here, with a key the user rejected.
     Rejected(String),
     /// Signed, but no key is kept for the sender's address, named here, to check it with.
@@ -24,8 +29,56 @@ pub enum Signature {
     /// The signature does not match the message.
     Bad,
     /// Signed by the sender, named here, with an S/MIME certificate that isn't trusted, for the
-    /// reason given: expired, revoked, self-signed or from an unknown authority.
-    Unverified(String, String),
+    /// reason given.
+    Unverified(String, Doubt),
+}
+
+/// Why an S/MIME signature isn't trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    Expired,
+    SelfSigned,
+    /// No trusted authority issued the certificate.
+    Untrusted,
+    Revoked,
+    Uncheckable,
+}
+
+/// In English, as [`Trust::summary`] says it.
+impl fmt::Display for Doubt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Expired => "the certificate has expired",
+            Self::SelfSigned => "the certificate is self-signed",
+            Self::Untrusted => "no trusted authority issued the certificate",
+            Self::Revoked => "the certificate was revoked",
+            Self::Uncheckable => "the signature can't be checked",
+        })
+    }
+}
+
+/// Why an encrypted message couldn't be decrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecryptable {
+    NoKey,
+    NoCertificate,
+    TooLarge,
+    /// It uses encryption Merle can't read.
+    Unsupported,
+    Damaged,
+}
+
+/// In English, as [`Trust::summary`] says it.
+impl fmt::Display for Undecryptable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoKey => "none of your keys opens it",
+            Self::NoCertificate => "none of your certificates opens it",
+            Self::TooLarge => "it is too large",
+            Self::Unsupported => "it uses encryption Merle can't read",
+            Self::Damaged => "it is damaged",
+        })
+    }
 }
 
 /// What the reader shows about a message's protection (docs/DESIGN.md, "Trust is visible").
@@ -34,7 +87,7 @@ pub struct Trust {
     pub encrypted: bool,
     pub signature: Signature,
     /// Why an encrypted message couldn't be decrypted.
-    pub undecryptable: Option<String>,
+    pub undecryptable: Option<Undecryptable>,
     /// None of the user's keys opens it, and there is somewhere to get another from.
     pub missing_key: bool,
     /// The message has attachments its protection doesn't cover, beside an inline PGP block.
@@ -81,7 +134,7 @@ impl Trust {
         })
     }
 
-    /// The plain-language trust line: "Encrypted · Signed by Alice".
+    /// The plain-language trust line, in English: "Encrypted · Signed by Alice".
     pub fn summary(&self) -> String {
         if let Some(reason) = &self.undecryptable {
             return format!("Encrypted · Can't decrypt: {reason}");
@@ -92,7 +145,8 @@ impl Trust {
             Signature::Verified(signer) => Some(format!("Signed by {signer}")),
             Signature::Accepted(signer) => Some(format!("Signed by {signer} · Key not verified")),
             Signature::Undecided(signer, origin) => Some(format!(
-                "Signed by {signer} · Key not verified, offered by {origin}"
+                "Signed by {signer} · Key not verified, offered by {}",
+                origin_name(*origin)
             )),
             Signature::Rejected(signer) => Some(format!("Signed by {signer} with a key you rejected")),
             Signature::UnknownKey(address) => Some(format!("Signed · No key for {address} to check it")),
@@ -185,7 +239,7 @@ mod tests {
                 true,
             ),
             (
-                trust(false, Signature::Undecided(alice(), "Autocrypt".into())),
+                trust(false, Signature::Undecided(alice(), KeyOrigin::Autocrypt)),
                 "Signed by Alice · Key not verified, offered by Autocrypt",
                 Tone::Unchecked,
                 true,
@@ -203,10 +257,7 @@ mod tests {
                 false,
             ),
             (
-                trust(
-                    true,
-                    Signature::Unverified("Carol".into(), "the certificate has expired".into()),
-                ),
+                trust(true, Signature::Unverified("Carol".into(), Doubt::Expired)),
                 "Encrypted · Signed by Carol · Not verified: the certificate has expired",
                 Tone::Unchecked,
                 false,
@@ -214,7 +265,7 @@ mod tests {
             (
                 Trust {
                     encrypted: true,
-                    undecryptable: Some("none of your keys opens it".into()),
+                    undecryptable: Some(Undecryptable::NoKey),
                     ..Trust::default()
                 },
                 "Encrypted · Can't decrypt: none of your keys opens it",

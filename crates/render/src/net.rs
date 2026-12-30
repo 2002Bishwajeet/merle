@@ -755,34 +755,23 @@ pub(crate) mod tests {
         );
     }
 
-    /// Answers one request with `status` and hands over what was asked, head and body.
-    fn one_request_server(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    /// Answers one request with `status`.
+    fn one_request_server(status: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/u?id=1", listener.local_addr().unwrap());
-        let (sent, asked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            let mut length = 0;
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-                request.push_str(&line);
                 line.clear();
             }
-            let mut body = vec![0; length];
-            std::io::Read::read_exact(&mut reader, &mut body).unwrap();
-            request.push_str(&String::from_utf8_lossy(&body));
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             );
-            sent.send(request).unwrap();
         });
-        (url, asked)
+        url
     }
 
     #[test]
@@ -855,7 +844,7 @@ pub(crate) mod tests {
             "503 Service Unavailable",
         ]
         .map(|status| {
-            let (url, _asked) = one_request_server(status);
+            let url = one_request_server(status);
             let page = paint(
                 &remote_images(1, &url),
                 100.,
@@ -874,8 +863,8 @@ pub(crate) mod tests {
     #[test]
     fn a_retried_session_fetches_again_only_what_may_now_load() {
         let (loads, requests) = image_server(&GREEN_PNG, Duration::ZERO);
-        let (gone, _asked_gone) = one_request_server("404 Not Found");
-        let (busy, _asked_busy) = one_request_server("503 Service Unavailable");
+        let gone = one_request_server("404 Not Found");
+        let busy = one_request_server("503 Service Unavailable");
         let html = SanitizedHtml {
             remote_resources: vec![loads, gone, busy],
             ..remote_images(3, "")

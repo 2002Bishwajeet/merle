@@ -117,7 +117,7 @@ impl SettingsScreen {
                 }),
             )
         });
-        let group = Group::new(text!("contacts.title")).aside(self.find_field(cx));
+        let group = Group::new(text!("contacts.title")).aside(self.find_field(window, cx));
         let group = match summary(listed) {
             Some(summary) => group.note(summary),
             None => group,
@@ -153,13 +153,17 @@ impl SettingsScreen {
             .child(self.contact_key_import(show_all, cx))
     }
 
-    fn find_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn find_field(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let icon_and_padding =
+            theme::control_height().to_pixels(window.rem_size()) + theme.spacing_tokens().md * 2.;
+        let words = theme::widest_label([text!("contacts.find_by")], window);
         div()
             .id("find-key-address")
             .test_support()
             .flex_none()
             .w(theme::find_key_width())
+            .min_w(words + icon_and_padding)
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.find.read(cx).value().is_empty() {
                     cx.propagate();

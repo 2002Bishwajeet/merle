@@ -4,6 +4,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use engine::Secret;
+use engine::oauth::Unfinished;
 use identity::{ADDRESS, CURRENT, DOMAIN, Drive, IDENT, Identity, OLD, Owner, PASSWORD, come_back, query};
 use serde_json::{Value, json};
 use zeroize::ZeroizeOnDrop;
@@ -150,7 +151,7 @@ fn a_sign_in_that_the_app_cancels_is_not_a_declined_one() {
     let sign_in = SignIn::with(identity.agent(), DOMAIN, DEVICE).unwrap();
     sign_in.canceller().cancel();
     let cancelled = sign_in.finish(WAIT).err();
-    assert!(matches!(cancelled, Some(Error::SignIn(engine::Error::Auth(_)))));
+    assert_eq!(cancelled, Some(Error::SignIn(Unfinished::Cancelled)));
 }
 
 #[test]

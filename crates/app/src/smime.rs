@@ -55,7 +55,7 @@ mod tests {
     use engine::{Address, LocalDraft};
     use mail_mime::Draft;
     use mail_service::smime::{identity_for, recipient_certificate};
-    use mail_service::trust::{Signature, Trust};
+    use mail_service::trust::{Signature, Trust, Undecryptable};
     use mail_smime::testing::{Ca, opaque_signed, pkcs12, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
@@ -274,10 +274,7 @@ mod tests {
         let raw = send(&ann_store, ANN, ANN, true, false).unwrap();
         let (_dir, mut bob_store) = with_identity(&ca.issue(BOB));
         let read = read(raw, Some(&address(ANN)), &mut bob_store, &[]);
-        assert_eq!(
-            read.trust.undecryptable.as_deref(),
-            Some("none of your certificates opens it")
-        );
+        assert_eq!(read.trust.undecryptable, Some(Undecryptable::NoCertificate));
     }
 
     #[test]
