@@ -180,7 +180,6 @@ pub fn tier(
     };
     let right_key = signed_by.is_some() && signed_by == profile.key.as_deref();
     let wrong_key = signed_by.is_some() && profile.key.is_some() && !right_key;
-    // First, so that nothing the sender wrote hides it.
     if profile.known && (wrong_domain || wrong_key) {
         return Tier::KnownMismatch;
     }
@@ -345,11 +344,8 @@ pub struct Signature {
 impl Signature {
     fn parse(value: &str) -> Option<Self> {
         let written = |wanted: &str| {
-            value.split(';').find_map(|tag| {
-                let (name, value) = tag.split_once('=')?;
-                (name.trim() == wanted)
-                    .then(|| value.chars().filter(|c| !c.is_whitespace()).collect::<String>())
-            })
+            tag_value(value, wanted)
+                .map(|value| value.chars().filter(|c| !c.is_whitespace()).collect::<String>())
         };
         let tag = |wanted: &str| written(wanted).map(|value| value.to_lowercase());
         Some(Self {
@@ -393,6 +389,14 @@ impl Signature {
                 .iter()
                 .all(|name| signed(name) >= there(name).max(1))
     }
+}
+
+/// The value of the tag `wanted` in a `name=value; …` list, as DKIM and DMARC records are written.
+pub fn tag_value<'a>(list: &'a str, wanted: &str) -> Option<&'a str> {
+    list.split(';').find_map(|tag| {
+        let (name, value) = tag.split_once('=')?;
+        (name.trim() == wanted).then_some(value)
+    })
 }
 
 /// How long `body` is once a signature evens it out (RFC 6376 §3.4).

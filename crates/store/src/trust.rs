@@ -160,7 +160,6 @@ impl Store {
             return Ok(());
         }
         let tx = self.write()?;
-        // What the key before vouched for isn't by someone else because of the new one.
         tx.execute(
             "UPDATE auth_results SET signed_by = ?2 WHERE sender = ?1
              AND signed_by = (SELECT pgp_fingerprint FROM contacts WHERE address = ?1)",
@@ -193,7 +192,7 @@ impl Store {
                 since: from_unix(row.get(3)?),
                 profile: Profile {
                     known: true,
-                    domains: domains(&row.get::<_, String>(4)?),
+                    domains: words(&row.get::<_, String>(4)?),
                     key: row.get(5)?,
                 },
                 first_authenticated: row.get::<_, Option<u64>>(6)?.map(from_unix),
@@ -252,7 +251,7 @@ impl Store {
             .prepare_cached("SELECT trusted_authserv_ids, lookups FROM account_trust WHERE account_id = ?1")?
             .query_row([account.0], |row| {
                 Ok(AccountTrust {
-                    authserv_ids: domains(&row.get::<_, String>(0)?),
+                    authserv_ids: words(&row.get::<_, String>(0)?),
                     lookups: row.get(1)?,
                 })
             })
@@ -416,7 +415,7 @@ fn profile(tx: &Transaction, email: &str) -> Result<Profile> {
                 known: row
                     .get::<_, Option<String>>(0)?
                     .is_some_and(|known| KnownBy::from_key(&known).is_some()),
-                domains: domains(&row.get::<_, String>(1)?),
+                domains: words(&row.get::<_, String>(1)?),
                 key: row.get(2)?,
             })
         })
@@ -428,13 +427,12 @@ fn profile(tx: &Transaction, email: &str) -> Result<Profile> {
 /// profile vouches for: a known sender keeps the domains they had.
 fn authenticated(tx: &Transaction, sender: &str, domain: &str, at: SystemTime) -> Result<bool> {
     let mut profile = profile(tx, sender)?;
-    let learns = !profile.domains.iter().any(|known| known == domain)
-        && (profile.domains.is_empty() || !profile.known)
-        && profile.domains.len() < DOMAINS_KEPT;
-    if learns {
+    let new = !profile.domains.iter().any(|known| known == domain);
+    if new {
+        if profile.known && !profile.domains.is_empty() || profile.domains.len() >= DOMAINS_KEPT {
+            return Ok(false);
+        }
         profile.domains.push(domain.to_owned());
-    } else if !profile.domains.iter().any(|known| known == domain) {
-        return Ok(false);
     }
     let kept = tx
         .prepare_cached(
@@ -444,7 +442,7 @@ fn authenticated(tx: &Transaction, sender: &str, domain: &str, at: SystemTime) -
              WHERE address = ?1",
         )?
         .execute(params![sender, profile.domains.join(" "), unix_seconds(at)])?;
-    Ok(learns && kept > 0)
+    Ok(new && kept > 0)
 }
 
 /// Makes the `sender` of `message`, which passed, known when it answers mail the user wrote to them out of
@@ -548,7 +546,7 @@ fn only_sender(envelope: &Envelope) -> String {
     }
 }
 
-fn domains(kept: &str) -> Vec<String> {
+fn words(kept: &str) -> Vec<String> {
     kept.split_whitespace().map(str::to_owned).collect()
 }
 

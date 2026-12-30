@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::trust::{
     AuthStatus, Authentication, Signature, aligned_signatures, judge, own_server_ids, server_results,
+    tag_value,
 };
 use engine::{Account, MessageId, domain_of, header_fields};
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
@@ -131,7 +132,6 @@ pub(crate) async fn check(
     let fields = header_fields(&raw);
     // Not strict, which would refuse a length even where it is that of the whole body.
     let parsed = AuthenticatedMessage::parse_with_opts(&raw, None, false);
-    // What the reader shows as the sender has to be what the signature is about.
     let sender = match (
         stored.envelope.from.as_slice(),
         parsed.as_ref().map(AuthenticatedMessage::from_addresses),
@@ -148,19 +148,17 @@ pub(crate) async fn check(
     }
     let trust = store.account_trust(account.id)?;
     let found = if let Some(results) = server_results(&fields, &trust.authserv_ids) {
-        let whole = store.source(message)?;
-        let body = whole.as_deref().and_then(body_of);
+        let body = stored.complete.then(|| body_of(&raw)).flatten();
         let found = judge(&fields, sender.as_deref(), body, |signature| {
             results.verified(signature)
         });
         forged_if(results.rejected, found)
     } else if let (Some(sender), Some(parsed)) = (&sender, parsed) {
         let ask = trust.lookups && (opened || store.knows(sender)?);
-        let whole = store.source(message)?.is_some();
         let mut keys = Keys { store, dns, ask };
         match aligned_signatures(&fields, sender).as_slice() {
             [] => Authentication::of(AuthStatus::Unverified),
-            _ if !whole => Authentication::default(),
+            _ if !stored.complete => Authentication::default(),
             signatures => verify(&mut keys, parsed, signatures, &fields, sender).await?,
         }
     } else {
@@ -278,12 +276,7 @@ impl<D: Records> Keys<'_, D> {
                 .lines()
                 .find(|record| record.trim_start().starts_with("v=DMARC1"))
             {
-                let tag = |wanted: &str| {
-                    policy.split(';').find_map(|tag| {
-                        let (name, value) = tag.split_once('=')?;
-                        (name.trim() == wanted).then(|| value.trim().to_lowercase())
-                    })
-                };
+                let tag = |wanted: &str| tag_value(policy, wanted).map(|value| value.trim().to_lowercase());
                 let own = tag("p");
                 let policy = if at == domain { own } else { tag("sp").or(own) };
                 return Ok(policy.as_deref() == Some("reject"));
