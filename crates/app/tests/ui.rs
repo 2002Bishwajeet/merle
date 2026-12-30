@@ -1630,6 +1630,7 @@ async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_a
     let text = cx
         .update_window(opened.window, |_, window, _| {
             window.try_find(("plain-text", message.0)).is_some()
+                && window.try_find(("text-piece", 0usize)).is_some()
         })
         .unwrap();
     assert_eq!(

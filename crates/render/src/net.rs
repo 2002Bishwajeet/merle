@@ -1143,7 +1143,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stylesheets_importing_two_more_stop_at_the_request_cap() {
+    fn perf_stylesheets_importing_two_more_stop_at_the_request_cap() {
         let (origin, requests) = server(Duration::ZERO, |origin, path| {
             let n: usize = path
                 .trim_matches(|c: char| !c.is_ascii_digit())
@@ -1159,14 +1159,23 @@ pub(crate) mod tests {
             remote_resources: vec![format!("{origin}/0.css")],
             ..SanitizedHtml::default()
         };
+        let started = Instant::now();
         paint(&html, 100., Remote::Allowed, &Session::default());
         wait_until(|| requests.served.load(Ordering::SeqCst) >= MAX_REQUESTS);
         let served = requests.served.load(Ordering::SeqCst);
-        assert_eq!((served > 2, served <= MAX_REQUESTS), (true, true), "{served}");
+        assert_eq!(
+            (
+                served > 2,
+                served <= MAX_REQUESTS,
+                started.elapsed() < REMOTE_TIMEOUT / 2
+            ),
+            (true, true, true),
+            "{served}"
+        );
     }
 
     #[test]
-    fn a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
+    fn perf_a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
         let (origin, requests) = server(Duration::ZERO, |origin, _| {
             format!(r#"@import url("{origin}/a.css");"#)
                 .repeat(10)
@@ -1178,14 +1187,16 @@ pub(crate) mod tests {
             remote_resources: vec![format!("{origin}/a.css")],
             ..SanitizedHtml::default()
         };
+        let started = Instant::now();
         let page = paint(&html, 100., Remote::Allowed, &Session::default());
         let refused = page.failed_remote.over_limit;
         assert_eq!(
             (
                 requests.served.load(Ordering::SeqCst),
-                refused > 0 && refused <= 10 * MAX_REQUESTS
+                refused > 0 && refused <= 10 * MAX_REQUESTS,
+                started.elapsed() < REMOTE_TIMEOUT / 2
             ),
-            (1, true),
+            (1, true, true),
             "{refused}"
         );
     }

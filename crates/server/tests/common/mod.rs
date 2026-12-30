@@ -365,8 +365,18 @@ impl Running {
 
     pub fn wait(mut self) -> Stopped {
         let started = Instant::now();
-        let status = self.child.wait().unwrap();
+        let log = Arc::clone(&self.log);
+        let mut status = None;
+        wait_until(
+            "exit",
+            || {
+                status = self.child.try_wait().unwrap();
+                status.is_some()
+            },
+            || log.lock().unwrap().clone(),
+        );
         let took = started.elapsed();
+        let status = status.expect("waited until it exited");
         self.reading.take().unwrap().join().unwrap();
         let log = self.log();
         Stopped { status, took, log }
