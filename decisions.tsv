@@ -1,2 +1,4 @@
 ts	phase	decision	why	evidence	result
 2026-12-31T01:20:34+05:30	start	new branch from origin/main	no earlier branch on origin	git ls-remote	ok
+2026-12-31T01:24:05+05:30	verify	no code change	recorded failure was the podman-missing panic on macOS/Windows CI, fixed on main by 30352275	CI runs 52679760320 52682502152; .github/workflows/ci.yml:319	20/20 local passes, no SKIP
+2026-12-31T01:24:05+05:30	done	released the test from quarantine	issue goal, after 20 passes	flaky.sh --release	released
