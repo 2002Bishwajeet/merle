@@ -15,6 +15,7 @@ use mail_render::{Bytes, PrintedBody, Printout, Sheet};
 use mail_store::StoredMessage;
 
 use crate::attachments::{File, download_dir, sanitize_filename};
+use crate::components::{Ask, confirm};
 use crate::format;
 use crate::mail::Bodies;
 use crate::openpgp::Readable;
@@ -191,25 +192,16 @@ pub(crate) fn hand_over(pages: Pages, to: To, window: &mut Window, cx: &mut App)
         true => "Mail in this conversation",
         false => "This message",
     };
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let pages = pages.clone();
-        alert
-            .title(title.clone())
-            .description(format!(
-                "{mail} was encrypted. The {copy} won't be: {reader} can read it."
-            ))
-            .ok_text(match to {
-                To::Printer => "Print…",
-                To::File => "Save as PDF…",
-            })
-            .cancel_text("Cancel")
-            .show_cancel(true)
-            .on_ok(move |_, window, cx| {
-                let pages = pages.clone();
-                window.defer(cx, move |window, cx| send(pages, to, window, cx));
-                true
-            })
-    });
+    let ask = Ask::new(
+        title,
+        format!("{mail} was encrypted. The {copy} won't be: {reader} can read it."),
+        match to {
+            To::Printer => "Print…",
+            To::File => "Save as PDF…",
+        },
+    );
+    let go = move |_: &(), window: &mut Window, cx: &mut App| send(pages.clone(), to, window, cx);
+    confirm(ask, go, window, cx);
 }
 
 fn send(pages: Pages, to: To, window: &mut Window, cx: &mut App) {

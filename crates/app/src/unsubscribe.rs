@@ -1,12 +1,11 @@
 //! Leaving a mailing list from the reader (RFC 2369, RFC 8058), once the user confirms.
 
-use std::rc::Rc;
-
 use engine::{Address, MailKey};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
+use gpui_kit::{App, AppContext as _, Entity, Window};
 use mail_mime::Unsubscribe;
 
+use crate::components::{self, Ask};
 use crate::compose;
 use crate::mail::Mail;
 
@@ -15,29 +14,20 @@ use crate::mail::Mail;
 pub(crate) fn confirm(
     mail: Entity<Mail>,
     key: MailKey,
-    sender: SharedString,
+    sender: &str,
     how: Unsubscribe,
     asked: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let (description, ok) = question(&how);
-    let asked = Rc::new(asked);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (mail, how, asked) = (mail.clone(), how.clone(), asked.clone());
-        alert
-            .title(format!("Unsubscribe from {sender}?"))
-            .description(description.clone())
-            .ok_text(ok)
-            .cancel_text("Cancel")
-            .show_cancel(true)
-            .on_ok(move |_, window, cx| {
-                if unsubscribe(&mail, key, how.clone(), window, cx) {
-                    asked(window, cx);
-                }
-                true
-            })
-    });
+    let ask = Ask::new(format!("Unsubscribe from {sender}?"), description, ok);
+    let leave = move |_: &(), window: &mut Window, cx: &mut App| {
+        if unsubscribe(&mail, key, how.clone(), window, cx) {
+            asked(window, cx);
+        }
+    };
+    components::confirm(ask, leave, window, cx);
 }
 
 /// What the confirmation says happens, and its button.

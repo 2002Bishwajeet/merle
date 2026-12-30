@@ -11,9 +11,7 @@ use gpui_kit::base::{Table, TableCell, TableHead, TableRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
@@ -23,7 +21,7 @@ use gpui_kit::{
 use super::controls::{Choice, Group, Row, done, labelled, radios, reveal, rows};
 use super::{Area, SettingsEvent, SettingsScreen};
 use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label, in_a_row};
-use crate::components::{Avatar, muted_line, small_button};
+use crate::components::{Ask, Avatar, confirm, muted_line, small_button};
 use crate::mail::AccountState;
 use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -605,30 +603,19 @@ impl SettingsScreen {
     ) {
         let title = text!("agents.let_see_question", label = label);
         let description = SharedString::from(self.what_agents_would_see(account, level, cx));
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(title.clone())
-                .description(
-                    div()
-                        .id("agents-ask-what")
-                        .aria_label(description.clone())
-                        .child(description.clone())
-                        .test_support(),
-                )
-                .ok_text(text!("agents.let_see"))
-                .cancel_text(text!("dialog.cancel"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.widening = None;
-                        this.save_access(account, level, cx);
-                    })
-                    .ok();
-                    true
-                })
+        let ask = Ask::new(title, description, text!("agents.let_see")).wrapped(|description| {
+            div()
+                .id("agents-ask-what")
+                .aria_label(description.clone())
+                .child(description)
+                .test_support()
+                .into_any_element()
         });
+        let agree = cx.listener(move |this, _, _, cx| {
+            this.widening = None;
+            this.save_access(account, level, cx);
+        });
+        confirm(ask, agree, window, cx);
     }
 
     fn what_agents_would_see(&self, account: AccountId, level: AgentAccess, cx: &App) -> String {

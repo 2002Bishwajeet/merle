@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use engine::{Categories, Category, MailboxId, Settings, TabRule, Uid};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
@@ -25,7 +25,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{TakenBy, ThreadRow};
 
-use crate::components::{Hint, Hinted as _, error_line, muted_line, page_field, small_button};
+use crate::components::{Ask, Hint, Hinted as _, confirm, error_line, muted_line, page_field, small_button};
 use crate::format;
 use crate::mail::{Mail, MailEvent, TabsHold};
 use crate::reasons::said;
@@ -587,27 +587,14 @@ impl TabEditor {
     }
 
     fn confirm_delete(&mut self, tab: Category, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        self.focus.focus(window, cx);
         let name = category_name(self.categories(cx), tab);
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, tab_name) = (this.clone(), name.clone());
-            alert
-                .title(text!("tab_editor.delete_named", tab = name))
-                .description(text!("tab_editor.delete_note"))
-                .ok_text(text!("tab_editor.delete_ok"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(text!("dialog.cancel"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.delete(tab, tab_name.clone(), cx))
-                        .ok();
-                    true
-                })
-        });
+        let ask = Ask::new(
+            text!("tab_editor.delete_named", tab = name),
+            text!("tab_editor.delete_note"),
+            text!("tab_editor.delete_ok"),
+        );
+        let delete = cx.listener(move |this, _, _, cx| this.delete(tab, name.clone(), cx));
+        confirm(ask.danger().focusing(&self.focus), delete, window, cx);
     }
 
     fn delete(&mut self, tab: Category, name: SharedString, cx: &mut Context<Self>) {

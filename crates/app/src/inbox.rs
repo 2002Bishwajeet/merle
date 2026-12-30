@@ -19,7 +19,7 @@ use gpui_kit::base::{HandleEdge, ResizeHandleState, TestTextExt as _, resize_han
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
@@ -54,9 +54,9 @@ use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::commands::{self, WINDOW_KEY_CONTEXT, When};
 use crate::components::{
-    Avatar, Count, DraggedIn, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip,
-    TakesFiles, ToastMessage, ToolbarButton, dismiss_undo_toast, mark, on_files, status_toast, toast_text,
-    undo_toast, with_message, with_offer, wordmark,
+    Ask, Avatar, Count, DraggedIn, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip,
+    TakesFiles, ToastMessage, ToolbarButton, ask_text, confirm, dismiss_undo_toast, mark, on_files,
+    status_toast, toast_text, undo_toast, with_message, with_offer, wordmark,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::compose_panel;
@@ -2280,15 +2280,7 @@ impl Inbox {
                 let asked = move |window: &mut Window, cx: &mut App| {
                     this.update(cx, |this, cx| this.forget_undo(window, cx)).ok();
                 };
-                unsubscribe::confirm(
-                    self.mail.clone(),
-                    *key,
-                    sender.clone(),
-                    how.clone(),
-                    asked,
-                    window,
-                    cx,
-                );
+                unsubscribe::confirm(self.mail.clone(), *key, sender, how.clone(), asked, window, cx);
             }
             &ReaderEvent::Answer(answer) => self.answer_invitation(answer, window, cx),
             &ReaderEvent::NotJunk(key) => {
@@ -3325,9 +3317,6 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
         let count: usize = doomed.iter().map(|(_, messages)| messages.uids.len()).sum();
         if count == 0 {
             window.push_notification(STILL_MOVING, cx);
@@ -3338,37 +3327,23 @@ impl Inbox {
             true => "this computer",
             false => "the server and from this computer",
         };
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
-            alert
-                .title(format!("{verb}?"))
-                .description(format!(
-                    "{messages} will be deleted from {places}. This can't be undone."
-                ))
-                .ok_text(verb)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
-                    window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| {
-                            let mut queued = false;
-                            for (account, messages) in doomed {
-                                let delete = MailAction::Delete { messages };
-                                queued |= this.queue_for_good(account, &delete, window, cx);
-                            }
-                            if queued {
-                                push_status(window, format!("Deleted {messages}"), cx);
-                                this.close_reader(window, cx);
-                            }
-                        })
-                        .ok();
-                    });
-                    true
-                })
+        let ask = Ask::new(
+            format!("{verb}?"),
+            format!("{messages} will be deleted from {places}. This can't be undone."),
+            verb,
+        );
+        let delete = cx.listener(move |this, _, window, cx| {
+            let mut queued = false;
+            for (account, messages) in doomed.clone() {
+                let delete = MailAction::Delete { messages };
+                queued |= this.queue_for_good(account, &delete, window, cx);
+            }
+            if queued {
+                push_status(window, format!("Deleted {messages}"), cx);
+                this.close_reader(window, cx);
+            }
         });
+        confirm(ask.danger().cancel("Keep"), delete, window, cx);
     }
 
     fn in_drafts(&self, mailbox: MailboxId) -> bool {
@@ -3679,41 +3654,25 @@ impl Inbox {
             true => "It won't be sent, and it is deleted here and from the server's Drafts.",
             false => "Only this computer has it, so this can't be undone.",
         };
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(title.clone())
-                .description(description)
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep it")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        if !scheduled {
-                            this.discard_kept_here(account, id, window, cx);
-                            return;
-                        }
-                        let deleted = this
-                            .mail
-                            .update(cx, |mail, cx| mail.delete_scheduled(account, id, cx));
-                        match deleted {
-                            Ok(true) => {
-                                this.forget_undo(window, cx);
-                                this.refresh(window, cx);
-                            }
-                            Ok(false) => this.already_on_its_way(window, cx),
-                            Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
-                        }
-                    })
-                    .ok();
-                    true
-                })
+        let ask = Ask::new(title, description, "Delete");
+        let delete = cx.listener(move |this, _, window, cx| {
+            if !scheduled {
+                this.discard_kept_here(account, id, window, cx);
+                return;
+            }
+            let deleted = this
+                .mail
+                .update(cx, |mail, cx| mail.delete_scheduled(account, id, cx));
+            match deleted {
+                Ok(true) => {
+                    this.forget_undo(window, cx);
+                    this.refresh(window, cx);
+                }
+                Ok(false) => this.already_on_its_way(window, cx),
+                Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+            }
         });
+        confirm(ask.danger().cancel("Keep it"), delete, window, cx);
     }
 
     /// Deletes a draft only this computer has, closing the pane it is written in, which would keep
@@ -4263,44 +4222,22 @@ impl Inbox {
             initial,
             account,
             parent,
-            taken: taken_by_others,
+            taken,
         } = prompt;
-        if window.has_active_dialog(cx) {
-            return;
-        }
         let delimiter = self
             .mailboxes
             .iter()
             .find(|mailbox| mailbox.account == account)
             .and_then(|mailbox| mailbox.delimiter);
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
-        let (this, done) = (cx.weak_entity(), Rc::new(done));
-        let field = input.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, done, input) = (this.clone(), done.clone(), field.clone());
-            let taken = taken_by_others.clone();
-            let parent = parent.clone();
-            alert
-                .title(title)
-                .description(Input::new(&field).aria_label("Folder name"))
-                .ok_text(ok)
-                .cancel_text("Cancel")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let name = input.read(cx).value().trim().to_owned();
-                    let taken = taken.iter().map(String::as_str);
-                    if let Some(problem) = bulk::name_problem(&name, &parent, delimiter, taken) {
-                        window.push_notification(problem, cx);
-                        return false;
-                    }
-                    let (this, done) = (this.clone(), done.clone());
-                    window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| done(this, name, window, cx)).ok();
-                    });
-                    true
-                })
+        let problem = move |name: &str| {
+            let taken = taken.iter().map(String::as_str);
+            bulk::name_problem(name, &parent, delimiter, taken)
+        };
+        let done = cx.listener(move |this, name: &String, window, cx| {
+            done(this, name.clone(), window, cx);
         });
-        input.update(cx, |input, cx| input.focus(window, cx));
+        let ask = Ask::new(title, "Folder name", ok);
+        ask_text(ask, initial, problem, done, window, cx);
     }
 
     fn folder_names(&self, account: AccountId) -> Vec<String> {
@@ -4392,9 +4329,6 @@ impl Inbox {
         let Some(folder) = self.current_folder().cloned() else {
             return;
         };
-        if window.has_active_dialog(cx) {
-            return;
-        }
         let count = self
             .mail
             .read(cx)
@@ -4402,28 +4336,14 @@ impl Inbox {
             .uids(folder.id)
             .map_or(0, |uids| uids.len());
         let description = delete_folder_warning(count, folder.account);
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, name) = (this.clone(), folder.name.clone());
-            let account = folder.account;
-            alert
-                .title(format!("Delete {}?", folder.label()))
-                .description(description.clone())
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep it")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let (this, name) = (this.clone(), name.clone());
-                    window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| {
-                            this.queue_for_good(account, &MailAction::DeleteMailbox { name }, window, cx);
-                        })
-                        .ok();
-                    });
-                    true
-                })
+        let title = format!("Delete {}?", folder.label());
+        let ask = Ask::new(title, description, "Delete");
+        let delete = cx.listener(move |this, _, window, cx| {
+            let name = folder.name.clone();
+            let delete = MailAction::DeleteMailbox { name };
+            this.queue_for_good(folder.account, &delete, window, cx);
         });
+        confirm(ask.danger().cancel("Keep it"), delete, window, cx);
     }
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {

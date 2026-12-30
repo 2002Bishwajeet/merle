@@ -21,7 +21,7 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
@@ -38,7 +38,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 
 use crate::commands::FORMATS;
-use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
+use crate::components::{Ask, DraggedIn, Hint, Hinted as _, TakesFiles, confirm, on_files};
 use crate::compose_panel;
 use crate::format;
 use crate::mail::{Mail, MailEvent};
@@ -995,21 +995,13 @@ impl Compose {
             return true;
         }
         cx.notify();
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title("Close without saving?")
-                .description("The draft couldn't be saved, so what you wrote may be lost.")
-                .ok_text("Close anyway")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, Self::close).ok();
-                    true
-                })
-        });
+        let ask = Ask::new(
+            "Close without saving?",
+            "The draft couldn't be saved, so what you wrote may be lost.",
+            "Close anyway",
+        );
+        let close = cx.listener(|this, _, _, cx| this.close(cx));
+        confirm(ask.danger().cancel("Keep editing"), close, window, cx);
         false
     }
 
@@ -1102,52 +1094,27 @@ impl Compose {
                 "Send anyway",
             ),
         };
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let confirmed = confirmed.clone();
-            alert
-                .title(title)
-                .description(description)
-                .ok_text(send)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let (this, confirmed) = (this.clone(), confirmed.clone());
-                    window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| this.send(&confirmed, at, window, cx))
-                            .ok();
-                    });
-                    true
-                })
-        });
+        let ask = Ask::new(title, description, send).cancel("Keep editing");
+        let send = cx.listener(move |this, _, window, cx| this.send(&confirmed, at, window, cx));
+        confirm(ask, send, window, cx);
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title("Discard this draft?")
-                .description("It is deleted here and from the server's Drafts.")
-                .ok_text("Discard")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        let (account, id) = (this.draft.account, this.draft.id);
-                        this.unkept = false;
-                        this.unsaved_on_server = None;
-                        this.mail
-                            .update(cx, |mail, cx| mail.discard_draft(account, id, cx));
-                        cx.emit(Discarded);
-                        cx.emit(Closed);
-                    })
-                    .ok();
-                    true
-                })
+        let ask = Ask::new(
+            "Discard this draft?",
+            "It is deleted here and from the server's Drafts.",
+            "Discard",
+        );
+        let discard = cx.listener(|this, _, _, cx| {
+            let (account, id) = (this.draft.account, this.draft.id);
+            this.unkept = false;
+            this.unsaved_on_server = None;
+            this.mail
+                .update(cx, |mail, cx| mail.discard_draft(account, id, cx));
+            cx.emit(Discarded);
+            cx.emit(Closed);
         });
+        confirm(ask.danger().cancel("Keep editing"), discard, window, cx);
     }
 
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {

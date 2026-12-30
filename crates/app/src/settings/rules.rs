@@ -9,13 +9,11 @@ use engine::{
     TextField,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
@@ -28,7 +26,7 @@ use super::controls::{
     Choose, Group, Row, Standing, choice_menu, form_buttons, labelled, menu_button, on_screen, reveal, rows,
 };
 use crate::agents::{folder_label, listed};
-use crate::components::{Hint, Hinted as _, error_line, small_button};
+use crate::components::{Ask, Hint, Hinted as _, confirm, error_line, small_button};
 use crate::format;
 use crate::mail::AccountState;
 use crate::reasons::said;
@@ -518,28 +516,19 @@ impl SettingsScreen {
         self.report(format!("rule-{}", id.0), moved, cx);
     }
 
-    fn confirm_delete_rule(&mut self, id: RuleId, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(text!("rules.delete_question", name = name))
-                .description(text!("rules.delete_note"))
-                .ok_text(text!("rules.delete"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(text!("dialog.cancel"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        let deleted = this.mail.update(cx, |mail, cx| {
-                            mail.change_rules(|store| store.delete_rule(id), cx)
-                        });
-                        this.report(format!("rule-{}", id.0), deleted, cx);
-                    })
-                    .ok();
-                    true
-                })
+    fn confirm_delete_rule(&mut self, id: RuleId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = Ask::new(
+            text!("rules.delete_question", name = name),
+            text!("rules.delete_note"),
+            text!("rules.delete"),
+        );
+        let delete = cx.listener(move |this, _, _, cx| {
+            let deleted = this.mail.update(cx, |mail, cx| {
+                mail.change_rules(|store| store.delete_rule(id), cx)
+            });
+            this.report(format!("rule-{}", id.0), deleted, cx);
         });
+        confirm(ask.danger(), delete, window, cx);
     }
 
     fn rule_form(&self, form: &RuleForm, cx: &Context<Self>) -> Div {
@@ -680,7 +669,7 @@ fn rule_menu(
                 item("delete", IconName::Trash, text!("rules.delete_menu"), true).on_click(on_screen(
                     &this,
                     move |this, window, cx| {
-                        this.confirm_delete_rule(id, name.clone(), window, cx);
+                        this.confirm_delete_rule(id, &name, window, cx);
                     },
                 )),
             )

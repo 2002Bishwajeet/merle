@@ -3,10 +3,10 @@
 
 use engine::{AccountId, Identity};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::SettingsScreen;
 use super::accounts::item;
 use super::controls::{Group, form_buttons, labelled, on_screen, rows};
-use crate::components::{Hint, Hinted as _, error_line, muted_line};
+use crate::components::{Ask, Hint, Hinted as _, confirm, error_line, muted_line};
 use crate::mail::AccountState;
 use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -201,27 +201,18 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, email) = (this.clone(), email.clone());
-            alert
-                .title(text!("identities.remove_question", email = email))
-                .description(text!("identities.remove_note"))
-                .ok_text(text!("dialog.remove"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(text!("dialog.cancel"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        let removed = this
-                            .mail
-                            .update(cx, |mail, cx| mail.remove_identity(account, &email, cx));
-                        this.report(identity_id(&email), removed.map_err(said), cx);
-                    })
-                    .ok();
-                    true
-                })
+        let ask = Ask::new(
+            text!("identities.remove_question", email = email),
+            text!("identities.remove_note"),
+            text!("dialog.remove"),
+        );
+        let remove = cx.listener(move |this, _, _, cx| {
+            let removed = this
+                .mail
+                .update(cx, |mail, cx| mail.remove_identity(account, &email, cx));
+            this.report(identity_id(&email), removed.map_err(said), cx);
         });
+        confirm(ask.danger(), remove, window, cx);
     }
 }
 

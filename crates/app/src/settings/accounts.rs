@@ -503,7 +503,7 @@ impl SettingsScreen {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The dialog gives the focus back, and this button may be gone by then.
                         this.focus.focus(window, cx);
-                        this.confirm_remove(id, label.clone(), window, cx);
+                        this.confirm_remove(id, &label, window, cx);
                     })),
             )
     }

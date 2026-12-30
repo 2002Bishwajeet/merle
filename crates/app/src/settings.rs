@@ -26,10 +26,9 @@ use std::time::{Duration, SystemTime};
 
 use engine::{AccountId, Appearance, Category, Density, Settings, TextSize, UpdateChannel};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::SliderState;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
@@ -39,6 +38,7 @@ use mail_pgp::{Fingerprint, PublicKey};
 use mail_smime::Certificate;
 
 use crate::account_trouble::Fix;
+use crate::components::{Ask, confirm};
 use crate::mail::Mail;
 use crate::reasons::said;
 use crate::spelling::Languages;
@@ -531,25 +531,17 @@ impl SettingsScreen {
     fn confirm_remove(
         &mut self,
         account: AccountId,
-        label: SharedString,
+        label: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(text!("settings.remove_account", label = label))
-                .description(text!("settings.remove_account_note"))
-                .ok_text(text!("dialog.remove"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(text!("dialog.cancel"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.remove(account, cx)).ok();
-                    true
-                })
-        });
+        let ask = Ask::new(
+            text!("settings.remove_account", label = label),
+            text!("settings.remove_account_note"),
+            text!("dialog.remove"),
+        );
+        let remove = cx.listener(move |this, _, _, cx| this.remove(account, cx));
+        confirm(ask.danger(), remove, window, cx);
     }
 
     fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {

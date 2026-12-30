@@ -1,4 +1,5 @@
 use engine::{Category, MailboxRole, TabRule};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, TestAppContext};
 

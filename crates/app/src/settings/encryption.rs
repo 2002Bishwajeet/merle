@@ -1,22 +1,20 @@
 //! Settings › Encryption: the user's S/MIME certificates, and what a message is encrypted with as it goes.
 //! `own_keys` has the user's own keys, `contacts` other people's keys and certificates.
 
-use std::path::PathBuf;
-use std::rc::Rc;
-
-use gpui_kit::component::button::{Button, ButtonVariant};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     PathPromptOptions, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use jiff::tz::TimeZone;
 use mail_smime::Certificate;
+use std::path::PathBuf;
 
 use super::SettingsScreen;
 use super::controls::{Group, Row, form_buttons, labelled, rows};
-use crate::components::small_button;
+use crate::components::{Ask, confirm, small_button};
 use crate::{format, theme};
 
 /// Where what came of an action on a certificate is said.
@@ -185,22 +183,9 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) {
         // The button that asked goes with what it removes.
-        self.focus.focus(window, cx);
-        let (this, remove) = (cx.weak_entity(), Rc::new(remove));
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, remove) = (this.clone(), remove.clone());
-            alert
-                .title(question.clone())
-                .description(note.clone())
-                .ok_text(text!("dialog.remove"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(text!("dialog.cancel"))
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| remove(this, cx)).ok();
-                    true
-                })
-        });
+        let ask = Ask::new(question, note, text!("dialog.remove")).focusing(&self.focus);
+        let remove = cx.listener(move |this, _, _, cx| remove(this, cx));
+        confirm(ask.danger(), remove, window, cx);
     }
 
     /// Says `done` in `place` once a key or certificate is `removed`, or why it isn't.
