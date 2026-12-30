@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use engine::trust::{AuthStatus, Authentication, Tier};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu};
 use gpui_kit::component::switch::Switch;
@@ -18,8 +19,8 @@ use gpui_kit::{
 };
 
 use crate::components::{
-    BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton,
-    Trust, error_line, undo_toast,
+    BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Sender, Signature,
+    ToolbarButton, Trust, error_line, undo_toast,
 };
 use crate::reader::Body;
 use crate::settings::controls::{
@@ -186,7 +187,26 @@ impl Gallery {
     }
 
     fn reader_headers(&self, cx: &App) -> impl IntoElement {
+        let sender = |tier, status| {
+            let found = Authentication {
+                domain: Some("example.org".into()),
+                selector: Some("mail".into()),
+                algorithm: Some("rsa-sha256".into()),
+                ..Authentication::of(status)
+            };
+            Trust {
+                sender: Some(Sender {
+                    address: "alice@example.org".into(),
+                    tier,
+                    found,
+                }),
+                ..Trust::default()
+            }
+        };
         let states = [
+            sender(Tier::KnownAuthenticated, AuthStatus::Pass),
+            sender(Tier::KnownMismatch, AuthStatus::Unverified),
+            sender(Tier::NewAuthenticated, AuthStatus::Pass),
             Trust {
                 encrypted: true,
                 signature: Signature::Verified("Alice".into()),

@@ -30,6 +30,7 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Ce
                 trust: trust(&opened, from),
                 raw: opened.entity.unwrap_or(raw),
                 message: opened.message,
+                signer: None,
             }
         }
         Err(error) => Readable {
@@ -40,6 +41,7 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Ce
                 undecryptable: Some(undecryptable(&error).into()),
                 ..Trust::default()
             },
+            signer: None,
         },
     }
 }

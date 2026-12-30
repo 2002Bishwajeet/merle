@@ -375,7 +375,7 @@ impl Sender {
 pub(crate) fn know_recipients(store: &mut Store, draft: &LocalDraft) -> mail_store::Result<()> {
     let reply =
         draft.in_reply_to.is_some() || matches!(draft.answers, Some((_, Answer::Reply | Answer::ReplyAll)));
-    if reply || draft.id >= AGENT_DRAFTS {
+    if reply || draft.id >= AGENT_DRAFTS || store.answers_meeting(draft.id)? {
         return Ok(());
     }
     for recipient in draft.recipients() {

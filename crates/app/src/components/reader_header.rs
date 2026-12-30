@@ -1,16 +1,18 @@
 use std::rc::Rc;
 
+use engine::trust::{AuthStatus, Authentication, Tier};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, ClickEvent, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use mail_mime::ProtectedPart;
 
-use super::Avatar;
+use super::{Avatar, Hint};
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The state of a message's OpenPGP signature.
@@ -38,9 +40,19 @@ pub enum Signature {
     Unverified(SharedString, SharedString),
 }
 
-/// What the reader shows about a message's protection (docs/DESIGN.md, "Trust is visible").
+/// Who a message is from, as far as it was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    pub address: SharedString,
+    pub tier: Tier,
+    pub found: Authentication,
+}
+
+/// What the reader shows about a message's sender and protection (docs/DESIGN.md, "Trust is visible").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trust {
+    /// `None` for the user's own mail.
+    pub sender: Option<Sender>,
     pub encrypted: bool,
     pub signature: Signature,
     /// Why an encrypted message couldn't be decrypted.
@@ -60,14 +72,16 @@ pub struct Trust {
 pub enum Tone {
     /// A signature that checks out with a key the user verified: an `ok` seal.
     Ok,
+    /// Nothing to warn of, and nothing the user made sure of: an info glyph in `mute`.
+    Plain,
     /// Protected, but something about it isn't checked: a warning glyph in `mute`.
     Unchecked,
-    /// A signature that failed or was made with a rejected key, or mail that can't be read: in
-    /// `error`.
+    /// A signature that failed or was made with a rejected key, mail that can't be read, or a sender who
+    /// isn't as the user knows them: in `error`.
     Failed,
 }
 
-/// The line under the sender of encrypted or signed mail.
+/// A line under the sender: of mail whose sender was checked, or of encrypted or signed mail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustLine {
     pub text: SharedString,
@@ -76,9 +90,57 @@ pub struct TrustLine {
     pub review_key: bool,
 }
 
+impl Sender {
+    /// The tier of the message, the whole address and the domain that signed for it; or `None` when nobody
+    /// checked, as a line that is always there teaches people to ignore it.
+    pub fn line(&self) -> Option<TrustLine> {
+        let status = self.found.status;
+        let (state, tone) = match (self.tier, status) {
+            (Tier::VerifiedKey, _) => (text!("trust.verified_key"), Tone::Ok),
+            (_, AuthStatus::Forged) => (text!("trust.forged"), Tone::Failed),
+            (Tier::KnownMismatch, _) => (text!("trust.mismatch"), Tone::Failed),
+            (_, AuthStatus::Unchecked) => return None,
+            (Tier::KnownAuthenticated, _) => (text!("trust.known"), Tone::Ok),
+            (Tier::NewAuthenticated, _) => (text!("trust.new"), Tone::Plain),
+            (Tier::NewUnauthenticated, AuthStatus::Pass) => (text!("trust.automatic"), Tone::Plain),
+            (Tier::NewUnauthenticated, _) => (text!("trust.not_confirmed"), Tone::Plain),
+        };
+        let signed_by = match (&self.found.domain, status) {
+            (Some(domain), AuthStatus::Pass) => Some(text!("trust.signed_by", domain = domain)),
+            _ => None,
+        };
+        let pieces: Vec<_> = [state, self.address.clone()]
+            .into_iter()
+            .chain(signed_by)
+            .collect();
+        Some(TrustLine {
+            text: pieces.join(" · ").into(),
+            tone,
+            review_key: false,
+        })
+    }
+
+    /// What each check came to, for who looks closer.
+    pub fn details(&self) -> SharedString {
+        let found = &self.found;
+        let of = |name: &Option<String>| name.clone().unwrap_or_default();
+        let dkim = match found.status {
+            AuthStatus::Pass => text!(
+                "trust.dkim_pass",
+                domain = of(&found.domain),
+                selector = of(&found.selector),
+                algorithm = of(&found.algorithm)
+            ),
+            AuthStatus::Unverified => text!("trust.dkim_unverified"),
+            AuthStatus::Forged => text!("trust.dkim_forged"),
+            AuthStatus::Unchecked => text!("trust.dkim_unchecked"),
+        };
+        text!("trust.details", dkim = dkim)
+    }
+}
+
 impl Trust {
-    /// The trust line, or `None` for plain mail, which shows none: a line that is always there
-    /// teaches people to ignore it.
+    /// The line about the message's protection, or `None` for plain mail, which shows none.
     pub fn line(&self) -> Option<TrustLine> {
         let plain = !self.encrypted
             && self.signature == Signature::None
@@ -150,6 +212,7 @@ impl Tone {
     fn icon(self) -> IconName {
         match self {
             Tone::Ok => IconName::BadgeCheck,
+            Tone::Plain => IconName::Info,
             Tone::Unchecked => IconName::TriangleAlert,
             Tone::Failed => IconName::ShieldAlert,
         }
@@ -159,7 +222,7 @@ impl Tone {
     fn colors(self, theme: &Theme) -> (Hsla, Hsla) {
         match self {
             Tone::Ok => (theme.success, theme.success),
-            Tone::Unchecked => (theme.muted_foreground, theme.muted_foreground),
+            Tone::Plain | Tone::Unchecked => (theme.muted_foreground, theme.muted_foreground),
             Tone::Failed => (theme.danger, theme.danger),
         }
     }
@@ -168,8 +231,8 @@ impl Tone {
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// The top of the reader (docs/DESIGN.md, "Reader"): the subject with its folder chip, then the
-/// sender's avatar, name and address, who it went to, the date, and the trust line of encrypted
-/// or signed mail.
+/// sender's avatar, name and address, who it went to, the date, and the trust lines: who the sender
+/// is, and how encrypted or signed mail is protected.
 #[derive(IntoElement)]
 pub struct ReaderHeader {
     subject: SharedString,
@@ -280,6 +343,16 @@ impl RenderOnce for ReaderHeader {
         let theme = cx.theme();
         let space = theme::spacing(window, cx);
         let line = self.trust.as_ref().and_then(Trust::line);
+        let sender_line = self.trust.as_ref().and_then(|trust| {
+            let sender = trust.sender.as_ref()?;
+            let (line, details) = (sender.line()?, sender.details());
+            Some(
+                trust_line("sender-line", &line, theme)
+                    .test_support()
+                    .aria_label(format!("{}. {details}", line.text))
+                    .tooltip(Hint::new(details).view()),
+            )
+        });
         let subject = h_flex()
             .items_start()
             .gap(space.md)
@@ -357,27 +430,10 @@ impl RenderOnce for ReaderHeader {
                 .label(label)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let trust_line = line.map(|line| {
-            let (glyph, text) = line.tone.colors(theme);
-            h_flex()
-                .id("trust-line")
-                .test_support()
-                .items_start()
-                .gap(space.xs)
-                .text_role(TextRole::Chrome)
-                .when(line.tone == Tone::Failed, |line| {
-                    line.font_weight(FontWeight::MEDIUM)
-                })
-                .text_color(text)
-                .child(
-                    h_flex()
-                        .h(TextRole::Chrome.line_height())
-                        .flex_shrink_0()
-                        .text_color(glyph)
-                        .child(Icon::new(line.tone.icon()).small()),
-                )
-                .child(div().min_w_0().child(line.text.clone()).test_text(line.text))
-                .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
+        let protection_line = line.map(|line| {
+            trust_line("trust-line", &line, theme).test_support().when_some(
+                self.on_review_key.filter(|_| line.review_key),
+                |line, handler| {
                     line.child(
                         Button::new("review-key")
                             .ghost()
@@ -385,7 +441,8 @@ impl RenderOnce for ReaderHeader {
                             .label("Review key")
                             .on_click(move |event, window, cx| handler(event, window, cx)),
                     )
-                })
+                },
+            )
         });
         let date = div()
             .id("reader-date")
@@ -431,16 +488,135 @@ impl RenderOnce for ReaderHeader {
                                         .child(recipients),
                                 )
                             })
-                            .children(trust_line.map(|line| div().pt(space.xs).child(line)))
+                            .children(sender_line.map(|line| div().pt(space.xs).child(line)))
+                            .children(protection_line.map(|line| div().pt(space.xs).child(line)))
                             .children(get_key.map(|button| h_flex().pt(space.sm).child(button))),
                     ),
             )
     }
 }
 
+fn trust_line(id: &'static str, line: &TrustLine, theme: &Theme) -> Stateful<Div> {
+    let (glyph, text) = line.tone.colors(theme);
+    h_flex()
+        .id(id)
+        .items_start()
+        .gap(theme.spacing_tokens().xs)
+        .text_role(TextRole::Chrome)
+        .when(line.tone == Tone::Failed, |line| {
+            line.font_weight(FontWeight::MEDIUM)
+        })
+        .text_color(text)
+        .child(
+            h_flex()
+                .h(TextRole::Chrome.line_height())
+                .flex_shrink_0()
+                .text_color(glyph)
+                .child(Icon::new(line.tone.icon()).small()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .child(line.text.clone())
+                .test_text(line.text.clone()),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ALICE: &str = "alice@example.org";
+
+    fn sender(tier: Tier, status: AuthStatus) -> Sender {
+        Sender {
+            address: ALICE.into(),
+            tier,
+            found: Authentication {
+                domain: Some("example.org".into()),
+                selector: Some("one".into()),
+                algorithm: Some("rsa-sha256".into()),
+                ..Authentication::of(status)
+            },
+        }
+    }
+
+    #[test]
+    fn the_trust_line_shows_the_tier_the_address_and_the_domain() {
+        use AuthStatus::{Pass, Unchecked, Unverified};
+        let known = Some((
+            "Known sender · alice@example.org · Signed by example.org",
+            Tone::Ok,
+        ));
+        let new = "Domain confirmed · alice@example.org · Signed by example.org";
+        let automatic = "Sent automatically · alice@example.org · Signed by example.org";
+        let table = [
+            (
+                Tier::VerifiedKey,
+                Unchecked,
+                Some(("Verified key · alice@example.org", Tone::Ok)),
+            ),
+            (Tier::KnownAuthenticated, Pass, known),
+            (Tier::NewAuthenticated, Pass, Some((new, Tone::Plain))),
+            (Tier::NewUnauthenticated, Pass, Some((automatic, Tone::Plain))),
+            (
+                Tier::NewUnauthenticated,
+                Unverified,
+                Some(("Domain not confirmed · alice@example.org", Tone::Plain)),
+            ),
+            (Tier::NewUnauthenticated, Unchecked, None),
+        ];
+        for (tier, status, expected) in table {
+            let line = sender(tier, status).line();
+            let shown = line.as_ref().map(|line| (line.text.as_ref(), line.tone));
+            assert_eq!(shown, expected, "{tier:?} {status:?}");
+        }
+    }
+
+    #[test]
+    fn a_known_sender_who_does_not_match_is_red() {
+        use AuthStatus::{Forged, Pass, Unchecked, Unverified};
+        for (tier, status, says) in [
+            (
+                Tier::KnownMismatch,
+                Pass,
+                "Not as you know this sender · alice@example.org · Signed by example.org",
+            ),
+            (
+                Tier::KnownMismatch,
+                Unverified,
+                "Not as you know this sender · alice@example.org",
+            ),
+            (
+                Tier::KnownMismatch,
+                Unchecked,
+                "Not as you know this sender · alice@example.org",
+            ),
+            (Tier::KnownMismatch, Forged, "Probably forged · alice@example.org"),
+            (
+                Tier::NewUnauthenticated,
+                Forged,
+                "Probably forged · alice@example.org",
+            ),
+        ] {
+            let line = sender(tier, status).line().unwrap();
+            assert_eq!((line.text.as_ref(), line.tone), (says, Tone::Failed));
+        }
+    }
+
+    #[test]
+    fn spf_is_said_to_be_unchecked_and_never_to_fail() {
+        use AuthStatus::{Forged, Pass, Unchecked, Unverified};
+        for status in [Unchecked, Unverified, Forged, Pass] {
+            let details = sender(Tier::NewUnauthenticated, status).details();
+            assert!(details.ends_with("SPF: not checked locally"), "{details}");
+        }
+        let passed = sender(Tier::KnownAuthenticated, Pass).details();
+        assert_eq!(
+            passed,
+            "DKIM: signed by example.org (one, rsa-sha256) · SPF: not checked locally"
+        );
+    }
 
     fn trust(encrypted: bool, signature: Signature) -> Trust {
         Trust {

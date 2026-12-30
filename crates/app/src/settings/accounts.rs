@@ -19,6 +19,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 
 use super::controls::{Group, Row, Standing, labelled, reveal, rows};
+use super::senders::Checks;
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, error_line, initial, muted_line, page_field, small_button};
@@ -32,7 +33,7 @@ use crate::theme::{self, StyledText as _, TextRole};
 
 /// The account whose row is open.
 pub(super) struct OpenAccount {
-    account: AccountId,
+    pub(super) account: AccountId,
     name: Entity<InputState>,
     /// The name as it was last saved, which Esc brings back.
     saved: String,
@@ -40,6 +41,7 @@ pub(super) struct OpenAccount {
     touched: bool,
     /// The focus of `Change photo…`, which the dialog gives back.
     photo: FocusHandle,
+    pub(super) checks: Checks,
     in_view: Rc<Cell<bool>>,
     _events: [Subscription; 2],
 }
@@ -190,6 +192,7 @@ impl SettingsScreen {
                         .child(self.who(open, state, &title, window, cx))
                         .child(seen_by(state, cx))
                         .child(self.on_gravatar(state, cx))
+                        .child(self.sender_checks(&open.checks, cx))
                         .child(self.servers(state, cx))
                         .children(self.check_line(id, cx))
                         .child(reveal(
@@ -241,6 +244,7 @@ impl SettingsScreen {
             saved,
             touched: false,
             photo: cx.focus_handle(),
+            checks: Checks::of(account, &self.mail, window, cx),
             in_view: Rc::default(),
             _events: [events, renames],
         });

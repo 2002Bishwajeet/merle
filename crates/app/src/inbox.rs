@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use engine::trust::AuthStatus;
 use engine::{
     AccountId, Action as MailAction, Address, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density,
     Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol,
@@ -1596,6 +1597,8 @@ impl Inbox {
             let wanted = parsed.attachments.to_preview();
             let previewed = wanted.len();
             let inline = parsed.attachments.to_fetch();
+            let sender = parsed.trust.as_ref().and_then(|trust| trust.sender.as_ref());
+            let unchecked = sender.is_some_and(|sender| sender.found.status == AuthStatus::Unchecked);
             let shown = this.update(cx, |this, cx| {
                 if let Some(invitation) = &parsed.invitation {
                     this.mail
@@ -1604,6 +1607,9 @@ impl Inbox {
                 this.reader
                     .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
                 this.refresh_card(cx);
+                if unchecked {
+                    this.mail.read(cx).check_sender(key.account, message);
+                }
             });
             if shown.is_ok() && !wanted.is_empty() {
                 let previews = cx
@@ -2075,6 +2081,12 @@ impl Inbox {
                 self.preview_agent_send(cx);
             }
             MailEvent::Body(_) => self.show_selected(cx),
+            MailEvent::Checked(message) => {
+                if let Ok(trust) = self.mail.read(cx).store().trust(*message) {
+                    self.reader
+                        .update(cx, |reader, cx| reader.set_sender_trust(*message, trust, cx));
+                }
+            }
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
             MailEvent::RulesRan(run, stopped) => {
                 if let Some(error) = stopped {

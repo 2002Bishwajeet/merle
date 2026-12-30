@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use engine::trust::{AccountTrust, AuthStatus, KnownBy, Tier};
-use engine::{Account, Answer, Envelope, Flags, Mailbox, MailboxId, MessageSummary, Uid};
+use engine::{Account, Answer, Attendance, Envelope, Flags, Mailbox, MailboxId, MessageSummary, Uid};
 use mail_auth::crypto::Ed25519Key;
 use mail_auth::dkim::DkimSigner;
 use mail_auth::dkim::generate::DkimKeyPair;
@@ -503,10 +503,12 @@ async fn a_server_is_suggested_from_mail_it_checked_for_many_senders() {
 
 #[test]
 fn whom_the_user_writes_to_becomes_known_but_not_by_a_reply() {
-    let (_directory, _, mut store, submission) = handed_over();
+    let mut checked = Checked::trusting(&[], false);
+    let invited = checked.fetched(&from_bob());
+    let (mut store, account) = (checked.store, checked.account.id);
     let draft = |id: u64, to: &str| LocalDraft {
         to: vec![person(to)],
-        ..LocalDraft::new(id, submission.account.id, person("demo1@example.org"))
+        ..LocalDraft::new(id, account, person("demo1@example.org"))
     };
     let message = Some((MessageId(1), Answer::Reply));
     let to_all = Some((MessageId(1), Answer::ReplyAll));
@@ -536,7 +538,15 @@ fn whom_the_user_writes_to_becomes_known_but_not_by_a_reply() {
         draft(AGENT_DRAFTS, "agent@example.net"),
         draft(7, "support@example.net"),
         draft(8, "demo1@example.org"),
+        draft(9, "organizer@example.net"),
     ];
+    let calendar = "Content-Type: text/calendar; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n\
+         BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261201T100000Z\r\nORGANIZER:mailto:organizer@example.net\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let invitation = mail_mime::parse(calendar.as_bytes()).invitation.unwrap();
+    store
+        .answer_meeting(invited, &invitation, Attendance::Accepted, 9)
+        .unwrap();
     for draft in &drafts {
         know_recipients(&mut store, draft).unwrap();
     }

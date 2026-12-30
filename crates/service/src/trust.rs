@@ -114,7 +114,7 @@ pub(crate) async fn check_due(
 }
 
 /// Works out who `message` is from, unless that was done before or its body isn't stored. `opened`: the user
-/// opened it, which lets its sender's domain know that it arrived. Returns whether anything came of it.
+/// opened it, which lets its sender's domain know that it arrived. Returns whether that is known now.
 pub(crate) async fn check(
     store: &mut Store,
     dns: &impl Records,
@@ -123,7 +123,7 @@ pub(crate) async fn check(
     opened: bool,
 ) -> mail_store::Result<bool> {
     if store.trust(message)?.authentication.status != AuthStatus::Unchecked {
-        return Ok(false);
+        return Ok(true);
     }
     let (Some(raw), Some(stored)) = (store.body(message)?, store.message(message)?) else {
         return Ok(false);

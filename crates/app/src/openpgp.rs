@@ -7,19 +7,20 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
+use engine::trust::AuthStatus;
+use engine::{Acceptance, Address, KeyOrigin, LocalDraft, MessageId};
 use gpui_kit::SharedString;
 use mail_mime::ParsedMessage;
 use mail_pgp::{
-    Error, Fingerprint, KeyClient, Opened, PublicKey, ReadOnlyKeys, SignatureStatus, Unusable,
-    own_encryption_key, own_signing_key,
+    Error, Fingerprint, KeyClient, Opened, PublicKey, ReadOnlyKeys, SignatureCheck, SignatureStatus,
+    Unusable, own_encryption_key, own_signing_key,
 };
 use mail_service::openpgp::{Contact, contact_key, usable_keys};
 pub use mail_service::openpgp::{Keys, outgoing, own_keys};
 use mail_service::{put_in_place, staged};
 use mail_store::Store;
 
-use crate::components::{Signature, Trust};
+use crate::components::{Sender, Signature, Trust};
 use crate::reasons::said;
 use crate::smime;
 
@@ -31,6 +32,15 @@ pub struct Readable {
     pub raw: Vec<u8>,
     pub message: ParsedMessage,
     pub trust: Trust,
+    /// Unless S/MIME protects it.
+    pub signer: Option<Signer>,
+}
+
+/// Which key signed a message, and which the user verified for its sender.
+#[derive(Debug, Default)]
+pub struct Signer {
+    signed: Option<SignatureCheck>,
+    verified: Option<Fingerprint>,
 }
 
 /// Reads the raw message `raw` from `from`, sent at `date`: first keeps the key its Autocrypt
@@ -51,6 +61,12 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
         return smime::read(raw, from, store, &mail_smime::system_roots());
     }
     let contact = from.and_then(|from| contact_key(store, &from.email));
+    let verified = contact
+        .as_ref()
+        .filter(|contact| contact.acceptance == Acceptance::Verified)
+        .zip(from)
+        .filter(|(contact, from)| contact.key.has_email(&from.email))
+        .map(|(contact, _)| contact.key.fingerprint());
     let mut keyring = own.clone();
     keyring.extend(contact.iter().map(|contact| contact.key.clone()));
     match mail_pgp::open(&raw, &keyring, &Keys(store)) {
@@ -64,6 +80,11 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
             Readable {
                 raw: opened.entity.unwrap_or(raw),
                 message: opened.message,
+                signer: Some(Signer {
+                    // Anyone could have put an attachment beside what the key signed.
+                    signed: opened.signature.filter(|_| !trust.unprotected_attachments),
+                    verified,
+                }),
                 trust,
             }
         }
@@ -76,8 +97,41 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
                 missing_key: matches!(error, Error::NoDecryptionKey),
                 ..Trust::default()
             },
+            signer: Some(Signer {
+                signed: None,
+                verified,
+            }),
         },
     }
+}
+
+/// Who `message` is from, `from` as it says, once `store` has which key `signer` found signed it. `None` for
+/// mail that says it is the user's own, unless it is forged: what they sent themselves has no signature.
+pub fn sender(
+    store: &mut Store,
+    message: MessageId,
+    from: &Address,
+    signer: Option<&Signer>,
+) -> mail_store::Result<Option<Sender>> {
+    if let Some(signer) = signer {
+        let verified = signer.verified.as_ref();
+        store.pin_key(&from.email, verified.map(|key| key.0.as_str()))?;
+        match &signer.signed {
+            Some(SignatureCheck {
+                status: SignatureStatus::Valid,
+                signer: Some(key),
+            }) => store.signed_by(message, Some(&key.0))?,
+            Some(check) if check.status == SignatureStatus::UnknownKey => store.signed_by(message, None)?,
+            _ => {}
+        }
+    }
+    let trust = store.trust(message)?;
+    let forged = trust.authentication.status == AuthStatus::Forged;
+    Ok((forged || !store.is_own(&from.email)?).then(|| Sender {
+        address: from.email.clone().into(),
+        tier: trust.tier,
+        found: trust.authentication,
+    }))
 }
 
 fn undecryptable(error: &Error) -> &'static str {
@@ -679,7 +733,8 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use engine::Query;
+    use engine::trust::{KnownBy, Tier};
+    use engine::{Envelope, Flags, MailboxRole, MessageSummary, Query, Uid};
     use mail_mime::Draft;
     use mail_service::openpgp::recipient_key;
     use mail_smime::testing::{Ca, pkcs12};
@@ -781,6 +836,45 @@ pub(crate) mod tests {
             key.save(&mut Keys(&mut store));
         }
         (dir, store)
+    }
+
+    #[test]
+    fn a_verified_key_vouches_for_a_known_sender_and_any_other_key_is_a_mismatch() {
+        let (by_ann, mut store, ann_key, _dirs) = ann_to_bob(false, true);
+        let (by_another, ..) = ann_to_bob(false, true);
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let mailboxes = store.mailboxes(account).unwrap();
+        let inbox = mailboxes
+            .iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox));
+        let inbox = inbox.unwrap().0;
+        let from_ann = [100, 101].map(|uid| MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: Envelope {
+                from: vec![ann()],
+                ..Envelope::default()
+            },
+            modseq: None,
+        });
+        let ids = store.add_messages(inbox, &from_ann).unwrap();
+        let now = SystemTime::now();
+        assert!(store.know_sender("ann@example.org", KnownBy::Added, now).unwrap());
+        let tier = |store: &mut Store, id, raw: &[u8]| {
+            let read = read(raw.to_vec(), Some(&ann()), None, store);
+            let sender = sender(store, id, &ann(), read.signer.as_ref()).unwrap();
+            sender.expect("Ann isn't the user").tier
+        };
+        let offered = tier(&mut store, ids[0], &by_ann);
+        import_public_key(&mut store, &ann_key.to_armored().unwrap()).unwrap();
+        assert_eq!(
+            [
+                offered,
+                tier(&mut store, ids[0], &by_ann),
+                tier(&mut store, ids[1], &by_another)
+            ],
+            [Tier::NewUnauthenticated, Tier::VerifiedKey, Tier::KnownMismatch]
+        );
     }
 
     #[test]

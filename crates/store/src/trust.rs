@@ -23,6 +23,9 @@ const DOMAINS_SEEN: usize = 50;
 const DOMAINS_KEPT: usize = 4;
 /// `contacts.known` of someone the user removed, who doesn't become known again by itself.
 const REMOVED: &str = "removed";
+/// `auth_results.signed_by` of a signature by a key that isn't kept, and of one by a key that was the sender's.
+const UNKNOWN_KEY: &str = "?";
+const FORMER_KEY: &str = "";
 
 /// Who a message is from, as far as it was checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -124,34 +127,50 @@ impl Store {
         Ok(())
     }
 
-    /// Notes that a good OpenPGP signature of `message` was made with the key `fingerprint`, which the user
-    /// has `verified` for its sender or not.
-    pub fn signed_by(&mut self, message: MessageId, fingerprint: &str, verified: bool) -> Result<()> {
+    /// Notes which key made the OpenPGP signature of `message`: `signer`, when the signature checks out with it,
+    /// or one that isn't kept, whatever the signature claims. That one counts only against a sender whose key
+    /// the user verified, and only while no signature of the message checked out.
+    pub fn signed_by(&mut self, message: MessageId, signer: Option<&str>) -> Result<()> {
         let tx = self.write()?;
         row_for(&tx, message)?;
-        let sender = sender_of(&tx, message)?;
         let noted = tx
             .prepare_cached(
-                "UPDATE auth_results SET signed_by = ?2 WHERE message_id = ?1 AND signed_by IS NOT ?2",
+                "UPDATE auth_results SET signed_by = coalesce(?2, ?3)
+                 WHERE message_id = ?1 AND signed_by IS NOT coalesce(?2, ?3)
+                 AND (?2 IS NOT NULL OR signed_by IS NULL AND EXISTS (
+                     SELECT 1 FROM contacts WHERE address = sender AND pgp_fingerprint IS NOT NULL))",
             )?
-            .execute(params![message.0, fingerprint])?;
-        if verified && pin(&tx, &sender, Some(fingerprint))? {
-            retier(&tx, &sender)?;
-        } else if noted > 0 {
+            .execute(params![message.0, signer, UNKNOWN_KEY])?;
+        if noted > 0 {
+            let sender = sender_of(&tx, message)?;
             work_out(&tx, "a.message_id = ?1", message.0, &sender)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Makes `fingerprint` the only OpenPGP key that vouches for `email`, or with `None` lets any or no key
-    /// do.
+    /// Makes `fingerprint` the only OpenPGP key that vouches for `email`, or with `None` lets no key do.
     pub fn pin_key(&mut self, email: &str, fingerprint: Option<&str>) -> Result<()> {
         let email = email.trim().to_lowercase();
-        let tx = self.write()?;
-        if pin(&tx, &email, fingerprint)? {
-            retier(&tx, &email)?;
+        let another = self
+            .conn
+            .prepare_cached("SELECT 1 FROM contacts WHERE address = ?1 AND pgp_fingerprint IS NOT ?2")?
+            .exists(params![email, fingerprint])?;
+        if !another {
+            return Ok(());
         }
+        let tx = self.write()?;
+        // What the key before vouched for isn't by someone else because of the new one.
+        tx.execute(
+            "UPDATE auth_results SET signed_by = ?2 WHERE sender = ?1
+             AND signed_by = (SELECT pgp_fingerprint FROM contacts WHERE address = ?1)",
+            params![email, FORMER_KEY],
+        )?;
+        tx.execute(
+            "UPDATE contacts SET pgp_fingerprint = ?2 WHERE address = ?1",
+            params![email, fingerprint],
+        )?;
+        retier(&tx, &email)?;
         tx.commit()?;
         Ok(())
     }
@@ -184,6 +203,11 @@ impl Store {
         Ok(known
             .filter_map(rusqlite::Result::transpose)
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether `email` is an address of the user's own.
+    pub fn is_own(&self, email: &str) -> Result<bool> {
+        is_own_address(&self.conn, &email.trim().to_lowercase())
     }
 
     /// Whether the user knows `email`.
@@ -367,7 +391,9 @@ fn work_out(tx: &Transaction, which: &str, key: impl rusqlite::ToSql, sender: &s
             domain: row.get(3)?,
             ..Authentication::of(AuthStatus::from_key(&row.get::<_, String>(2)?))
         };
-        let signed_by: Option<String> = row.get(4)?;
+        let signed_by = row
+            .get::<_, Option<String>>(4)?
+            .filter(|signer| signer != FORMER_KEY);
         let listed = !row.get::<_, String>(5)?.is_empty();
         let relayed = relay || marks_from(row.get(6)?).automatic;
         let tier = tier(&found, signed_by.as_deref(), &profile, listed, relayed);
@@ -486,15 +512,6 @@ fn is_list(tx: &Transaction, email: &str) -> Result<bool> {
     Ok(tx
         .prepare_cached("SELECT 1 FROM messages WHERE list_id != '' AND list_id = ?1")?
         .exists([email.replace('@', ".")])?)
-}
-
-fn pin(tx: &Transaction, email: &str, fingerprint: Option<&str>) -> Result<bool> {
-    let pinned = tx
-        .prepare_cached(
-            "UPDATE contacts SET pgp_fingerprint = ?2 WHERE address = ?1 AND pgp_fingerprint IS NOT ?2",
-        )?
-        .execute(params![email, fingerprint])?;
-    Ok(pinned > 0)
 }
 
 /// A message stored before this was kept has no row.

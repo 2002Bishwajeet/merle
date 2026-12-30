@@ -158,10 +158,19 @@ fn a_tier_changes_only_with_the_profile() {
     ];
     assert_eq!(tiers(store), known);
 
-    store.signed_by(signed, "AAAA", true).unwrap();
-    assert_eq!(store.trust(signed).unwrap().tier, VerifiedKey);
+    let signed_by = |store: &mut Store, signer| {
+        store.signed_by(signed, signer).unwrap();
+        store.trust(signed).unwrap().tier
+    };
+    assert_eq!(signed_by(store, None), KnownAuthenticated, "no key is verified");
+    store.pin_key(BOB, Some("AAAA")).unwrap();
+    assert_eq!(signed_by(store, None), KnownMismatch);
+    assert_eq!(signed_by(store, Some("AAAA")), VerifiedKey);
+    assert_eq!(signed_by(store, None), VerifiedKey, "it checked out before");
+    assert_eq!(signed_by(store, Some("BBBB")), KnownMismatch);
+    signed_by(store, Some("AAAA"));
     store.pin_key(BOB, Some("BBBB")).unwrap();
-    assert_eq!(store.trust(signed).unwrap().tier, KnownMismatch);
+    assert_eq!(tiers(store), known, "the former key's mail isn't by someone else");
     store.pin_key(BOB, None).unwrap();
     assert_eq!(tiers(store), known);
 
@@ -175,11 +184,11 @@ fn a_tier_changes_only_with_the_profile() {
 #[test]
 fn a_profile_keeps_its_domains_key_and_when_it_was_authenticated() {
     let mut fixture = open();
-    let first = from_bob(&mut fixture, 1, &passed("example.com"));
+    from_bob(&mut fixture, 1, &passed("example.com"));
     from_bob(&mut fixture, 2, &passed("mail.example.com"));
     fixture.store.know_sender(BOB, KnownBy::Sent, day(3)).unwrap();
     let third = from_bob(&mut fixture, 3, &passed("news.example.com"));
-    fixture.store.signed_by(first, "AAAA", true).unwrap();
+    fixture.store.pin_key(BOB, Some("AAAA")).unwrap();
 
     let [bob] = &fixture.store.known_senders().unwrap()[..] else {
         panic!("Bob alone is known");

@@ -18,6 +18,7 @@ mod own_keys;
 mod photo_sample;
 mod preview;
 mod rules;
+mod senders;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -244,6 +245,7 @@ pub struct SettingsScreen {
     finding: Option<Task<()>>,
     /// The address to add to the agents' recipient allowlist.
     allow: Entity<InputState>,
+    senders: senders::Senders,
     /// The higher level picked for the account that is open in Agents, waiting for `Allow`.
     widening: Option<agents::Widening>,
     /// Whether the account open in Agents shows its folders, encrypted mail and changes.
@@ -339,6 +341,7 @@ impl SettingsScreen {
             find,
             finding: None,
             allow,
+            senders: senders::Senders::new(window, cx),
             widening: None,
             extras_open: false,
             log: agents::Log::default(),
@@ -394,6 +397,9 @@ impl SettingsScreen {
         self.tabs = (area == Area::Inbox).then(|| self.tab_rows(window, cx));
         self.page = notifications::Page::new(cx);
         self.follow_permission(cx);
+        if area == Area::Inbox {
+            self.senders.read(self.mail.read(cx));
+        }
         if area == Area::Compose {
             self.load_languages(cx);
         }
@@ -637,6 +643,7 @@ mod tests {
         WindowOptions, point, px, size,
     };
 
+    use engine::trust::KnownBy;
     use engine::{Acceptance, AgentAccess, AgentTool, Agents, NotifyMail};
     use mail_smime::testing::Ca;
 
@@ -768,6 +775,79 @@ mod tests {
 
     fn one_account(store: &mut mail_store::Store) {
         crate::demo::seed(store, 0).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn known_senders_are_listed_with_their_source_and_removed(cx: &mut TestAppContext) {
+        const BOB: &str = "bob@example.net";
+        const MACHINE: &str = "no-reply@example.net";
+        let opened = open_settings(cx, |store| {
+            one_account(store);
+            let now = SystemTime::now();
+            for (email, by) in [(BOB, KnownBy::Sent), ("eve@example.net", KnownBy::Replied)] {
+                assert!(store.know_sender(email, by, now).unwrap());
+            }
+        })
+        .await;
+        opened.show(Area::Inbox, cx);
+        let known = |email: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| opened.mail.read(cx).store().knows(email).unwrap())
+        };
+        let add = |email: &str, cx: &mut TestAppContext| {
+            opened.click("known-sender-address", cx);
+            opened.input(email, cx);
+            opened.click("known-sender-add", cx);
+        };
+        let row = format!("known-{BOB}");
+        let said = opened.says(&row, cx).unwrap();
+        assert!(
+            said.starts_with("bob@example.net. You wrote to them · since "),
+            "{said}"
+        );
+        let said = opened.says("known-eve@example.net", cx).unwrap();
+        assert!(said.contains("They answered your mail"), "{said}");
+
+        opened.click(&format!("forget-{BOB}"), cx);
+        assert_eq!((opened.says(&row, cx), known(BOB, cx)), (None, false));
+        add(BOB, cx);
+        let said = opened.says(&row, cx).unwrap();
+        assert!(said.contains("Added by you") && known(BOB, cx), "{said}");
+        add(MACHINE, cx);
+        let refused = opened.says("failed/known-senders", cx).is_some();
+        assert_eq!((refused, known(MACHINE, cx)), (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_suggested_server_is_trusted_only_once_confirmed(cx: &mut TestAppContext) {
+        let mut account = None;
+        let opened = open_settings(cx, |store| {
+            let id = crate::demo::seed(store, 0).unwrap();
+            let seen = ["mx.example.org".to_owned()];
+            for other in 0..10 {
+                let domain = format!("{other}.example.net");
+                store.saw_server_ids(id, &seen, &domain).unwrap();
+            }
+            store.saw_server_ids(id, &seen, "example.org").unwrap();
+            account = Some(id);
+        })
+        .await;
+        let account = account.unwrap();
+        let trust = |cx: &mut TestAppContext| {
+            let trust = cx.update(|cx| opened.mail.read(cx).store().account_trust(account).unwrap());
+            (trust.authserv_ids, trust.lookups)
+        };
+        opened.click(&format!("account-{}", account.0), cx);
+        assert_eq!(trust(cx), (Vec::new(), false));
+
+        opened.click("trust-suggested", cx);
+        assert_eq!(trust(cx).0, ["mx.example.org"]);
+        assert!(opened.find("trust-suggested", cx).is_none());
+        opened.click("trusted-server-address", cx);
+        opened.input("Relay.Example.org", cx);
+        opened.click("trusted-server-add", cx);
+        opened.click("trusted-server-mx.example.org", cx);
+        opened.click("sender-lookups", cx);
+        assert_eq!(trust(cx), (vec!["relay.example.org".to_owned()], true));
     }
 
     #[gpui_kit::test]

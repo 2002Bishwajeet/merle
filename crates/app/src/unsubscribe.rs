@@ -9,6 +9,7 @@ use mail_mime::Unsubscribe;
 
 use crate::compose;
 use crate::mail::Mail;
+use crate::reasons::said;
 
 /// Asks whether to leave the list `sender`'s message at `key` came from `how` it offers, and
 /// does it if so. `asked` runs once the list has been asked, which can't be taken back.
@@ -122,6 +123,10 @@ fn send(
         .map_err(|error| error.to_string())?
         .map_or_default(|message| message.envelope);
     let mut draft = mail_mime::Draft::new(&account.account.identities.for_reply(&envelope));
+    // The list named the address, so writing to it doesn't mean that the user knows it.
+    if !mail.store().knows(&to).map_err(said)? {
+        mail.remove_known_sender(&to).map_err(said)?;
+    }
     draft.to = vec![Address {
         name: None,
         email: to,
@@ -134,6 +139,7 @@ fn send(
 
 #[cfg(test)]
 mod tests {
+    use engine::trust::KnownBy;
     use engine::{Flags, Identity, MailboxRole, MessageSummary, Uid};
     use gpui_kit::TestAppContext;
 
@@ -188,12 +194,18 @@ mod tests {
             send(
                 mail,
                 key,
-                "leave@lists.example".into(),
+                "a41b@mailer.example".into(),
                 "unsubscribe".into(),
                 "please remove me".into(),
                 cx,
             )
         });
+        let known = mail.update(cx, |mail, _| {
+            let now = std::time::SystemTime::now();
+            mail.store_mut()
+                .know_sender("a41b@mailer.example", KnownBy::Sent, now)
+        });
+        assert!(!known.unwrap(), "asking to be left alone makes nobody known");
         let handed_over = cx.update(|cx| mail.read(cx).store().drafts_to_send(account).unwrap());
         let drafts: Vec<_> = handed_over
             .iter()
@@ -213,7 +225,7 @@ mod tests {
                 Ok(()),
                 vec![(
                     "ada.lists@example.org",
-                    vec!["leave@lists.example"],
+                    vec!["a41b@mailer.example"],
                     "unsubscribe",
                     "please remove me"
                 )]

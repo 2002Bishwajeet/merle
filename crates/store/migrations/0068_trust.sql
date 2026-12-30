@@ -1,7 +1,8 @@
 -- Who mail is from (#173). One row for each message whose body or header is stored. `sender`: the only address
 -- in its From, in lower case; '' for more or none. `status` with the d=, selector and algorithm of the
 -- signature it comes from, once checked at `checked_at`. `signed_by`: the fingerprint of the key of its good
--- OpenPGP signature. `due`: 1 until it was first looked at.
+-- OpenPGP signature, '?' when it isn't by the key verified for the sender, '' when that key was replaced since.
+-- `due`: 1 until it was first looked at.
 CREATE TABLE auth_results (
     message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
     sender TEXT NOT NULL,

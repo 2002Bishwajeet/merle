@@ -361,6 +361,11 @@ pub fn import_list_height() -> Rems {
     rems(240. / REM_SIZE)
 }
 
+/// The most of the list of known senders Settings shows without scrolling: five of its rows.
+pub fn known_senders_height() -> Rems {
+    settings_row_height() * 5.
+}
+
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
