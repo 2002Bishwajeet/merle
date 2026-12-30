@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::document::{Block, Mark, Style};
@@ -112,10 +113,18 @@ impl Store {
         Ok(())
     }
 
-    /// A save of `draft` to the server is queued: it is no longer owed, unless it was kept again
-    /// since it was built.
+    /// A save of `draft`, with its images, to the server is queued: it is no longer owed, unless it was kept
+    /// again since it was built. The images are compared by Content-ID, without reading them.
     pub fn draft_queued_for_server(&mut self, draft: &LocalDraft) -> Result<()> {
-        if self.draft(draft.id)?.as_ref() == Some(draft) {
+        let without_images = LocalDraft {
+            inline: Vec::new(),
+            ..draft.clone()
+        };
+        let images: HashSet<&str> = draft.inline.iter().map(|image| &*image.content_id).collect();
+        let kept = image_ids(&self.conn, draft.id)?;
+        if images == kept.iter().map(String::as_str).collect()
+            && self.draft_without_images(draft.id)? == Some(without_images)
+        {
             self.conn
                 .execute("UPDATE drafts SET owed = 0 WHERE id = ?1", [draft.id])?;
         }
@@ -576,10 +585,7 @@ pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
 /// Stores the images new to `draft` and forgets those it no longer has; one kept before is
 /// not written again.
 fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
-    let kept: Vec<String> = conn
-        .prepare_cached("SELECT content_id FROM draft_images WHERE draft_id = ?1")?
-        .query_map([draft.id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let kept = image_ids(conn, draft.id)?;
     let has = |content_id: &str| draft.inline.iter().any(|image| image.content_id == content_id);
     for gone in kept.iter().filter(|content_id| !has(content_id)) {
         conn.execute(
@@ -595,6 +601,14 @@ fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
         put_image(conn, draft.id, image)?;
     }
     Ok(())
+}
+
+/// The Content-IDs of the images kept for `draft`.
+fn image_ids(conn: &Connection, draft: u64) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare_cached("SELECT content_id FROM draft_images WHERE draft_id = ?1")?
+        .query_map([draft], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn put_image(conn: &Connection, draft: u64, image: &InlineImage) -> Result<()> {
@@ -818,6 +832,31 @@ pub(crate) mod tests {
             .unwrap();
         store.draft_queued_for_server(&first).unwrap();
         assert_eq!((kept, queued, owed(&store)), (vec![1], vec![], vec![1]));
+    }
+
+    #[test]
+    fn only_a_save_with_its_images_settles_what_a_draft_owes_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        // As they were pasted, which isn't how the store orders them.
+        let kept = LocalDraft {
+            encrypt: false,
+            inline: vec![image("b@x"), image("a@x")],
+            ..draft(1, None)
+        };
+        store.put_draft(&kept).unwrap();
+        let mut owed = store.drafts_owed().unwrap().remove(0);
+        assert!(owed.inline.is_empty());
+        store.draft_queued_for_server(&owed).unwrap();
+        let without_images = store.drafts_owed().unwrap().len();
+        store.draft_queued_for_server(&kept).unwrap();
+        let queued = store.drafts_owed().unwrap().len();
+
+        store.put_draft(&kept).unwrap();
+        owed.inline = store.draft_images(1).unwrap();
+        store.draft_queued_for_server(&owed).unwrap();
+        let read_back = store.drafts_owed().unwrap().len();
+        assert_eq!((without_images, queued, read_back), (1, 0, 0));
     }
 
     #[test]

@@ -553,20 +553,23 @@ impl Server<'_> {
             Vec::new()
         });
         for draft in owed {
-            if let Err(error) = self.save_draft(&draft) {
-                log::warn!("draft {} wasn't saved to its server: {error}", draft.id);
+            let id = draft.id;
+            if let Err(error) = self.save_draft(draft) {
+                log::warn!("draft {id} wasn't saved to its server: {error}");
             }
         }
     }
 
-    fn save_draft(&mut self, draft: &LocalDraft) -> Result<(), Unsaved> {
+    /// Queues saving `draft`, which comes without its images.
+    fn save_draft(&mut self, mut draft: LocalDraft) -> Result<(), Unsaved> {
         let Some(syncing) = self.accounts.get(&draft.account) else {
             return Ok(());
         };
-        let save = draft_save(&syncing.account.identities, draft, Some(&self.store))
+        draft.inline = self.store.draft_images(draft.id)?;
+        let save = draft_save(&syncing.account.identities, &draft, Some(&self.store))
             .map_err(|_| Unsaved::Attachment)?;
         self.store.queue(draft.account, &save)?;
-        self.store.draft_queued_for_server(draft)?;
+        self.store.draft_queued_for_server(&draft)?;
         self.wake(draft.account);
         Ok(())
     }

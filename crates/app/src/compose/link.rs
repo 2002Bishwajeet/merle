@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use engine::document::{IMAGE, LINE_BREAK};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Styled as _, Window, div};
@@ -48,7 +49,8 @@ fn open(editor: &Entity<Editor>, range: Range<usize>, linked: String, window: &m
     let selected = editor.read(cx).value();
     let selected = selected.get(range.clone()).unwrap_or_default().to_owned();
     let exists = !linked.is_empty();
-    let one_line = !selected.contains(['\n', engine::document::LINE_BREAK]);
+    // Several lines keep their breaks and images stay: only where they go is asked.
+    let asks_text = !selected.contains(['\n', LINE_BREAK, IMAGE]);
     let text = cx.new(|cx| InputState::new(window, cx).default_value(selected.clone()));
     let goes_to = cx.new(|cx| {
         InputState::new(window, cx)
@@ -64,8 +66,7 @@ fn open(editor: &Entity<Editor>, range: Range<usize>, linked: String, window: &m
         let fields = v_flex()
             .pt(space.sm)
             .gap(space.sm)
-            // The text of several lines keeps its breaks: only where it goes is asked.
-            .children(one_line.then(|| {
+            .children(asks_text.then(|| {
                 v_flex()
                     .gap(space.xs)
                     .child(label("Text"))
@@ -94,7 +95,7 @@ fn open(editor: &Entity<Editor>, range: Range<usize>, linked: String, window: &m
                     );
                     return false;
                 };
-                let shown = if one_line {
+                let shown = if asks_text {
                     text.read(cx).value()
                 } else {
                     selected.clone().into()

@@ -211,7 +211,8 @@ fn line_text(document: &Document, line: &Range<usize>) -> String {
         .iter()
         .filter(|mark| line.start < mark.end && mark.end <= line.end)
         .collect();
-    marks.sort_by_key(|mark| mark.end);
+    // The address of a link comes after an image it ends in.
+    marks.sort_by_key(|mark| (mark.end, matches!(mark.style, Style::Link(_))));
     for mark in marks {
         match &mark.style {
             Style::Bold | Style::Italic => {}
@@ -318,12 +319,12 @@ impl Writer {
         }));
     }
 
-    fn image(&mut self, content_id: &str, name: &str) {
-        let style = Style::Image {
+    fn image(&mut self, content_id: &str, name: &str, styles: &[Style]) {
+        let image = Style::Image {
             content_id: content_id.to_owned(),
             name: name.to_owned(),
         };
-        self.push(&IMAGE.to_string(), &[style]);
+        self.push(&IMAGE.to_string(), &[styles, &[image]].concat());
     }
 
     /// The number a numbered item started now shows.
@@ -483,7 +484,7 @@ fn markdown_inline(nodes: &[Node], block: Block, styles: &[Style], out: &mut Wri
                 }
             }
             Node::Image(image) => match image.url.strip_prefix("cid:") {
-                Some(content_id) => out.image(content_id, &image.alt),
+                Some(content_id) => out.image(content_id, &image.alt, styles),
                 None if linkable(&image.url) && !image.alt.is_empty() => {
                     text(&image.alt, &with(Style::Link(image.url.clone())), out);
                 }
@@ -589,7 +590,8 @@ impl Reader {
                 if let Some(content_id) = content_id.filter(|_| !self.hidden()) {
                     self.start_words();
                     let name = attribute("alt").unwrap_or_default();
-                    self.writer.image(content_id, name);
+                    let styles = self.styles();
+                    self.writer.image(content_id, name, &styles);
                 }
                 return;
             }
@@ -688,10 +690,8 @@ impl Reader {
             .any(|element| HIDDEN.contains(&element.name.as_str()))
     }
 
-    fn text(&mut self, text: &str) {
-        if self.hidden() {
-            return;
-        }
+    /// What the open elements make of what is in them.
+    fn styles(&self) -> Vec<Style> {
         let last = |of: fn(&Element) -> Option<bool>| self.open.iter().rev().find_map(of) == Some(true);
         let mut styles = Vec::new();
         if last(|element| element.bold) {
@@ -702,6 +702,14 @@ impl Reader {
         }
         let link = self.open.iter().rev().find_map(|element| element.link.clone());
         styles.extend(link.map(Style::Link));
+        styles
+    }
+
+    fn text(&mut self, text: &str) {
+        if self.hidden() {
+            return;
+        }
+        let styles = self.styles();
         let exact = self.open.iter().any(|element| element.name == "pre");
         for word in text.split_inclusive(|c: char| c.is_ascii_whitespace()) {
             let (word, space) = match word.char_indices().next_back() {
@@ -998,6 +1006,44 @@ mod tests {
             html_to_document(&document_to_html(&letter)),
             letter.slice(0..text)
         );
+    }
+
+    #[test]
+    fn a_linked_image_is_sent_and_pasted_as_a_link() {
+        let mut document = Document::from("See ");
+        document.replace(4..4, &Document::image("map@x", "map.png"));
+        for (start, html, text) in [
+            (
+                4,
+                "<p>See <a href=\"https://example.org\"><img src=\"cid:map@x\" alt=\"map.png\"></a></p>\n",
+                "See [image: map.png] <https://example.org>",
+            ),
+            (
+                0,
+                "<p><a href=\"https://example.org\">See <img src=\"cid:map@x\" alt=\"map.png\"></a></p>\n",
+                "See [image: map.png] <https://example.org>",
+            ),
+        ] {
+            document.set_link(&(start..7), Some("https://example.org".into()));
+            assert_eq!(document_to_html(&document), html);
+            assert_eq!(document_to_text(&document), text);
+            assert_eq!(html_to_document(html), document);
+        }
+        let markdown = "[See ![map.png](cid:map@x)](https://example.org)";
+        assert_eq!(markdown_to_document(markdown), document);
+    }
+
+    #[test]
+    fn perf_a_page_of_images_of_another_message_is_pasted_in_time() {
+        let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 10_000 } else { 2_000 });
+        let image = "<img src=\"cid:x\">";
+        let page = format!("a{}b", image.repeat((MAX_HTML_BYTES - 2) / image.len()));
+        let start = std::time::Instant::now();
+        let mut pasted = html_to_document(&page);
+        pasted.retain_images(|_| false);
+        let took = start.elapsed();
+        assert_eq!(pasted, "ab".into());
+        assert!(took < budget, "{took:?}");
     }
 
     #[test]

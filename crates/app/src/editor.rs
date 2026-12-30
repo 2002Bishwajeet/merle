@@ -617,10 +617,10 @@ impl Editor {
     /// Has `range` read `text` as a link to `address`, or as no link without one.
     pub fn set_link(&mut self, range: Range<usize>, text: &str, address: &str, cx: &mut Context<Self>) {
         self.remember(false);
-        let text = clean(text);
-        let linked = range.start..range.start + text.len();
-        if self.document.as_str().get(range.clone()) != Some(text.as_str()) {
-            let with = Document::styled(&text, &self.document.styles_at(range.end));
+        let mut linked = range.clone();
+        if self.document.as_str().get(range.clone()) != Some(text) {
+            let with = Document::styled(&clean(text), &self.document.styles_at(range.end));
+            linked.end = range.start + with.as_str().len();
             self.document.replace(range, &with);
         }
         let address = Some(address.to_owned()).filter(|address| !address.is_empty());
@@ -1294,7 +1294,7 @@ mod tests {
         write(window, "brown", cx);
         assert_eq!(
             html(&editor, cx),
-            "<ol>\n<li>milk</li>\n<li>eggs<br>brown</li>\n</ol>\n<p>Ada</p>\n"
+            "<ol>\n<li>milk</li>\n<li>eggs<br>\nbrown</li>\n</ol>\n<p>Ada</p>\n"
         );
         press(window, &["home", "up", "up", "home", "backspace"], cx);
         assert!(html(&editor, cx).starts_with("<p>milk</p>\n<ol>\n<li>eggs"));

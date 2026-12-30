@@ -3282,9 +3282,27 @@ mod tests {
             "<p>See <a href=\"https://example.org/notes\">the notes</a></p>\n"
         );
 
-        // The same key on a link changes it, and no address takes it off.
-        press(window, &[link, SELECT_ALL, "backspace", "enter"], cx);
+        // The same key on a link changes it, and no address takes it off. The question opens once the key was
+        // handled, so each key goes on its own.
+        for key in [link, SELECT_ALL, "backspace", "enter"] {
+            press(window, &[key], cx);
+        }
         assert_eq!(html(cx), "<p>See the notes</p>\n");
+    }
+
+    #[gpui_kit::test]
+    async fn a_link_on_an_image_keeps_the_image(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("", cx).await;
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png());
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+        press(window, &[crate::keys::command!("v"), "backspace", SELECT_ALL], cx);
+        press(window, &[key_of(Format::Link)], cx);
+        type_text(window, "example.org", cx);
+        press(window, &["enter"], cx);
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert!(shows_its_image(&draft, "\u{fffc}"));
+        let linked = draft.text.link_at(0);
+        assert_eq!(linked, Some((0..3, "https://example.org")));
     }
 
     /// A PNG 40 pixels wide and 20 high.

@@ -267,19 +267,28 @@ impl Document {
 
     /// Leaves out the images `keep` refuses by their Content-ID.
     pub fn retain_images(&mut self, keep: impl Fn(&str) -> bool) {
-        let gone = |mark: &&Mark| match &mark.style {
+        let is_gone = |mark: &Mark| match &mark.style {
             Style::Image { content_id, .. } => !keep(content_id),
             _ => false,
         };
-        let gone: Vec<Range<usize>> = self
-            .marks
-            .iter()
-            .filter(gone)
-            .map(|mark| mark.start..mark.end)
-            .collect();
-        for range in gone.into_iter().rev() {
-            self.replace(range, &Document::default());
+        let gone = self.marks.iter().filter(|mark| is_gone(mark));
+        let mut gone: Vec<usize> = gone.map(|mark| mark.start).collect();
+        gone.dedup();
+        // In one pass: a page can hold any number of them.
+        let width = IMAGE.len_utf8();
+        let left = |offset: usize| offset - width * gone.partition_point(|&image| image < offset);
+        for mark in &mut self.marks {
+            (mark.start, mark.end) = (left(mark.start), left(mark.end));
         }
+        let mut text = String::with_capacity(left(self.text.len()));
+        let mut at = 0;
+        for &image in &gone {
+            text.push_str(&self.text[at..image]);
+            at = image + width;
+        }
+        text.push_str(&self.text[at..]);
+        self.text = text;
+        self.settle();
     }
 
     /// The part of it in `range`. One of a single line is no list item or quote.
@@ -581,6 +590,27 @@ mod tests {
         assert_eq!(document.images().collect::<Vec<_>>(), ["map@x"]);
         document.retain_images(|id| id != "map@x");
         assert_eq!(document, Document::from("see \nend"));
+
+        // What is around those left out keeps its formatting.
+        let mut document = Document::styled("a\u{fffc}\n\u{fffc}b\u{fffc}", &[Style::Bold]);
+        for (at, id) in [(1, "x"), (5, "map@x"), (9, "x")] {
+            document.replace(at..at + 3, &Document::image(id, ""));
+        }
+        document.set_block(&(5..5), Block::Bullet);
+        document.set_link(&(8..12), Some("https://example.org".into()));
+        document.retain_images(|id| id == "map@x");
+        assert_eq!(document.as_str(), "a\n\u{fffc}b");
+        assert_eq!(document.blocks(), [Block::Paragraph, Block::Bullet]);
+        let image = Document::image("map@x", "").marks()[0].style.clone();
+        assert_eq!(
+            document.marks(),
+            [
+                mark(0..2, Style::Bold),
+                mark(2..5, image),
+                mark(5..6, Style::Bold),
+                mark(5..6, Style::Link("https://example.org".into())),
+            ]
+        );
 
         // Two of the same beside each other stay two.
         let image = Document::image("map@x", "map.png");
