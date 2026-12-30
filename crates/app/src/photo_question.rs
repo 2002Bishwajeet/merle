@@ -300,8 +300,12 @@ mod tests {
         // Return takes what is preselected.
         first.press(cx, "enter");
         let closed = !first.asks(cx);
-        cx.update_window(first.window, |_, window, _| window.remove_window())
+        let Run { mail, window } = first;
+        cx.update_window(window, |_, window, _| window.remove_window())
             .unwrap();
+        cx.run_until_parked();
+        // The profile unlocks once the update that lets go of the first run ends.
+        cx.update(|_| drop(mail));
         cx.run_until_parked();
         let second = start(cx, directory.path(), &gravatar).await;
         assert_eq!(
