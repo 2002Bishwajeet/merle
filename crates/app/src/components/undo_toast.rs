@@ -17,11 +17,7 @@ use crate::theme::{self, StyledText as _, TextRole};
 struct UndoToast;
 
 /// The key the Undo button shows while `Show keys on buttons` is on.
-const UNDO_HINT: &str = if cfg!(target_os = "macos") {
-    "\u{2318}Z"
-} else {
-    "Ctrl Z"
-};
+const UNDO_HINT: &str = if crate::MACOS { "\u{2318}Z" } else { "Ctrl Z" };
 
 /// The sentence of a toast after an action: `verb`, then the `subject` in quotes when there is
 /// one ("Verb · object", docs/DESIGN.md).

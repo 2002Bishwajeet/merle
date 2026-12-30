@@ -4,7 +4,7 @@
 /// `key` with Cmd on macOS and Ctrl elsewhere.
 macro_rules! command {
     ($key:literal) => {
-        if cfg!(target_os = "macos") {
+        if $crate::MACOS {
             concat!("cmd-", $key)
         } else {
             concat!("ctrl-", $key)
@@ -83,8 +83,7 @@ mod tests {
     use gpui_kit::{Keystroke, Modifiers, TestAppContext};
 
     use super::*;
-
-    const MACOS: bool = cfg!(target_os = "macos");
+    use crate::MACOS;
 
     fn modifiers(chord: &'static str) -> Modifiers {
         Keystroke::parse(chord).unwrap().modifiers

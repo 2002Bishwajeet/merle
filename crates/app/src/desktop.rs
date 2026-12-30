@@ -655,7 +655,7 @@ struct TrayState {
 /// set. As GPUI Kit's `TitleBar` does: a press a control took (it prevents the default) never
 /// moves the window. Elsewhere the system title bar moves it, and `bar` is left as it is.
 pub(crate) fn drag_area(bar: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    if !cfg!(target_os = "macos") {
+    if !crate::MACOS {
         return bar;
     }
     let pressed = window.use_state(cx, |_, _| false);
