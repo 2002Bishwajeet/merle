@@ -2,6 +2,7 @@ package email.merle.android.data
 
 import android.content.Context
 import android.content.Intent
+import email.merle.core.MailStore
 import java.io.File
 
 /**
@@ -11,9 +12,8 @@ import java.io.File
 fun mailOnThisPhone(context: Context, intent: Intent): MailRepository {
     val samples = intent.getIntExtra("samples", 0).coerceAtLeast(0)
     val name = intent.getStringExtra("store")?.let { File(it).name } ?: "samples".takeIf { samples > 0 }
-    if (name == null) return MailRepository(File(context.noBackupFilesDir, "mail"))
+    if (name == null) return MailRepository(File(context.noBackupFilesDir, "mail"), copies = FileCopies(context))
     val directory = File(context.cacheDir, "stores/$name")
-    return MailRepository(directory, Passwords(directory, "test-password-key")) { store ->
-        if (samples > 0) store.addSampleMail(samples.toUInt())
-    }
+    val prepare = { store: MailStore -> if (samples > 0) store.addSampleMail(samples.toUInt()) }
+    return MailRepository(directory, Passwords(directory, "test-password-key"), prepare = prepare, copies = FileCopies(context))
 }

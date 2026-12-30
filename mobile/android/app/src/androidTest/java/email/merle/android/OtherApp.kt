@@ -7,10 +7,12 @@ import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.android.data.PickedFile
+import email.merle.android.data.SavedFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.CountDownLatch
@@ -25,6 +27,9 @@ class OtherApp(private val directory: File) : ContentProvider() {
     )
 
     @Volatile private var hold = CountDownLatch(0)
+
+    @Volatile var isAskedToDelete = false
+        private set
 
     fun stalls() = CountDownLatch(1).also { hold = it }
 
@@ -41,7 +46,19 @@ class OtherApp(private val directory: File) : ContentProvider() {
         hold.await()
         val file = File(directory, checkNotNull(uri.lastPathSegment))
         if (!file.exists()) throw FileNotFoundException(file.name)
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+    }
+
+    /** An empty file of this app for another to fill, as when the user picks where to save. */
+    fun created(name: String) = SavedFile(resolver, Uri.Builder().scheme("content").authority("other").appendPath(name).build()).also { File(directory, name).createNewFile() }
+
+    /** Deletes a document, the only thing asked for this way. */
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        isAskedToDelete = true
+        hold.await()
+        @Suppress("DEPRECATION") val uri = extras?.getParcelable<Uri>("uri")
+        File(directory, checkNotNull(uri?.lastPathSegment)).delete()
+        return Bundle.EMPTY
     }
 
     override fun onCreate() = true

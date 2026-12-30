@@ -7,6 +7,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -17,7 +18,7 @@ import kotlin.concurrent.thread
 
 /**
  * An IMAP and an SMTP server on this phone that take one password. The inbox is empty until something is put in it, and can
- * be searched for a word of a subject. Any message can be sent, but none to refused@example.org. Debug builds take their self-signed certificate on 127.0.0.1.
+ * be searched for a word of a subject. Of a message only its header is there, unless it is among the [letters]. Any message can be sent, but none to refused@example.org. Debug builds take their self-signed certificate on 127.0.0.1.
  */
 class FakeMailServer(private val password: String) : AutoCloseable {
     private val connected = AtomicInteger()
@@ -54,6 +55,14 @@ class FakeMailServer(private val password: String) : AutoCloseable {
     /** The subjects of what is in the inbox, all from Ada and the last the newest. The first has UID 1. */
     val inbox = CopyOnWriteArrayList<String>()
 
+    /** What there is of the messages with these UIDs besides the header. */
+    val letters = ConcurrentHashMap<Int, ServedLetter>()
+
+    @Volatile private var chunks = CountDownLatch(0)
+
+    /** From now on only the first chunk of a file is given, until that is counted down. */
+    fun filesStall() = CountDownLatch(1).also { chunks = it }
+
     /** What was searched for. */
     val searched = CopyOnWriteArrayList<String>()
 
@@ -71,7 +80,9 @@ class FakeMailServer(private val password: String) : AutoCloseable {
                     val (from, to) = part.split(":").let { it.first() to it.last() }
                     from.toInt()..(to.toIntOrNull() ?: inbox.size)
                 }
-                everything.filter { (uid, _) -> asked.any { uid in it } }.joinToString("") { (uid, subject) -> fetched(uid, subject) }
+                everything.filter { (uid, _) -> asked.any { uid in it } }.joinToString("") { (uid, subject) ->
+                    letters[uid]?.takeIf { "ENVELOPE" !in rest }?.let { served(uid, it, rest) } ?: fetched(uid, subject)
+                }
             }
             command != "SEARCH" -> ""
             rest == "ALL" -> "* SEARCH ${everything.joinToString(" ") { "${it.first}" }}\r\n"
@@ -81,6 +92,16 @@ class FakeMailServer(private val password: String) : AutoCloseable {
                 "* SEARCH ${everything.filter { (_, subject) -> subject.split(" ").any { it.lowercase() in rest.lowercase() } }.joinToString(" ") { "${it.first}" }}\r\n"
             }
         }
+    }
+
+    private fun served(uid: Int, letter: ServedLetter, asked: String): String {
+        val sections = SECTION.findAll(asked).map { found ->
+            val (section, from, most) = found.destructured
+            if (from.isNotEmpty() && from != "0") chunks.await()
+            val content = letter.sections.getValue(section).let { if (from.isEmpty()) it else it.drop(from.toInt()).take(most.toInt()) }
+            " BODY[$section]${if (from.isEmpty()) "" else "<$from>"} {${content.length}}\r\n$content"
+        }
+        return "* $uid FETCH (UID $uid RFC822.SIZE ${letter.size} BODYSTRUCTURE ${letter.structure}${sections.joinToString("")})\r\n"
     }
 
     private fun fetched(uid: Int, subject: String): String {
@@ -137,6 +158,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
 
     private companion object {
         const val ALIAS = "test-mail-server"
+        val SECTION = Regex("""BODY\.PEEK\[([^]]*)](?:<(\d+)\.(\d+)>)?""")
 
         val tls: SSLContext by lazy {
             val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
