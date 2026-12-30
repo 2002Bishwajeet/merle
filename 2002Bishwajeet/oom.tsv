@@ -47,3 +47,4 @@ time	run	lane	peak	command
 2026-12-30T02:55:41+05:30	2026-12-30T08:00:00+05:30	base	2231M	bash -c scripts/harness/rerun-test.sh 'texts::tests::each_catalogue_holds_only_english_keys_and_keeps_their_placeholders'	20261229T220535-734850	162037705
 2026-12-30T02:57:45+05:30	2026-12-30T08:00:00+05:30	695	2971M	bash -c scripts/harness/rerun-test.sh 'texts::tests::each_catalogue_holds_only_english_keys_and_keeps_their_placeholders'	20261229T220535-734850	162037705
 2026-12-30T04:26:14+05:30	2026-12-30T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_senders_picture_is_decoded_within_4_mb'	20261229T220535-734850	162037705
+2026-12-30T17:40:14+05:30	2026-12-30T22:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_senders_picture_is_decoded_within_4_mb'	20261230T153205-1717425	162037705
