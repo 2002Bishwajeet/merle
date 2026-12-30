@@ -108,13 +108,17 @@ impl DomainKey {
         let signed = self.sign("example.net", &COVERED, true, &from_bob());
         let (above, rest) = signed.split_once(" t=").unwrap();
         let (_, under) = rest.split_once(';').unwrap();
-        let limited = format!("{above} t={at}; x={until};{under}");
-        let message = AuthenticatedMessage::parse(limited.as_bytes()).unwrap();
+        self.signed_again(format!("{above} t={at}; x={until};{under}"))
+    }
+
+    /// `changed`, a message from Bob whose DKIM-Signature was changed, with the signature made anew.
+    fn signed_again(&self, changed: String) -> String {
+        let message = AuthenticatedMessage::parse(changed.as_bytes()).unwrap();
         let Some(covered) = message.canonicalized_dkim_headers() else {
-            return limited;
+            return changed;
         };
         let value = self.key().sign(covered.as_slice()).unwrap();
-        let (above, _) = limited.split_once("b=").unwrap();
+        let (above, _) = changed.split_once("b=").unwrap();
         format!("{above}b={};\r\n{}", BASE64_STANDARD.encode(value), from_bob())
     }
 }
@@ -253,6 +257,16 @@ async fn dkim_is_verified_with_mocked_dns() {
             1,
         )
     };
+    let as_bobs = |tags: &str| {
+        let stranger = key.sign("example.com", &COVERED, true, &from_bob());
+        assert!(stranger.contains(" d=example.com;"));
+        key.signed_again(stranger.replacen(" d=example.com;", tags, 1))
+    };
+    let blank = |field: &str| {
+        let over = [&COVERED[..], &["Subject", "Reply-To"]].concat();
+        let signed = key.sign("example.net", &over, true, &from_bob());
+        signed.replacen("\r\n\r\n", &format!("\r\n{field}\r\n\r\n"), 1)
+    };
     // The good signature again, now as if it covered the Reply-To.
     let claims = signature_of(&signed).replacen("\th=", "\th=Reply-To:", 1);
     assert_ne!(claims, signature_of(&signed));
@@ -314,6 +328,34 @@ async fn dkim_is_verified_with_mocked_dns() {
         (
             "another text above the header the domain signed",
             format!("X-Note: a\r\n\x0c\r\nPay me.\r\n{signed}"),
+            good,
+            reject,
+            Unverified,
+        ),
+        (
+            "a stranger's signature with the sender's domain after a bare word",
+            as_bobs(" x;d=example.net; d=example.com;"),
+            good,
+            reject,
+            Unverified,
+        ),
+        (
+            "a stranger's signature with the sender's domain in a tag with a form feed",
+            as_bobs(" d\x0c=example.net; d=example.com;"),
+            good,
+            reject,
+            Unverified,
+        ),
+        (
+            "a Reply-To put in with a blank before its colon",
+            blank("Reply-To : eve@example.com"),
+            good,
+            reject,
+            Unverified,
+        ),
+        (
+            "a Subject put in with a blank before its colon",
+            blank("Subject : Pay me"),
             good,
             reject,
             Unverified,

@@ -307,6 +307,9 @@ impl Sender {
                 }
                 Sending::Sent => {
                     self.counted(store, &draft, message);
+                    if let Err(error) = know_recipients(store, &draft) {
+                        log::warn!("the recipients of draft {} aren't known: {error}", draft.id);
+                    }
                     if let Err(error) = store.send_left(draft.id) {
                         log::warn!("the agent isn't told that draft {} left: {error}", draft.id);
                     }
@@ -361,9 +364,6 @@ impl Sender {
             let message_id = engine::message_id(&message.message).unwrap_or_default();
             if let Err(error) = store.record_sent(&message_id, &draft.recipients(), SystemTime::now()) {
                 log::warn!("the recipients of draft {} weren't counted: {error}", draft.id);
-            }
-            if let Err(error) = know_recipients(store, draft) {
-                log::warn!("the recipients of draft {} aren't known: {error}", draft.id);
             }
             Waiting { message, tries: 0 }
         })

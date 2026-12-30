@@ -361,6 +361,23 @@ impl Signature {
         })
     }
 
+    /// Whether another parser read the same in the field, so that what it verified is what is judged here.
+    pub fn is_same(
+        &self,
+        (domain, selector, algorithm): (&str, &str, &str),
+        headers: &[String],
+        length: Option<u64>,
+        relaxed: bool,
+    ) -> bool {
+        let lower = |name: &String| name.split_whitespace().collect::<String>().to_lowercase();
+        self.domain == domain.trim_end_matches('.').to_lowercase()
+            && self.selector == selector.to_lowercase()
+            && self.algorithm == algorithm
+            && self.headers == headers.iter().map(lower).collect::<Vec<_>>()
+            && self.length.map(u64::try_from) == length.map(Ok)
+            && self.relaxed == relaxed
+    }
+
     /// Whether nothing can have been added under `body`, `None` for one that isn't all here.
     fn covers_body(&self, body: Option<&[u8]>) -> bool {
         self.length

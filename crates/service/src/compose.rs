@@ -677,6 +677,7 @@ mod tests {
         let raw = b"From: grace@example.org\r\nTo: ada@example.org, alan@example.org\r\nSubject: Slides\r\n\r\nHi\r\n";
         let answered = |how, encrypted| {
             let original = Readable {
+                signer: None,
                 raw: raw.to_vec(),
                 message: mail_mime::parse(raw),
                 trust: Trust {

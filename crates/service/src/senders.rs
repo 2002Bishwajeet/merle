@@ -151,7 +151,7 @@ pub(crate) async fn check(
         store.save_authentication(message, &Authentication::default(), SystemTime::now())?;
         return Ok(false);
     };
-    // The reader's own parser, so that nothing in the message can be one thing to it and another here.
+    // The reader's own parser, so that the message is split into the same fields here.
     let read = MessageParser::new().parse_headers(&raw).unwrap_or_default();
     // Not strict, which would refuse a length even where it is that of the whole body.
     let signed = AuthenticatedMessage::from_parsed(&read, &raw, false);
@@ -160,8 +160,15 @@ pub(crate) async fn check(
         .iter()
         .map(|(name, value)| (unfolded(name), unfolded(value)))
         .collect();
+    // The reader takes `Reply-To :` for a Reply-To, while no signature is held to cover it.
+    let is_named = signed
+        .headers()
+        .iter()
+        .all(|(name, _)| name.iter().all(u8::is_ascii_graphic));
     let sender = match (stored.envelope.from.as_slice(), signed.from_addresses()) {
-        ([shown], [signed]) if shown.email.trim().eq_ignore_ascii_case(signed) => Some(signed.to_lowercase()),
+        ([shown], [signed]) if is_named && shown.email.trim().eq_ignore_ascii_case(signed) => {
+            Some(signed.to_lowercase())
+        }
         _ => None,
     };
     let own = account.identities.default_identity().email;
@@ -323,8 +330,21 @@ async fn verify(
 
 type SignatureField<'a> = Header<'a, dkim::Signature>;
 
+/// The signature in `field`, unless `mail_auth`, which verifies it, reads another one there.
 fn signature_in(field: &SignatureField<'_>) -> Option<Signature> {
-    Signature::parse(&unfolded(field.value))
+    let verified = &field.header;
+    let algorithm = match verified.a {
+        Algorithm::RsaSha1 => "rsa-sha1",
+        Algorithm::RsaSha256 => "rsa-sha256",
+        Algorithm::Ed25519Sha256 => "ed25519-sha256",
+        _ => return None,
+    };
+    let length = (verified.l > 0).then_some(verified.l);
+    let relaxed = verified.cb == Canonicalization::Relaxed;
+    Signature::parse(&unfolded(field.value)).filter(|read| {
+        let names = (verified.d.as_str(), verified.s.as_str(), algorithm);
+        read.is_same(names, &verified.h, length, relaxed)
+    })
 }
 
 /// The name of a key as the DNS is asked for it.

@@ -520,6 +520,7 @@ fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggeste
             )
         )
     );
+    assert_eq!(store.known_senders().unwrap(), []);
 }
 
 /// What a round with the server out of reach makes of the drafts handed over.
