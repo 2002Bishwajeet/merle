@@ -1,12 +1,12 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use mail_mime::ProtectedPart;
 
@@ -340,7 +340,6 @@ impl RenderOnce for ReaderHeader {
             h_flex()
                 .id("trust-line")
                 .test_support()
-                .aria_label(line.text.clone())
                 .items_start()
                 .gap(space.xs)
                 .text_role(TextRole::Chrome)
@@ -355,7 +354,7 @@ impl RenderOnce for ReaderHeader {
                         .text_color(glyph)
                         .child(Icon::new(line.tone.icon()).small()),
                 )
-                .child(div().min_w_0().child(line.text))
+                .child(div().min_w_0().child(line.text.clone()).test_text(line.text))
                 .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
                     line.child(
                         Button::new("review-key")

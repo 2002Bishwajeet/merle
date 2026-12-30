@@ -118,7 +118,7 @@ fn came_from(source: PhotoSource) -> Option<SharedString> {
 mod tests {
     use std::rc::Rc;
 
-    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::base::test_support::{snapshots, texts};
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, Focusable as _, TestAppContext};
     use image::{Rgba, RgbaImage};
@@ -264,18 +264,21 @@ mod tests {
             };
             let (trust, mut elements) = cx
                 .update_window(window, |_, window, _| {
-                    let trust = window.find("trust-line").label().map(str::to_owned);
+                    let line = ElementId::from("trust-line");
+                    let mut said = texts(window).into_iter();
+                    let trust = said.find(|text| text.path().contains(&line));
                     let elements = snapshots(window).into_iter().map(shown);
-                    (trust.unwrap(), elements.collect::<Vec<_>>())
+                    (trust.unwrap().text().to_owned(), elements.collect::<Vec<_>>())
                 })
                 .unwrap();
             assert!(trust.starts_with("Signature failed"), "{trust:?}");
             assert_no_proof(&trust);
             elements.sort();
-            drawn.push(elements);
+            drawn.push((trust, elements));
         }
         assert!(
             drawn[0]
+                .1
                 .iter()
                 .any(|element| element.starts_with("avatar-letter"))
         );
