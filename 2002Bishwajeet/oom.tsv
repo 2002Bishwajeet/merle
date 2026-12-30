@@ -37,3 +37,13 @@ time	run	lane	peak	command
 2026-12-29T15:02:56+05:30	2026-12-29T17:00:00+05:30	wip-28-lane4	6144M	cargo build --release -p app --features driver --locked	20261229T094421-3747047	162037705
 2026-12-29T15:09:59+05:30	2026-12-29T17:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'compose::tests::a_refusal_stays_when_sending_turns_the_typed_address_into_a_chip'	20261229T094421-3747047	162037705
 2026-12-29T15:17:08+05:30	2026-12-29T17:00:00+05:30	wip-28-lane4	5737M	cargo build --release -p app --features driver --locked	20261229T094421-3747047	136299451
+2026-12-29T18:59:53+05:30	2026-12-29T22:00:00+05:30	wip-28-lane4	4870M	scripts/bench/rss.sh	20261229T165554-2640223	162037705
+2026-12-29T20:00:16+05:30	2026-12-29T22:00:00+05:30	678	2713M	bash /tmp/claude-1000/s/898610632177/scratchpad/shots.sh	20261229T165554-2640223	162037705
+2026-12-29T20:30:30+05:30	2026-12-29T22:00:00+05:30	wip-28-lane4	3072M	scripts/bench/rss.sh	20261229T165554-2640223	2113940252
+2026-12-29T21:43:32+05:30	2026-12-29T22:00:00+05:30	main	2264M	bash /tmp/claude-1000/s/898610632177/scratchpad/flows.sh	20261229T165554-2640223	162037705
+2026-12-29T22:13:06+05:30	2026-12-30T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'texts::tests::what_reads_as_one_of_our_texts_is_english'	20261229T220535-734850	162037705
+2026-12-29T22:27:35+05:30	2026-12-30T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'opening_a_message_shows_it_beside_the_new_one_being_written'	20261229T220535-734850	162037705
+2026-12-29T23:30:09+05:30	2026-12-30T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261229T220535-734850	162037705
+2026-12-30T02:55:41+05:30	2026-12-30T08:00:00+05:30	base	2231M	bash -c scripts/harness/rerun-test.sh 'texts::tests::each_catalogue_holds_only_english_keys_and_keeps_their_placeholders'	20261229T220535-734850	162037705
+2026-12-30T02:57:45+05:30	2026-12-30T08:00:00+05:30	695	2971M	bash -c scripts/harness/rerun-test.sh 'texts::tests::each_catalogue_holds_only_english_keys_and_keeps_their_placeholders'	20261229T220535-734850	162037705
+2026-12-30T04:26:14+05:30	2026-12-30T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_senders_picture_is_decoded_within_4_mb'	20261229T220535-734850	162037705
