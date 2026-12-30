@@ -27,7 +27,7 @@ struct ImagesNotice: View {
         case .neverInEncrypted:
             note("Images stay blocked in encrypted mail.")
         case .neverInJunk:
-            note("Images stay blocked in Junk.")
+            note("Images never load in junk mail.")
         case .none, .loaded:
             EmptyView()
         }

@@ -27,6 +27,7 @@ final class MailList {
     @ObservationIgnored var onScreen: Set<Line.ID> = []
 
     private var loading: Set<UInt64> = []
+    @ObservationIgnored private(set) var waking: Task<Void, Never>?
 
     init(mail: Mail, account: MailAccount) {
         self.mail = mail
@@ -124,6 +125,46 @@ final class MailList {
 
     func trash(_ thread: UInt64, in folder: Folder) async {
         await move(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
+    }
+
+    func move(_ thread: UInt64, in folder: Folder, to other: Folder) async {
+        await move(String(localized: "Moved to \(other.title)")) { try await mail.move(thread, in: folder, to: other) }
+    }
+
+    func junk(_ thread: UInt64, in folder: Folder) async {
+        await move(String(localized: "Moved to Junk")) { try await mail.junk(thread, in: folder) }
+    }
+
+    func notJunk(_ thread: UInt64, in folder: Folder) async {
+        let done = folder.role == .junk ? String(localized: "Moved to Inbox") : String(localized: "Marked as not junk")
+        await move(done) { try await mail.notJunk(thread, in: folder) }
+    }
+
+    func snooze(_ thread: UInt64, in folder: Folder, until: Date) async {
+        await move(String(localized: "Snoozed until \(until.inSentence)")) { try await mail.snooze(thread, in: folder, until: until) }
+        wakeSnoozed()
+    }
+
+    /// Brings back what was snoozed until now, and then each conversation as its time comes.
+    func wakeSnoozed() {
+        waking?.cancel()
+        waking = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let next = await self?.wakeDue() else { return }
+                try? await Task.sleep(for: .seconds(max(next.timeIntervalSinceNow, 1)))
+            }
+        }
+    }
+
+    private func wakeDue() async -> Date? {
+        do {
+            let next = try await mail.wakeSnoozed()
+            await refresh()
+            return next
+        } catch {
+            toast = Toast(text: error.words)
+            return nil
+        }
     }
 
     private func move(_ done: String, _ move: () async throws -> Undoable) async {

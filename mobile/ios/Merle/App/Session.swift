@@ -43,14 +43,17 @@ final class Session {
     private var reading: Task<Void, Never>?
     private var isStale = false
     private let open: @Sendable () async throws -> Mail
+    private let copies: FileCopies
 
-    init(open: @escaping @Sendable () async throws -> Mail = Mail.onThisPhone) {
+    init(copies: FileCopies = FileCopies(), open: @escaping @Sendable () async throws -> Mail = Mail.onThisPhone) {
+        self.copies = copies
         self.open = open
     }
 
     func load() async {
         guard list == nil, case .opening = phase else { return }
         do {
+            try await blocking { [copies] in copies.removeAll() }
             let mail = try await open()
             if try await begin(mail) {
                 openInbox()
@@ -68,6 +71,7 @@ final class Session {
         let list = MailList(mail: mail, account: account)
         self.list = list
         await list.refresh()
+        list.wakeSnoozed()
         restart()
         return true
     }
@@ -87,6 +91,7 @@ final class Session {
     func isOnScreen(_ isOnScreen: Bool) {
         guard isOnScreen != self.isOnScreen else { return }
         self.isOnScreen = isOnScreen
+        if isOnScreen { list?.wakeSnoozed() }
         if isOnScreen, isFinishing { return finish() }
         if !isOnScreen, isSending {
             finishing = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
@@ -96,7 +101,24 @@ final class Session {
     }
 
     /// The message `draft` waits to be sent, which goes on when the app leaves the screen.
-    func handedOver(_ draft: UInt64) { handed.insert(draft) }
+    func handedOver(_ draft: UInt64) {
+        handed.insert(draft)
+        let waits = if case .waiting = link { true } else { false }
+        list?.toast = Toast(text: waits ? String(localized: "You're offline. Merle sends it when it's open and online") : String(localized: "Sending"))
+    }
+
+    /// Answers the invitation in `message`. How it goes is said over the mail, as the reader can close meanwhile.
+    func answer(_ message: UInt64, _ answer: InvitationAnswer) async {
+        guard let list else { return }
+        do { handedOver(try await list.mail.respond(to: message, answer)) } catch { list.toast = Toast(text: error.words) }
+    }
+
+    /// Leaves the list `message` came from, and says how it went over the mail as well.
+    func unsubscribe(from message: UInt64) async {
+        guard let list else { return }
+        list.toast = Toast(text: String(localized: "Unsubscribing"))
+        do { list.toast = Toast(text: try await list.mail.unsubscribe(from: message)) } catch { list.toast = Toast(text: error.words) }
+    }
 
     var isFinishing: Bool { finishing != .invalid }
 

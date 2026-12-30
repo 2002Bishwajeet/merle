@@ -120,25 +120,13 @@ struct MailListTests {
 
     @Test func imagesOfAnEmailWaitUntilTheyAreAskedFor() async throws {
         let list = try await list()
-        let reader = try await imagesReader(list)
+        let reader = try await open("Two proofs of the winter poster", in: list)
         #expect(reader.newest?.images == .blocked)
         await reader.loadImages(of: try #require(reader.newest))
         #expect(reader.newest?.images == .loaded)
-        #expect(try await imagesReader(list).newest?.images == .blocked)
+        #expect(try await open("Two proofs of the winter poster", in: list).newest?.images == .blocked)
         await reader.alwaysLoadImages(of: try #require(reader.newest))
-        #expect(try await imagesReader(list).newest?.images == .loaded)
-    }
-
-    /// The first email on top of the Inbox that would load images.
-    private func imagesReader(_ list: MailList) async throws -> Reader {
-        await list.show(0)
-        for line in list.lines.prefix(30) {
-            guard case .thread(let id) = line.id else { continue }
-            let reader = Reader(thread: id, folder: try #require(list.folder), mail: list.mail)
-            await reader.load()
-            if let images = reader.newest?.images, [.blocked, .loaded].contains(images) { return reader }
-        }
-        throw CancellationError()
+        #expect(try await open("Two proofs of the winter poster", in: list).newest?.images == .loaded)
     }
 
     @Test func anEmailWithoutItsTextStaysUnread() async throws {

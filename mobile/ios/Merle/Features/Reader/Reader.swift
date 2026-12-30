@@ -16,6 +16,7 @@ final class Reader {
     /// Whether it is on screen: a text that arrives after it left hasn't been read.
     var isShown = true
     private(set) var failure: String?
+    let files: Files
     private let mail: Mail
 
     enum Part: Equatable, Identifiable {
@@ -37,6 +38,7 @@ final class Reader {
         self.folder = folder
         self.message = message
         self.mail = mail
+        files = Files(mail: mail, account: folder.account)
     }
 
     /// The emails from top to bottom. Of four or more folded ones above the first open one, only the first and
@@ -123,9 +125,27 @@ final class Reader {
         if failure != nil { conversation?.starred = starred }
     }
 
+    var canMarkUnread: Bool { newestHere != nil }
+    private var newestHere: MessageSummary? { conversation?.messages.last { $0.folder == folder.id } }
+
     func markUnread() async {
-        guard let newest = conversation?.messages.last(where: { $0.folder == folder.id }) else { return }
-        await attempt { try await mail.mark(newest, read: false) }
+        guard let newestHere else { return }
+        await attempt { try await mail.mark(newestHere, read: false) }
+    }
+
+    /// Gets `file`, after which it is on this phone.
+    func get(_ file: AttachedFile, of message: OpenedMessage, to purpose: Files.Purpose) async {
+        await files.get(Files.Place(message: message.id, file: file.id), named: file.name, to: purpose)
+        if !file.here { await readAgain(message) }
+    }
+
+    /// Reads an open email again after something of it changed.
+    func readAgain(_ message: OpenedMessage) async {
+        await attempt { opened[message.id] = try await mail.open(message.id, loadingImages: message.images == .loaded) }
+    }
+
+    func snoozeTimes() async -> [SnoozeTime] {
+        await (try? blocking { Merle.snoozeTimes(zone: TimeZone.current.identifier) }) ?? []
     }
 
     private func attempt(_ work: () async throws -> Void) async {
